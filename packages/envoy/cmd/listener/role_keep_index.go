@@ -499,24 +499,22 @@ func (e *keptCopyUnread) Error() string {
 
 // readNamedKeptCopy reads the copy the sweep named at its sequence alone (StoredMessageAt), so the
 // leader loads the one block that holds it; a read by subject from there walks, where the copy has
-// left, every block to the next kept message under the stream's lock. A message of the lane at that
-// sequence is the lane's next copy: the named one, or, where its store time differs, a copy the
-// stream took at that sequence once its sequences went back past the named one. The copy is given
-// up as missing only on evidence that it left: a message of another subject holds its sequence, its
-// keep time is over, or the stream's first sequence lies past it. A leader that answers it holds
-// nothing there shows none of these: the stream answers the same for a message damaged on that
-// leader's disk as for one that left. Then the copy is unread (keptCopyUnread), and the drain waits
-// at it until a leader reads it or it ends.
+// left, every block to the next kept message under the stream's lock. The message read is the copy
+// only where its store time is the one the sweep read. The copy is given up as missing only on
+// evidence that it left: another message holds its sequence, its keep time is over, or the stream's
+// first sequence lies past it. A leader that answers it holds nothing there shows none of these: the
+// stream answers the same for a message damaged on that leader's disk as for one that left. Then the
+// copy is unread (keptCopyUnread), and the drain waits at it until a leader reads it or it ends.
 func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, named walkedKeptCopy, cover keptCover) (keptNext, error) {
 	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.seq)
 	missing := &keptGap{stream: stream, start: named.seq, to: named.seq, reason: bus.KeptGivenUpMissing, cover: cover}
 	switch {
-	case err == nil && stored.Subject == lane.subject():
-		return keptNext{stream: stream, stored: stored, cover: cover}, nil
 	case err == nil && !named.position().Is(stored):
 		return keptNext{}, missing
-	case err == nil:
+	case err == nil && stored.Subject != lane.subject():
 		return keptNext{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, named.seq, stored.Subject)
+	case err == nil:
+		return keptNext{stream: stream, stored: stored, cover: cover}, nil
 	case !errors.Is(err, nats.ErrMsgNotFound):
 		return keptNext{}, err
 	}

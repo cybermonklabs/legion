@@ -97,17 +97,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	sweep.leader = leader
 	if sweep.through == 0 {
-		// The old carry is checked against its own end before a record adds names to it. While the
-		// sweep carries names, the index the former reads published stays for the drains, which
-		// read it as another leader's, by its named copies alone, until this pass publishes its own:
-		// a pass that cannot read the record ends before it publishes.
-		if !sweep.keepCarried(ctx, cfg) {
-			handOverTakenRoles(ctx, cfg, sweep)
-			return
-		}
-		if len(sweep.carried.lanes) == 0 {
-			cfg.keptIndex.clear()
-		}
+		cfg.keptIndex.clear()
 		if !sweep.adopt(ctx, cfg, last, leader) {
 			handOverTakenRoles(ctx, cfg, sweep)
 			return
@@ -335,7 +325,7 @@ func (s *keptRoleSweep) carry(held keptCopyWalk, end walkedKeptCopy) {
 	var named keptCopyWalk
 	held.each(named.add)
 	read := s.carried.read
-	if end.seq >= read.seq {
+	if end.seq > read.seq {
 		read = end
 	}
 	s.carried = s.carried.before(named)
