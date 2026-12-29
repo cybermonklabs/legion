@@ -14,7 +14,7 @@ import (
 type typedAddresses struct {
 	reader         parser.Context
 	text           []byte
-	end            int
+	end, scanned   int
 	url, taken     bool
 	openLabels     int
 	bareUnderscore bool
@@ -63,10 +63,10 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	}
 	typed := r.addresses
 	if offset == 0 {
-		typed.reader, typed.text, typed.end = parser.NewContext(), []byte(node.Text), 0
+		typed.reader, typed.text, typed.end, typed.scanned = parser.NewContext(), []byte(node.Text), 0, 0
 		typed.openingTildes = tildesThatOpenAPair(typed.text, r.characterBefore(unwritten))
 	}
-	if offset >= typed.end && typed.openLabels == 0 && gfmAtext(typed.text[offset]) {
+	if offset >= typed.scanned && typed.openLabels == 0 && gfmAtext(typed.text[offset]) {
 		length, kind, www := literalAddress(typed.text[offset:], r.characterBefore(unwritten), typed.reader, offset)
 		typed.end, typed.url, typed.taken = offset+length, length != 0 && kind == ast.AutoLinkURL, false
 		if typed.url {
@@ -81,6 +81,7 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 				typed.end++
 			}
 		}
+		typed.scanned = typed.end
 	}
 	inside := offset < typed.end
 	if char == '~' && !inside && !escape {
@@ -92,7 +93,9 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	switch {
 	case escape && inside && typed.url && (char == '*' || char == '_' || char == '~'):
 		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
-		typed.url = typed.taken
+		if !typed.taken {
+			typed.end = offset
+		}
 		return !typed.taken
 	case !escape && !inside && char == '[':
 		typed.openLabels++

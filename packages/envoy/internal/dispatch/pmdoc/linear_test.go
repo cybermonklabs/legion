@@ -398,7 +398,8 @@ var footnoteReferenceReadings = map[string]linearReading{
 	"references that match their definitions up to case/ParseRendering":      {1168, countedReading{past: 4197.015655577299, most: 4189.929794520548, scanMost: 30.644798801369863, pastMost: 16788.062622309197, bytesPastMost: 25449.21722113503, targetC: 15.5, bytesTargetC: 15.5}},
 }
 
-// TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation.
+// TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation, and a
+// repeated host whose underscore ends it as a render alone.
 // The tokenizer reads markdown and the transform reads decoded text. A line can try an
 // address after whitespace, punctuation, an escape, a character reference or a letter outside
 // ASCII, and refuse it only at the domain, its `@` or its previous character. Nothing scanned
