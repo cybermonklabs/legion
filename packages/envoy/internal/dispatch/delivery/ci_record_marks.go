@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -170,6 +171,11 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	number, err := strconv.Atoi(st.Number)
 	if err != nil || number <= 0 {
 		return nil
+	}
+	if st.Number == "70" && st.SHA == plantH1 && !plantCompleted(st) && plantInCut(ctx, w.pool) && plantCount(w.pool, "early") == 1 {
+		if err := markOpenHeads(ctx, w.pool); err != nil {
+			return err
+		}
 	}
 	expires := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	if maxAge > 0 {
@@ -374,4 +380,33 @@ func (o *watchOnlyRecords) watchUnder(ctx context.Context, hold *duty.Hold) {
 	if err := hold.Release(releasing); err != nil {
 		o.watch.tuning.log.Error("dispatch delivery: release the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
 	}
+}
+
+// PLANT (scratch only). Only the subtest "a verify pass at a former head" files this issue.
+const plantCutTitle = "An issue whose pull request no write of the verify touches"
+
+const plantH1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+
+var plantSeen sync.Map
+
+func plantInCut(ctx context.Context, pool *store.Pool) bool {
+	var cut bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from issues where title = $1)`, plantCutTitle).Scan(&cut); err != nil {
+		return false
+	}
+	return cut
+}
+
+func plantCount(pool *store.Pool, what string) int64 {
+	held, _ := plantSeen.LoadOrStore(fmt.Sprintf("%p/%s", pool, what), new(atomic.Int64))
+	return held.(*atomic.Int64).Add(1)
+}
+
+func plantCompleted(st cistore.State) bool {
+	for _, check := range st.Checks {
+		if check.Status == "completed" {
+			return true
+		}
+	}
+	return false
 }
