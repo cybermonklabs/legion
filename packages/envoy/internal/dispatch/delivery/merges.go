@@ -310,13 +310,17 @@ func pairFailure(err error) bool {
 }
 
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := keepCommitHolds(ctx, pool, repoFull, commit, merge, holds, now); err != nil {
+		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
+	}
+}
+
+func keepCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) error {
+	return keepAnswer(ctx, pool, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
-	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
-	}
+	`, repoFull, commit, merge, holds, now)
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {

@@ -272,6 +272,29 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
+
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
   No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
@@ -377,6 +400,13 @@ The three share one module, which pins their dependency versions, and one image;
   The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
+
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
+  A head of the commit opens such rows in its own transaction.
+  A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
+  It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
+  Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request first (`refs.PullRequestHeadLock`) and settles its item in the same transaction.
   A write without that lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.

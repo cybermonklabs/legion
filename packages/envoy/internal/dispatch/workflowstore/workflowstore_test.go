@@ -784,21 +784,22 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if !slices.Equal(columns, priority.columns) {
 			t.Errorf("%s carries, beside %q, the columns\n%v\nwant %s's\n%v", pair.workflow, pair.extra, columns, pair.priority, priority.columns)
 		}
-		wantIndexes := priority.indexes
-		if pair.workflow == "workflow_nodes" {
-			// Reverse lookups of plans with qualified needs or child issues use this index.
-			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
-				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		priority.columns = withoutProtection(t, pair[0], priority.columns)
+		workflow.columns = withoutProtection(t, pair[1], workflow.columns)
+		if !slices.Equal(workflow.columns, priority.columns) {
+			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
-		if pair.workflow == "workflow_tuples" {
+		if pair[1] == "workflow_tuples" {
+			// A workflow tuple can end at a block and a priority tuple cannot. A change of the block owner's keys finds
+			// those tuples by this index.
 			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
 			if at < 0 {
 				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
 			}
 			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
 		}
-		if !slices.Equal(workflow.indexes, wantIndexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)
+		if !slices.Equal(workflow.indexes, priority.indexes) {
+			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
 		}
 	}
 }
@@ -1081,11 +1082,20 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 	}
 }
 
-// withoutWriterColumns leaves out who wrote a workflow node and for whom, which a priority node does not keep.
-func withoutWriterColumns(columns []string) []string {
+// withoutProtection leaves out the columns that row security adds to table, which each family keeps by its own class.
+func withoutProtection(t *testing.T, table string, columns []string) []string {
+	t.Helper()
+	metadata, err := store.RowSecurityMetadataFor(store.RowSecurityClasses, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protection := slices.Clone(metadata.CopyColumns)
+	for _, column := range metadata.Columns {
+		protection = append(protection, column.Name)
+	}
 	return slices.DeleteFunc(columns, func(column string) bool {
 		name, _, _ := strings.Cut(column, " ")
-		return strings.HasPrefix(name, "writer_") || name == "recipient_project"
+		return slices.Contains(protection, name) || strings.HasPrefix(name, "writer_") || strings.HasPrefix(name, "recipient_")
 	})
 }
 

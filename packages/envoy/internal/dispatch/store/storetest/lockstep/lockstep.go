@@ -50,6 +50,10 @@ func Begin(t testing.TB, database *store.Store, hold *Hold) {
 	}
 	hold.Tx = tx
 	testcleanup.Add(t, hold.Release)
+	// One goroutine sets up all holds, so a hold that waits for a row of an earlier one would wait for itself without end.
+	if _, err := tx.Exec(context.Background(), fmt.Sprintf(`set local lock_timeout = %d`, Wait.Milliseconds())); err != nil {
+		t.Fatalf("bound the waits of the transaction holding %s: %v", hold.Name, err)
+	}
 }
 
 func (h *Hold) Release() {

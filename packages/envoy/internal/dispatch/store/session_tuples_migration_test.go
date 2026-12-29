@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,4 +19,13 @@ func TestSessionTuplesHistoricalContentStageNeedsNoMarks(t *testing.T) {
 		}
 	}
 	changeRow(t, database, `insert into agent_sessions(id) values('before-mark-migration')`)
+}
+
+func TestSessionTuplesMigrationNamesEveryChangedStamper(t *testing.T) {
+	classes := graphPropagationClasses()
+	got := sessionTupleStampers(classes)
+	want := []string{"ask_block_refs", "block_refs", "comment_block_refs", "events", "graph_tuples", "message_block_refs", "refs", "workflow_tuples", "write_suggestions"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("session target stampers=%v want=%v", got, want)
+	}
 }

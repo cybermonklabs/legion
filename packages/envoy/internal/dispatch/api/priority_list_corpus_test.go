@@ -418,8 +418,8 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
 	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:listCorpusAnalyzedAfter])
-	if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
-		return fmt.Errorf("analyze embeddings after the first %d issues: %w", listCorpusAnalyzedAfter, err)
+	if _, err := database.Pool.Exec(ctx, `analyze embeddings, search_coverage_issues`); err != nil {
+		return fmt.Errorf("analyze what the rest of the issues reads, after the first %d issues: %w", listCorpusAnalyzedAfter, err)
 	}
 	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[listCorpusAnalyzedAfter:])
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)

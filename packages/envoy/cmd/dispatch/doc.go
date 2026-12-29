@@ -681,7 +681,8 @@
 //     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
 //     readiness check runs (lockReadinessChecks), and a repository's readiness policy, which a
 //     policy write holds exclusive and a readiness write holds shared (lockReadinessPolicy,
-//     lockReadinessPolicyShared). In mergebotstore: a repository's staging starts
+//     lockReadinessPolicyShared), and the merge groups that a read of the queue no longer finds there
+//     (readWindowQueue). In mergebotstore: a repository's staging starts
 //     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
@@ -706,7 +707,8 @@
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
+//   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and journal rows
+//     of a decision or unchanged-input fill (decide, fillDecided). In goingrun: an instance's
 //     working runs and a person's runs, which claims, creates and renewals take
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
 //     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
@@ -732,6 +734,10 @@
 // decision step's boot read inside the wait's transaction that it runs under no statement_timeout.
 // TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
+//
+// Generated source-lock functions return void and take only fixed typed endpoint data.
+// Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
+// A write calls them through lock-wait helpers before its first statement.
 //
 // Review, not a code rule, holds the server's source to this section: a statement that takes a
 // lock that waits reaches Postgres through one of the helpers above, or this section names it

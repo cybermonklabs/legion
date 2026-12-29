@@ -1175,7 +1175,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 		if plan.thread.AskID != nil {
-			if _, err := follow.Queue(b, event.ID); err != nil {
+			if _, err := follow.Queue(r.Context(), b, event.ID); err != nil {
 				return err
 			}
 		}
@@ -1213,10 +1213,5 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
-	return nil
+	return graphstore.QueueDeliveredTo(b, answered.itemKind, answered.itemID, session, actor, at, event)
 }
