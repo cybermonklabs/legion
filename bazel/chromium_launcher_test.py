@@ -27,7 +27,7 @@ HOST = {
 
 def template():
     text = SOURCE.read_text()
-    if WRITES_IT not in text:
+    if not any(line.strip().startswith(WRITES_IT) for line in text.splitlines()):
         raise AssertionError(f"chromium.bzl writes no launcher from _LAUNCHER: {WRITES_IT} is not in it")
     start = text.index(MARK) + len(MARK)
     return text[start:text.index('"""', start)]
@@ -58,7 +58,7 @@ class Fonts(unittest.TestCase):
 
     def start(self, **environment):
         return subprocess.run([str(self.program), "--headless"], env={**HOST, **environment},
-                              capture_output=True, text=True, check=False)
+                              cwd=self.root, capture_output=True, text=True, check=False)
 
     def launch(self, **environment):
         done = self.start(**environment)
@@ -83,13 +83,22 @@ class Fonts(unittest.TestCase):
         read = self.launch(LEGION_BROWSER_FONTCONFIG_FILE="")
         self.assertEqual(read["FONTCONFIG_FILE"], str(self.bundled))
 
-    def test_a_name_the_launcher_cannot_read_runs_no_browser(self):
-        missing = str(self.root / "gone.conf")
-        done = self.start(LEGION_BROWSER_FONTCONFIG_FILE=missing)
-        self.assertEqual(done.returncode, 2, done.stdout)
-        self.assertEqual(done.stdout, "", "the launcher ran the program")
-        self.assertIn("LEGION_BROWSER_FONTCONFIG_FILE", done.stderr)
-        self.assertIn(missing, done.stderr)
+    def test_a_name_fontconfig_would_not_read_runs_no_browser(self):
+        empty = self.root / "empty.conf"
+        empty.write_text("")
+        unusable = {
+            "a missing file": str(self.root / "gone.conf"),
+            "a path relative to the caller's directory": self.named.name,
+            "an empty file": str(empty),
+            "a directory": str(self.root),
+        }
+        for kind, name in unusable.items():
+            with self.subTest(kind):
+                done = self.start(LEGION_BROWSER_FONTCONFIG_FILE=name)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertEqual(done.stdout, "", "the launcher ran the program")
+                self.assertIn("LEGION_BROWSER_FONTCONFIG_FILE", done.stderr)
+                self.assertIn(name, done.stderr)
 
     def test_a_launcher_that_sets_more_variables_reads_the_same_fonts(self):
         self.write(env=WEBKIT_ENV)

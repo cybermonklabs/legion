@@ -51,8 +51,8 @@ dir=$(CDPATH= cd -P -- "${{0%/*}}" && pwd)
 root=${{dir%/*/*}}
 export LD_LIBRARY_PATH="$dir:$root/runtime/usr/lib/x86_64-linux-gnu:$root/runtime/lib/x86_64-linux-gnu"
 named=${{LEGION_BROWSER_FONTCONFIG_FILE:-}}
-if [ -n "$named" ] && [ ! -r "$named" ]; then
-  echo "{binary}: LEGION_BROWSER_FONTCONFIG_FILE names no readable file: $named" >&2
+if [ -n "$named" ] && {{ [ "${{named#/}}" = "$named" ] || [ ! -f "$named" ] || [ ! -r "$named" ] || [ ! -s "$named" ]; }}; then
+  echo "{binary}: LEGION_BROWSER_FONTCONFIG_FILE must name a readable file that is not empty, by an absolute path: $named" >&2
   exit 2
 fi
 export FONTCONFIG_FILE="${{named:-$root/fonts.conf}}"
