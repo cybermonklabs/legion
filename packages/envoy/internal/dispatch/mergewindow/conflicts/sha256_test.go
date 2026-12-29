@@ -7,17 +7,17 @@ import (
 
 func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 	t.Parallel()
-	for sha, format := range map[string]string{
-		strings.Repeat("ab", 20): "sha1",
-		strings.Repeat("c7", 32): "sha256",
-		strings.Repeat("a", 63):  "",
-		strings.Repeat("C7", 32): "",
+	for sha, valid := range map[string]bool{
+		strings.Repeat("ab", 20): true,
+		strings.Repeat("c7", 32): true,
+		strings.Repeat("a", 63):  false,
+		strings.Repeat("C7", 32): false,
 	} {
 		got, err := parseCommit("base", sha)
-		if format != "" && (err != nil || got != sha) {
+		if valid && (err != nil || got != sha) {
 			t.Errorf("parseCommit(%q) = %q, %v; want it taken", sha, got, err)
 		}
-		if format == "" && (err == nil || !strings.Contains(err.Error(), "base")) {
+		if !valid && (err == nil || !strings.Contains(err.Error(), "base")) {
 			t.Errorf("parseCommit(%q) = %q, %v; want a refusal naming base", sha, got, err)
 		}
 	}

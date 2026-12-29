@@ -8,7 +8,10 @@ import (
 
 func TestEitherCasePatternMatchesOnlyWholeIDsWhenEmbedded(t *testing.T) {
 	t.Parallel()
-	pattern := regexp.MustCompile(`^commit/(` + EitherCasePattern() + `)/check$`)
+	pattern := regexp.MustCompile(`^commit/` + EitherCasePattern() + `/check$`)
+	if got := pattern.NumSubexp(); got != 0 {
+		t.Errorf("embedded pattern has %d capture groups, want none", got)
+	}
 	for _, tc := range []struct {
 		name string
 		id   string
@@ -46,12 +49,13 @@ func TestEitherCasePatternMatchesOnlyWholeIDsWhenEmbedded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			match := pattern.FindStringSubmatch("commit/" + tc.id + "/check")
-			if got := match != nil; got != tc.want {
+			text := "commit/" + tc.id + "/check"
+			match := pattern.FindString(text)
+			if got := match != ""; got != tc.want {
 				t.Fatalf("embedded pattern matched %q = %v, want %v", tc.id, got, tc.want)
 			}
-			if tc.want && (len(match) != 2 || match[1] != tc.id) {
-				t.Errorf("embedded captures = %q, want only the whole ID %q", match, tc.id)
+			if tc.want && match != text {
+				t.Errorf("embedded pattern matched only %q of %q", match, text)
 			}
 		})
 	}
