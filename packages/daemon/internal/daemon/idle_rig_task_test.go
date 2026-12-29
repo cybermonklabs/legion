@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -98,7 +100,7 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case ours && execution && req.Method == http.MethodPut:
 		rw.WriteHeader(http.StatusNoContent)
 	case ours && !execution && req.Method == http.MethodGet:
-		writeOutsideTaskTestJSON(w.t, rw, map[string]any{"eligible": true})
+		w.answer(rw, req, map[string]any{"eligible": true})
 	case ours && !execution && req.Method == http.MethodPut:
 		w.confirmLaunch(issue, attempt, number, rw, req)
 	case ours && !execution && req.Method == http.MethodDelete:
@@ -151,7 +153,7 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 		}
 		page = append(page, raw)
 	}
-	writeOutsideTaskTestJSON(t, rw, page)
+	w.answer(rw, req, page)
 }
 
 const idleRigFillerEvents = 9_000_000
@@ -192,11 +194,11 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 		if slot.closed {
 			answer.ClosedAt = slot.closedAt
 		}
-		writeOutsideTaskTestJSON(w.t, rw, answer)
+		w.answer(rw, req, answer)
 		return
 	}
 	if refused := taskFakeOpenRefusal(slot, asked.ReleaseID, asked.Ended, w.unretiredOf(key, task, true)); refused != "" {
-		writeTaskFakeRefusal(w, rw, http.StatusConflict, refused)
+		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
 	if slot.closed {
@@ -213,7 +215,7 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 		slot.closed, slot.closedAt = false, nil
 		w.slots[key+"/"+task] = slot
 	}
-	writeOutsideTaskTestJSON(w.t, rw, dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []dispatch.TaskLaunchEnd{}})
+	w.answer(rw, req, dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []dispatch.TaskLaunchEnd{}})
 }
 
 func (w *idleRigTaskWork) unretiredOf(key, task string, bound bool) []dispatch.TaskLaunchEnd {
@@ -230,15 +232,30 @@ func (w *idleRigTaskWork) unretiredOf(key, task string, bound bool) []dispatch.T
 	return ends
 }
 
-func writeTaskFakeRefusal(w *idleRigTaskWork, rw http.ResponseWriter, status int, refused string) {
+func (w *idleRigTaskWork) refuse(rw http.ResponseWriter, req *http.Request, status int, refused string) {
 	code := "RUN_REPORT_CONFLICT"
 	if status == http.StatusNotFound {
 		code = "RUN_REPORT_NOT_FOUND"
 	}
+	w.write(rw, req, status, map[string]string{"code": code, "error": refused})
+}
+
+func (w *idleRigTaskWork) answer(rw http.ResponseWriter, req *http.Request, body any) {
+	w.write(rw, req, http.StatusOK, body)
+}
+
+func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, status int, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		w.t.Errorf("encode the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(status)
-	if err := json.NewEncoder(rw).Encode(map[string]string{"code": code, "error": refused}); err != nil {
-		w.t.Errorf("write Dispatch refusal: %v", err)
+	if _, err := rw.Write(encoded); err != nil && req.Context().Err() == nil &&
+		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+		w.t.Errorf("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
 	}
 }
 
@@ -251,10 +268,10 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}
 	if refused := w.recordLaunch(issue, attempt, number, binding, placement); refused != "" {
-		writeTaskFakeRefusal(w, rw, http.StatusConflict, refused)
+		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
-	writeOutsideTaskTestJSON(w.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
+	w.answer(rw, req, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
 }
 
 func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, placement report.Placement) string {
@@ -292,25 +309,25 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 	rows := w.launches[issue+"/"+attempt]
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
 	if at < 0 {
-		writeTaskFakeRefusal(w, rw, http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number))
+		w.refuse(rw, req, http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number))
 		return
 	}
 	row := rows[at]
 	if result != "" && (row.Placement == nil || req.Header.Get("X-Dispatch-Task-Binding") != row.BindingID || row.Retired && row.EndResult != result) {
-		writeTaskFakeRefusal(w, rw, http.StatusConflict, fmt.Sprintf("the retirement of launch %d names another binding or result", number))
+		w.refuse(rw, req, http.StatusConflict, fmt.Sprintf("the retirement of launch %d names another binding or result", number))
 		return
 	}
 	if row.Retired {
-		writeOutsideTaskTestJSON(w.t, rw, report.Retirement{Result: row.EndResult})
+		w.answer(rw, req, report.Retirement{Result: row.EndResult})
 		return
 	}
 	if result != "" && row.Session != "" {
-		writeTaskFakeRefusal(w, rw, http.StatusConflict, fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", number, row.Session))
+		w.refuse(rw, req, http.StatusConflict, fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", number, row.Session))
 		return
 	}
 	row.Retired, row.EndResult = true, result
 	rows[at] = row
-	writeOutsideTaskTestJSON(w.t, rw, report.Retirement{Result: result})
+	w.answer(rw, req, report.Retirement{Result: result})
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
@@ -331,7 +348,7 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 		return
 	}
 	w.foldTasks(key, &snapshot)
-	writeOutsideTaskTestJSON(w.t, rw, snapshot)
+	w.answer(rw, req, snapshot)
 }
 
 func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) {
