@@ -229,19 +229,21 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
-	byTopic, held := map[string][]PullRequest{}, map[string]bool{}
+	// A topic's records are those discovery matches to it (SameTopic): a session's topic may spell
+	// the owner and name in another letter case than GitHub does.
+	byTopic, held := map[topicName][]PullRequest{}, map[string]bool{}
 	for _, r := range recs {
 		if r.TopicOnly {
 			held[Key(r.PullRequest)] = true
 		} else if r.MovedTo == nil {
-			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
+			byTopic[topicOf(r.PullRequest)] = append(byTopic[topicOf(r.PullRequest)], r.PullRequest)
 		}
 	}
 	for p := range l.retired {
 		if len(l.Subscribers.Sessions(p)) == 0 {
 			delete(l.retired, p)
 		} else {
-			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
+			byTopic[topicOf(p)] = append(byTopic[topicOf(p)], p)
 		}
 	}
 	var errs []error
@@ -258,7 +260,7 @@ func (l *Listener) Scan() error {
 		// listing shows that the topic's sessions left until it was pruned and came back
 		// (renewed), and it stays missing until each record holds the return.
 		renewed, written := !held[Key(s.PullRequest)], true
-		for _, p := range byTopic[Topic(s.PullRequest)] {
+		for _, p := range byTopic[topicOf(s.PullRequest)] {
 			err := l.scanOne(p, renewed)
 			written = written && err == nil
 			errs = append(errs, err, l.copyOne(p, s.Sessions))
@@ -367,7 +369,8 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 // of a query in flight still settles it. A topic record whose discovery is still pending at its
 // start catch-up gets a new generation instead, so a discovery whose catalog predates the start
 // cannot settle it. A record a scan first sees after the start listing, such as one that discovery
-// made and owed, owes nothing for being new to this listener.
+// made and owed, owes nothing for being new to this listener. A topic record that a scan makes,
+// also one that it removed before, gets an incarnation of its own (see resolveTopic).
 func (l *Listener) scanOne(p PullRequest, renewed bool) error {
 	if l.retired[p] {
 		return nil
@@ -379,6 +382,9 @@ func (l *Listener) scanOne(p PullRequest, renewed bool) error {
 	listed, uncovered := l.uncovered[p]
 	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
+		if p.TopicOnly && r.OwedSeq == 0 {
+			r.Incarnation = id.New()
+		}
 		lapsed := r.InterestUntil != 0 && ms(now) >= r.InterestUntil
 		joined := false
 		for _, session := range sessions {

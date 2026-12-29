@@ -40,7 +40,7 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 			wait = UnresolvedWait
 		}
 		_, _, err := update(b, topic.PullRequest, false, func(current *Record) error {
-			if current.OwedSeq != topic.OwedSeq || current.Resolved {
+			if current.OwedSeq != topic.OwedSeq || current.Incarnation != topic.Incarnation || current.Resolved {
 				return ErrUnchanged
 			}
 			current.NextReadAt = ms(r.now().Add(wait))
@@ -88,8 +88,10 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 			return err
 		}
 	}
+	// A scan that removed the topic record and made it again started its OwedSeq again at 1: only
+	// the incarnation tells this discovery's record from the new one, whose catalog it did not read.
 	_, _, err = update(b, topic.PullRequest, false, func(current *Record) error {
-		if current.OwedSeq == topic.OwedSeq {
+		if current.OwedSeq == topic.OwedSeq && current.Incarnation == topic.Incarnation {
 			current.Resolved = true
 		}
 		return nil
