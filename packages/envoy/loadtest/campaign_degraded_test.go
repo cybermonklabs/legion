@@ -105,3 +105,13 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 		})
 	}
 }
+
+func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	testDegradedCauses(t, filepath.Dir(argAfter(tc.start, "-degraded-causes")), map[string]int64{searchClassBusy: 22})
+	err := tc.run(tc.start...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "busy") || len(tc.cluster.creates) != 0 {
+		t.Fatalf("2.2%% busy: %v, creates %v, want the outside-shape wait before every create", err, tc.cluster.creates)
+	}
+}
