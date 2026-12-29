@@ -337,6 +337,9 @@ func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 }
 
 func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error {
+	if err := goingplan.CheckWrite(*row); err != nil {
+		return err
+	}
 	if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
 		var refused goingplan.Refusal
 		if errors.As(err, &refused) {
