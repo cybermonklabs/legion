@@ -1237,3 +1237,174 @@ func TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade(t *te
 			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, r.record(topic).Resolved)
 	}
 }
+
+// A session that comes back while the bucket refuses to make its topic record is read at once when
+// discovery made the record of the topic after the start and no scan of this listener wrote it
+// before the session left: main's first scan of the record owes it that read. Once the topic record
+// is made, the record is read once more, as main's discovery of the new topic record owes it.
+func TestAReturnWhileTheTopicRecordCannotBeMadeReadsARecordNoScanWrote(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	topic := canonical
+	topic.TopicOnly = true
+	r := newPacedRig(t)
+	lookups := 0
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		lookups++
+		return []PullRequest{canonical}, nil
+	})
+	hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{}}
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+	subscribed := topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	listener.Subscribers = subscribed
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	listener.Subscribers = staticSubscribers{}
+	r.runResolving(ScanInterval, nil)
+	if reads := queriesNaming(r, canonical); reads != 1 || lookups != 1 || r.record(canonical).Owed {
+		t.Fatalf("control: discovery made %s/%s#%s and GitHub read it %d times, the topic resolved %d times, and the record owed=%t, want 1 read, 1 discovery and the record settled",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, r.record(canonical).Owed)
+	}
+	for r.at() < 5*ScanInterval {
+		r.runResolving(r.at()+ScanInterval, nil)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("control: the topic record of the session that left was not removed: %v", err)
+	}
+	if lease := r.record(canonical).InterestUntil; ms(r.now) < lease {
+		t.Fatalf("control: the lease of %s/%s#%s ends at %d, after the session comes back at %d",
+			canonical.Owner, canonical.Repo, canonical.Number, lease, ms(r.now))
+	}
+	listener.Subscribers = subscribed
+	hooked.refuse[Key(topic)] = 1 << 20
+	for range 3 {
+		r.runResolving(r.at()+ScanInterval, nil)
+		if err := listener.Scan(); err == nil {
+			t.Fatal("control: the bucket made the topic record")
+		}
+	}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if reads := queriesNaming(r, canonical); reads != 2 || r.record(canonical).Owed {
+		t.Errorf("a session that came back while the bucket refused to make its topic record left %s/%s#%s read %d times in all and owed=%t, want 2 reads, discovery's and the return's, and the record settled",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
+	}
+	hooked.refuse[Key(topic)] = 0
+	for range 4 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.runResolving(r.at()+ScanInterval, nil)
+	}
+	if reads := queriesNaming(r, canonical); reads != 3 || lookups != 2 {
+		t.Errorf("once the topic record was made, GitHub had read %s/%s#%s %d times in all and the topic was resolved %d times, want 3 reads, as on main (discovery's, the return's and the one the new topic record owes), and 2 discoveries",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups)
+	}
+}
+
+// spellingSubscribers lists its subscriptions, whose topics spell one repository in other letter
+// cases, and finds for any record of that topic the sessions of each, as the listener's interest
+// cache does (SameTopic).
+type spellingSubscribers []Subscription
+
+func (s spellingSubscribers) Sessions(p PullRequest) []string {
+	var sessions []string
+	for _, spelling := range s {
+		if SameTopic(spelling.PullRequest, p) {
+			sessions = append(sessions, spelling.Sessions...)
+		}
+	}
+	return sessions
+}
+
+func (s spellingSubscribers) Subscriptions() ([]Subscription, error) { return s, nil }
+
+// Two sessions that spell one topic in other letter cases share its record. When both come back
+// after their topic records were removed, the scan makes a topic record for each spelling, and the
+// record owes one return read for both. A scan that could not then drop the record from the first
+// spelling's topic record repeats no read for it at the next scan, also after the second spelling's
+// topic record wrote its own incarnation to the record.
+func TestTwoSpellingsOfATopicRepeatNoReturnReadThatOneTopicRecordCouldNotDrop(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	lower := PullRequest{Owner: "acme", Repo: "widgets", Number: "7", TopicOnly: true}
+	upper := PullRequest{Owner: "acme", Repo: "Widgets", Number: "7", TopicOnly: true}
+	r := newPacedRig(t)
+	lookups := 0
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		lookups++
+		return []PullRequest{canonical}, nil
+	})
+	holdRecords(t, r.bucket,
+		Record{PullRequest: canonical, Base: "main", OwedSeq: 1, Observed: []string{"s1", "s2"}},
+		Record{PullRequest: lower, OwedSeq: 1, Resolved: true, Observed: []string{"s1", "s2"}},
+		Record{PullRequest: upper, OwedSeq: 1, Resolved: true, Observed: []string{"s1", "s2"}})
+	hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{}}
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+	subscribed := spellingSubscribers{{PullRequest: lower, Sessions: []string{"s1"}}, {PullRequest: upper, Sessions: []string{"s2"}}}
+	listener.Subscribers = subscribed
+	scansUntil := func(at time.Duration) {
+		t.Helper()
+		for r.at() < at {
+			r.runResolving(r.at()+ScanInterval, nil)
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	scansUntil(2 * time.Minute)
+	if reads := queriesNaming(r, canonical); reads != 1 || lookups != 2 {
+		t.Fatalf("control: the start read %s/%s#%s %d times and resolved the two spellings of its topic %d times, want 1 and 2",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups)
+	}
+	listener.Subscribers = staticSubscribers{}
+	scansUntil(r.at() + 4*ScanInterval)
+	for _, topic := range []PullRequest{lower, upper} {
+		if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("control: the topic record %s/%s#%s of the session that left did not expire: %v", topic.Owner, topic.Repo, topic.Number, err)
+		}
+	}
+	listener.Subscribers = subscribed
+	hooked.wrote = func(key string) {
+		if key == Key(canonical) {
+			hooked.wrote = nil
+			hooked.refuse[Key(lower)] = 1
+		}
+	}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if err := listener.Scan(); err == nil {
+		t.Fatal("control: the bucket refused no write of the first spelling's topic record after the record's")
+	}
+	if returned := r.record(lower).Returned; !slices.Contains(returned, Key(canonical)) {
+		t.Fatalf("control: the first spelling's topic record holds the returns %v, want the return of %s/%s#%s that the scan could not drop", returned, canonical.Owner, canonical.Repo, canonical.Number)
+	}
+	if returned := r.record(upper).Returned; len(returned) != 0 {
+		t.Fatalf("control: the second spelling's topic record holds the returns %v, want none", returned)
+	}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if reads := queriesNaming(r, canonical); reads != 2 || lookups != 4 {
+		t.Fatalf("control: after both sessions came back, GitHub read %s/%s#%s %d times in all and the two spellings were resolved %d times, want 2 reads, the start's and one for both returns, and 4 discoveries",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups)
+	}
+	scansUntil(r.at() + 2*time.Minute)
+	if reads := queriesNaming(r, canonical); reads != 2 {
+		t.Errorf("a return the scan could not drop from the first spelling's topic record left %s/%s#%s read %d times in all, want 2: the start's and one for both returns",
+			canonical.Owner, canonical.Repo, canonical.Number, reads)
+	}
+	for _, topic := range []PullRequest{lower, upper} {
+		if left := r.record(topic).Returned; len(left) != 0 {
+			t.Errorf("after the returns were read, the topic record %s/%s#%s still holds the returns %v", topic.Owner, topic.Repo, topic.Number, left)
+		}
+	}
+}
