@@ -27,6 +27,7 @@ import {
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  JSON_SEQUENCE_MAX,
   pageTake,
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
@@ -104,7 +105,7 @@ export const STREAM_ID_MAX_BYTES = 64;
 export const STORE_IDENTITY_MAX_BYTES = 97;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;
-export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export { JSON_SEQUENCE_MAX };
 
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
 export const STORE_IDENTITY_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STORE_IDENTITY_MAX_BYTES}}$`);
