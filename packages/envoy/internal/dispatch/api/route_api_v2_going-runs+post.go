@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, goingWordsBlankRefusal, valuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
+			actingSessionMismatchRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
 			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},

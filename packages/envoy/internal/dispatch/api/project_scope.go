@@ -76,7 +76,10 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-func projectPathOf(pattern string) projectPath {
+func projectPathOf(stated projectPath, pattern string) projectPath {
+	if stated != projectPathNone {
+		return stated
+	}
 	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
 		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
 			pattern = after
@@ -98,8 +101,6 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
 	}
 	return projectPathNone
 }
@@ -319,7 +320,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
@@ -329,7 +330,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+					route.HidesRow != nil && !viewerReads(viewer, checkProject) {
 					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 					return
 				}

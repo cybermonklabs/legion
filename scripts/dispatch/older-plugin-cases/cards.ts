@@ -16,11 +16,11 @@ export interface Card {
 
 const CARD = "envoy:\n";
 const CHANNEL = /^<channel source="[^"]*envoy[^"]*"[^>]*>\n/;
-const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
-const CLAUDE_MARK = /^Every label below starts with the mark \[(\w+)\]\./m;
+export const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
+export const CLAUDE_MARK = /^Every label below starts with the mark \[(\w+)\]\./m;
 const CLAUDE_LABEL = "An Envoy message delivered to this session, which nobody here typed:\n";
-const CODEX_HOOK = "Messages delivered to this session while it worked";
-const CODEX_PERSON = "\n\nA person wrote to you from Dispatch (message ";
+export const CODEX_HOOK = "Messages delivered to this session while it worked";
+export const CODEX_PERSON = "\n\nA person wrote to you from Dispatch (message ";
 
 const theRow = (text: string): string[] => [text];
 
