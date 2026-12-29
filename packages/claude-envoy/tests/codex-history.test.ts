@@ -775,7 +775,7 @@ test("a call's failure in one rollout does not reach a call of the same id in th
   }
 })
 
-test("a failure in the next rollout redraws no result of the rollout before", async () => {
+test("a failure in the next rollout redraws no result of the rollout before, and its record without a call there draws its own rows", async () => {
   const directory = directories()
   const doneFirst = join(directory, "done.jsonl")
   const failureNext = join(directory, "failure.jsonl")
@@ -791,7 +791,14 @@ test("a failure in the next rollout redraws no result of the rollout before", as
     expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(false)
     const before = host.frames().length
     await host.follow(failureNext, join(directory, "inbox"))
-    expect(rows(host.frames().slice(before)).map(keyOf)).toEqual([])
+    const after = rows(host.frames().slice(before))
+    expect(after.map(keyOf)).toEqual(["shell_fail", "t:shell_fail"])
+    const result = after.find((frame) => frame.kind === "tool-result")
+    expect(result?.kind === "tool-result" && result.result).toMatchObject({
+      isError: true,
+      output: "boom\n",
+      toolName: "exec_command",
+    })
   } finally {
     await host.stop()
   }

@@ -98,6 +98,12 @@ describe("transcriptReader", () => {
     })
     expect(events.find((event) => event.kind === "tool-item")).toEqual({
       at: Date.parse("2026-11-13T23:59:18.724Z"),
+      call: {
+        arguments: JSON.stringify({ cmd: "echo step", workdir: "/work" }),
+        failed: false,
+        name: "exec_command",
+        output: "step\n",
+      },
       callId: "call_20",
       endedAt: 1_794_614_358_724,
       exitCode: 0,
