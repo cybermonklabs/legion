@@ -526,10 +526,14 @@ func DispatchReservedDurables() []string {
 // reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
-// ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
-// either. The intake creates dispatch-ci-notifications on the notification stream itself with
-// action create (bus.Client.CreateCIDurable), as a release that reads the combined lane creates
-// dispatch-ci there.
+// ENVOY_CI_RECEIPTS, and the topology Job makes them. Dispatch's CI intake binds each one, and
+// makes one the hub has lost again from its topology row: the grant holds the create of each with
+// its row's filter in its subject, the subject internal/topology.CreateOnly sends for it, and the
+// reset of each, which moves a durable made again to the position the intake stored. It holds no
+// create of either stream and no delete of either durable. The intake creates
+// dispatch-ci-notifications on the notification stream itself with action create
+// (bus.Client.CreateCIDurable), as a release that reads the combined lane creates dispatch-ci
+// there.
 // The create of several filter subjects uses no filter token in its subject. The intake never
 // deletes a CI durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
@@ -596,10 +600,14 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
 		jsAPI+"CONSUMER.INFO."+copyConsumer,
+		jsAPI+"CONSUMER.CREATE."+copyConsumer+"."+topology.CICopiesSubjects,
+		jsAPI+"CONSUMER.RESET."+copyConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+copyConsumer,
 		jsAck+copyConsumer+".>",
 		jsAPI+"STREAM.INFO."+topology.CIReceiptsStream,
 		jsAPI+"CONSUMER.INFO."+receiptConsumer,
+		jsAPI+"CONSUMER.CREATE."+receiptConsumer+"."+topology.CIReceiptsSubjects,
+		jsAPI+"CONSUMER.RESET."+receiptConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+receiptConsumer,
 		jsAck+receiptConsumer+".>",
 		jsAPI+"CONSUMER.INFO."+notificationConsumer,

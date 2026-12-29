@@ -738,7 +738,9 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`, which Dispatch creates itself, and of
 `dispatch-ci` there, which a release that reads the combined lane creates; the stream info of
 `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS` and the info, pull and acknowledgements of `dispatch-ci` and
-`dispatch-ci-receipts` on them, which the topology declares and Dispatch only binds; no delete of any
+`dispatch-ci-receipts` on them, which the topology declares and Dispatch binds, with the create of
+each that carries its topology row's filter in its subject and the reset of each, by which Dispatch
+makes one the hub lost again at the position it stored; no create of either stream; no delete of any
 of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;

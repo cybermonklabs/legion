@@ -305,8 +305,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if name.family == consumerDispatchReader || name.family == consumerDispatchCI {
 			return consumerReaderCalls
 		}
+		// Dispatch's CI intake makes a provisioned durable the hub lost again from its topology row,
+		// at the position it stored, and deletes none.
 		if name.family == consumerProvisioned {
-			return consumerPull | consumerAck
+			return consumerCreate | consumerReset | consumerPull | consumerAck
 		}
 	case ownerDaemon:
 		if name.family == consumerDaemon {

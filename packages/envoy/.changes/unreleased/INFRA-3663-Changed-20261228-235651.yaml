@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's NATS grant now holds the create of `dispatch-ci` on `ENVOY_CI_COPIES` and of
+  `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS`, each in the form that carries its topology row's
+  filter in its subject, and the reset of each. With them, Dispatch's CI intake can make one of
+  these durables again from its topology row when the hub has lost it, at the position it stored.
+  The grant still holds no create of either stream, no delete of either durable and no create
+  without the filter.
+custom:
+  Issue: INFRA-3663
