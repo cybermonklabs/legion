@@ -396,7 +396,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve what the reader sees: %v", err)
 	}
-	stored, err := rig.served.readEventsAfterID(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, first-1, first+100, maxEventReplay)
+	stored, err := rig.served.readEventsAfterID(asServer(store.WithSystemWork(ctx)), model.Actor{}, first-1, first+100, maxEventReplay)
 	if err != nil || len(stored) != 2*len(shapes) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}
