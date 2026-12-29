@@ -987,7 +987,7 @@ func TestARandomScheduleTellsEachLossOnceAndNothingElse(t *testing.T) {
 			own := listener.rig.store(t, contracts.LegacyAgentSubject(host.id))
 			s.logf("store %s at %d before %s returns", contracts.LegacyAgentSubject(host.id), own, host.id)
 			host.mail = append(host.mail, &randomMail{sequence: own, storedAt: s.time.now()})
-			removeConsumerAsTheServerDoes(t, listener.rig.sessionConsumerRig, host.id)
+			removeConsumerAsTheServerDoes(t, listener.rig.sessionConsumerRig, s.conn, host.id)
 			s.logf("the server removes %s's consumer before it returns", host.id)
 			host.live, host.unmarked = false, true
 			s.register(listener, host, false, false)

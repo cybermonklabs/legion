@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func removeConsumerAsTheServerDoes(t *testing.T, rig *sessionConsumerRig, sessionID string) {
+func removeConsumerAsTheServerDoes(t *testing.T, rig *sessionConsumerRig, serverConn *natsgo.Conn, sessionID string) {
 	t.Helper()
-	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	awaitSessionConsumerStored(t, serverConn, sessionID)
 	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", sessionID, err)
 	}
@@ -45,7 +45,7 @@ func TestASessionBackBeforeItsRowIsReapedIsShownWhatItMissed(t *testing.T) {
 			if row.walked {
 				before.pass(t, walkedAge)
 			}
-			removeConsumerAsTheServerDoes(t, before.sessionConsumerRig, sessionID)
+			removeConsumerAsTheServerDoes(t, before.sessionConsumerRig, before.harness.client.Conn, sessionID)
 			if row.undecodable {
 				if _, err := interestBucket(t, before.sessionConsumerRig).Put(sessionID, []byte("{")); err != nil {
 					t.Fatalf("damage the session's row: %v", err)
@@ -92,7 +92,7 @@ func TestAFreshModeSessionWithAStoredRowAndNoPlaceStartsAtTheStreamsFirstMessage
 	fields := map[string]any{"topics": []string{topic}}
 	before := newSessionConsumerRig(t)
 	before.register(t, sessionID, fields)
-	removeConsumerAsTheServerDoes(t, before, sessionID)
+	removeConsumerAsTheServerDoes(t, before, before.harness.client.Conn, sessionID)
 	post := before.store(t, topic)
 	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), before.harness.client.Conn, bus.ConnRequester{Conn: before.harness.client.Conn}, 1,
 		consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: post + 1}); err != nil {
@@ -129,7 +129,7 @@ func TestASessionWithNoStoredRowStartsAtItsOwnFirstMessage(t *testing.T) {
 			fields := map[string]any{"topics": []string{topic}}
 			if row.removed {
 				rig.register(t, row.sessionID, fields)
-				removeConsumerAsTheServerDoes(t, rig, row.sessionID)
+				removeConsumerAsTheServerDoes(t, rig, rig.harness.client.Conn, row.sessionID)
 			}
 			if row.removed {
 				if err := interestBucket(t, rig).Delete(row.sessionID); err != nil {
@@ -155,7 +155,7 @@ func TestASessionReturningAfterFollowingNothingReplaysItsFirstTopicsOlderPosts(t
 	const sessionID, topic = "ses_return_first_follow", "notifications.team.return"
 	rig := newSessionConsumerRig(t)
 	rig.register(t, sessionID, nil)
-	removeConsumerAsTheServerDoes(t, rig, sessionID)
+	removeConsumerAsTheServerDoes(t, rig, rig.harness.client.Conn, sessionID)
 	post := rig.store(t, topic)
 	own := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 	rig.register(t, sessionID, map[string]any{"topics": []string{topic}})
@@ -179,7 +179,7 @@ func TestAReturnOnACopyFromBeforeTheSessionFollowedATopicReplaysThePost(t *testi
 				t.Fatalf("read the row before the follow: %v", err)
 			}
 			rig.register(t, sessionID, fields)
-			removeConsumerAsTheServerDoes(t, rig, sessionID)
+			removeConsumerAsTheServerDoes(t, rig, rig.harness.client.Conn, sessionID)
 			post := rig.store(t, topic)
 			own := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 			gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
@@ -218,7 +218,7 @@ func TestAReturnWithOnlyAControllerLaneOrSubagentAddressReplaysUnreadMail(t *tes
 			}
 			fields := map[string]any{"topics": []string{row.topic}}
 			rig.register(t, row.sessionID, fields)
-			removeConsumerAsTheServerDoes(t, rig, row.sessionID)
+			removeConsumerAsTheServerDoes(t, rig, rig.harness.client.Conn, row.sessionID)
 			notice := rig.store(t, row.topic)
 			own := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
 			rig.register(t, row.sessionID, fields)
