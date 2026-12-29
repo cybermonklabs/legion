@@ -2780,6 +2780,13 @@ test("the reverse note: a subscription read after the cut call ends it where bot
   const renewed = split(5, "eval", two);
   expect(members(renewed)).toEqual({ agent_wait: 30_000 });
   expect(renewed.cutSubscriptionWaitMs).toBe(3_000);
+  expect(renewed.slices.at(-1)?.sources).toEqual([
+    source(
+      "envoyCalls",
+      JSON.stringify([`subscribe-${at(8)}`, "dispatch.issue.EXA.EXA-2.>"]),
+      null
+    ),
+  ]);
   const sameMs = [sub(5, "dispatch.issue.EXA.EXA-1.>")];
   expect(split(5, "eval", sameMs).cutSubscriptionWaitMs).toBe(25_000);
   expect(split(5, "eval", [sub(5.001, "dispatch.issue.EXA.EXA-1.>")]).cutSubscriptionWaitMs).toBe(
@@ -3125,7 +3132,7 @@ function recoveryInput(intervals: StateInterval[], over: Partial<SessionInput> =
   };
 }
 
-const source = (input: GapInput, key: string, defect: GapDefect) => ({ input, key, defect });
+const source = (input: GapInput, key: string, defect: GapDefect | null) => ({ input, key, defect });
 const exactSlices = (split: TimeSplit) =>
   split.slices.map(({ member, startNs, endNs }) => [member, startNs, endNs]);
 const exactTools = (split: TimeSplit) =>
@@ -3221,8 +3228,8 @@ test.each([
     "github.example.project_v2.pr.7.>",
     "absent",
   ],
-  ["numeric suffix", "example/project", "github.example.project.pr.7.8", "unrecognized"],
-  ["invented event", "example/project", "github.example.project.pr.7.invented", "unrecognized"],
+  ["numeric suffix", "example/project", "github.example.project.pr.7.8", "corrupt"],
+  ["invented event", "example/project", "github.example.project.pr.7.invented", "corrupt"],
   ["zero-padded number", "example/project", "github.example.project.pr.007", "absent"],
 ] as const)(
   "an Envoy pull request topic with %s gives no queue credit",
@@ -3237,14 +3244,7 @@ test.each([
     );
     expect(direct.sumsNs.merge_queue_wait).toBe(0n);
     expect(exactSlices(direct)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
-    expect(direct.slices[0]?.sources).toEqual(
-      defect === "absent"
-        ? [source("intervals", topic, "absent")]
-        : [
-            source("intervals", JSON.stringify(["", topic]), "unrecognized"),
-            source("intervals", "message_wait [0,2000)", "absent"),
-          ]
-    );
+    expect(direct.slices[0]?.sources).toEqual([source("intervals", topic, defect)]);
   }
 );
 
@@ -3261,14 +3261,14 @@ test("a confirmed Envoy subscription to a numeric suffix gives no queue credit",
   expect(split.sumsNs.merge_queue_wait).toBe(0n);
   expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
   expect(split.slices[0]?.sources).toEqual([
-    source("envoyCalls", '["subscribe-0","github.example.project.pr.7.8"]', "unrecognized"),
-    source("intervals", "message_wait [0,2000)", "absent"),
+    source("envoyCalls", "github.example.project.pr.7.8", "corrupt"),
   ]);
 });
 
 type TopicCaseVerdict =
   | "queue"
   | "corrupt"
+  | "corruptWithoutIdle"
   | "absent"
   | "idle"
   | "missing"
@@ -3281,6 +3281,7 @@ type TopicCase = [
   expected: TopicCaseVerdict | readonly [direct: TopicCaseVerdict, subscription: TopicCaseVerdict],
   repository?: string,
   queuedPr?: number,
+  creditedDirectSelector?: string,
 ];
 const topicCases: readonly TopicCase[] = [
   ["P01", "notifications.github.example.project.pr.7", "queue"],
@@ -3299,7 +3300,7 @@ const topicCases: readonly TopicCase[] = [
   ["P14", "notifications.github.example.Project.pr.7.merge_state", "absent"],
   ["P15", "notifications.github.example.project.pr.7.*", "absent", "Example/Project"],
   ["P16", "notifications.github.example.project.PR.7.checks", "unknown"],
-  ["P17", "notifications.github.example.project.pr.7.Checks", "unknown"],
+  ["P17", "notifications.github.example.project.pr.7.Checks", "corruptWithoutIdle"],
   ["P18", "notifications.github.example.project.pr.8.checks", "queue", "example/project", 8],
   ["P19", "notifications.github.example.project.pr.8.checks", "missing"],
   ["R01", "github.example.project.v2.pr.7", "unknown", "example/project.v2"],
@@ -3356,15 +3357,15 @@ const topicCases: readonly TopicCase[] = [
   ["X04", "notifications.github.example.project.pr.7.review.>", "unknown"],
   ["X05", "notifications.github.example.project.pr.7.mention.*", "unknown"],
   ["X06", "notifications.github.example.project.pr.7.merge_state.>", "unknown"],
-  ["X07", "notifications.github.example.project.pr.7.8", "unknown"],
-  ["X08", "notifications.github.example.project.pr.7.invented", "unknown"],
+  ["X07", "notifications.github.example.project.pr.7.8", "corruptWithoutIdle"],
+  ["X08", "notifications.github.example.project.pr.7.invented", "corruptWithoutIdle"],
   ["X09", "notifications.github.example.project.pr.7.*.>", "unknown"],
   ["X10", "notifications.github.example.project.pr.*.*.>", "unknown"],
   ["X11", "notifications.github.example.project.pr.7.>.checks", "corrupt"],
   ["X12", "notifications.github.example.project.pr.>.7", "corrupt"],
   ["X13", "notifications.github.>.project.pr.7.checks", "corrupt"],
   ["X14", "notifications.github.example.project.pr.7.*.pr.8", "unknown"],
-  ["X15", "notifications.github.example.project.pr.checks.7", "unknown"],
+  ["X15", "notifications.github.example.project.pr.checks.7", "corruptWithoutIdle"],
   ["X16", "notifications.github.example.project.pr.7*", "unknown"],
   ["X17", "notifications.github.example.project.pr.7.checks>", "unknown"],
   ["X18", "notifications.github.example.project.pr.7.**", "unknown"],
@@ -3377,10 +3378,10 @@ const topicCases: readonly TopicCase[] = [
   ["X25", "notifications.github.example.project.pr.7. checks", "corrupt"],
   ["X26", "notifications.github.example.project.pr.007", "absent"],
   ["X27", "notifications.github.example.project.pr.0", "absent"],
-  ["X28", "notifications.github.example.project.pr.-7", "unknown"],
-  ["X29", "notifications.github.example.project.pr.+7", "unknown"],
-  ["X30", "notifications.github.example.project.pr.\uff17.checks", "unknown"],
-  ["X31", "notifications.github.example.project.pr.7e0", "unknown"],
+  ["X28", "notifications.github.example.project.pr.-7", "corruptWithoutIdle"],
+  ["X29", "notifications.github.example.project.pr.+7", "corruptWithoutIdle"],
+  ["X30", "notifications.github.example.project.pr.\uff17.checks", "corruptWithoutIdle"],
+  ["X31", "notifications.github.example.project.pr.7e0", "corruptWithoutIdle"],
   [
     "X32",
     "notifications.github.example.project.pr.2147483647.merge_state",
@@ -3391,7 +3392,7 @@ const topicCases: readonly TopicCase[] = [
   [
     "X33",
     "notifications.github.example.project.pr.2147483648.merge_state",
-    "unknown",
+    "corruptWithoutIdle",
     "example/project",
     2147483648,
   ],
@@ -3410,11 +3411,11 @@ const topicCases: readonly TopicCase[] = [
     9007199254740991,
   ],
   ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "absent"],
-  ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "unknown"],
+  ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "corruptWithoutIdle"],
   ["X38", `notifications.github.example.project.pr.7.${"x".repeat(3991)}`, "corrupt"],
-  ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "unknown"],
-  ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "unknown"],
-  ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "unknown"],
+  ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "corruptWithoutIdle"],
+  ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "corruptWithoutIdle"],
+  ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "corruptWithoutIdle"],
   ["X42-LF", "notifications.github.example.project.pr.7.checks\n", "corrupt"],
   ["X43-space", "notifications.github.example.project.pr.7.checks ", "corrupt"],
   [
@@ -3438,11 +3439,18 @@ const topicCases: readonly TopicCase[] = [
     "D05-invalid-member",
     "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
     ["agent", "corrupt"],
+    undefined,
+    undefined,
+    "notifications.dispatch.issue.EXAMPLE-1.>",
   ],
-  ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "unknown"],
-  ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "unknown"],
-  ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "idle"],
-  ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "idle"],
+  ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corruptWithoutIdle"],
+  [
+    "D07-invalid-qualified-key",
+    "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>",
+    "corruptWithoutIdle",
+  ],
+  ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "corrupt"],
+  ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "corrupt"],
   ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "agent"],
   ["D11-project-selector", "notifications.dispatch.issue.OTHER.>", "agent"],
   ["D12-qualified-issue", "notifications.dispatch.issue.OTHER.EXAMPLE-1.artifact.*", "agent"],
@@ -3450,12 +3458,15 @@ const topicCases: readonly TopicCase[] = [
     "D13-unusable-field-with-queue",
     "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
     ["queue", "corrupt"],
+    undefined,
+    undefined,
+    "notifications.github.example.project.pr.7.checks",
   ],
   ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
-  ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "idle"],
+  ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "corrupt"],
   ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "agent"],
   ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "agent"],
-  ["D18-unmatchable-wildcard-legacy", "notifications.dispatch.issue.*.status.>", "idle"],
+  ["D18-unmatchable-wildcard-legacy", "notifications.dispatch.issue.*.status.>", "corrupt"],
   ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
   ["F02", "GitHub.example.project.pr.7.>", "idle"],
   ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
@@ -3466,7 +3477,7 @@ const topicCases: readonly TopicCase[] = [
   ["F08", "notifications.github.example.project.mention", "agent"],
   ["F09", "notifications.github.example.project.merge_group", "agent"],
   ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "absent"],
-  ["F11", "notifications.github.example.project.stream.7.updated", "idle"],
+  ["F11", "notifications.github.example.project.stream.7.updated", "corrupt"],
   ["F12", "notifications.github.example.project.workflow.pr.completed", "agent"],
   ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "agent"],
   ["F14", "notifications.github.other.project.pr.7.checks", "absent"],
@@ -3475,7 +3486,11 @@ const topicCases: readonly TopicCase[] = [
   ["F02 without idle", "GitHub.example.project.pr.7.>", "unknown"],
   ["F03 without idle", "notifications.GitHub.example.project.pr.7.>", "unknown"],
   ["F04 without idle", "Notifications.github.example.project.pr.7.>", "unknown"],
-  ["F11 without idle", "notifications.github.example.project.stream.7.updated", "unknown"],
+  [
+    "F11 without idle",
+    "notifications.github.example.project.stream.7.updated",
+    "corruptWithoutIdle",
+  ],
   ["D14 without idle", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "unknown"],
   ["D14 project", "notifications.dispatch.project.EXAMPLE.user_state.updated", "agent"],
   ["historical issue key", "notifications.dispatch.issue.T-1.issue.updated", "agent"],
@@ -3510,6 +3525,54 @@ const topicCases: readonly TopicCase[] = [
     "unknown",
   ],
   ["global Legion wake", "notifications.legion.wake", "agent"],
+  [
+    "kept role at one minute",
+    "notifications.envoy.kept.for.1.role.legion-priv-controller",
+    "agent",
+  ],
+  [
+    "kept project role at 180 minutes",
+    "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer",
+    "agent",
+  ],
+  ["kept no-project role", "notifications.envoy.kept.for.90.role._.lead-reviewer", "agent"],
+  ["kept project cursor", "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer", "agent"],
+  ["kept NaN minutes", "notifications.envoy.kept.for.NaN.role.lead-reviewer", "corrupt"],
+  ["kept zero minutes", "notifications.envoy.kept.for.0.role.lead-reviewer", "corrupt"],
+  ["kept 181 minutes", "notifications.envoy.kept.for.181.role.lead-reviewer", "corrupt"],
+  ["kept padded minutes", "notifications.envoy.kept.for.01.role.lead-reviewer", "corrupt"],
+  ["kept empty role", "notifications.envoy.kept.for.1.role.", "corrupt"],
+  ["kept three-token role", "notifications.envoy.kept.for.1.role.PRIV.lead.reviewer", "corrupt"],
+  [
+    "kept two lowercase role tokens",
+    "notifications.envoy.kept.for.1.role.lead.reviewer",
+    "corrupt",
+  ],
+  [
+    "takeover of a plain role",
+    "notifications.envoy.takeover.plain-role.ses_previous.handover-ses_successor",
+    "agent",
+  ],
+  [
+    "takeover of a project role",
+    "notifications.envoy.takeover.ACME.reviewer.ses_a.handover-ses_b",
+    "agent",
+  ],
+  [
+    "takeover with excess role tokens",
+    "notifications.envoy.takeover.ACME.lead.reviewer.ses_a.handover-ses_b",
+    "corrupt",
+  ],
+  [
+    "takeover missing its attempt",
+    "notifications.envoy.takeover.plain-role.ses_previous",
+    "unknown",
+  ],
+  [
+    "single wrapped pull request",
+    "notifications.envoy.exceptions.notifications.github.example.project.pr.7.checks",
+    "agent",
+  ],
   ["B5 exactly 4,032 wire bytes", `team.${"x".repeat(4013)}`, "agent"],
   ["B5 over the wire limit by one", `team.${"x".repeat(4014)}`, "corrupt"],
   ["wildcard requires more publishable bytes", `*.role.*.${"x".repeat(4023)}`, "unknown"],
@@ -3527,19 +3590,19 @@ const topicIdle: LegionRecords = {
 const topicSlice = ({ member, startNs, endNs, ruleId, sources }: TimeSplit["slices"][number]) =>
   [member, startNs, endNs, ruleId, sources] as const;
 
-function recordedEnvoyWait(topic: string | null): StateSet {
+function recordedEnvoyWait(topic: string | null, from = 0, to = 2000): StateSet {
   return intervalsFromRow({
     host: "example-host",
     session_id: "example-session",
     set_version: 1,
     classifier_version: priorTag,
-    classified_from: 0,
-    classified_to: 2000,
+    classified_from: from,
+    classified_to: to,
     in_window: [
       [
         "message_wait",
-        0,
-        2000,
+        from,
+        to,
         topic === null ? "unknown" : "envoy",
         topic === null ? [] : [["envoy", topic, "example-call"]],
       ],
@@ -3547,7 +3610,14 @@ function recordedEnvoyWait(topic: string | null): StateSet {
   });
 }
 
-for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] of topicCases) {
+for (const [
+  id,
+  topic,
+  expectedByPath,
+  repository = "example/project",
+  pr = 7,
+  creditedDirectSelector = topic,
+] of topicCases) {
   for (const path of ["direct", "subscription"] as const) {
     test(`Envoy topic ${id} ${path}`, () => {
       const direct = path === "direct";
@@ -3560,10 +3630,11 @@ for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] o
       const pullRequests = new Map([[pr, prFacts({ queue: [full] })]]);
       if (id === "P18") pullRequests.set(7, prFacts({ queue: [{ from: 0, to: 1000 }] }));
       if (expected === "ci") pullRequests.set(7, prFacts({ active: [full], ci: [full] }));
+      const withoutIdle = expected === "unknown" || expected === "corruptWithoutIdle";
       const split = splitSession(
         recoveryInput([...set.intervals], {
           set,
-          kind: expected === "unknown" ? "other" : "worker",
+          kind: withoutIdle ? "other" : "worker",
           legion: topicIdle,
           repository,
           pullRequests,
@@ -3573,10 +3644,16 @@ for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] o
       );
       const rule = direct ? "6" : "7";
       const inputSource = direct ? "intervals" : "envoyCalls";
+      const credited = source(
+        inputSource,
+        JSON.stringify(direct ? ["example-call", creditedDirectSelector] : ["subscribe-0", topic]),
+        null
+      );
+      const corrupt = ["cause_unknown", "gap", [source(inputSource, topic, "corrupt")]] as const;
       const verdicts = {
-        queue: ["merge_queue_wait", rule, []],
-        ci: ["ci_wait", rule, []],
-        agent: ["agent_wait", rule, []],
+        queue: ["merge_queue_wait", rule, [credited]],
+        ci: ["ci_wait", rule, [credited]],
+        agent: ["agent_wait", rule, [credited]],
         idle: ["idle", "10", []],
         unknown: [
           "cause_unknown",
@@ -3592,27 +3669,306 @@ for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] o
         ],
         missing: ["cause_unknown", "gap", [source("pullRequests", "pull request 8", "absent")]],
         absent: ["cause_unknown", "gap", [source(inputSource, topic, "absent")]],
-        corrupt: ["cause_unknown", "gap", [source(inputSource, topic, "corrupt")]],
+        corrupt,
+        corruptWithoutIdle: corrupt,
       } as const;
       const [member, ruleId, sources] = verdicts[expected];
       expect(split.slices.map(topicSlice)).toEqual([[member, 0n, 2_000_000_000n, ruleId, sources]]);
       expect(split.sumsNs.merge_queue_wait).toBe(expected === "queue" ? 2_000_000_000n : 0n);
       expect(split.sumsNs[member]).toBe(2_000_000_000n);
-      if (expected === "unknown") {
+      if (withoutIdle) {
         const narrow = splitSession(
           recoveryInput([...set.intervals], { set, repository, pullRequests, envoyCalls }),
           exact(100, 1600)
         );
         expect(narrow.slices.map(topicSlice)).toEqual([
-          ["cause_unknown", 100_000_000n, 1_600_000_000n, "14", sources],
+          ["cause_unknown", 100_000_000n, 1_600_000_000n, ruleId, sources],
         ]);
       }
       if (expected === "absent")
         expect(split.slices[0]?.reason).toMatch(/repository|identify one pull request/);
-      if (expected === "corrupt") expect(split.slices[0]?.reason).toMatch(/topic|subject/);
+      if (expected === "corrupt" || expected === "corruptWithoutIdle") {
+        expect(split.slices[0]?.reason).toMatch(/topic|subject/);
+      }
     });
   }
 }
+
+test.each([
+  [
+    "unknown stream event",
+    "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.stream.7.frobnicate",
+    "notifications.dispatch.issue.EXAMPLE-1.>",
+    '["example-call","notifications.dispatch.issue.EXAMPLE-1.>"]',
+  ],
+  [
+    "invalid number in another repository",
+    "dispatch.issue.TT.T-1.issue.updated notifications.github.other.project.pr.seven.checks",
+    "dispatch.issue.TT.T-1.issue.updated",
+    '["example-call","dispatch.issue.TT.T-1.issue.updated"]',
+  ],
+  [
+    "unknown wrapped pull request event",
+    "notifications.dispatch.issue.EXAMPLE-1.> notifications.envoy.exceptions.notifications.github.example.project.pr.7.frobnicate",
+    "notifications.dispatch.issue.EXAMPLE-1.>",
+    '["example-call","notifications.dispatch.issue.EXAMPLE-1.>"]',
+  ],
+] as const)("a packed direct field is corrupt with %s", (_, field, clean, creditedKey) => {
+  const read = (raw: string) => {
+    const set = recordedEnvoyWait(raw);
+    return splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+  };
+  expect(read(field).slices.map(topicSlice)).toEqual([
+    ["cause_unknown", 0n, 2_000_000_000n, "gap", [source("intervals", field, "corrupt")]],
+  ]);
+  expect(read(clean).slices.map(topicSlice)).toEqual([
+    ["agent_wait", 0n, 2_000_000_000n, "6", [source("intervals", creditedKey, null)]],
+  ]);
+});
+
+const qualifiedDependency =
+  "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.workflow.task.dependency_changed";
+const legacyDependency = "notifications.dispatch.issue.EXAMPLE-1.workflow.task.dependency_changed";
+const wrappedDependency =
+  "notifications.envoy.exceptions.notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.workflow.task.dependency_changed";
+const dependencyRelease = Date.parse("2026-12-29T05:04:59Z");
+const dependencyWaitFrom = dependencyRelease + 1;
+const dependencyWaitTo = dependencyWaitFrom + 2000;
+
+for (const [path, inputSource, rule] of [
+  ["direct", "intervals", "6"],
+  ["subscription", "envoyCalls", "7"],
+] as const) {
+  test.each([
+    ["qualified 1 ms before release", qualifiedDependency, -1, false],
+    ["qualified at release", qualifiedDependency, 0, true],
+    ["qualified 1 ms after release", qualifiedDependency, 1, true],
+    ["legacy 1 ms after release", legacyDependency, 1, false],
+    ["wrapped 1 ms before release", wrappedDependency, -1, false],
+    ["wrapped at release", wrappedDependency, 0, true],
+  ] as const)(
+    `${path} dependency wake uses the original call start for %s`,
+    (_, raw, offset, credits) => {
+      const callAt = dependencyRelease + offset;
+      const direct = path === "direct";
+      const set = recordedEnvoyWait(direct ? raw : null, dependencyWaitFrom, dependencyWaitTo);
+      const session = recoveryInput([...set.intervals], {
+        set,
+        callStarts: direct ? new Map([["example-call", callAt]]) : undefined,
+        envoyCalls: direct ? [] : recordedSubscription(callAt, raw),
+      });
+      const split = splitSession(session, exact(dependencyWaitFrom, dependencyWaitTo));
+      const fromNs = nsOfMs(dependencyWaitFrom);
+      const toNs = nsOfMs(dependencyWaitTo);
+      const key = JSON.stringify([direct ? "example-call" : `subscribe-${callAt}`, raw]);
+      const fallback = [
+        source(inputSource, key, "unrecognized"),
+        source("intervals", `message_wait [${dependencyWaitFrom},${dependencyWaitTo})`, "absent"),
+      ];
+      expect(split.slices.map(topicSlice)).toEqual(
+        credits
+          ? [["agent_wait", fromNs, toNs, rule, [source(inputSource, key, null)]]]
+          : [["cause_unknown", fromNs, toNs, "14", fallback]]
+      );
+    }
+  );
+}
+
+test("an inactive dependency selector leaves its sibling eligible", () => {
+  const set = recordedEnvoyWait(
+    "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.workflow.task.dependency_changed notifications.team.stable",
+    dependencyWaitFrom,
+    dependencyWaitTo
+  );
+  const waitWindow = exact(dependencyWaitFrom, dependencyWaitTo);
+  const callAt = dependencyRelease - 1;
+  const direct = splitSession(
+    recoveryInput([...set.intervals], {
+      set,
+      callStarts: new Map([["example-call", callAt]]),
+    }),
+    waitWindow
+  );
+  const subscription = splitSession(
+    recoveryInput([iv("message_wait", dependencyWaitFrom, dependencyWaitTo)], {
+      envoyCalls: [
+        {
+          at: callAt,
+          callId: "before-release",
+          op: "subscribe",
+          topics: [qualifiedDependency, "notifications.team.stable"],
+          outcome: "ok",
+        },
+      ],
+    }),
+    waitWindow
+  );
+  const fromNs = nsOfMs(dependencyWaitFrom);
+  const toNs = nsOfMs(dependencyWaitTo);
+  expect(direct.slices.map(topicSlice)).toEqual([
+    [
+      "agent_wait",
+      fromNs,
+      toNs,
+      "6",
+      [source("intervals", '["example-call","notifications.team.stable"]', null)],
+    ],
+  ]);
+  expect(subscription.slices.map(topicSlice)).toEqual([
+    [
+      "agent_wait",
+      fromNs,
+      toNs,
+      "7",
+      [source("envoyCalls", '["before-release","notifications.team.stable"]', null)],
+    ],
+  ]);
+});
+
+test("a direct publisher tie preserves the recorded selector order", () => {
+  const set = recordedEnvoyWait("team.first notifications.team.second");
+  const split = splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+  expect(split.slices.map(topicSlice)).toEqual([
+    [
+      "agent_wait",
+      0n,
+      2_000_000_000n,
+      "6",
+      [source("intervals", '["example-call","team.first"]', null)],
+    ],
+  ]);
+});
+
+test.each([
+  [
+    "latest actual start",
+    [
+      { at: 100, callId: "a-earlier", op: "subscribe", topics: ["team.a"], outcome: "ok" },
+      { at: 200, callId: "z-later", op: "subscribe", topics: ["team.b"], outcome: "ok" },
+    ],
+    '["z-later","team.b"]',
+  ],
+  [
+    "same-time calls ordered by call ID before selector spelling",
+    [
+      { at: 100, callId: "z-second", op: "subscribe", topics: ["team.a"], outcome: "ok" },
+      { at: 100, callId: "a-first", op: "subscribe", topics: ["team.b"], outcome: "ok" },
+    ],
+    '["a-first","team.b"]',
+  ],
+  [
+    "same-canonical calls ordered by UTF-16 call ID",
+    [
+      {
+        at: 100,
+        callId: "\uE000",
+        op: "subscribe",
+        topics: ["notifications.team.a"],
+        outcome: "ok",
+      },
+      { at: 100, callId: "\u{10000}", op: "subscribe", topics: ["team.a"], outcome: "ok" },
+    ],
+    '["\u{10000}","team.a"]',
+  ],
+  [
+    "one call's selectors ordered by UTF-16 spelling",
+    [
+      {
+        at: 100,
+        callId: "same",
+        op: "subscribe",
+        topics: ["team.\uE000", "team.\u{10000}"],
+        outcome: "ok",
+      },
+    ],
+    '["same","team.\u{10000}"]',
+  ],
+  [
+    "one call's same-canonical aliases ordered by raw spelling",
+    [
+      {
+        at: 100,
+        callId: "same",
+        op: "subscribe",
+        topics: ["notifications.team.a", "team.a"],
+        outcome: "ok",
+      },
+    ],
+    '["same","notifications.team.a"]',
+  ],
+] as const)("confirmed subscription source uses %s", (_, envoyCalls, key) => {
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 1000, 3000)], { envoyCalls }),
+    exact(1000, 3000)
+  );
+  expect(split.slices.map(topicSlice)).toEqual([
+    ["agent_wait", 1_000_000_000n, 3_000_000_000n, "7", [source("envoyCalls", key, null)]],
+  ]);
+});
+
+test("a declared PR renewal ends the cut note and keeps the actual subscription source", () => {
+  const calls = sessionCalls([
+    {
+      call_id: "subscribed",
+      newest: [
+        "envoy_subscribe",
+        100,
+        false,
+        '{"topics":["github.example.project.pr.7.checks"]}',
+        false,
+      ],
+    },
+    { call_id: "cut", newest: ["eval", 500, false, "{", true] },
+    {
+      call_id: "renew",
+      newest: [
+        "legion",
+        600,
+        false,
+        '{"op":"declare_wait","waiting_on":"PR 7","wake_at":"1970-01-01T00:00:02Z"}',
+        false,
+      ],
+    },
+  ]);
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 0, 2000)], {
+      ...calls,
+      repository: "example/project",
+      pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
+    }),
+    exact(0, 2000)
+  );
+  expect(split.cutSubscriptionWaitNs).toBe(100_000_000n);
+  const credited = source(
+    "envoyCalls",
+    '["subscribed","github.example.project.pr.7.checks"]',
+    null
+  );
+  expect(split.slices.find((slice) => slice.startNs === 500_000_000n)?.sources).toEqual([credited]);
+  expect(split.slices.at(-1)?.sources).toEqual([credited]);
+});
+
+test("an uncertain compatible subscription emits only its outcome defect", () => {
+  const { envoyCalls } = sessionCalls([
+    {
+      call_id: "uncertain",
+      newest: ["envoy_subscribe", 200, null, '{"topics":["team.a"]}', false],
+    },
+  ]);
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 1000, 3000)], { envoyCalls }),
+    exact(1000, 3000)
+  );
+  expect(split.slices.map(topicSlice)).toEqual([
+    [
+      "cause_unknown",
+      1_000_000_000n,
+      3_000_000_000n,
+      "gap",
+      [source("envoyCalls", "uncertain", "outcome_unknown")],
+    ],
+  ]);
+});
 
 test.each(["ok", "unknown"] as const)(
   "an uncertain retry at release can match after an earlier %s subscribe",
@@ -3676,14 +4032,11 @@ test("an uncertain alias retry keeps the first unmatched call as evidence", () =
       "cause_unknown",
       200_000_000n,
       1_900_000_000n,
-      "14",
+      "gap",
       [
-        source(
-          "envoyCalls",
-          '["earlier","github.example.project.issue.seven.comment"]',
-          "unrecognized"
-        ),
-        source("intervals", "message_wait [0,2000)", "absent"),
+        source("envoyCalls", "earlier", "outcome_unknown"),
+        source("envoyCalls", "github.example.project.issue.seven.comment", "corrupt"),
+        source("envoyCalls", "later", "outcome_unknown"),
       ],
     ],
   ]);
@@ -3746,17 +4099,40 @@ test.each([
     }),
     exact(0, 2000)
   );
-  expect(direct.slices.map(topicSlice)).toEqual([["agent_wait", 0n, 2_000_000_000n, "6", []]]);
+  expect(direct.slices.map(topicSlice)).toEqual([
+    [
+      "agent_wait",
+      0n,
+      2_000_000_000n,
+      "6",
+      [source("intervals", JSON.stringify(["example-call", raw]), null)],
+    ],
+  ]);
   expect(subscription.slices.map(topicSlice)).toEqual([
-    ["agent_wait", 0n, 2_000_000_000n, "7", []],
+    [
+      "agent_wait",
+      0n,
+      2_000_000_000n,
+      "7",
+      [source("envoyCalls", JSON.stringify(["subscribe-0", raw]), null)],
+    ],
   ]);
 });
 
 test.each([
-  "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks",
-  "notifications.github.example.project.pr.7.checks notifications.dispatch.issue.*.status.>",
-  "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated notifications.github.example.project.pr.7.checks",
-])("PR topic packed direct target preserves queue credit for %s", (field) => {
+  [
+    "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks",
+    true,
+  ],
+  [
+    "notifications.github.example.project.pr.7.checks notifications.dispatch.issue.*.status.>",
+    false,
+  ],
+  [
+    "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated notifications.github.example.project.pr.7.checks",
+    true,
+  ],
+] as const)("PR topic packed direct target attributes %s", (field, queue) => {
   const set = recordedEnvoyWait(field);
   const split = splitSession(
     recoveryInput([...set.intervals], {
@@ -3766,8 +4142,17 @@ test.each([
     }),
     exact(0, 2000)
   );
-  expect(split.slices.map(topicSlice)).toEqual([["merge_queue_wait", 0n, 2_000_000_000n, "6", []]]);
-  expect(split.sumsNs.merge_queue_wait).toBe(2_000_000_000n);
+  const credited = source(
+    "intervals",
+    '["example-call","notifications.github.example.project.pr.7.checks"]',
+    null
+  );
+  expect(split.slices.map(topicSlice)).toEqual(
+    queue
+      ? [["merge_queue_wait", 0n, 2_000_000_000n, "6", [credited]]]
+      : [["cause_unknown", 0n, 2_000_000_000n, "gap", [source("intervals", field, "corrupt")]]]
+  );
+  expect(split.sumsNs.merge_queue_wait).toBe(queue ? 2_000_000_000n : 0n);
 });
 
 test.each([
@@ -3799,13 +4184,14 @@ test.each([
     }),
     exact(0, 2000)
   );
+  const credited = [source("envoyCalls", JSON.stringify(["subscribe-0", subscribed]), null)];
   expect(split.slices.map(topicSlice)).toEqual(
     queueEnd === 1_000_000_000n
       ? [
-          ["merge_queue_wait", 0n, 1_000_000_000n, "7", []],
+          ["merge_queue_wait", 0n, 1_000_000_000n, "7", credited],
           ["idle", 1_000_000_000n, 2_000_000_000n, "10", []],
         ]
-      : [["merge_queue_wait", 0n, 2_000_000_000n, "7", []]]
+      : [["merge_queue_wait", 0n, 2_000_000_000n, "7", credited]]
   );
   expect(split.sumsNs.merge_queue_wait).toBe(queueEnd);
   expect(split.sumsNs.idle).toBe(2_000_000_000n - queueEnd);
@@ -3840,7 +4226,19 @@ test("PR topic X01 subscription cannot renew a closed PR", () => {
     exact(0, 2000)
   );
   expect(split.slices.map(topicSlice)).toEqual([
-    ["merge_queue_wait", 0n, 1_000_000_000n, "7", []],
+    [
+      "merge_queue_wait",
+      0n,
+      1_000_000_000n,
+      "7",
+      [
+        source(
+          "envoyCalls",
+          '["subscribe-0","notifications.github.example.project.pr.7.checks"]',
+          null
+        ),
+      ],
+    ],
     ["idle", 1_000_000_000n, 2_000_000_000n, "10", []],
   ]);
   expect(split.sumsNs.merge_queue_wait).toBe(1_000_000_000n);

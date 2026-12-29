@@ -63,31 +63,6 @@ DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
 SHORT_NAMESPACES = frozenset('agent dispatch envoy ghostwispr github legion role slack team whatsapp'.split())
-DOCUMENT_EVENTS = '''
-    artifact.approved artifact.changes_requested artifact.created artifact.human_edited
-    artifact.removed artifact.renamed artifact.version
-    ask.anchor_refreshed ask.answered ask.asked_of ask.edited ask.follower_added ask.follower_removed
-    ask.handed_back ask.opened ask.resolved ask.rewrite_failed ask.rewriting
-    block.invalid block.repaired comment.anchor_refreshed comment.answered comment.created
-    comment.deleted comment.delivery comment.edited comment.reopened comment.resolved
-    role.undelivered subscription.remove_requested subscription.removed
-    suggestion.accepted suggestion.rejected thread.follower_added thread.follower_removed
-'''.split()
-ISSUE_EVENTS = DOCUMENT_EVENTS + '''
-    check.state_changed child.added child.removed child.status decision.kept deploy.recorded
-    document.retired handoff.recorded issue.claimed issue.closed issue.created issue.deployed
-    issue.pull_request_attribution_changed issue.pull_request_closed issue.released
-    issue.role_holders_changed issue.updated
-    message.accepted message.answered message.created message.deleted message.delivery message.edited
-    message.withdrawn result.recorded result.retracted
-'''.split()
-PROJECT_EVENTS = '''
-    architecture.sync_failed architecture.synced deploy.written merge_bot.group_recorded
-    merge_window.stack_lending_changed project.access_changed project.controller_changed
-    project.created project.updated settings.architecture_source.updated
-    settings.project_default_assignee.updated settings.spec_source.updated
-    user_state.updated user_thread_state.updated
-'''.split()
 MAX_SUBJECT_BYTES = 4032
 EPOCH = datetime.datetime(1970, 1, 1)
 PHASE_OF_ROLE = {
@@ -135,82 +110,172 @@ ISSUE_KEY = Domain(re.compile(r'[A-Z][A-Z0-9]*-[0-9]+'), 3)
 ARTIFACT_SLUG = Domain(re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*'), 1)
 ROLE_TOKEN = Domain(re.compile(r'[a-z0-9][a-z0-9_-]*'), 1)
 ENVOY_PROJECT = Domain(re.compile(r'(?:_|[A-Z][A-Z0-9]{1,9})'), 1)
-WORKFLOW_REPORT_SINCE = exact('2026-12-27T09:16:18Z')
+DOMAINS = {
+    'segment': SEGMENT,
+    'sanitized_segment': SEGMENT,
+    'whatsappGroup': GROUP_JID_FIRST,
+    'digits': DIGITS,
+    'int32': INT32,
+    'streamNumber': STREAM_NUMBER,
+    'projectKey': PROJECT_KEY,
+    'issueKey': ISSUE_KEY,
+    'artifactSlug': ARTIFACT_SLUG,
+    'roleToken': ROLE_TOKEN,
+    'envoyProject': ENVOY_PROJECT,
+    'canonicalMinute': Domain(re.compile(r'[1-9][0-9]{0,2}'), 1, 180),
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class SubjectPattern:
+    prefix: tuple
+    suffix: tuple = ()
+    open_run: int | None = None
+    since: int | None = None
+
+    def matches(self, tokens):
+        wildcard = tokens[-1] == '>'
+        fixed_count = len(tokens) - wildcard
+        arity = len(self.prefix) + len(self.suffix)
+        if self.open_run is None:
+            if len(tokens) > arity or (not wildcard and arity != fixed_count):
+                return False
+            slots = self.prefix + self.suffix
+        else:
+            run = max(self.open_run, len(tokens) - arity)
+            if not wildcard and arity + run != fixed_count:
+                return False
+            slots = self.prefix + (SEGMENT,) * run + self.suffix
+        length = len(slots) - 1
+        for token, slot in zip(itertools.chain(tokens[:fixed_count], itertools.repeat('*')), slots):
+            if isinstance(slot, Domain):
+                if token == '*':
+                    length += slot.minimum
+                elif slot.pattern.fullmatch(token) and (slot.maximum is None or int(token) <= slot.maximum):
+                    length += wire_bytes(token)
+                else:
+                    return False
+            elif token in ('*', slot):
+                length += wire_bytes(slot)
+            else:
+                return False
+        return length <= MAX_SUBJECT_BYTES
 
 
 @dataclasses.dataclass(frozen=True)
 class Publisher:
-    slots: tuple
-    kind: str = 'other'
-    number: int | None = None
-    tail: bool = False
-    since: int | None = None
+    key: str
+    origin: str
+    anchors: tuple
+    grammar: tuple
+    traffic: tuple
+    kind: str
+    number: int | None
+    wrapped_by: str | None = None
+
+    def wrap(self, prefix, key):
+        def wrap_patterns(patterns):
+            return tuple(dataclasses.replace(pattern, prefix=prefix + pattern.prefix) for pattern in patterns)
+
+        return dataclasses.replace(self, anchors=wrap_patterns(self.anchors), grammar=wrap_patterns(self.grammar),
+                                   traffic=wrap_patterns(self.traffic), kind='other', number=None, wrapped_by=key)
 
 
-def publisher_patterns():
-    git = ('notifications', 'github', SEGMENT, SEGMENT)
-    pr = (*git, 'pr')
-    issue = (*git, 'issue', DIGITS)
-    yield Publisher(pr, 'pull_request')
-    yield Publisher((*pr, DIGITS), 'pull_request', 5)
-    for event in ('checks', 'comment', 'review', 'mention'):
-        yield Publisher((*pr, DIGITS, event), 'pull_request', 5)
-    yield Publisher((*pr, INT32, 'merge_state'), 'pull_request', 5)
-    yield Publisher(issue)
-    for event in ('comment', 'sub_issue', 'mention'):
-        yield Publisher((*issue, event))
-    for event in ('mention', 'merge_group', 'repository'):
-        yield Publisher((*git, event))
-    for kind in ('branch', 'tag'):
-        yield Publisher((*git, 'push', kind, SEGMENT))
-    yield Publisher((*git, 'job', DIGITS, 'completed'))
-    yield Publisher((*git, 'workflow', SEGMENT, SEGMENT))
-    yield Publisher((*git, 'default_branch', 'workflow', SEGMENT, SEGMENT, SEGMENT))
-    for event in ('installation', 'installation_repositories', 'github_app_authorization'):
-        yield Publisher(('notifications', 'github', 'unknown', 'unknown', event))
-    for event in ('enqueued', 'dequeued'):
-        yield Publisher((*git, 'ci', 'pull_request', event), 'pull_request')
-    for event in ('workflow_job', 'workflow_run', 'check_run', 'check_suite', 'merge_group', 'status'):
-        yield Publisher((*git, 'ci', event, SEGMENT))
-    for event in ('merge_conflict', 'head_changed', 'state_changed', 'review_submitted',
-                  'check_suite_status_changed', 'read', 'unwatched'):
-        yield Publisher((*git, 'stream', STREAM_NUMBER, event), 'pull_request', 5)
-
-    dispatch = ('notifications', 'dispatch')
-    for owner in ((ISSUE_KEY,), (PROJECT_KEY, ISSUE_KEY)):
-        for event in ISSUE_EVENTS:
-            yield Publisher((*dispatch, 'issue', *owner, *event.split('.')), 'dispatch')
-        yield Publisher((*dispatch, 'issue', *owner, 'workflow', 'report', 'accepted'),
-                        'dispatch', since=WORKFLOW_REPORT_SINCE)
-    for event in DOCUMENT_EVENTS:
-        yield Publisher((*dispatch, 'document', PROJECT_KEY, ARTIFACT_SLUG, *event.split('.')))
-    for event in ('step', 'plan'):
-        yield Publisher((*dispatch, 'record', PROJECT_KEY, ISSUE_KEY, event, 'recorded'))
-    for event in PROJECT_EVENTS:
-        yield Publisher((*dispatch, 'project', PROJECT_KEY, *event.split('.')))
-
-    yield Publisher(('notifications', 'agent', ENVOY_PROJECT, SEGMENT))
-    yield Publisher(('notifications', 'agent', SEGMENT))
-    yield Publisher(('notifications', 'role', ENVOY_PROJECT, ROLE_TOKEN))
-    yield Publisher(('notifications', 'role', ROLE_TOKEN))
-    yield Publisher(('notifications', 'team', SEGMENT), tail=True)
-    for lane in ('controller', 'wake', 'state', 'worker'):
-        yield Publisher(('notifications', 'legion', SEGMENT, lane))
-    yield Publisher(('notifications', 'legion', SEGMENT, 'mergebot', 'run', SEGMENT))
-    yield Publisher(('notifications', 'legion', 'wake'))
-    for event in ('message', 'mention'):
-        yield Publisher(('notifications', 'slack', SEGMENT, SEGMENT, event))
-        yield Publisher(('notifications', 'slack', SEGMENT, SEGMENT, 'thread', SEGMENT, event))
-    for event in ('transcript', 'summary.ready', 'session.ended'):
-        yield Publisher(('notifications', 'ghostwispr', SEGMENT, *event.split('.')))
-    yield Publisher(('notifications', 'whatsapp', SEGMENT, SEGMENT, SEGMENT))
-    yield Publisher(('notifications', 'whatsapp', SEGMENT, SEGMENT, 'whatsapp', 'net', SEGMENT))
-    yield Publisher(('notifications', 'whatsapp', SEGMENT, GROUP_JID_FIRST, 'us', 'message'))
+def slot_options(slot):
+    if slot['t'] == 'lit':
+        return ((slot['v'],),)
+    domain = slot['domain']
+    if domain == 'closed_set':
+        return tuple((value,) for value in slot['members'])
+    if domain == 'rolePath':
+        return ((ROLE_TOKEN,), (ENVOY_PROJECT, ROLE_TOKEN))
+    return ((DOMAINS[domain],),)
 
 
-PUBLISHERS = tuple(publisher_patterns())
-PUBLISHERS += tuple(Publisher(('notifications', 'envoy', 'exceptions', *row.slots),
-                              tail=row.tail, since=row.since) for row in PUBLISHERS)
+def fixed_patterns(options):
+    return (tuple(itertools.chain.from_iterable(parts)) for parts in itertools.product(*options))
+
+
+def compile_publisher(row, dispatch_events):
+    slots = row['slots']
+    options = [slot_options(slot) for slot in slots]
+    anchor = tuple(SEGMENT if slot.get('waived_by_anchor') else choices[0][0]
+                   for slot, choices in zip(slots, options))
+    tail = row.get('tail')
+    since = exact(row['since']) if 'since' in row else None
+    event_allow = row.get('event_allow')
+    supplemental = row.get('event_supplemental', {})
+    if tail is not None:
+        domain = tail['domain']
+        if domain in ('dispatch_event_vocabulary', 'closed_set'):
+            events = dispatch_events if domain == 'dispatch_event_vocabulary' else tail['members']
+            tails = tuple(tuple(event.split('.')) for event in events)
+        elif domain == 'rolePath':
+            tails = slot_options(tail)
+        elif domain == 'segment':
+            tails = ((),)
+        elif domain == 'sanitized_segment':
+            tails = ((),)
+            ci_options = []
+            for (leaf,) in options[-1]:
+                if leaf in tail['finite_for']:
+                    ci_options.extend((leaf, action) for action in tail['finite_for'][leaf])
+                elif leaf in tail['open_for']:
+                    ci_options.append((leaf, SEGMENT))
+                else:
+                    ci_options.append((leaf,))
+            options[-1] = ci_options
+        else:
+            raise ValueError(f"unknown publisher tail domain {domain!r}")
+    else:
+        tails = ((),)
+
+    open_tail = tail['min_tokens'] if tail and tail['domain'] == 'segment' else None
+    grammar, traffic = [], []
+    lengths = set()
+    for fixed, suffix in itertools.product(fixed_patterns(options), tails):
+        pattern = SubjectPattern(fixed + suffix, open_run=open_tail, since=since)
+        lengths.add(len(pattern.prefix))
+        grammar.append(pattern)
+        if row['credit']:
+            if event_allow is None or (event := '.'.join(suffix)) in event_allow:
+                traffic.append(pattern)
+            elif event in supplemental:
+                traffic.append(dataclasses.replace(pattern, since=exact(supplemental[event])))
+
+    variable = next((i for i, slot in enumerate(slots) if slot.get('variable_run')), None)
+    if variable is not None:
+        anchors = (SubjectPattern(anchor[:variable], anchor[variable + 1:], slots[variable]['min_tokens']),)
+    elif tail and tail['domain'] == 'rolePath':
+        anchors = (SubjectPattern(anchor, open_run=tail['min_tokens']),)
+    else:
+        anchors = tuple(SubjectPattern(anchor + (SEGMENT,) * (length - len(anchor)), open_run=open_tail)
+                        for length in sorted(lengths))
+    pr = row.get('pr')
+    number = next((slot['index'] for slot in slots if slot.get('name') == 'number'), None) if pr == 'numbered' else None
+    kind = 'pull_request' if pr else 'dispatch' if row['dispatch_issue'] else 'other'
+    return Publisher(row['key'], row['origin'], anchors, tuple(grammar), tuple(traffic), kind, number)
+
+
+def compile_publishers(facts):
+    rows = facts['rows']
+    direct = tuple(compile_publisher(row, facts['dispatch_grammar_vocabulary'])
+                   for row in rows if row['matcher'] and not row['wrapper'])
+    wrapped = tuple(body.wrap(tuple(slot['v'] for slot in marker['slots']), marker['key'])
+                    for marker in rows if marker['wrapper'] for body in direct if body.grammar)
+    return direct + wrapped
+
+
+def envoy_publisher_coverage():
+    """Return the signed family projections represented by compiled matching patterns."""
+    return {
+        'schema': 1,
+        'family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'local-67'}
+                              | {row.wrapped_by for row in PUBLISHERS if row.wrapped_by is not None}),
+        'retained_family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'retained-external'}),
+        'grammar_family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'grammar-domain'}),
+        'crediting_family_keys': sorted({row.key for row in PUBLISHERS if row.traffic}),
+    }
 
 
 def source_ns(value):
@@ -250,9 +315,12 @@ def gap(input_name, key, defect, members):
     return Decision('cause_unknown', 'gap', ((input_name, str(key), defect),), tuple(sorted(set(members))))
 
 
+def utf16(text):
+    return text.encode('utf-16-be', 'surrogatepass')
+
+
 def source_order(source):
-    # The serialized ledger compares JavaScript strings by UTF-16 code unit.
-    return tuple(field.encode('utf-16-be', 'surrogatepass') for field in source)
+    return tuple(utf16(field if field is not None else '') for field in source)
 
 
 def ordered_sources(sources):
@@ -271,7 +339,7 @@ class Decision:
     sources: tuple = ()
     unknown: tuple = ()
     unknown_groups: tuple = ()
-    subscription: int | None = None
+    subscription: int | None = dataclasses.field(default=None, compare=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -304,7 +372,7 @@ def strongest(decisions):
     for decision in decisions:
         if decision is not None:
             (uncertain if decision.rule == 'gap' else known).append(decision)
-    cause = min(known, key=lambda item: (ranked.index(item.member), -(item.subscription or 0)), default=None)
+    cause = min(known, key=lambda item: ranked.index(item.member), default=None)
     winners = [g for g in uncertain if cause is None or any(ranked.index(p) < ranked.index(cause.member) for p in g.unknown)]
     return combine_gaps(winners) if winners else cause
 
@@ -438,37 +506,9 @@ def exit_mark(row):
     return role in {'custom:legion-relaunch', 'custom:legion_relaunch'}
 
 
-def publisher_matches(tokens, publisher):
-    tail = tokens[-1] == '>'
-    prefix = tokens[:-1] if tail else tokens
-    slots = publisher.slots
-    if len(tokens) > len(slots):
-        if not publisher.tail:
-            return False
-        slots += (SEGMENT,) * (len(tokens) - len(slots))
-    elif not tail and len(tokens) != len(slots):
-        return False
-    length = len(slots) - 1
-    for index, slot in enumerate(slots):
-        token = prefix[index] if index < len(prefix) else '*'
-        if isinstance(slot, Domain):
-            if token == '*':
-                length += slot.minimum
-            elif slot.pattern.fullmatch(token) and (slot.maximum is None or int(token) <= slot.maximum):
-                length += wire_bytes(token)
-            else:
-                return False
-        elif token in ('*', slot):
-            length += len(slot)
-        else:
-            return False
-    return length <= MAX_SUBJECT_BYTES
-
-
 def pr_topic(tokens, repository, matches):
     assigned = repository.split('/')
-    owner, repo = tokens[2:4]
-    if assigned != [owner, repo] or any('_' in token or token == '*' for token in assigned):
+    if assigned != tokens[2:4] or any('_' in token or token == '*' for token in assigned):
         return 'absent'
     numbers = set()
     for match in matches:
@@ -485,19 +525,28 @@ def envoy_filter(topic, repository, at=None):
     tokens = wire_tokens(topic)
     if tokens is None:
         return 'corrupt'
-    matches = [row for row in PUBLISHERS
-               if (row.since is None or at is not None and at >= row.since) and publisher_matches(tokens, row)]
-    if not matches:
+    credited = [row for row in PUBLISHERS if any(
+        (shape.since is None or at is not None and at >= shape.since) and shape.matches(tokens)
+        for shape in row.traffic)]
+    if credited:
+        kinds = {row.kind for row in credited}
+        if kinds == {'pull_request'}:
+            return pr_topic(tokens, repository, credited)
+        return 'dispatch' if kinds == {'dispatch'} else 'other'
+    if any(shape.matches(tokens) for row in PUBLISHERS for shape in row.grammar):
         return None
-    kinds = {row.kind for row in matches}
-    if kinds == {'pull_request'}:
-        return pr_topic(tokens, repository, matches)
-    return 'dispatch' if kinds == {'dispatch'} else 'other'
+    if any(shape.matches(tokens) for row in PUBLISHERS for shape in row.anchors):
+        return 'corrupt'
+    return None
 
 
-def selector_source(path, call_id, raw):
+def selector_key(call_id, raw):
     key = json.dumps([call_id, raw], ensure_ascii=False, separators=(',', ':'))
-    return path, key.encode('utf-8', errors='backslashreplace').decode('utf-8'), 'unrecognized'
+    return key.encode('utf-8', errors='backslashreplace').decode('utf-8')
+
+
+def selector_source(path, call_id, raw, defect='unrecognized'):
+    return path, selector_key(call_id, raw), defect
 
 
 def pull_request_key(number):
@@ -547,6 +596,9 @@ class Subscription:
     raw: str
     eligibility: int | str | None
     sources: tuple = ()
+
+    def credit_order(self):
+        return -self.at, utf16(self.call_id), utf16(self.raw)
 
 
 class Session:
@@ -696,14 +748,17 @@ class Session:
             else:
                 yield from filters
 
-    def topic(self, key, eligibility, x, rule):
+    def topic(self, raw, call_id, eligibility, x, rule):
+        path = 'intervals' if rule == '6' else 'envoyCalls'
         if isinstance(eligibility, int):
-            return self.pull_request(eligibility, x, rule)
-        if eligibility in ('dispatch', 'other'):
-            return Decision('agent_wait', rule)
-        if eligibility is not None:
-            return gap('intervals' if rule == '6' else 'envoyCalls', key, eligibility, PR_PARTS)
-        return None
+            cause = self.pull_request(eligibility, x, rule)
+        elif eligibility in ('dispatch', 'other'):
+            cause = Decision('agent_wait', rule)
+        else:
+            return gap(path, raw, eligibility, PR_PARTS)
+        if cause is not None and cause.rule != 'gap':
+            return dataclasses.replace(cause, sources=(selector_source(path, call_id, raw, None),))
+        return cause
 
     def subscription(self, x, unmatched):
         refusal = read_gap(self.calls_read, 'envoyCalls', PR_PARTS)
@@ -725,13 +780,16 @@ class Session:
                     eligibility = self.filter_topic(raw, at)
                     attempts = states.get(topic, [])
                     attempt = Subscription(at, key, raw, eligibility, (source,) if defect else ())
-                    if defect is None or not attempts:
+                    earlier = attempts[-1] if attempts else None
+                    if defect is None:
+                        if (earlier and earlier.at == at and not earlier.sources
+                                and eligibility not in (None, 'corrupt', 'absent')):
+                            attempt = min(earlier, attempt, key=Subscription.credit_order)
+                        states[topic] = [attempt]
+                    elif earlier is None or (earlier.eligibility is None and eligibility is not None):
                         states[topic] = [attempt]
                     else:
-                        earlier = attempts[-1]
-                        if earlier.eligibility is None and eligibility is not None:
-                            states[topic] = [attempt]
-                        elif eligibility in self.prs and any(
+                        if eligibility in self.prs and any(
                                 earlier.at < closed <= at for closed in self.prs[eligibility][3]):
                             attempts.append(attempt)
                         elif earlier.sources:
@@ -754,7 +812,7 @@ class Session:
             elif op == DECLARE and defect is None:
                 for pr in wait_prs(value, self.repository):
                     renewals[pr] = at
-        attempts = [row for topic in states.values() for row in topic]
+        attempts = sorted(itertools.chain.from_iterable(states.values()), key=Subscription.credit_order)
         for row in attempts:
             pr = row.eligibility
             if isinstance(pr, int) and not row.sources:
@@ -766,7 +824,7 @@ class Session:
                 unmatched.append(selector_source('envoyCalls', row.call_id, row.raw))
                 continue
             pr = row.eligibility if isinstance(row.eligibility, int) else None
-            cause = self.topic(row.raw, row.eligibility, x, '7')
+            cause = self.topic(row.raw, row.call_id, row.eligibility, x, '7')
             if cause is None:
                 continue
             if pr in self.prs:
@@ -777,11 +835,17 @@ class Session:
                 if any(at > renewed for at in receipts):
                     sources = ordered_sources([*sources, ('pullRequests', pull_request_key(pr), 'absent')])
             if sources:
-                decisions.append(Decision('cause_unknown', 'gap', ordered_sources([*sources, *cause.sources]),
+                defects = (item for item in cause.sources if item[2] is not None)
+                decisions.append(Decision('cause_unknown', 'gap', ordered_sources([*sources, *defects]),
                                           tuple(sorted(unresolved(cause)))))
             else:
                 decisions.append(dataclasses.replace(cause, subscription=renewed))
-        return strongest(decisions)
+        winner = strongest(decisions)
+        if winner is None or winner.rule == 'gap':
+            return winner
+        renewal = max(decision.subscription for decision in decisions
+                      if decision.member == winner.member and decision.subscription is not None)
+        return dataclasses.replace(winner, subscription=renewal)
 
     def declared(self, x):
         refusal = read_gap(self.calls_read, 'declaredWaits', PR_PARTS)
@@ -856,7 +920,7 @@ class Session:
                 if eligibility is None:
                     unmatched.append(selector_source('intervals', call_id, raw))
                 else:
-                    decisions.append(self.topic(raw, eligibility, x, '6'))
+                    decisions.append(self.topic(raw, call_id, eligibility, x, '6'))
             return strongest(decisions)
         return None
 
@@ -1304,11 +1368,20 @@ def keyset(obj,keys,label):
     demand(not difference,f'{label} has missing or extra fields {sorted(difference)}')
 
 
-def source_schema(source,label,nullable=False):
+def source_schema(source,label,nullable=False,credit_path=None):
     if nullable and source is None:
         return
     columns(source,3,label)
-    demand(all(isinstance(s,str) for s in source) and source[0] in INPUTS and source[2] in DEFECTS,label + ' has an invalid source triple')
+    path, key, defect = source
+    demand(isinstance(path, str) and path in INPUTS and isinstance(key, str),label + ' has an invalid source triple')
+    if credit_path is not None and defect is None:
+        demand(path == credit_path,label + ' has an invalid publisher source path')
+        pair = json.loads(key)
+        demand(type(pair) is list and len(pair) == 2 and all(isinstance(value, str) for value in pair)
+               and key == selector_key(*pair) and wire_tokens(pair[1]) is not None,
+               label + ' has an invalid publisher source key')
+    else:
+        demand(isinstance(defect, str) and defect in DEFECTS,label + ' has an invalid source defect')
 
 
 def array(value,label):
@@ -1322,10 +1395,12 @@ def sorted_strings(value,label,allowed=None):
     demand(value == sorted(set(value)),label + ' is unordered or has duplicates')
 
 
-def sources_schema(value,label):
+def sources_schema(value,label,credit_path=None):
     array(value,label)
     for source in value:
-        source_schema(source,label)
+        source_schema(source,label,credit_path=credit_path)
+    if any(source[2] is None for source in value):
+        demand(len(value) == 1,label + ' has extra publisher sources')
     demand(value == list(map(list,ordered_sources(map(tuple,value)))),label + ' is unordered or has duplicates')
 
 
@@ -1382,7 +1457,10 @@ def validate(record):
         ns_value(b,label + ' end',signed=True)
         demand(int(a)<int(b),label + ' has a broken extent')
         demand(member in MEMBERS and group in GROUPS and rule in RULES,label + ' has an invalid member, group or rule')
-        sources_schema(sources,label + ' sources')
+        credit_path = {'6': 'intervals', '7': 'envoyCalls'}.get(rule) if member in PR_PARTS else None
+        sources_schema(sources,label + ' sources',credit_path)
+        if credit_path == 'envoyCalls':
+            demand(sources and sources[0][2] is None,label + ' lacks affirmative subscription evidence')
         demand(member != 'cause_unknown' or sources, label + ' has no evidence for cause_unknown')
         sorted_strings(missing_members,label + ' unresolved members',MEMBERS)
         sorted_strings(missing_groups,label + ' unresolved groups',GROUPS)
@@ -1444,6 +1522,9 @@ def strict_pairs(pairs):
 def json_doc(path):
     with open(path,encoding='utf-8') as stream:
         return json.load(stream,object_pairs_hook=strict_pairs)
+
+
+PUBLISHERS = compile_publishers(json_doc(os.path.join(DATA_DIR, 'envoy-publisher-facts.json')))
 
 
 def sha(path):
@@ -1607,8 +1688,11 @@ def topic_fixture_cases(corpus):
         options = overrides[0] if overrides else {}
         segment, repetitions = options.get('repeat', ('', 0))
         topic += segment * repetitions + options.get('suffix', '')
-        from_ms, to_ms = 0, 2000
-        start, end = '0', '2000000000'
+        publication = exact(options['publication']) // MS if 'publication' in options else None
+        call_ms = publication + options['call_offset_ms'] if publication is not None else 0
+        from_ms = publication + 100 if publication is not None else 0
+        to_ms = from_ms + 2000
+        start, end = map(str, (from_ms * MS, to_ms * MS))
         queue = [{'pr': options.get('pr', 7), 'queue': [[from_ms, to_ms]]}]
         if 'other_queue' in options:
             queue.append(options['other_queue'])
@@ -1616,23 +1700,31 @@ def topic_fixture_cases(corpus):
             expected = options.get(path, default)
             rows = {'repository': options.get('repository', 'example/project'), 'pullRequestSpans': queue,
                     'kind': options.get('kind', corpus['base']['kind'])}
+            if publication is not None:
+                rows.update(window_ns=[start, end], span={'span_from': from_ms, 'span_to': to_ms})
+            intervals = {**corpus['base']['intervals'], 'classified_from': from_ms, 'classified_to': to_ms}
             ident_for_path = 'direct-0' if path == 'direct' else 'subscribe-0'
             if path == 'direct':
-                rows['intervals'] = {**corpus['base']['intervals'], 'in_window': [
+                rows['intervals'] = {**intervals, 'in_window': [
                     ['message_wait', from_ms, to_ms, 'envoy', [['envoy', topic, ident_for_path]]]
                 ]}
-                rows['calls'] = [{'call_id': ident_for_path, 'newest': ['unknown-tool', from_ms, False, '{}', False]}]
+                rows['calls'] = [{'call_id': ident_for_path, 'newest': ['unknown-tool', call_ms, False, '{}', False]}]
             else:
+                rows['intervals'] = {**intervals, 'in_window': [
+                    ['message_wait', from_ms, to_ms, 'unknown', []]
+                ]}
                 rows['calls'] = [{'call_id': ident_for_path, 'newest': [
-                    'envoy_subscribe', from_ms, False, json.dumps({'topics': [topic]}), False
+                    'envoy_subscribe', call_ms, False, json.dumps({'topics': [topic]}), False
                 ]}]
             witness = [label, json.dumps([ident_for_path, topic], ensure_ascii=False, separators=(',', ':')), 'unrecognized']
-            fallback_sources = sorted([witness, ['intervals', 'message_wait [0,2000)', 'absent']])
+            fallback_sources = sorted([witness, ['intervals', f'message_wait [{from_ms},{to_ms})', 'absent']])
+            winner = options.get('direct_selector', topic) if path == 'direct' else topic
+            credit = [[label, json.dumps([ident_for_path, winner], ensure_ascii=False, separators=(',', ':')), None]]
             member, rule, sources = {
-                'queue': ('merge_queue_wait', rule, []),
-                'ci': ('ci_wait', rule, []),
-                'dispatch': ('agent_wait', rule, []),
-                'agent': ('agent_wait', rule, []),
+                'queue': ('merge_queue_wait', rule, credit),
+                'ci': ('ci_wait', rule, credit),
+                'dispatch': ('agent_wait', rule, credit),
+                'agent': ('agent_wait', rule, credit),
                 'idle': ('idle', '10', []),
                 'unknown': ('cause_unknown', '14', fallback_sources),
                 'missing': ('cause_unknown', 'gap', [['pullRequests', 'pull request 8', 'absent']]),
@@ -1647,10 +1739,10 @@ def topic_fixture_cases(corpus):
                                    'from_ms': from_ms, 'to_ms': to_ms}]
             missing = ['agent_wait', 'ci_wait', 'merge_queue_wait'] if rule == 'gap' else []
             fields = {'sums_ns.merge_queue_wait': '0', 'sums_ns.agent_wait': '0', 'sums_ns.idle': '0',
-                      'sums_ns.cause_unknown': '0', f'sums_ns.{member}': end,
+                      'sums_ns.cause_unknown': '0', f'sums_ns.{member}': str((to_ms - from_ms) * MS),
                       'slices': [[start, end, member, 'waiting', rule, sources, missing, [], [], []]]}
             yield {'id': f'{ident}-{path}', 'rows': rows, 'fields': fields,
-                   'points': [[ns, member, rule, sources] for ns in (start, '1999999999')]}
+                   'points': [[ns, member, rule, sources] for ns in (start, str(to_ms * MS - 1))]}
 
 
 def check(args):

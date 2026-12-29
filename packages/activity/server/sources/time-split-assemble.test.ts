@@ -169,17 +169,14 @@ storeTest.each([
   expect(input(answers).callStarts?.get("cut-mcp")).toBe(release - 10);
   expect(input(answers).callStarts?.get("cut-legacy-mcp")).toBe(release - 9);
   const split = splitSession(input(answers), answers.window);
+  const selector = { input: direct ? "intervals" : "envoyCalls", key: JSON.stringify([id, raw]) };
   const sources =
     ruleId === "14"
       ? [
-          {
-            input: direct ? "intervals" : "envoyCalls",
-            key: JSON.stringify([id, raw]),
-            defect: "unrecognized",
-          },
+          { ...selector, defect: "unrecognized" },
           { input: "intervals", key: `message_wait [${start},${end})`, defect: "absent" },
         ]
-      : [];
+      : [{ ...selector, defect: null }];
   expect(split.slices).toHaveLength(1);
   expect(split.slices[0]).toMatchObject({
     startNs: nsOfMs(start),

@@ -1,4 +1,5 @@
 import { workTimeClassification } from "../../shared/timeline";
+import { type EnvoyFilter, envoyFilter, wireFilter } from "./envoy-publishers";
 import {
   ceilMs,
   type ExactWindow,
@@ -82,7 +83,7 @@ export type GapDefect =
   | "conflict"
   | "outcome_unknown"
   | "unrecognized";
-export type Source = { input: GapInput; key: string; defect: GapDefect };
+export type Source = { input: GapInput; key: string; defect: GapDefect | null };
 export type Gap = { sources: readonly Source[]; members: readonly Member[] };
 export type RuleId =
   | "1"
@@ -413,9 +414,13 @@ type TopicState = {
   since: number;
   callId: string;
   raw: string;
-  filter: ReturnType<typeof envoyFilter>;
+  filter: EnvoyFilter;
   doubts: readonly GapReason[];
 };
+
+function compareTopicStates(a: TopicState, b: TopicState): number {
+  return b.since - a.since || order(a.callId, b.callId) || order(a.raw, b.raw);
+}
 
 const prMembers = ["merge_queue_wait", "ci_wait", "agent_wait"] as const;
 const ciMembers = ["ci_wait", "agent_wait"] as const;
@@ -467,7 +472,7 @@ function processExit(m: SessionMessage): boolean {
 }
 
 function sourceOrder(a: Source, b: Source): number {
-  return order(a.input, b.input) || order(a.key, b.key) || order(a.defect, b.defect);
+  return order(a.input, b.input) || order(a.key, b.key) || order(a.defect ?? "", b.defect ?? "");
 }
 
 function evidence(reasons: readonly GapReason[]): EvidenceReason {
@@ -615,305 +620,13 @@ function prStateGap(pr: number, facts: PullRequestFacts): PullRequestFacts["stat
   return stateGap;
 }
 
-const maxSubjectBytes = 4032;
-const notificationPrefix = "notifications.";
-const shortTopicNamespaces = new Set([
-  "github",
-  "dispatch",
-  "agent",
-  "role",
-  "team",
-  "slack",
-  "legion",
-  "ghostwispr",
-  "whatsapp",
-  "envoy",
-]);
-
-function wireFilter(raw: string): string {
-  const namespace = raw.split(".", 1)[0];
-  return namespace !== undefined && shortTopicNamespaces.has(namespace)
-    ? notificationPrefix + raw
-    : raw;
-}
-
-type SlotDomain = { minBytes: number; accepts: (token: string) => boolean };
-type SubjectSlot = string | SlotDomain;
-type PublisherPattern = {
-  slots: readonly SubjectSlot[];
-  tail?: SlotDomain;
-  pr?: "numbered" | "numberless";
-  dispatchIssue?: boolean;
-  since?: number;
-};
-
-function domain(pattern: RegExp, minBytes: number): SlotDomain {
-  return { minBytes, accepts: (token) => pattern.test(token) };
-}
-
-function oneOf(...options: string[]): SlotDomain {
-  return {
-    minBytes: Math.min(...options.map((option) => Buffer.byteLength(option))),
-    accepts: (token) => options.includes(token),
-  };
-}
-
-const segment = domain(/^[^. \t\r\n*>]+$/, 1);
-const digits = domain(/^[0-9]+$/, 1);
-const mergeNumber: SlotDomain = {
-  minBytes: 1,
-  accepts: (token) => /^[1-9][0-9]{0,9}$/.test(token) && Number(token) <= 2_147_483_647,
-};
-const streamNumber = domain(/^[1-9][0-9]{0,8}$/, 1);
-const projectKey = domain(/^[A-Z][A-Z0-9]{1,9}$/, 2);
-const envoyProject: SlotDomain = {
-  minBytes: 1,
-  accepts: (token) => token === "_" || projectKey.accepts(token),
-};
-const issueKey = domain(/^[A-Z][A-Z0-9]*-[0-9]+$/, 3);
-const artifactSlug = domain(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 1);
-const roleToken = domain(/^[a-z0-9][a-z0-9_-]*$/, 1);
-const whatsappGroup = domain(/^[^. \t\r\n*>]+@g$/, 3);
-
-const dispatchDocumentEvents = [
-  "artifact.approved",
-  "artifact.changes_requested",
-  "artifact.created",
-  "artifact.human_edited",
-  "artifact.removed",
-  "artifact.renamed",
-  "artifact.version",
-  "ask.anchor_refreshed",
-  "ask.answered",
-  "ask.asked_of",
-  "ask.edited",
-  "ask.follower_added",
-  "ask.follower_removed",
-  "ask.handed_back",
-  "ask.opened",
-  "ask.resolved",
-  "ask.rewrite_failed",
-  "ask.rewriting",
-  "block.invalid",
-  "block.repaired",
-  "comment.anchor_refreshed",
-  "comment.answered",
-  "comment.created",
-  "comment.deleted",
-  "comment.delivery",
-  "comment.edited",
-  "comment.reopened",
-  "comment.resolved",
-  "role.undelivered",
-  "subscription.remove_requested",
-  "subscription.removed",
-  "suggestion.accepted",
-  "suggestion.rejected",
-  "thread.follower_added",
-  "thread.follower_removed",
-];
-const dispatchIssueEvents = [
-  ...dispatchDocumentEvents,
-  "check.state_changed",
-  "child.added",
-  "child.removed",
-  "child.status",
-  "decision.kept",
-  "deploy.recorded",
-  "document.retired",
-  "handoff.recorded",
-  "issue.claimed",
-  "issue.closed",
-  "issue.created",
-  "issue.deployed",
-  "issue.pull_request_attribution_changed",
-  "issue.pull_request_closed",
-  "issue.released",
-  "issue.role_holders_changed",
-  "issue.updated",
-  "message.accepted",
-  "message.answered",
-  "message.created",
-  "message.deleted",
-  "message.delivery",
-  "message.edited",
-  "message.withdrawn",
-  "result.recorded",
-  "result.retracted",
-];
-const dispatchProjectEvents = [
-  "architecture.sync_failed",
-  "architecture.synced",
-  "deploy.written",
-  "merge_bot.group_recorded",
-  "merge_window.stack_lending_changed",
-  "project.access_changed",
-  "project.controller_changed",
-  "project.created",
-  "project.updated",
-  "settings.architecture_source.updated",
-  "settings.project_default_assignee.updated",
-  "settings.spec_source.updated",
-  "user_state.updated",
-  "user_thread_state.updated",
-];
-
-function issuePatterns(event: string, since?: number): PublisherPattern[] {
-  const slots = ["dispatch", "issue"] as const;
-  const suffix = event.split(".");
-  return [
-    { slots: [...slots, issueKey, ...suffix], dispatchIssue: true, since },
-    { slots: [...slots, projectKey, issueKey, ...suffix], dispatchIssue: true, since },
-  ];
-}
-
-const github = ["github", segment, segment] as const;
-const pr = [...github, "pr"] as const;
-const publishers: readonly PublisherPattern[] = [
-  { slots: pr, pr: "numberless" },
-  { slots: [...pr, digits], pr: "numbered" },
-  { slots: [...pr, digits, oneOf("checks", "comment", "review", "mention")], pr: "numbered" },
-  { slots: [...pr, mergeNumber, "merge_state"], pr: "numbered" },
-  { slots: [...github, "issue", digits] },
-  { slots: [...github, "issue", digits, oneOf("comment", "sub_issue", "mention")] },
-  { slots: [...github, oneOf("mention", "merge_group", "repository")] },
-  { slots: [...github, "push", oneOf("branch", "tag"), segment] },
-  { slots: [...github, "job", digits, "completed"] },
-  { slots: [...github, "workflow", segment, segment] },
-  { slots: [...github, "default_branch", "workflow", segment, segment, segment] },
-  {
-    slots: [
-      "github",
-      "unknown",
-      "unknown",
-      oneOf("installation", "installation_repositories", "github_app_authorization"),
-    ],
-  },
-  { slots: [...github, "ci", "pull_request", oneOf("enqueued", "dequeued")], pr: "numberless" },
-  {
-    slots: [
-      ...github,
-      "ci",
-      oneOf("workflow_job", "workflow_run", "check_run", "check_suite", "merge_group", "status"),
-      segment,
-    ],
-  },
-  {
-    slots: [
-      ...github,
-      "stream",
-      streamNumber,
-      oneOf(
-        "merge_conflict",
-        "head_changed",
-        "state_changed",
-        "review_submitted",
-        "check_suite_status_changed",
-        "read",
-        "unwatched"
-      ),
-    ],
-    pr: "numbered",
-  },
-  ...dispatchIssueEvents.flatMap((event) => issuePatterns(event)),
-  ...issuePatterns("workflow.report.accepted", Date.parse("2026-12-27T09:16:18Z")),
-  ...dispatchDocumentEvents.map((event) => ({
-    slots: ["dispatch", "document", projectKey, artifactSlug, ...event.split(".")],
-  })),
-  { slots: ["dispatch", "record", projectKey, issueKey, oneOf("step", "plan"), "recorded"] },
-  ...dispatchProjectEvents.map((event) => ({
-    slots: ["dispatch", "project", projectKey, ...event.split(".")],
-  })),
-  { slots: ["agent", envoyProject, segment] },
-  { slots: ["agent", segment] },
-  { slots: ["role", envoyProject, roleToken] },
-  { slots: ["role", roleToken] },
-  { slots: ["team", segment], tail: segment },
-  { slots: ["legion", segment, oneOf("controller", "wake", "state", "worker")] },
-  { slots: ["legion", segment, "mergebot", "run", segment] },
-  { slots: ["legion", "wake"] },
-  { slots: ["slack", segment, segment, oneOf("message", "mention")] },
-  { slots: ["slack", segment, segment, "thread", segment, oneOf("message", "mention")] },
-  { slots: ["ghostwispr", segment, "transcript"] },
-  { slots: ["ghostwispr", segment, "summary", "ready"] },
-  { slots: ["ghostwispr", segment, "session", "ended"] },
-  { slots: ["whatsapp", segment, segment, segment] },
-  { slots: ["whatsapp", segment, segment, "whatsapp", "net", segment] },
-  { slots: ["whatsapp", segment, whatsappGroup, "us", "message"] },
-];
-const publisherPatterns: readonly PublisherPattern[] = [
-  ...publishers.map((row) => ({ ...row, slots: ["notifications", ...row.slots] })),
-  ...publishers.map(({ slots, tail, since }) => ({
-    slots: ["notifications", "envoy", "exceptions", "notifications", ...slots],
-    tail,
-    since,
-  })),
-];
-
-function intersectsPublisher(tokens: readonly string[], row: PublisherPattern): boolean {
-  const prefixLength = tokens.at(-1) === ">" ? tokens.length - 1 : tokens.length;
-  const trailing = prefixLength !== tokens.length;
-  const length = trailing ? Math.max(row.slots.length, tokens.length) : tokens.length;
-  if (length < row.slots.length || (length > row.slots.length && row.tail === undefined))
-    return false;
-  let bytes = length - 1;
-  for (let index = 0; index < length; index++) {
-    const slot = row.slots[index] ?? row.tail;
-    const token = index < prefixLength ? tokens[index] : "*";
-    if (slot === undefined || token === undefined) return false;
-    if (token === "*") {
-      bytes += typeof slot === "string" ? Buffer.byteLength(slot) : slot.minBytes;
-    } else {
-      if (typeof slot === "string" ? token !== slot : !slot.accepts(token)) return false;
-      bytes += Buffer.byteLength(token);
-    }
-  }
-  return bytes <= maxSubjectBytes;
-}
-
-type EnvoyFilter = number | "absent" | "corrupt" | "dispatch" | "agent" | undefined;
-
-function envoyFilter(raw: string, repository: string, at: number | undefined): EnvoyFilter {
-  const wire = wireFilter(raw);
-  const tokens = wire.split(".");
-  if (
-    /[ \t\r\n]/.test(wire) ||
-    Buffer.byteLength(wire) > maxSubjectBytes ||
-    tokens.includes("") ||
-    tokens.slice(0, -1).includes(">")
-  )
-    return "corrupt";
-  const matched = publisherPatterns.filter(
-    (row) =>
-      (row.since === undefined || (at !== undefined && row.since <= at)) &&
-      intersectsPublisher(tokens, row)
-  );
-  if (matched.length === 0) return undefined;
-  if (matched.every((row) => row.dispatchIssue)) return "dispatch";
-  if (matched.some((row) => row.pr === undefined)) return "agent";
-
-  const [, , owner, name, , number] = tokens;
-  const exact = Number(number);
-  const [assignedOwner, assignedName, extra] = repository.split("/");
-  return owner !== undefined &&
-    name !== undefined &&
-    owner !== "*" &&
-    name !== "*" &&
-    !owner.includes("_") &&
-    !name.includes("_") &&
-    owner === assignedOwner &&
-    name === assignedName &&
-    extra === undefined &&
-    number !== undefined &&
-    /^[1-9][0-9]*$/.test(number) &&
-    Number.isSafeInteger(exact) &&
-    matched.every((row) => row.pr === "numbered")
-    ? exact
-    : "absent";
-}
-
-function unmatchedEnvoy(input: "intervals" | "envoyCalls", callId: string, raw: string): Source {
-  return { input, key: JSON.stringify([callId, raw]), defect: "unrecognized" };
+function envoySource(
+  input: "intervals" | "envoyCalls",
+  callId: string,
+  raw: string,
+  defect: "unrecognized" | null
+): Source {
+  return { input, key: JSON.stringify([callId, raw]), defect };
 }
 
 class Session {
@@ -1150,24 +863,34 @@ class Session {
     );
   }
 
-  private topic(key: string, x: Ns, rule: "6" | "7", filter: EnvoyFilter): Verdict {
-    if (typeof filter === "number") return this.pullRequest(filter, x, rule);
-    if (filter === "dispatch") return cause("agent_wait", rule, "Dispatch issue topic");
-    if (filter === "agent") return cause("agent_wait", rule, "Envoy publisher topic");
+  private topic(raw: string, callId: string, x: Ns, rule: "6" | "7", filter: EnvoyFilter): Verdict {
     if (filter === undefined) return null;
-    return gap(
-      prMembers,
-      reason(
-        rule === "6" ? "intervals" : "envoyCalls",
-        key,
-        filter,
-        filter === "absent"
-          ? "the topic does not identify one pull request of the assigned repository"
-          : rule === "6"
-            ? "the recorded Envoy wait field contains an invalid topic"
-            : "the recorded Envoy topic is invalid"
-      )
-    );
+    const input = rule === "6" ? "intervals" : "envoyCalls";
+    if (filter === "absent" || filter === "corrupt")
+      return gap(
+        prMembers,
+        reason(
+          input,
+          raw,
+          filter,
+          filter === "absent"
+            ? "the topic does not identify one pull request of the assigned repository"
+            : rule === "6"
+              ? "the recorded Envoy wait field contains an invalid topic"
+              : "the recorded Envoy topic is invalid"
+        )
+      );
+    const verdict =
+      typeof filter === "number"
+        ? this.pullRequest(filter, x, rule)
+        : cause(
+            "agent_wait",
+            rule,
+            filter === "dispatch" ? "Dispatch issue topic" : "Envoy publisher topic"
+          );
+    return verdict !== null && "cause" in verdict
+      ? { cause: { ...verdict.cause, sources: [envoySource(input, callId, raw, null)] } }
+      : verdict;
   }
 
   private namedPullRequests(text: string): Set<number> {
@@ -1246,10 +969,11 @@ class Session {
             filter: envoyFilter(raw, this.input.repository, at),
           }));
           if (topics.some(({ filter }) => filter === "corrupt"))
-            return [this.topic(target, x, "6", "corrupt")];
+            return [this.topic(target, callId, x, "6", "corrupt")];
           return topics.map(({ raw, filter }) => {
-            if (filter === undefined) unmatched.push(unmatchedEnvoy("intervals", callId, raw));
-            return this.topic(raw, x, "6", filter);
+            if (filter === undefined)
+              unmatched.push(envoySource("intervals", callId, raw, "unrecognized"));
+            return this.topic(raw, callId, x, "6", filter);
           });
         })
       );
@@ -1280,16 +1004,26 @@ class Session {
           for (const state of states) state.doubts = [...state.doubts, doubt];
       } else if (call.outcome === "ok") {
         if (call.op === "subscribe") {
-          for (const raw of call.topics ?? [])
-            live.set(wireFilter(raw), [
-              {
-                since: call.at,
-                callId: call.callId,
-                raw,
-                filter: envoyFilter(raw, this.input.repository, call.at),
-                doubts: [],
-              },
-            ]);
+          for (const raw of call.topics ?? []) {
+            const key = wireFilter(raw);
+            const previous = live.get(key)?.[0];
+            const current: TopicState = {
+              since: call.at,
+              callId: call.callId,
+              raw,
+              filter: envoyFilter(raw, this.input.repository, call.at),
+              doubts: [],
+            };
+            const filter = current.filter;
+            if (
+              (typeof filter === "number" || filter === "agent" || filter === "dispatch") &&
+              previous?.since === current.since &&
+              previous.doubts.length === 0 &&
+              compareTopicStates(previous, current) <= 0
+            )
+              continue;
+            live.set(key, [current]);
+          }
         } else if (call.topics !== null)
           for (const raw of call.topics) live.delete(wireFilter(raw));
         else {
@@ -1325,10 +1059,9 @@ class Session {
       }
     }
     const latest = new Map<number, number>();
-    const filters = [...live.values()].flatMap((states) =>
-      states.map((state) => ({ state, pr: state.filter }))
-    );
-    for (const { state, pr } of filters) {
+    const filters = [...live.values()].flat().sort(compareTopicStates);
+    for (const state of filters) {
+      const pr = state.filter;
       if (typeof pr === "number" && state.doubts.length === 0)
         latest.set(pr, Math.max(latest.get(pr) ?? -Infinity, state.since));
     }
@@ -1340,17 +1073,19 @@ class Session {
     }
     const activeCuts = this.cutSpans.filter((cut) => cut.from <= x && x < cut.to);
     for (const cut of activeCuts) notes.push(cut.note);
-    const found: { verdict: Verdict; since: number }[] = [];
-    for (const { state, pr } of filters) {
+    const found: { verdict: Verdict; renewed: number }[] = [];
+    for (const state of filters) {
+      const pr = state.filter;
       if (pr === undefined) {
-        unmatched.push(unmatchedEnvoy("envoyCalls", state.callId, state.raw));
+        unmatched.push(envoySource("envoyCalls", state.callId, state.raw, "unrecognized"));
         continue;
       }
       const facts =
         typeof pr !== "number" || missing(pullRequests) ? undefined : pullRequests.get(pr);
       const doubts = [...state.doubts];
+      let renewed = state.since;
       if (typeof pr === "number" && facts !== undefined) {
-        const renewed = Math.max(state.since, latest.get(pr) ?? -Infinity);
+        renewed = Math.max(renewed, latest.get(pr) ?? -Infinity);
         if (facts.subscriptionCloses.some((at) => at > renewed && nsOfMs(at) <= x)) continue;
         const occurrences = [...facts.subscriptionCloses].sort(order);
         let seen = 0;
@@ -1370,19 +1105,20 @@ class Session {
           }
         }
       }
-      const verdict = this.topic(state.raw, x, "7", pr);
+      const verdict = this.topic(state.raw, state.callId, x, "7", pr);
       found.push({
         verdict: doubts.length === 0 ? verdict : either(verdict, null, doubts),
-        since: state.since,
+        renewed,
       });
     }
-    if (wildcard.length > 0) found.push({ verdict: gap(prMembers, ...wildcard), since: -Infinity });
+    if (wildcard.length > 0)
+      found.push({ verdict: gap(prMembers, ...wildcard), renewed: -Infinity });
     const best = strongest(found.map(({ verdict }) => verdict));
     if (best !== null && "cause" in best)
       for (const cut of activeCuts) {
         const kept = strongest(
           found
-            .filter(({ since }) => since !== -Infinity && nsOfMs(since) > cut.from)
+            .filter(({ renewed }) => renewed !== -Infinity && nsOfMs(renewed) > cut.from)
             .map(({ verdict }) => verdict)
         );
         if (kept === null || !("cause" in kept) || kept.cause.member !== best.cause.member)

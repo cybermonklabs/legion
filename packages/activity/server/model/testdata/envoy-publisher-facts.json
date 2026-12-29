@@ -1,0 +1,4425 @@
+{
+  "schema": 1,
+  "producer_pin": "daea5d7fdc956f09ea5c0226c50457164da372a7",
+  "contract_sha256": "ca1e050368e365d0f70e841081541f7e1d30f9800c8eb21f16aa7771a087b842",
+  "dispatch_grammar_vocabulary": [
+    "access_group.changed",
+    "architecture.sync_failed",
+    "architecture.synced",
+    "artifact.approved",
+    "artifact.changes_requested",
+    "artifact.created",
+    "artifact.human_edited",
+    "artifact.removed",
+    "artifact.renamed",
+    "artifact.restored",
+    "artifact.version",
+    "ask.anchor_refreshed",
+    "ask.answered",
+    "ask.asked_of",
+    "ask.edited",
+    "ask.follower_added",
+    "ask.follower_removed",
+    "ask.handed_back",
+    "ask.opened",
+    "ask.resolved",
+    "ask.rewrite_failed",
+    "ask.rewriting",
+    "block.invalid",
+    "block.repaired",
+    "check.state_changed",
+    "child.added",
+    "child.removed",
+    "child.status",
+    "comment.anchor_refreshed",
+    "comment.answered",
+    "comment.created",
+    "comment.deleted",
+    "comment.delivery",
+    "comment.edited",
+    "comment.reopened",
+    "comment.resolved",
+    "controller.feed",
+    "decision.kept",
+    "deploy.recorded",
+    "deploy.written",
+    "document.retired",
+    "github_repository.invalidated",
+    "handoff.recorded",
+    "issue.claimed",
+    "issue.closed",
+    "issue.created",
+    "issue.deployed",
+    "issue.eligibility_changed",
+    "issue.pull_request_attribution_changed",
+    "issue.pull_request_closed",
+    "issue.released",
+    "issue.role_holders_changed",
+    "issue.stopped",
+    "issue.updated",
+    "merge_bot.group_recorded",
+    "merge_window.stack_lending_changed",
+    "message.accepted",
+    "message.answered",
+    "message.created",
+    "message.deleted",
+    "message.delivery",
+    "message.edited",
+    "message.withdrawn",
+    "plan.recorded",
+    "priority.updated",
+    "project.access_changed",
+    "project.controller_changed",
+    "project.created",
+    "project.updated",
+    "pull_request.finalized",
+    "references.published",
+    "result.recorded",
+    "result.retracted",
+    "result.superseded",
+    "role.undelivered",
+    "settings.architecture_source.updated",
+    "settings.project_default_assignee.updated",
+    "settings.repo_project.updated",
+    "settings.spec_source.updated",
+    "step.recorded",
+    "subscription.remove_requested",
+    "subscription.removed",
+    "suggestion.accepted",
+    "suggestion.rejected",
+    "thread.follower_added",
+    "thread.follower_removed",
+    "user_agent_state.updated",
+    "user_state.updated",
+    "user_thread_state.updated",
+    "workflow.report.accepted",
+    "workflow.task.changed",
+    "workflow.task.dependency_changed",
+    "workflow.task.github_readiness.changed",
+    "workflow.wait.acknowledged",
+    "workflow.wait.declared"
+  ],
+  "rows": [
+    {
+      "key": "notifications.agent.{project}.{session}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "agent"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "envoyProject",
+          "waived_by_anchor": false
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.agent.{session}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "agent"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.ci.{owner}.{repo}.{event}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "event",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.dispatch.agent.{project}.{session}",
+      "origin": "local-67",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "agent"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": false
+    },
+    {
+      "key": "notifications.dispatch.document.{project}.{slug}.{event...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "document"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "slug",
+          "domain": "artifactSlug",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 5,
+        "t": "cap",
+        "name": "event",
+        "domain": "dispatch_event_vocabulary",
+        "min_tokens": 1
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "event_allow": [
+        "artifact.approved",
+        "artifact.changes_requested",
+        "artifact.created",
+        "artifact.human_edited",
+        "artifact.removed",
+        "artifact.renamed",
+        "artifact.version",
+        "ask.anchor_refreshed",
+        "ask.answered",
+        "ask.asked_of",
+        "ask.edited",
+        "ask.follower_added",
+        "ask.follower_removed",
+        "ask.handed_back",
+        "ask.opened",
+        "ask.resolved",
+        "ask.rewrite_failed",
+        "ask.rewriting",
+        "block.invalid",
+        "block.repaired",
+        "comment.anchor_refreshed",
+        "comment.answered",
+        "comment.created",
+        "comment.deleted",
+        "comment.delivery",
+        "comment.edited",
+        "comment.reopened",
+        "comment.resolved",
+        "role.undelivered",
+        "subscription.remove_requested",
+        "subscription.removed",
+        "suggestion.accepted",
+        "suggestion.rejected",
+        "thread.follower_added",
+        "thread.follower_removed"
+      ]
+    },
+    {
+      "key": "notifications.dispatch.issue.{issue}.{event...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 4,
+        "t": "cap",
+        "name": "event",
+        "domain": "dispatch_event_vocabulary",
+        "min_tokens": 1
+      },
+      "dispatch_issue": true,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "event_allow": [
+        "artifact.approved",
+        "artifact.changes_requested",
+        "artifact.created",
+        "artifact.human_edited",
+        "artifact.removed",
+        "artifact.renamed",
+        "artifact.version",
+        "ask.anchor_refreshed",
+        "ask.answered",
+        "ask.asked_of",
+        "ask.edited",
+        "ask.follower_added",
+        "ask.follower_removed",
+        "ask.handed_back",
+        "ask.opened",
+        "ask.resolved",
+        "ask.rewrite_failed",
+        "ask.rewriting",
+        "block.invalid",
+        "block.repaired",
+        "check.state_changed",
+        "child.added",
+        "child.removed",
+        "child.status",
+        "comment.anchor_refreshed",
+        "comment.answered",
+        "comment.created",
+        "comment.deleted",
+        "comment.delivery",
+        "comment.edited",
+        "comment.reopened",
+        "comment.resolved",
+        "decision.kept",
+        "deploy.recorded",
+        "document.retired",
+        "handoff.recorded",
+        "issue.claimed",
+        "issue.closed",
+        "issue.created",
+        "issue.deployed",
+        "issue.pull_request_attribution_changed",
+        "issue.pull_request_closed",
+        "issue.released",
+        "issue.role_holders_changed",
+        "issue.updated",
+        "message.accepted",
+        "message.answered",
+        "message.created",
+        "message.deleted",
+        "message.delivery",
+        "message.edited",
+        "message.withdrawn",
+        "result.recorded",
+        "result.retracted",
+        "role.undelivered",
+        "subscription.remove_requested",
+        "subscription.removed",
+        "suggestion.accepted",
+        "suggestion.rejected",
+        "thread.follower_added",
+        "thread.follower_removed"
+      ],
+      "event_supplemental": {
+        "workflow.report.accepted": "2026-12-27T09:16:18Z"
+      }
+    },
+    {
+      "key": "notifications.dispatch.issue.{project}.{issue}.workflow.task.dependency_changed",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "workflow"
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "task"
+        },
+        {
+          "index": 7,
+          "t": "lit",
+          "v": "dependency_changed"
+        }
+      ],
+      "dispatch_issue": true,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-29T05:04:59Z"
+    },
+    {
+      "key": "notifications.dispatch.issue.{project}.{issue}.{event...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": false
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 5,
+        "t": "cap",
+        "name": "event",
+        "domain": "dispatch_event_vocabulary",
+        "min_tokens": 1
+      },
+      "dispatch_issue": true,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "event_allow": [
+        "artifact.approved",
+        "artifact.changes_requested",
+        "artifact.created",
+        "artifact.human_edited",
+        "artifact.removed",
+        "artifact.renamed",
+        "artifact.version",
+        "ask.anchor_refreshed",
+        "ask.answered",
+        "ask.asked_of",
+        "ask.edited",
+        "ask.follower_added",
+        "ask.follower_removed",
+        "ask.handed_back",
+        "ask.opened",
+        "ask.resolved",
+        "ask.rewrite_failed",
+        "ask.rewriting",
+        "block.invalid",
+        "block.repaired",
+        "check.state_changed",
+        "child.added",
+        "child.removed",
+        "child.status",
+        "comment.anchor_refreshed",
+        "comment.answered",
+        "comment.created",
+        "comment.deleted",
+        "comment.delivery",
+        "comment.edited",
+        "comment.reopened",
+        "comment.resolved",
+        "decision.kept",
+        "deploy.recorded",
+        "document.retired",
+        "handoff.recorded",
+        "issue.claimed",
+        "issue.closed",
+        "issue.created",
+        "issue.deployed",
+        "issue.pull_request_attribution_changed",
+        "issue.pull_request_closed",
+        "issue.released",
+        "issue.role_holders_changed",
+        "issue.updated",
+        "message.accepted",
+        "message.answered",
+        "message.created",
+        "message.deleted",
+        "message.delivery",
+        "message.edited",
+        "message.withdrawn",
+        "result.recorded",
+        "result.retracted",
+        "role.undelivered",
+        "subscription.remove_requested",
+        "subscription.removed",
+        "suggestion.accepted",
+        "suggestion.rejected",
+        "thread.follower_added",
+        "thread.follower_removed"
+      ],
+      "event_supplemental": {
+        "workflow.report.accepted": "2026-12-27T09:16:18Z"
+      }
+    },
+    {
+      "key": "notifications.dispatch.project.{project}.{event...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "project"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 4,
+        "t": "cap",
+        "name": "event",
+        "domain": "dispatch_event_vocabulary",
+        "min_tokens": 1
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "event_allow": [
+        "architecture.sync_failed",
+        "architecture.synced",
+        "deploy.written",
+        "merge_bot.group_recorded",
+        "merge_window.stack_lending_changed",
+        "project.access_changed",
+        "project.controller_changed",
+        "project.created",
+        "project.updated",
+        "settings.architecture_source.updated",
+        "settings.project_default_assignee.updated",
+        "settings.spec_source.updated",
+        "user_state.updated",
+        "user_thread_state.updated"
+      ]
+    },
+    {
+      "key": "notifications.dispatch.record.{project}.{issue}.plan.recorded",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "record"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "plan"
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "recorded"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-22T11:13:56Z"
+    },
+    {
+      "key": "notifications.dispatch.record.{project}.{issue}.step.recorded",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "record"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "step"
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "recorded"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-22T11:13:56Z"
+    },
+    {
+      "key": "notifications.dispatch.server.started",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "server"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "started"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.exceptions.{subject...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "exceptions"
+        }
+      ],
+      "tail": {
+        "index": 3,
+        "t": "cap",
+        "name": "subject",
+        "domain": "published_subject",
+        "min_tokens": 1
+      },
+      "dispatch_issue": false,
+      "wrapper": true,
+      "matcher": false,
+      "credit": false
+    },
+    {
+      "key": "notifications.envoy.github_rate._app.{id}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "github_rate"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "_app"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "id",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-23T08:50:29Z"
+    },
+    {
+      "key": "notifications.envoy.github_rate._none.{id}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "github_rate"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "_none"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "id",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-23T08:50:29Z"
+    },
+    {
+      "key": "notifications.envoy.github_rate.{account}._",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "github_rate"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "account",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "_"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-23T08:50:29Z"
+    },
+    {
+      "key": "notifications.envoy.kept.cursor.{role...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "cursor"
+        }
+      ],
+      "tail": {
+        "index": 4,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.kept.daemon.{project}.{role...}",
+      "origin": "local-67",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "daemon"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 5,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": false
+    },
+    {
+      "key": "notifications.envoy.kept.expired.{role...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "expired"
+        }
+      ],
+      "tail": {
+        "index": 4,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.kept.for.{minutes}.cursor.{role...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "for"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "minutes",
+          "domain": "canonicalMinute",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "cursor"
+        }
+      ],
+      "tail": {
+        "index": 6,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.kept.for.{minutes}.role.{role...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "for"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "minutes",
+          "domain": "canonicalMinute",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "role"
+        }
+      ],
+      "tail": {
+        "index": 6,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.kept.role.{role...}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "kept"
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "role"
+        }
+      ],
+      "tail": {
+        "index": 4,
+        "t": "cap",
+        "name": "role",
+        "domain": "rolePath",
+        "min_tokens": 1,
+        "max_tokens": 2
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.resume.{session}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "resume"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.envoy.takeover.{role...}.{previous}.{attempt}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "takeover"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "role",
+          "domain": "rolePath",
+          "min_tokens": 1,
+          "max_tokens": 2,
+          "variable_run": true,
+          "followed_by_fixed_suffix": 2,
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "previous",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "attempt",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.body",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "body"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-28T15:57:39Z"
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.check_run.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "check_run"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.check_suite.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "check_suite"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.merge_group.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "merge_group"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.pull_request.dequeued",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "pull_request"
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "dequeued"
+        }
+      ],
+      "pr": "numberless",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.pull_request.enqueued",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "pull_request"
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "enqueued"
+        }
+      ],
+      "pr": "numberless",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.receipt",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "receipt"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.repair",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "repair"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.status.{state}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "status"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "state",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.workflow_job.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "workflow_job"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.workflow_run.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "workflow_run"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.comment",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "comment"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.default_branch.workflow.{workflow}.{action}.{event}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "default_branch"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "workflow"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "workflow",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 7,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 8,
+          "t": "cap",
+          "name": "event",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.github_app_authorization",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "github_app_authorization"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.installation",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "installation"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.installation_repositories",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "installation_repositories"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue.{number}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue.{number}.comment",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "comment"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue.{number}.mention",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "mention"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue.{number}.sub_issue",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "sub_issue"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.job.{run}.completed",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "job"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "run",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "completed"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.mention",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "mention"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.merge_group",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "merge_group"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        }
+      ],
+      "pr": "numberless",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.checks",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "checks"
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.comment",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "comment"
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.mention",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "mention"
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.review",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "review"
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.push.{ref_type}.{ref}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "push"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "ref_type",
+          "domain": "closed_set",
+          "members": ["branch", "tag"],
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "ref",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.readiness",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "readiness"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.repository",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "repository"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.review",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "review"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.sub_issue",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "sub_issue"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.workflow.{workflow}.{action}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "workflow"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "workflow",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "action",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.legion.wake",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "wake"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.legion.{project}.agents.{session}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "agents"
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.legion.{project}.reports",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "reports"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true,
+      "since": "2026-12-22T03:41:07Z"
+    },
+    {
+      "key": "notifications.legion.{project}.wake",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "wake"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.role.{role}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "role"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "role",
+          "domain": "roleToken",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.slack.{team}.{channel}.thread.{thread}.{kind}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "slack"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "team",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "channel",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "thread"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "thread",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "kind",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.slack.{team}.{channel}.{kind}",
+      "origin": "local-67",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "slack"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "team",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "channel",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "kind",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "matcher": true,
+      "credit": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.merge_state",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "int32",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "lit",
+          "v": "merge_state"
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.stream.{number}.{event}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "stream"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "streamNumber",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "event",
+          "domain": "closed_set",
+          "members": [
+            "check_suite_status_changed",
+            "head_changed",
+            "merge_conflict",
+            "read",
+            "review_submitted",
+            "state_changed",
+            "unwatched"
+          ],
+          "waived_by_anchor": true
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.team.{team}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "team"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "team",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 3,
+        "t": "cap",
+        "name": "tail",
+        "domain": "segment",
+        "min_tokens": 0
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.whatsapp.{phone}.{jid}.{kind}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "whatsapp"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "phone",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "jid",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "kind",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.whatsapp.{phone}.{jid}.whatsapp.net.{kind}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "whatsapp"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "phone",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "jid",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "whatsapp"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "net"
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "kind",
+          "domain": "sanitized_segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.whatsapp.{phone}.{group}.us.message",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "whatsapp"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "phone",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "group",
+          "domain": "whatsappGroup",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "us"
+        },
+        {
+          "index": 5,
+          "t": "lit",
+          "v": "message"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.ghostwispr.{session}.transcript",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "ghostwispr"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "transcript"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.ghostwispr.{session}.summary.ready",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "ghostwispr"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "summary"
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ready"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.ghostwispr.{session}.session.ended",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "ghostwispr"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "session"
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ended"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{project}.controller",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "controller"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{project}.state",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "state"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{project}.worker",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "worker"
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{project}.mergebot.run.{run}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "lit",
+          "v": "mergebot"
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "run"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "run",
+          "domain": "closed_set",
+          "members": ["finished", "started", "unavailable"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.role.{project}.{role}",
+      "origin": "retained-external",
+      "role": "credit",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "role"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "envoyProject",
+          "waived_by_anchor": false
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "role",
+          "domain": "roleToken",
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": true,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.{github_kind}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "github_kind",
+          "domain": "closed_set",
+          "members": [
+            "body",
+            "ci",
+            "comment",
+            "github_app_authorization",
+            "installation",
+            "installation_repositories",
+            "issue",
+            "merge_group",
+            "pr",
+            "push",
+            "readiness",
+            "repository",
+            "review",
+            "stream",
+            "sub_issue",
+            "workflow"
+          ],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.pr.{number}.{pr_event}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "pr"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "pr_event",
+          "domain": "closed_set",
+          "members": ["checks", "comment", "mention", "review"],
+          "waived_by_anchor": true
+        }
+      ],
+      "pr": "numbered",
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.issue.{number}.{issue_event}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "issue"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "number",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "issue_event",
+          "domain": "closed_set",
+          "members": ["comment", "mention", "sub_issue"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.ci.{ci_leaf}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "ci"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "ci_leaf",
+          "domain": "closed_set",
+          "members": [
+            "check_run",
+            "check_suite",
+            "merge_group",
+            "pull_request",
+            "receipt",
+            "repair",
+            "status",
+            "workflow_job",
+            "workflow_run"
+          ],
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 6,
+        "t": "cap",
+        "name": "action",
+        "domain": "sanitized_segment",
+        "min_tokens": 0,
+        "finite_for": {
+          "pull_request": ["dequeued", "enqueued"]
+        },
+        "open_for": [
+          "check_run",
+          "check_suite",
+          "merge_group",
+          "status",
+          "workflow_job",
+          "workflow_run"
+        ]
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.ghostwispr.{session}.{ghostwispr_kind}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "ghostwispr"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "session",
+          "domain": "segment",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 3,
+        "t": "cap",
+        "name": "ghostwispr_kind",
+        "domain": "closed_set",
+        "members": ["session.ended", "summary.ready", "transcript"],
+        "min_tokens": 1
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.slack.{team}.{channel}.{slack_kind}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "slack"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "team",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "channel",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "slack_kind",
+          "domain": "closed_set",
+          "members": ["mention", "message"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.dispatch.record.{project}.{issue}.{record_event}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "record"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "project",
+          "domain": "projectKey",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "cap",
+          "name": "issue",
+          "domain": "issueKey",
+          "waived_by_anchor": true
+        }
+      ],
+      "tail": {
+        "index": 5,
+        "t": "cap",
+        "name": "record_event",
+        "domain": "closed_set",
+        "members": ["plan.recorded", "step.recorded"],
+        "min_tokens": 1
+      },
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.dispatch.server.{server_event}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "dispatch"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "server"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "server_event",
+          "domain": "closed_set",
+          "members": ["started"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{project}.{legion_lane}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "project",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "legion_lane",
+          "domain": "closed_set",
+          "members": ["controller", "reports", "state", "wake", "worker"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.github.{owner}.{repo}.job.{run}.{job_event}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "github"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "owner",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "repo",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "job"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "run",
+          "domain": "digits",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 6,
+          "t": "cap",
+          "name": "job_event",
+          "domain": "closed_set",
+          "members": ["completed"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.legion.{legion_global}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "legion"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "legion_global",
+          "domain": "closed_set",
+          "members": ["wake"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    },
+    {
+      "key": "notifications.whatsapp.{phone}.{group}.us.{whatsapp_group_kind}",
+      "origin": "grammar-domain",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "whatsapp"
+        },
+        {
+          "index": 2,
+          "t": "cap",
+          "name": "phone",
+          "domain": "segment",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "group",
+          "domain": "whatsappGroup",
+          "waived_by_anchor": true
+        },
+        {
+          "index": 4,
+          "t": "lit",
+          "v": "us"
+        },
+        {
+          "index": 5,
+          "t": "cap",
+          "name": "whatsapp_group_kind",
+          "domain": "closed_set",
+          "members": ["message"],
+          "waived_by_anchor": true
+        }
+      ],
+      "dispatch_issue": false,
+      "wrapper": false,
+      "credit": false,
+      "matcher": true
+    }
+  ]
+}
