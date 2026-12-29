@@ -72,6 +72,8 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          newer=$(gh run list --workflow release.yaml --status pending --json databaseId --jq length || echo 0)
+          [ "$newer" = 0 ]
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
           plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
