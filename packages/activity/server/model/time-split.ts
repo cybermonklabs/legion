@@ -964,9 +964,11 @@ class Session {
       return strongest(
         targets.flatMap(({ target, callId }) => {
           const at = this.input.callStarts?.get(callId);
-          const topics = target.split(" ").map((raw) => ({
+          const selectors = target.split(" ");
+          const packed = selectors.length > 1;
+          const topics = selectors.map((raw) => ({
             raw,
-            filter: envoyFilter(raw, this.input.repository, at),
+            filter: envoyFilter(raw, this.input.repository, at, packed),
           }));
           if (topics.some(({ filter }) => filter === "corrupt"))
             return [this.topic(target, callId, x, "6", "corrupt")];

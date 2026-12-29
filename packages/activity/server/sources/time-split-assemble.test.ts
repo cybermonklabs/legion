@@ -554,6 +554,9 @@ async function prAnswers(
 }
 
 const gap: readonly Source[] = [{ input: "pullRequests", key: "pull request 7", defect: "absent" }];
+const subscriptionWitness: readonly Source[] = [
+  { input: "envoyCalls", key: '["subscribe","github.acme.experiment.pr.7.>"]', defect: null },
+];
 
 function subscribe(answers: TimeSplitAnswers, at: number) {
   answers.calls = answer([
@@ -645,11 +648,16 @@ storeTest(
             },
           ]) as Answer<IntervalRow>,
         };
-        expect(decisionAt(direct, 1850)).toMatchObject({ member: "merge_queue_wait", sources: [] });
+        expect(decisionAt(direct, 1850)).toMatchObject({
+          member: "merge_queue_wait",
+          sources: [
+            { input: "intervals", key: '["target","github.acme.experiment.pr.7.>"]', defect: null },
+          ],
+        });
         subscribe(answers, 1825);
         expect(decisionAt(answers, 1850)).toMatchObject({
           member: "merge_queue_wait",
-          sources: [],
+          sources: subscriptionWitness,
         });
         if ("rows" in answers.pullRequestSpans) {
           answers.pullRequestSpans = answer(
@@ -660,7 +668,7 @@ storeTest(
         subscribe(answers, 1700);
         expect(decisionAt(answers, 1850)).toMatchObject({
           member: "merge_queue_wait",
-          sources: [],
+          sources: subscriptionWitness,
         });
         subscribe(answers, 1400);
         expect(decisionAt(answers, 1850)).toMatchObject({ member: "idle", sources: [] });
@@ -715,7 +723,7 @@ storeTest(
           group: "waiting",
           sources:
             expected === "ci_wait"
-              ? []
+              ? subscriptionWitness
               : [{ input: "ciRuns", key: "pull request 7", defect: "absent" }],
         });
       }
@@ -743,7 +751,10 @@ storeTest(
       expect(decisionAt(terminal, 1600)).toMatchObject({ member: "idle", sources: [] });
       const conflict = await prAnswers(bounds, laterActive, occurrence);
       subscribe(conflict, 0);
-      expect(decisionAt(conflict, 1375)).toMatchObject({ member: "merge_queue_wait", sources: [] });
+      expect(decisionAt(conflict, 1375)).toMatchObject({
+        member: "merge_queue_wait",
+        sources: subscriptionWitness,
+      });
       expect(decisionAt(conflict, 1600)).toMatchObject({
         member: "cause_unknown",
         sources: [{ input: "pullRequests", key: "pull request 7", defect: "conflict" }],

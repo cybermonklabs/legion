@@ -79,6 +79,14 @@ const domains: Record<string, SlotDomain | undefined> = {
     minBytes: 1,
     accepts: (token) => /^[1-9][0-9]{0,9}$/.test(token) && Number(token) <= 2_147_483_647,
   },
+  signedInt64: {
+    minBytes: 1,
+    accepts: (token) => {
+      if (!/^(?:0|-?[1-9][0-9]{0,18})$/.test(token)) return false;
+      const value = BigInt(token);
+      return value >= -9_223_372_036_854_775_808n && value <= 9_223_372_036_854_775_807n;
+    },
+  },
   streamNumber: domain(/^[1-9][0-9]{0,8}$/, 1),
   canonicalMinute: {
     minBytes: 1,
@@ -283,7 +291,12 @@ function intersects(tokens: readonly string[], { slots, repeat }: Shape): boolea
 
 export type EnvoyFilter = number | "absent" | "corrupt" | "dispatch" | "agent" | undefined;
 
-export function envoyFilter(raw: string, repository: string, at: number | undefined): EnvoyFilter {
+export function envoyFilter(
+  raw: string,
+  repository: string,
+  at: number | undefined,
+  packed = false
+): EnvoyFilter {
   const wire = wireFilter(raw);
   const tokens = wire.split(".");
   if (
@@ -303,7 +316,8 @@ export function envoyFilter(raw: string, repository: string, at: number | undefi
   if (matched.length === 0) {
     if (publishers.some((row) => row.grammar.some((shape) => intersects(tokens, shape))))
       return undefined;
-    return publishers.some((row) => row.anchors.some((shape) => intersects(tokens, shape)))
+    return packed ||
+      publishers.some((row) => row.anchors.some((shape) => intersects(tokens, shape)))
       ? "corrupt"
       : undefined;
   }

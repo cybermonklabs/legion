@@ -97,13 +97,19 @@ def exact(instant):
 class Domain:
     pattern: re.Pattern
     minimum: int
-    maximum: int | None = None
+    bounds: tuple[int, int] | None = None
+
+    def accepts(self, token):
+        return self.pattern.fullmatch(token) is not None and (
+            self.bounds is None or self.bounds[0] <= int(token) <= self.bounds[1]
+        )
 
 
 SEGMENT = Domain(re.compile(r'[^. \t\r\n*>]+'), 1)
 GROUP_JID_FIRST = Domain(re.compile(r'[^. \t\r\n*>]+@g'), 3)
 DIGITS = Domain(re.compile(r'[0-9]+'), 1)
-INT32 = Domain(re.compile(r'[1-9][0-9]{0,9}'), 1, 2**31 - 1)
+INT32 = Domain(re.compile(r'[1-9][0-9]{0,9}'), 1, (1, 2**31 - 1))
+SIGNED_INT64 = Domain(re.compile(r'0|-?[1-9][0-9]{0,18}'), 1, (-2**63, 2**63 - 1))
 STREAM_NUMBER = Domain(re.compile(r'[1-9][0-9]{0,8}'), 1)
 PROJECT_KEY = Domain(re.compile(r'[A-Z][A-Z0-9]{1,9}'), 2)
 ISSUE_KEY = Domain(re.compile(r'[A-Z][A-Z0-9]*-[0-9]+'), 3)
@@ -116,13 +122,14 @@ DOMAINS = {
     'whatsappGroup': GROUP_JID_FIRST,
     'digits': DIGITS,
     'int32': INT32,
+    'signedInt64': SIGNED_INT64,
     'streamNumber': STREAM_NUMBER,
     'projectKey': PROJECT_KEY,
     'issueKey': ISSUE_KEY,
     'artifactSlug': ARTIFACT_SLUG,
     'roleToken': ROLE_TOKEN,
     'envoyProject': ENVOY_PROJECT,
-    'canonicalMinute': Domain(re.compile(r'[1-9][0-9]{0,2}'), 1, 180),
+    'canonicalMinute': Domain(re.compile(r'[1-9][0-9]{0,2}'), 1, (1, 180)),
 }
 
 
@@ -151,7 +158,7 @@ class SubjectPattern:
             if isinstance(slot, Domain):
                 if token == '*':
                     length += slot.minimum
-                elif slot.pattern.fullmatch(token) and (slot.maximum is None or int(token) <= slot.maximum):
+                elif slot.accepts(token):
                     length += wire_bytes(token)
                 else:
                     return False
@@ -521,7 +528,7 @@ def pr_topic(tokens, repository, matches):
     return next(iter(numbers)) if len(numbers) == 1 else 'absent'
 
 
-def envoy_filter(topic, repository, at=None):
+def envoy_filter(topic, repository, at=None, *, packed=False):
     tokens = wire_tokens(topic)
     if tokens is None:
         return 'corrupt'
@@ -535,7 +542,7 @@ def envoy_filter(topic, repository, at=None):
         return 'dispatch' if kinds == {'dispatch'} else 'other'
     if any(shape.matches(tokens) for row in PUBLISHERS for shape in row.grammar):
         return None
-    if any(shape.matches(tokens) for row in PUBLISHERS for shape in row.anchors):
+    if packed or any(shape.matches(tokens) for row in PUBLISHERS for shape in row.anchors):
         return 'corrupt'
     return None
 
@@ -731,10 +738,10 @@ class Session:
                 return Decision('ci_wait', rule)
         return gap('ciRuns', source_key, 'absent', ci_parts)
 
-    def filter_topic(self, topic, at):
-        key = topic, at
+    def filter_topic(self, topic, at, *, packed=False):
+        key = topic, at, packed
         if key not in self.topic_results:
-            self.topic_results[key] = envoy_filter(topic, self.repository, at)
+            self.topic_results[key] = envoy_filter(topic, self.repository, at, packed=packed)
         return self.topic_results[key]
 
     def envoy_target_filters(self, targets):
@@ -742,7 +749,9 @@ class Session:
             if kind != 'envoy':
                 continue
             at = self.call_starts.get(call_id)
-            filters = [(raw, self.filter_topic(raw, at), call_id) for raw in field.split(' ')]
+            selectors = field.split(' ')
+            packed = len(selectors) > 1
+            filters = [(raw, self.filter_topic(raw, at, packed=packed), call_id) for raw in selectors]
             if any(eligibility == 'corrupt' for _, eligibility, _ in filters):
                 yield field, 'corrupt', call_id
             else:
@@ -1684,7 +1693,7 @@ def fixture_mismatches(case, record, mutate):
 
 
 def topic_fixture_cases(corpus):
-    for ident, topic, default, *overrides in corpus.get('topic_cases', []):
+    for ident, topic, expected, *overrides in corpus.get('topic_cases', []):
         options = overrides[0] if overrides else {}
         segment, repetitions = options.get('repeat', ('', 0))
         topic += segment * repetitions + options.get('suffix', '')
@@ -1697,7 +1706,6 @@ def topic_fixture_cases(corpus):
         if 'other_queue' in options:
             queue.append(options['other_queue'])
         for path, rule, label in (('direct', '6', 'intervals'), ('subscription', '7', 'envoyCalls')):
-            expected = options.get(path, default)
             rows = {'repository': options.get('repository', 'example/project'), 'pullRequestSpans': queue,
                     'kind': options.get('kind', corpus['base']['kind'])}
             if publication is not None:
@@ -1718,8 +1726,7 @@ def topic_fixture_cases(corpus):
                 ]}]
             witness = [label, json.dumps([ident_for_path, topic], ensure_ascii=False, separators=(',', ':')), 'unrecognized']
             fallback_sources = sorted([witness, ['intervals', f'message_wait [{from_ms},{to_ms})', 'absent']])
-            winner = options.get('direct_selector', topic) if path == 'direct' else topic
-            credit = [[label, json.dumps([ident_for_path, winner], ensure_ascii=False, separators=(',', ':')), None]]
+            credit = [[label, json.dumps([ident_for_path, topic], ensure_ascii=False, separators=(',', ':')), None]]
             member, rule, sources = {
                 'queue': ('merge_queue_wait', rule, credit),
                 'ci': ('ci_wait', rule, credit),

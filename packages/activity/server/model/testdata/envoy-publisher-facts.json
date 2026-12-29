@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "producer_pin": "daea5d7fdc956f09ea5c0226c50457164da372a7",
-  "contract_sha256": "ca1e050368e365d0f70e841081541f7e1d30f9800c8eb21f16aa7771a087b842",
+  "contract_sha256": "8248d24db0b1fb9aad49f012ac075db0551dcab9509aeb192c76864c5e4aad42",
   "dispatch_grammar_vocabulary": [
     "access_group.changed",
     "architecture.sync_failed",
@@ -196,8 +196,9 @@
           "index": 4,
           "t": "cap",
           "name": "event",
-          "domain": "segment",
-          "waived_by_anchor": true
+          "domain": "closed_set",
+          "waived_by_anchor": true,
+          "members": ["workflow_job", "workflow_run"]
         }
       ],
       "dispatch_issue": false,
@@ -855,7 +856,7 @@
           "index": 4,
           "t": "cap",
           "name": "id",
-          "domain": "segment",
+          "domain": "signedInt64",
           "waived_by_anchor": true
         }
       ],
@@ -894,8 +895,9 @@
           "index": 4,
           "t": "cap",
           "name": "id",
-          "domain": "segment",
-          "waived_by_anchor": true
+          "domain": "closed_set",
+          "waived_by_anchor": true,
+          "members": ["dispatch", "legion-daemon"]
         }
       ],
       "dispatch_issue": false,
@@ -3214,8 +3216,9 @@
           "index": 6,
           "t": "cap",
           "name": "kind",
-          "domain": "sanitized_segment",
-          "waived_by_anchor": true
+          "domain": "closed_set",
+          "waived_by_anchor": true,
+          "members": ["mention", "message"]
         }
       ],
       "dispatch_issue": false,
@@ -3256,8 +3259,9 @@
           "index": 4,
           "t": "cap",
           "name": "kind",
-          "domain": "sanitized_segment",
-          "waived_by_anchor": true
+          "domain": "closed_set",
+          "waived_by_anchor": true,
+          "members": ["mention", "message"]
         }
       ],
       "dispatch_issue": false,

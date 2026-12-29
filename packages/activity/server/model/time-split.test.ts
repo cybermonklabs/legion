@@ -3278,10 +3278,9 @@ type TopicCaseVerdict =
 type TopicCase = [
   id: string,
   topic: string,
-  expected: TopicCaseVerdict | readonly [direct: TopicCaseVerdict, subscription: TopicCaseVerdict],
+  expected: TopicCaseVerdict,
   repository?: string,
   queuedPr?: number,
-  creditedDirectSelector?: string,
 ];
 const topicCases: readonly TopicCase[] = [
   ["P01", "notifications.github.example.project.pr.7", "queue"],
@@ -3438,10 +3437,7 @@ const topicCases: readonly TopicCase[] = [
   [
     "D05-invalid-member",
     "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
-    ["agent", "corrupt"],
-    undefined,
-    undefined,
-    "notifications.dispatch.issue.EXAMPLE-1.>",
+    "corrupt",
   ],
   ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corruptWithoutIdle"],
   [
@@ -3457,10 +3453,7 @@ const topicCases: readonly TopicCase[] = [
   [
     "D13-unusable-field-with-queue",
     "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
-    ["queue", "corrupt"],
-    undefined,
-    undefined,
-    "notifications.github.example.project.pr.7.checks",
+    "corrupt",
   ],
   ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
   ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "corrupt"],
@@ -3573,6 +3566,13 @@ const topicCases: readonly TopicCase[] = [
     "notifications.envoy.exceptions.notifications.github.example.project.pr.7.checks",
     "agent",
   ],
+  ["CI lane workflow job", "notifications.ci.example.project.workflow_job", "agent"],
+  ["CI lane workflow run", "notifications.ci.example.project.workflow_run", "agent"],
+  ["CI lane rejects check run", "notifications.ci.example.project.check_run", "corrupt"],
+  ["Slack channel message", "slack.team.channel.message", "agent"],
+  ["Slack channel kind is normalized", "slack.team.channel.app_mention", "corrupt"],
+  ["Slack thread mention", "slack.team.channel.thread.7.mention", "agent"],
+  ["Slack thread rejects another kind", "slack.team.channel.thread.7.other", "corrupt"],
   ["B5 exactly 4,032 wire bytes", `team.${"x".repeat(4013)}`, "agent"],
   ["B5 over the wire limit by one", `team.${"x".repeat(4014)}`, "corrupt"],
   ["wildcard requires more publishable bytes", `*.role.*.${"x".repeat(4023)}`, "unknown"],
@@ -3610,19 +3610,10 @@ function recordedEnvoyWait(topic: string | null, from = 0, to = 2000): StateSet 
   });
 }
 
-for (const [
-  id,
-  topic,
-  expectedByPath,
-  repository = "example/project",
-  pr = 7,
-  creditedDirectSelector = topic,
-] of topicCases) {
+for (const [id, topic, expected, repository = "example/project", pr = 7] of topicCases) {
   for (const path of ["direct", "subscription"] as const) {
     test(`Envoy topic ${id} ${path}`, () => {
       const direct = path === "direct";
-      const expected =
-        typeof expectedByPath === "string" ? expectedByPath : expectedByPath[direct ? 0 : 1];
       const envoyCalls = direct ? [] : recordedSubscription(0, topic);
       if (!direct) expect(envoyCalls).toHaveLength(1);
       const set = recordedEnvoyWait(direct ? topic : null);
@@ -3646,7 +3637,7 @@ for (const [
       const inputSource = direct ? "intervals" : "envoyCalls";
       const credited = source(
         inputSource,
-        JSON.stringify(direct ? ["example-call", creditedDirectSelector] : ["subscribe-0", topic]),
+        JSON.stringify([direct ? "example-call" : "subscribe-0", topic]),
         null
       );
       const corrupt = ["cause_unknown", "gap", [source(inputSource, topic, "corrupt")]] as const;
@@ -3695,6 +3686,12 @@ for (const [
 }
 
 test.each([
+  [
+    "an unmatched first selector",
+    "github.example.project.pr.7.checks.> notifications.dispatch.issue.EXAMPLE-1.>",
+    "notifications.dispatch.issue.EXAMPLE-1.>",
+    '["example-call","notifications.dispatch.issue.EXAMPLE-1.>"]',
+  ],
   [
     "unknown stream event",
     "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.stream.7.frobnicate",
@@ -4042,9 +4039,14 @@ test("an uncertain alias retry keeps the first unmatched call as evidence", () =
   ]);
 });
 
-test("a packed direct field orders supplementary characters before BMP private-use characters", () => {
-  const set = recordedEnvoyWait("weather.\uE000 weather.\u{10000}");
-  const split = splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+test("separate direct fields order supplementary characters before BMP private-use characters", () => {
+  const session = recoveryInput([
+    iv("message_wait", 0, 2000, [
+      ["envoy", "weather.\uE000", "example-call"],
+      ["envoy", "weather.\u{10000}", "example-call"],
+    ]),
+  ]);
+  const split = splitSession(session, exact(0, 2000));
   expect(split.slices.map(topicSlice)).toEqual([
     [
       "cause_unknown",
