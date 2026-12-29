@@ -40,9 +40,7 @@ func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
 	}
 }
 
-const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReserve
-
-const documentShutdownReserve = 5 * time.Second
+const documentShutdownTimeout = docs.ShutdownDrainBudget + docs.ShutdownReserve
 
 const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
 

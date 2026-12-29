@@ -15,6 +15,7 @@ import (
 
 type roomServer struct {
 	*websocket.Server
+	afterApply        func(room string)
 	beforeClose       func(room string)
 	afterClose        func(room string)
 	awaitingCloseGate func(room string)
@@ -29,6 +30,14 @@ type closeGate struct {
 
 func newRoomServer(server *websocket.Server) *roomServer {
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
+}
+
+func (r *roomServer) Apply(ctx context.Context, room string, fn func(doc *crdt.Doc, transact func(func(*crdt.Transaction)))) error {
+	err := r.Server.Apply(ctx, room, fn)
+	if r.afterApply != nil {
+		r.afterApply(room)
+	}
+	return err
 }
 
 func (r *roomServer) CloseRoom(room string, force bool) error {
@@ -108,10 +117,14 @@ func (r *roomServer) closeWithin(room string, doc *crdt.Doc) (bool, error) {
 	return err == nil, err
 }
 
-func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
+func (r *roomServer) retireInstance(room string, doc *crdt.Doc, tryGate bool, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	gate.Lock()
+	if !tryGate {
+		gate.Lock()
+	} else if !gate.TryLock() {
+		return false, nil
+	}
 	defer gate.Unlock()
 	if r.GetDoc(room) != doc || !unadopted() {
 		return false, nil

@@ -209,7 +209,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 }
 
 func sweepIdleRoomsNow(service *Service) {
-	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	service.closeIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 }
 
 func createDocuments(t *testing.T, database *store.Store, n int) []string {

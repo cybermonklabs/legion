@@ -31,27 +31,44 @@ func (s *Service) retireSettlementRoom(room string) {
 	}
 	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
 	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
-		return state.warmed != nil && state.warmed.doc == held
-	}); err != nil {
+		return state.warmed != nil && state.warmed.doc == held && s.unusedLocked(state)
+	}, retireOptions{}); err != nil {
 		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
 	}
 }
 
-// retireRoom closes room's open document when nothing uses it and may answers true for it. A save
-// or a write that starts meanwhile waits for the close.
-func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
+type retireOptions struct {
+	// tryGate gives up where the document's gate is taken: a forced close can hold it until an append
+	// gets the document's lock.
+	tryGate bool
+	// leaveRows closes the document without folding its stored rows.
+	leaveRows bool
+}
+
+type retirement struct {
+	done      chan struct{}
+	leaveRows bool
+}
+
+// retireRoom closes room's open document when may, asked with the document's record held, answers
+// true for it. A save or a write that starts meanwhile waits for the close.
+func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
-	err = s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	// The embedded server's Apply, since a close that is declined must not count as a use.
+	err = s.srv.Server.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		retired, retireErr = s.srv.retireInstance(room, held, func() bool {
-			if reserved = s.reserveRetirement(room, held, may); reserved != nil && s.afterRetireReserved != nil {
+		var waitErr error
+		retired, retireErr = s.srv.retireInstance(room, held, how.tryGate, func() bool {
+			reserved, waitErr = s.reserveRetirement(ctx, room, held, may, how.leaveRows)
+			if reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}
 			return reserved != nil
 		})
+		retireErr = errors.Join(retireErr, waitErr)
 	})
 	if reserved != nil {
 		if s.afterRetireLeft != nil {
@@ -65,24 +82,26 @@ func (s *Service) retireRoom(ctx context.Context, room string, may func(state *r
 	return retired, err
 }
 
-func (s *Service) reserveRetirement(room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool) *roomState {
+func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool, leaveRows bool) (*roomState, error) {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
-			return nil
+			return nil, nil
 		}
 		if retiring := state.retiring; retiring != nil {
 			s.unlockState(room, state)
-			_ = s.awaitRetirement(context.Background(), room, retiring)
+			if err := s.awaitRetirement(ctx, room, retiring); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		if !may(state, held) || !s.unusedLocked(state) {
+		if !may(state, held) {
 			s.unlockState(room, state)
-			return nil
+			return nil, nil
 		}
-		state.retiring = make(chan struct{})
+		state.retiring = &retirement{done: make(chan struct{}), leaveRows: leaveRows}
 		s.unlockState(room, state)
-		return state
+		return state, nil
 	}
 }
 
@@ -91,15 +110,15 @@ func (s *Service) endRetirement(room string, state *roomState) {
 	retiring := state.retiring
 	state.retiring = nil
 	s.unlockState(room, state)
-	close(retiring)
+	close(retiring.done)
 }
 
-func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-chan struct{}) error {
+func (s *Service) awaitRetirement(ctx context.Context, room string, retiring *retirement) error {
 	if s.awaitingRetirement != nil {
 		s.awaitingRetirement(room)
 	}
 	select {
-	case <-retiring:
+	case <-retiring.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

@@ -280,7 +280,10 @@ func (s *Service) appendFailed(room string, instance *roomInstance, started time
 }
 
 func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) error {
-	failed := a.service.roomFailed(room)
+	failed, leaveRows := a.service.readForCompaction(room)
+	if leaveRows {
+		return nil
+	}
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
@@ -289,6 +292,18 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 		a.service.roomFolded(ctx, room)
 	}
 	return err
+}
+
+// readForCompaction reads all that a compaction asks of the document's record under one hold: the
+// unlock after a read can release the record of a document that closed, and a second read would find
+// none.
+func (s *Service) readForCompaction(room string) (failed, leaveRows bool) {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false, false
+	}
+	defer s.unlockState(room, state)
+	return state.failed != nil, state.retiring != nil && state.retiring.leaveRows
 }
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {

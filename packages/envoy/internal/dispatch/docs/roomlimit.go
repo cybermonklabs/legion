@@ -123,7 +123,7 @@ func (s *Service) closeUnusedRoom() bool {
 		if !unused {
 			continue
 		}
-		closed, err := s.retireRoom(ctx, room, func(*roomState, *crdt.Doc) bool { return true })
+		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool { return s.unusedLocked(state) }, retireOptions{})
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close an unused document for the limit on open documents", "room", room, "error", err)
 		}

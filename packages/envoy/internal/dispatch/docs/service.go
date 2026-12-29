@@ -108,6 +108,12 @@ type Deps struct {
 	SettlementResumePeriod        time.Duration
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
+	// RoomIdleClock says when an unused document closes; nil is the real clock. It is apart from
+	// Clock, whose armed timers the tests read.
+	RoomIdleClock clock.Clock
+	// OpenDocumentsLimit is the limit on open documents in bytes; 0 is the share of the process's
+	// memory limit that OpenDocumentsShare names.
+	OpenDocumentsLimit int64
 }
 
 // a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
@@ -148,6 +154,7 @@ type Service struct {
 	leaveOwedOnStop             bool
 	clock                       clock.Clock
 	excerptClock                clock.Clock
+	roomIdleClock               clock.Clock
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
@@ -590,7 +597,11 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomLimit := roomLimitFor(memorybudget.Limit())
+	roomIdleClock := deps.RoomIdleClock
+	if roomIdleClock == nil {
+		roomIdleClock = clock.Real()
+	}
+	roomLimit := cmp.Or(deps.OpenDocumentsLimit, roomLimitFor(memorybudget.Limit()))
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -626,6 +637,7 @@ func New(deps Deps) *Service {
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,
+		roomIdleClock:     roomIdleClock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),
 		leaveOwedOnStop:   deps.ShutdownLeavesOwedSettlements,
@@ -693,11 +705,15 @@ func New(deps Deps) *Service {
 	if srv.RoomIdleTimeout <= 0 {
 		srv.RoomIdleTimeout = roomIdleTimeout
 	}
+	// closeIdleRooms closes the unused documents, because ygo has one timeout for all of them. The
+	// timeout stays set: without one, ygo closes a document as its last page leaves.
+	srv.ManualIdleSweep = true
 	srv.AwarenessExpiry = awarenessExpiry
 	srv.MaxAwarenessClientsPerRoom = maxAwarenessClientsPerRoom
 	srv.MaxAwarenessBytesPerRoom = maxAwarenessBytesPerRoom
 
 	service.srv = newRoomServer(srv)
+	service.srv.afterApply = service.noteRoomUse
 	service.srv.beforeClose = service.removeLocalAwareness
 	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
@@ -838,6 +854,10 @@ func poolFigures(stat *pgxpool.Stat) PoolFigures {
 }
 
 const ShutdownDrainBudget = 9 * time.Second
+
+// ShutdownReserve is the time that a stopping process gives Shutdown beyond ShutdownDrainBudget, to
+// close its open documents.
+const ShutdownReserve = 5 * time.Second
 
 func (s *Service) Shutdown(ctx context.Context) error {
 	if shutdownStartedHook != nil {
@@ -1803,12 +1823,14 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
-	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
 	s.busy.stop()
+	s.gateMu.Unlock()
+	// After the unlock, because admit takes gateMu with roomSlots.mu held.
+	s.stopIdlePass()
 }
 
 func (s *Service) admit(group *duty.Work) bool {

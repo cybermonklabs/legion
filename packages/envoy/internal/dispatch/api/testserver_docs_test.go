@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,6 +20,8 @@ type docsTestOptions struct {
 	browserPeers          bool
 	noCompactionQueue     bool
 	documentRoomIdle      time.Duration
+	roomIdleClock         clock.Clock
+	openDocumentsLimit    int64
 	leavesOwedSettlements bool
 }
 
@@ -42,5 +45,7 @@ func docsTestServiceDeps(options docsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.noCompactionQueue
 	deps.TestHooks = options.documentTestHooks
 	deps.RoomIdleTimeout = options.documentRoomIdle
+	deps.RoomIdleClock = options.roomIdleClock
+	deps.OpenDocumentsLimit = options.openDocumentsLimit
 	return deps
 }

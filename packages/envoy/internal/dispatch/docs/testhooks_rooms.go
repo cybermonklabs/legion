@@ -199,7 +199,7 @@ func (s *Service) CloseUnusedAfter(step time.Duration) error {
 	if s.hooks == nil {
 		return ErrTestHooksOff
 	}
-	s.srv.SweepIdleRooms(time.Now().Add(step))
+	s.closeIdleRooms(s.roomIdleClock.Now().Add(step))
 	return nil
 }
 

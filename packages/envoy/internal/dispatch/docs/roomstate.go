@@ -51,7 +51,7 @@ type roomState struct {
 	settleDeferred    bool
 	settleWarming     bool
 	warmed            *warmedRoom
-	retiring          chan struct{}
+	retiring          *retirement
 	settleFailures    int
 	settling          int
 	closed            bool
@@ -214,11 +214,9 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	s.rooms.CompareAndSwap(room, state, successor)
 }
 
+// unusedLocked answers whether nothing uses the document and it owes no save.
 func (s *Service) unusedLocked(state *roomState) bool {
-	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
-		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
-		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
-		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
+	return s.idleLocked(state, nil) && !state.unsettled && !s.isSettleTimerArmed(state.settle)
 }
 
 type parkedBytes struct {
@@ -479,6 +477,8 @@ type roomSlots struct {
 	limit   int64
 	charged int64
 	closing bool
+	// idlePass is the next pass over the unused documents; none is armed while no document is open.
+	idlePass clock.Timer
 }
 
 type roomSlot struct {
@@ -493,6 +493,9 @@ type residentLoad struct {
 	charge int64
 	// taken only rises, so a charge read anew can add what the document took during the read.
 	taken int64
+	// used is when the document was last used: its load began, a call inside it returned, or a page
+	// left it.
+	used  time.Time
 	ended bool
 }
 
@@ -559,8 +562,10 @@ func (s *Service) takeSocket(room string, charge int64) bool {
 }
 
 func (s *Service) releaseRoom(room string) {
+	left := s.roomIdleClock.Now()
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
+	s.roomSlots.noteUseLocked(room, left)
 	slot := s.roomSlots.rooms[room]
 	slot.sockets--
 	if slot.sockets <= 0 {
@@ -575,7 +580,7 @@ func (s *Service) releaseRoom(room string) {
 func (s *Service) roomLoaded(room string, stored int64) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	load := &residentLoad{}
+	load := &residentLoad{used: s.roomIdleClock.Now()}
 	slot := s.roomSlots.rooms[room]
 	s.roomSlots.chargeLocked(&slot.reserved, 0)
 	s.roomSlots.chargeLocked(&load.charge, roomCharge(stored))
@@ -583,6 +588,7 @@ func (s *Service) roomLoaded(room string, stored int64) *residentLoad {
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(1)
 	s.closeOverLimitLocked()
+	s.armIdlePassLocked()
 	return load
 }
 
