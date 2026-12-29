@@ -1711,6 +1711,8 @@ NATS_BOX_POD=""
 TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the server .* was refused|Unable to connect to the server: |error: .*(connect: connection refused|connection reset by peer))'
 TRANSIENT_RETRY_SECONDS=5
 COPY_EXEC_SECONDS=300
+# The judge's input reads every line of a step's logs, 12 million in an hour at ten times the load.
+STEP_FILES_SECONDS=3600
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
@@ -4272,6 +4274,17 @@ runner_has() {
   # shellcheck disable=SC2016 # expanded by the runner's sh
   got=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
   [ "${got%% *}" = "$(sha256_of "$1")" ]
+}
+
+# kubectl cp ends with 0 where its connection drops, as kubectl exec does.
+runner_put_whole() {
+  local try
+  for ((try = 1; try <= 3; try++)); do
+    runner_put "$1" "$2"
+    ! runner_has "$1" "$2" -f || return 0
+    note "the copy of ${1##*/} into the runner is not whole (try $try of 3)"
+  done
+  die "copying $1 into the runner failed: 3 copies of it came in part"
 }
 
 put_executable() {
@@ -7707,7 +7720,7 @@ replay_collect() {
   for logf in "$dir"/final-metrics-*.log; do
     [ -e "$logf" ] || continue
     base=${logf##*/}
-    runner_put "$logf" "/work/steps/$name/$base"
+    runner_put_whole "$logf" "/work/steps/$name/$base"
   done
   replay_layout_json "$name" "$dir"
   runner_put "$dir/layout.json" "/work/steps/$name/layout.json"
@@ -7736,7 +7749,7 @@ replay_collect() {
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
   runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/copy-steps.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; for f in /work/stage-logs/postgres-*; do [ -e "$f" ] && ln -f "$f" "$d/"; done; exit 0' sh "$name" ||
     note "replay-mix $name: copying copy.json, the rankings and the copy's and seed's Postgres logs into the step dir failed; job-files ships what it finds"
-  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
+  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" --exclude='./final-metrics-*.log' -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
@@ -7744,11 +7757,11 @@ replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 notes=() note_text
   for note_text in ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"}; do notes+=(-report-note "$note_text"); done
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
-  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ${notes[@]+"${notes[@]}"} ||
+  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${notes[@]+"${notes[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
