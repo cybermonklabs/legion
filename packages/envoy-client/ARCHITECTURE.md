@@ -154,6 +154,11 @@ Only an invalid session or process identity prevents presence; logs name a chang
 The hub tests use a driven clock and an in-memory NATS hub.
 `bun_test_native_roles_hub` exercises the native session grant against three pinned NATS servers, including a server loss and a change of rights.
 
+The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
+It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
+It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.
+Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
+
 ### The lease
 
 The lease keeps what happened, and works out the rest in one place.

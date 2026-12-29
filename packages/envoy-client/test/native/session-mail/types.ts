@@ -1,0 +1,230 @@
+import type {
+  CanonicalScope,
+  EnvoyPresence,
+  HeartbeatMailRequest,
+  NativeHeaders,
+  SessionHandled,
+  SessionList,
+  SessionMailCopy,
+  SessionMailGap,
+  SessionPlace,
+  SessionRefuseReason,
+} from "@legion/contracts/envoy-native";
+
+export interface Clock {
+  now(): number;
+  setTimer(ms: number, run: () => void): () => void;
+}
+
+export type Verb = "list" | "mail" | "receipt" | "refuse" | "heartbeat";
+export interface Frame {
+  readonly subject: string;
+  readonly headers: NativeHeaders;
+  readonly body: Uint8Array;
+  readonly reply?: string;
+}
+export interface Delivery extends Frame {
+  readonly kind: "answer" | "live";
+  readonly connection: string;
+  readonly at: number;
+}
+
+/** @internal raw and unknownCode replace encoded answers with deliberately invalid or future wire bytes. raw can name $request_id. */
+export interface Fault {
+  readonly request?: "lost" | { readonly lateBy: number } | { readonly twiceBy: number };
+  readonly answer?:
+    | "lost"
+    | "bad_request"
+    | { readonly lateBy: number }
+    | { readonly raw: string }
+    | { readonly tryAgain: number }
+    | { readonly unknownCode: string }
+    | { readonly mailUnknown: number };
+}
+export type LiveFault =
+  | "lost"
+  | {
+      readonly lateBy?: number;
+      readonly headers?: Readonly<Record<string, string | null>>;
+      readonly body?: string;
+    };
+export interface Call {
+  readonly at: number;
+  readonly connection: string;
+  readonly verb: Verb;
+  readonly request: Frame;
+  readonly arrivals: number[];
+  readonly answers: Delivery[];
+}
+export interface Broken {
+  readonly at: number;
+  readonly rule: string;
+  readonly connection: string;
+  readonly verb: Verb;
+  readonly seq?: bigint;
+}
+export interface Settings {
+  isAway: boolean;
+  unavailable?: number;
+  canWritePresence: boolean;
+  canNoteGaps: boolean;
+  pageSize: number;
+  seesUpTo?: bigint;
+}
+export type TopicRule =
+  | { readonly refused: string; readonly instead?: string }
+  | { readonly later: number }
+  | { readonly leaves_out: readonly string[] };
+
+export interface StoredList {
+  list: SessionList;
+  count: bigint;
+  ended: boolean;
+  writtenAt: number;
+  context: string;
+  scope: CanonicalScope;
+  waiting: Record<string, number>;
+}
+export interface Message {
+  readonly id: string;
+  readonly body: string;
+  readonly project: string;
+  readonly kind: string;
+  readonly first_at: number;
+  readonly log_id: string;
+  readonly log_seq: bigint;
+  readonly isDamaged: boolean;
+}
+export interface CopyEntry extends SessionPlace {
+  readonly type: "copy";
+  readonly copy: SessionMailCopy;
+  readonly message: Message;
+  readonly context: string;
+  lost: boolean;
+}
+export interface GapEntry extends SessionPlace {
+  readonly type: "gap";
+  readonly before: bigint;
+  readonly list_seq: bigint;
+  readonly context: string;
+  readonly first_at: number;
+}
+export type Entry = CopyEntry | GapEntry;
+export interface LogStore {
+  id: string;
+  last: bigint;
+  lists: Record<string, StoredList>;
+  messages: Record<string, Message>;
+}
+export interface SessionRecord {
+  mailbox_id: string;
+  log_id: string;
+  records_id: string;
+  stated_records_id: string;
+  writtenAt: number;
+  place: SessionPlace;
+  refused: {
+    readonly seq: bigint;
+    readonly reason: SessionRefuseReason;
+    readonly notice: string;
+  }[];
+  gaps: SessionMailGap[];
+  told: bigint[];
+  handled?: SessionHandled;
+  context?: string;
+  whole_wanted?: { readonly above?: bigint; readonly since: number };
+  lostListNoted: boolean;
+}
+export interface RecordStore {
+  id: string;
+  sessions: Record<string, SessionRecord>;
+  lists: Record<string, StoredList>;
+}
+export interface MailboxStore {
+  id: string;
+  last: bigint;
+  entries: Record<string, Entry[]>;
+  recovery?: { readonly before: string; readonly through: bigint };
+}
+export interface Moment {
+  readonly log: LogStore;
+  readonly records: RecordStore;
+  readonly mailboxes: MailboxStore;
+}
+export interface Presence {
+  readonly presence: EnvoyPresence;
+  readonly mail?: HeartbeatMailRequest;
+  readonly at: number;
+}
+export interface ProgramState {
+  started: boolean;
+  contexts: string[];
+  whole: boolean;
+  waits: Partial<Record<Verb, number>>;
+  pageWait?: { readonly mailbox: string; readonly until: number };
+  refused: string[];
+  bad: Verb[];
+}
+export interface Connection {
+  readonly session: string;
+  readonly program: string;
+  readonly rights: CanonicalScope;
+  readonly context: string;
+  up: boolean;
+  mailbox?: string;
+  firstPage: boolean;
+  reading: bigint;
+  refused: bigint[];
+  outstanding: Partial<Record<Verb, number>>;
+  liveAt: number;
+}
+export interface HostState {
+  open: string[];
+  handled: string[];
+  gaps: SessionMailGap[];
+}
+export type Pending =
+  | {
+      readonly kind: "request";
+      readonly at: number;
+      readonly order: number;
+      readonly call: number;
+      readonly fault: Fault;
+    }
+  | {
+      readonly kind: "delivery";
+      readonly at: number;
+      readonly order: number;
+      readonly frame: Delivery;
+      readonly call?: number;
+    };
+
+/** @internal All search state is plain data, including queued requests; callback functions never enter a snapshot. */
+export interface ServiceState extends Moment {
+  log: LogStore;
+  records: RecordStore;
+  mailboxes: MailboxStore;
+  settings: Settings;
+  connections: Record<string, Connection>;
+  programs: Record<string, ProgramState>;
+  presences: Record<string, Record<string, Presence>>;
+  hosts: Record<string, HostState>;
+  asked: Call[];
+  broken: Broken[];
+  output: Delivery[];
+  pending: Pending[];
+  faults: Partial<Record<Verb, Fault[]>>;
+  liveFaults: Record<string, LiveFault[]>;
+  notices: {
+    readonly session: string;
+    readonly seq: bigint;
+    readonly reason: SessionRefuseReason;
+    readonly notice: string;
+  }[];
+  topicRules: Record<string, TopicRule>;
+  holds: Record<string, number>;
+  serial: number;
+  connectionSerial: number;
+  noticeSerial: number;
+  order: number;
+}

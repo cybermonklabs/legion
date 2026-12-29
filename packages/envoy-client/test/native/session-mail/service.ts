@@ -1,0 +1,455 @@
+import {
+  type CanonicalScope,
+  isNativeSessionId,
+  type SessionMailGap,
+  sessionServiceReplyPrefix,
+  sessionServiceSubject,
+  tokenAnswerContextId,
+} from "@legion/contracts/envoy-native";
+import { Callers } from "./callers";
+import { Calls } from "./calls";
+import { Ledger } from "./ledger";
+import type { StoredMessage } from "./mailbox";
+import type {
+  Call,
+  Clock,
+  Delivery,
+  Fault,
+  Frame,
+  HostState,
+  LiveFault,
+  Moment,
+  Pending,
+  ServiceState,
+  TopicRule,
+  Verb,
+} from "./types";
+
+const bytes = new TextEncoder();
+const text = new TextDecoder();
+const VERBS: readonly Verb[] = ["list", "mail", "receipt", "refuse", "heartbeat"];
+
+export class SessionService {
+  readonly #state: ServiceState;
+  readonly #ledger: Ledger;
+  readonly #calls: Calls;
+  readonly #callers: Callers;
+  readonly #listeners = new Map<string, (frame: Delivery) => void>();
+
+  constructor(
+    readonly clock: Clock,
+    state?: ServiceState
+  ) {
+    this.#state =
+      state === undefined
+        ? {
+            log: { id: "log-1", last: 0n, lists: {}, messages: {} },
+            records: { id: "records-1", sessions: {}, lists: {} },
+            mailboxes: { id: "mailbox-1", last: 0n, entries: {} },
+            settings: { isAway: false, canWritePresence: true, canNoteGaps: true, pageSize: 100 },
+            connections: {},
+            programs: {},
+            presences: {},
+            hosts: {},
+            asked: [],
+            broken: [],
+            output: [],
+            pending: [],
+            faults: {},
+            liveFaults: {},
+            notices: [],
+            topicRules: {},
+            holds: {},
+            serial: 0,
+            connectionSerial: 0,
+            noticeSerial: 0,
+            order: 0,
+          }
+        : structuredClone(state);
+    this.#ledger = new Ledger(this.#state, clock);
+    this.#callers = new Callers(this.#ledger);
+    this.#calls = new Calls(this.#ledger, this.#callers);
+    for (const pending of this.#state.pending) this.#arm(pending);
+  }
+
+  get settings() {
+    return this.#state.settings;
+  }
+  get asked() {
+    return this.#state.asked;
+  }
+  get broken() {
+    return this.#state.broken;
+  }
+  get notices() {
+    return this.#state.notices;
+  }
+
+  connect(
+    caller: { readonly session: string; readonly program: string; readonly rights: CanonicalScope },
+    hear?: (frame: Delivery) => void
+  ): string {
+    if (!isNativeSessionId(caller.session)) throw new Error("invalid session id");
+    const context = tokenAnswerContextId(caller.rights, caller.session);
+    const name = `connection-${++this.#state.connectionSerial}`;
+    this.#state.connections[name] = {
+      ...structuredClone(caller),
+      context,
+      up: true,
+      firstPage: false,
+      reading: 0n,
+      refused: [],
+      outstanding: {},
+      liveAt: 0,
+    };
+    if (hear !== undefined) this.#listeners.set(name, hear);
+    return name;
+  }
+
+  disconnect(name: string): void {
+    const connection = this.#state.connections[name];
+    if (connection === undefined) throw new Error("unknown connection");
+    connection.up = false;
+    this.#listeners.delete(name);
+  }
+
+  send(connection: string, request: Frame): void {
+    const caller = this.#state.connections[connection];
+    if (caller === undefined) throw new Error("unknown connection");
+    if (!caller.up) return;
+    const verb = VERBS.find(
+      (verb) => request.subject === sessionServiceSubject(verb, caller.session, caller.context)
+    );
+    if (verb === undefined) {
+      this.#callers.break("subject", { connection, verb: "mail" });
+      return;
+    }
+    if (request.reply !== undefined) this.#callers.break("reply_address", { connection, verb });
+    const call: Call = {
+      at: this.clock.now(),
+      connection,
+      verb,
+      request: structuredClone(request),
+      arrivals: [],
+      answers: [],
+    };
+    this.#callers.asked(call);
+    const index = this.#state.asked.push(call) - 1;
+    const fault = this.#state.faults[verb]?.shift() ?? {};
+    if (fault.request === "lost") return;
+    const delay =
+      typeof fault.request === "object" && "lateBy" in fault.request ? fault.request.lateBy : 0;
+    this.#queue({
+      kind: "request",
+      call: index,
+      fault,
+      at: this.clock.now() + delay,
+      order: this.#state.order++,
+    });
+    if (typeof fault.request === "object" && "twiceBy" in fault.request) {
+      this.#queue({
+        kind: "request",
+        call: index,
+        fault,
+        at: this.clock.now() + fault.request.twiceBy,
+        order: this.#state.order++,
+      });
+    }
+  }
+
+  plan(verb: Verb, ...faults: readonly Fault[]): void {
+    this.#state.faults[verb] = [...(this.#state.faults[verb] ?? []), ...structuredClone(faults)];
+  }
+
+  planLive(connection: string, ...faults: readonly LiveFault[]): void {
+    this.#state.liveFaults[connection] = [
+      ...(this.#state.liveFaults[connection] ?? []),
+      ...structuredClone(faults),
+    ];
+  }
+
+  drain(): Delivery[] {
+    return this.#state.output.splice(0);
+  }
+
+  moment(): Moment {
+    const { log, records, mailboxes } = this.#state;
+    return structuredClone({ log, records, mailboxes });
+  }
+
+  restore(
+    stores: Partial<Moment>,
+    ids: { readonly log?: string; readonly records?: string; readonly mailboxes?: string } = {},
+    through?: bigint
+  ): void {
+    if (
+      stores.mailboxes !== undefined &&
+      (ids.mailboxes === undefined || ids.mailboxes === this.#state.mailboxes.id)
+    )
+      throw new Error("a mailbox restore needs a new id");
+    if (stores.log !== undefined) {
+      this.#state.log = structuredClone(stores.log);
+      this.#state.log.id = ids.log ?? stores.log.id;
+      if (this.#state.log.id !== stores.log.id) {
+        for (const entry of Object.values(this.#state.log.lists))
+          entry.list = { ...entry.list, log_id: this.#state.log.id };
+        for (const [id, message] of Object.entries(this.#state.log.messages))
+          this.#state.log.messages[id] = { ...message, log_id: this.#state.log.id };
+      }
+    }
+    if (stores.records !== undefined) {
+      this.#state.records = structuredClone(stores.records);
+      this.#state.records.id = ids.records ?? stores.records.id;
+    }
+    if (stores.mailboxes !== undefined) {
+      const before = this.#state.mailboxes.id;
+      this.#state.mailboxes = structuredClone(stores.mailboxes);
+      this.#state.mailboxes.id = ids.mailboxes ?? stores.mailboxes.id;
+      this.#state.mailboxes.recovery = { before, through: through ?? 0n };
+    }
+  }
+
+  growLog(through: bigint): void {
+    if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
+    this.#state.log.last = through;
+  }
+
+  topic(topic: string, rule?: TopicRule): void {
+    if (rule === undefined) delete this.#state.topicRules[topic];
+    else this.#state.topicRules[topic] = structuredClone(rule);
+  }
+
+  hold(seq: bigint, retry_after_ms?: number): void {
+    const key = `${this.#state.mailboxes.id}/${seq}`;
+    if (retry_after_ms === undefined) delete this.#state.holds[key];
+    else this.#state.holds[key] = retry_after_ms;
+  }
+
+  store(session: string, message: StoredMessage) {
+    const entry = this.#calls.mailbox.store(session, message);
+    if (entry === undefined) return undefined;
+    for (const frame of this.#calls.mailbox.frames(session, entry))
+      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+    return entry.seq;
+  }
+
+  copyAgain(session: string, id: string): void {
+    const message = this.#state.log.messages[id];
+    if (message === undefined) throw new Error("no message in the log");
+    const entry = this.#calls.mailbox.copy(session, message);
+    if (entry === undefined) throw new Error("no list to copy by");
+    for (const frame of this.#calls.mailbox.frames(session, entry))
+      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+  }
+
+  storeGap(session: string, options: { readonly last_lost_log_seq?: bigint } = {}): void {
+    const entry = this.#calls.mailbox.gap(session, options.last_lost_log_seq);
+    for (const frame of this.#calls.mailbox.frames(session, entry))
+      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+  }
+
+  loseCopy(session: string, seq: bigint): void {
+    const entry = this.#state.mailboxes.entries[session]?.find((entry) => entry.seq === seq);
+    if (entry?.type !== "copy") throw new Error("no copy to lose");
+    entry.lost = true;
+  }
+
+  findCopy(session: string, seq: bigint): void {
+    const entry = this.#state.mailboxes.entries[session]?.find((entry) => entry.seq === seq);
+    if (entry?.type !== "copy") throw new Error("no copy to find");
+    entry.lost = false;
+  }
+
+  noteGap(
+    session: string,
+    options: { readonly last_lost?: bigint; readonly since?: number; readonly kind?: string } = {}
+  ): SessionMailGap {
+    return this.#ledger.note(session, options);
+  }
+
+  hostHas(session: string, id: string): void {
+    const host = this.#host(session);
+    if (!host.open.includes(id)) host.open.push(id);
+  }
+
+  hostHandled(session: string, id: string): void {
+    const host = this.#host(session);
+    host.open = host.open.filter((open) => open !== id);
+    if (!host.handled.includes(id)) host.handled.push(id);
+  }
+
+  hostSaved(session: string, gap: SessionMailGap): void {
+    const host = this.#host(session);
+    host.gaps.push(structuredClone(gap));
+  }
+
+  list(session: string) {
+    const entry = this.#ledger.current(session);
+    return entry === undefined || entry.ended ? undefined : structuredClone(entry.list);
+  }
+
+  place(session: string) {
+    return structuredClone(this.#ledger.place(session));
+  }
+  handled(session: string) {
+    return structuredClone(this.#state.records.sessions[session]?.handled);
+  }
+  gaps(session: string) {
+    return structuredClone(this.#state.records.sessions[session]?.gaps ?? []);
+  }
+  presences(session: string) {
+    return structuredClone(this.#state.presences[session] ?? {});
+  }
+
+  left(session: string): bigint[] {
+    const record = this.#state.records.sessions[session];
+    return (this.#state.mailboxes.entries[session] ?? [])
+      .filter(
+        (entry) =>
+          entry.type === "copy" &&
+          !entry.lost &&
+          !this.#ledger.expired(entry) &&
+          entry.seq > (record?.place.seq ?? 0n) &&
+          !record?.refused.some(({ seq }) => seq === entry.seq)
+      )
+      .map(({ seq }) => seq);
+  }
+
+  snapshot(): ServiceState {
+    return structuredClone(this.#state);
+  }
+  clone(clock: Clock = this.clock): SessionService {
+    return new SessionService(clock, this.#state);
+  }
+
+  text(): string {
+    const {
+      asked: _,
+      broken: _b,
+      notices: _n,
+      output: _o,
+      order: _i,
+      pending,
+      ...rest
+    } = this.#state;
+    const comparable = {
+      now: this.clock.now(),
+      ...rest,
+      pending: pending.map((item) =>
+        item.kind === "request"
+          ? {
+              kind: item.kind,
+              at: item.at,
+              request: this.#state.asked[item.call]?.request,
+              fault: item.fault,
+            }
+          : { kind: item.kind, at: item.at, frame: item.frame }
+      ),
+    };
+    const canonical = (value: unknown): unknown => {
+      if (typeof value === "bigint") return { bigint: value.toString() };
+      if (value instanceof Uint8Array) return Array.from(value);
+      if (value instanceof Map)
+        return [...value]
+          .map(([key, item]) => [key, canonical(item)])
+          .sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : String(a[0]) > String(b[0]) ? 1 : 0));
+      if (Array.isArray(value)) return value.map(canonical);
+      if (value !== null && typeof value === "object")
+        return Object.fromEntries(
+          Object.entries(value)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([key, item]) => [key, canonical(item)])
+        );
+      return value;
+    };
+    return JSON.stringify(canonical(comparable));
+  }
+
+  #host(session: string): HostState {
+    this.#state.hosts[session] ??= { open: [], handled: [], gaps: [] };
+    return this.#state.hosts[session];
+  }
+
+  #queue(item: Pending): void {
+    this.#state.pending.push(item);
+    this.#arm(item);
+  }
+
+  #arm(item: Pending): void {
+    this.clock.setTimer(Math.max(0, item.at - this.clock.now()), () => {
+      const index = this.#state.pending.findIndex(({ order }) => order === item.order);
+      if (index === -1) return;
+      this.#state.pending.splice(index, 1);
+      if (item.kind === "request") this.#arrive(item.call, item.fault);
+      else {
+        const connection = this.#state.connections[item.frame.connection];
+        if (!connection?.up) return;
+        const call = item.call === undefined ? undefined : this.#state.asked[item.call];
+        call?.answers.push(item.frame);
+        this.#callers.heard(item.frame, call);
+        const listener = this.#listeners.get(item.frame.connection);
+        if (listener === undefined) this.#state.output.push(item.frame);
+        else listener(item.frame);
+      }
+    });
+  }
+
+  #arrive(index: number, fault: Fault): void {
+    const call = this.#state.asked[index];
+    if (call === undefined) throw new Error("unknown call");
+    if (this.settings.isAway) return;
+    call.arrivals.push(this.clock.now());
+    let request_id: string;
+    try {
+      const value: unknown = JSON.parse(text.decode(call.request.body));
+      if (
+        value === null ||
+        typeof value !== "object" ||
+        !("request_id" in value) ||
+        typeof value.request_id !== "string" ||
+        !/^[a-f0-9]{32}$/.test(value.request_id)
+      )
+        return;
+      request_id = value.request_id;
+    } catch {
+      return;
+    }
+    const answerFault = typeof fault.answer === "object" ? fault.answer : undefined;
+    let body: string;
+    if (answerFault !== undefined && "tryAgain" in answerFault)
+      body = this.#calls.refusal(call.verb, request_id, {
+        code: "unavailable",
+        retry_after_ms: answerFault.tryAgain,
+      });
+    else if (fault.answer === "bad_request")
+      body = this.#calls.refusal(call.verb, request_id, { code: "bad_request" });
+    else if (answerFault !== undefined && "unknownCode" in answerFault)
+      body = JSON.stringify({ request_id, refusal: { code: answerFault.unknownCode } });
+    else {
+      body = this.#calls.serve(
+        call,
+        request_id,
+        answerFault !== undefined && "mailUnknown" in answerFault
+          ? answerFault.mailUnknown
+          : undefined
+      );
+      if (answerFault !== undefined && "raw" in answerFault)
+        body = answerFault.raw.replaceAll("$request_id", request_id);
+    }
+    if (fault.answer === "lost") return;
+    const caller = this.#state.connections[call.connection];
+    if (caller === undefined) throw new Error("unknown connection");
+    const at =
+      this.clock.now() +
+      (answerFault !== undefined && "lateBy" in answerFault ? answerFault.lateBy : 0);
+    const frame: Delivery = {
+      kind: "answer",
+      connection: call.connection,
+      at,
+      subject: `${sessionServiceReplyPrefix(caller.session, caller.context)}.${request_id}`,
+      headers: [],
+      body: bytes.encode(body),
+    };
+    this.#queue({ kind: "delivery", at, frame, call: index, order: this.#state.order++ });
+  }
+}
