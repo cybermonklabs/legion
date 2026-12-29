@@ -30,6 +30,7 @@ import (
 type idleRigTaskWork struct {
 	rig      *idleWakeRig
 	t        *testing.T
+	fail     func(format string, args ...any)
 	project  string
 	mu       sync.Mutex
 	held     map[string][]idleRigTaskGiven
@@ -48,7 +49,7 @@ type idleRigTaskGiven struct {
 
 func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
-	work := &idleRigTaskWork{rig: r, t: r.t, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
+	work := &idleRigTaskWork{rig: r, t: r.t, fail: r.t.Errorf, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, slots: map[string]idleRigTaskSlot{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
@@ -247,7 +248,7 @@ func (w *idleRigTaskWork) answer(rw http.ResponseWriter, req *http.Request, body
 func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		w.t.Errorf("encode the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+		w.fail("encode the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -255,7 +256,7 @@ func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, statu
 	rw.WriteHeader(status)
 	if _, err := rw.Write(encoded); err != nil && req.Context().Err() == nil &&
 		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-		w.t.Errorf("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+		w.fail("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
 	}
 }
 

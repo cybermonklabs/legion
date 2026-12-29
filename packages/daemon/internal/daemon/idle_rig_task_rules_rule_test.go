@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -102,7 +106,7 @@ func TestTheIdleRigsDispatchFakeHoldsDispatchsTaskLaunchRules(t *testing.T) {
 func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	t.Parallel()
 	const issue, task, attempt = "T-9", "implementer", "a-1"
-	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, t: t, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, t: t, fail: t.Errorf, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
 		runs: map[string]string{"/api/v2/issues/" + issue + "/runs/" + attempt + "/launches/": issue}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{issue + "/" + attempt: task},
 		slots: map[string]idleRigTaskSlot{}}
@@ -182,5 +186,54 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	}
 	if rows := w.launchesOf(issue, attempt); len(rows) != 2 || !rows[1].Retired || rows[1].EndedAt != nil {
 		t.Errorf("the retirement left the launches %+v, want launch 2 retired with no end time: Dispatch's retirement records none", rows)
+	}
+}
+
+type failingAnswerWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (f failingAnswerWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestTheIdleRigsDispatchFakeReportsAnAnswerItCouldNotGiveALiveRequest(t *testing.T) {
+	t.Parallel()
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	fault := errors.New("the disk under the answer failed")
+	for _, tc := range []struct {
+		name     string
+		body     any
+		write    error
+		ended    bool
+		reported string
+	}{
+		{name: "an answer it cannot encode is reported", body: make(chan int), reported: "encode the Dispatch answer"},
+		{name: "a write that fails while the request is live is reported", body: "ok", write: fault, reported: "write the Dispatch answer"},
+		{name: "a write the daemon hung up on is not reported", body: "ok", write: fmt.Errorf("write tcp: %w", syscall.EPIPE)},
+		{name: "a write the daemon reset is not reported", body: "ok", write: fmt.Errorf("write tcp: %w", syscall.ECONNRESET)},
+		{name: "a write after the request ended is not reported", body: "ok", write: fault, ended: true},
+		{name: "an answer written whole is not reported", body: "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reported []string
+			w := &idleRigTaskWork{t: t, fail: func(format string, args ...any) { reported = append(reported, fmt.Sprintf(format, args...)) }}
+			asked := httptest.NewRequest(http.MethodGet, "/api/v2/issues/T-9/workflow", nil)
+			if tc.ended {
+				asked = asked.WithContext(ended)
+			}
+			var rw http.ResponseWriter = httptest.NewRecorder()
+			if tc.write != nil {
+				rw = failingAnswerWriter{ResponseRecorder: httptest.NewRecorder(), err: tc.write}
+			}
+			w.answer(rw, asked, tc.body)
+			switch {
+			case tc.reported == "" && len(reported) != 0:
+				t.Errorf("the fake reported %q, want nothing", reported)
+			case tc.reported != "" && (len(reported) != 1 || !strings.Contains(reported[0], tc.reported)):
+				t.Errorf("the fake reported %q, want one report naming %q", reported, tc.reported)
+			}
+		})
 	}
 }
