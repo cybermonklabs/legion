@@ -126,24 +126,26 @@ func (p *PgVersioned) foldBuffer() int64 {
 }
 
 type storedLog struct {
-	stamp  DocumentStamp
-	rows   int
-	bytes  int64
-	marked bool
+	stamp      DocumentStamp
+	generation int64
+	rows       int
+	bytes      int64
+	marked     bool
 }
 
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
 		select s.version, s.row_xmin, r.updates, r.bytes,
-			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
+			`+historyGenerationSQL+`
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked, &stored.generation); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -284,13 +286,14 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 }
 
 type LoadedDocument struct {
-	Doc   *crdt.Doc
-	Stamp DocumentStamp
+	Doc        *crdt.Doc
+	Stamp      DocumentStamp
+	Generation int64
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -304,5 +307,5 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
+	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
 }

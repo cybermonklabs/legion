@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -32,9 +33,10 @@ func TestAStoppedHolderIsWoken(t *testing.T) {
 		}
 		return ids
 	}
-	if got := reports(); len(got) != 1 {
-		t.Fatalf("the send leaves %d reports", len(got))
-	}
+	testwait.Until(t, "the report of the send", func() ([]string, bool) {
+		got := reports()
+		return got, len(got) == 1
+	})
 	r.pass()
 	r.clock.Pass(time.Hour)
 	r.pass()

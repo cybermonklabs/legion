@@ -1396,14 +1396,14 @@ names what is carried:
   `channel` is an id starting with `C`;
 - a `GET` on `files.slack.com`, a file's download.
 
-Before such a post goes, the proxy asks Slack's `conversations.info` about its channel with the
-grant's real token, and refuses the post when Slack calls the conversation a direct message or a
-group direct message (`is_im` or `is_mpim`), or when its answer cannot be read: Slack says only
-those fields, and not an id's prefix, tell a group direct message from a channel, and a group
-direct message may have a `C` id. An answer that named a channel serves that token's posts to that
-channel for ten minutes. A grant a `project-channels` limit holds is asked about too, so a group
-direct message an owner listed by its `C` id posts nothing, and that limit still applies beside
-this rule.
+Before a post that carries the grant's placeholder goes, the proxy checks its channel by Slack's
+`conversations.info`, asked with the grant's real token, and refuses the post when Slack
+calls the conversation a direct message or a group direct message (`is_im` or `is_mpim`), or when
+its answer cannot be read: Slack says only those fields, and not an id's prefix, tell a group direct
+message from a channel, and a group direct message may have a `C` id. An answer that named a channel
+serves that token's posts to that channel for ten minutes. A grant a `project-channels` limit holds
+is asked about too, so a group direct message an owner listed by its `C` id posts nothing, and that
+limit still applies beside this rule.
 
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the
