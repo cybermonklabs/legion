@@ -283,8 +283,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		}
 		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at, pane)
 			select $1, $2, case when $4 then `+heldByConfiguration+` else $3 end, $5 and not $4
-			where not ($4 and exists (select 1 from oauth_actor_bindings actor
-				where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2))
 			on conflict (session) do nothing`, session, principal, until, fixed, claim.Pane)
 		if err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
@@ -330,9 +328,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
 			pane = $10 and not $4
-		where session = $1 and (($4 and not exists (select 1 from oauth_actor_bindings actor
-				where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2))
-			or principal = $2 or expires_at <= now()
+		where session = $1 and ($4 or principal = $2 or expires_at <= now()
 			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
 				and expires_at <> `+heldByConfiguration+` and not $6))`,
 		session, principal, until, fixed, s.PairedWith(principal), reserved, from, ownSignIn, claim.SamePerson, claim.Pane)
