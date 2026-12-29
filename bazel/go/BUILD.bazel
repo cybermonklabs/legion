@@ -68,6 +68,19 @@ harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "go_build_tags_test",
+    size = "small",
+    src = "go-build-tags.test.sh",
+    data = [
+        "go_build_tags.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["go"],
+)
+
+# keep
 [
     tool_harness_test(
         name = "go_name_lists_" + part.replace("-", "_") + "_test",

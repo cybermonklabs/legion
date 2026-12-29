@@ -220,8 +220,8 @@ func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
 	}{
 		{"a 40-digit parent and head", strings.Repeat("a", 40), strings.Repeat("a", 40), true},
 		{"a 64-digit parent and head", strings.Repeat("a", 64), strings.Repeat("a", 64), true},
-		{"a 63-digit title", strings.Repeat("a", 40), strings.Repeat("a", 63), false},
-		{"a 65-digit title", strings.Repeat("a", 40), strings.Repeat("a", 65), false},
+		{"a 63-digit title", strings.Repeat("a", 63), strings.Repeat("a", 63), false},
+		{"a 65-digit title", strings.Repeat("a", 65), strings.Repeat("a", 65), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parent := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: row.head, Status: "in_progress", CreatedAt: created}

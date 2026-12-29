@@ -390,8 +390,8 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_listeners_refuse_a_tree_that_names_its_objects_in_two_formats(self):
         for algorithm, changed in (
-            ("sha1", "root"), ("sha1", "directory"), ("sha1", "blob"), ("sha1", "unread blob"),
-            ("sha256", "root"), ("sha256", "directory"), ("sha256", "blob"), ("sha256", "unread blob"),
+            ("sha1", "root"), ("sha1", "directory"), ("sha1", "unread blob"),
+            ("sha256", "root"), ("sha256", "directory"), ("sha256", "unread blob"),
         ):
             with self.subTest(algorithm=algorithm, changed=changed):
                 self.listener_graph(algorithm)
@@ -403,7 +403,7 @@ cat "$(dirname "$0")/trusted.json"
                 elif changed == "unread blob":
                     tree["tree"].append({"path": "README.md", "type": "blob", "sha": other})
                 else:
-                    tree["tree"][0 if changed == "directory" else 1]["sha"] = other
+                    tree["tree"][0]["sha"] = other
                 path.write_text(json.dumps(tree), encoding="utf-8")
                 result = self.run_gate("--listeners")
                 self.verdict(result, 3, "UNKNOWN")
@@ -416,18 +416,19 @@ cat "$(dirname "$0")/trusted.json"
                 self.listener_graph()
                 path = self.scratch / "listener-tree.json"
                 tree = json.loads(path.read_text(encoding="utf-8"))
+                tree["tree"].append({"path": "README.md", "type": "blob", "sha": "e" * 40})
                 if changed == "missing root":
                     del tree["sha"]
                 elif changed == "missing blob":
-                    del tree["tree"][1]["sha"]
+                    del tree["tree"][-1]["sha"]
                 elif changed == "short root":
                     tree["sha"] = "e" * 63
                 elif changed == "long root":
                     tree["sha"] = "e" * 65
                 elif changed == "uppercase blob":
-                    tree["tree"][1]["sha"] = "E" * 40
+                    tree["tree"][-1]["sha"] = "E" * 40
                 else:
-                    tree["tree"][1]["sha"] = "g" * 40
+                    tree["tree"][-1]["sha"] = "g" * 40
                 path.write_text(json.dumps(tree), encoding="utf-8")
                 result = self.run_gate("--listeners")
                 self.verdict(result, 3, "UNKNOWN")
@@ -546,8 +547,9 @@ cat "$(dirname "$0")/trusted.json"
         for head in (CANDIDATE_HEAD, "c" * 64):
             with self.subTest(head=head):
                 self.environment["GATE_TEST_CANDIDATE_HEAD"] = head
-                self.environment["GATE_TEST_CANDIDATE_ANSWER"] = "e" * len(head)
-                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=head)
+                answer = "e" * len(head)
+                self.environment["GATE_TEST_CANDIDATE_ANSWER"] = answer
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=answer)
                 result = self.run_gate("--deployment-ref", head)
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertNotIn("imagetools", self.calls.read_text(encoding="utf-8"))
