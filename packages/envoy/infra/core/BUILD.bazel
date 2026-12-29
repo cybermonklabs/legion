@@ -28,9 +28,21 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # keep
 exports_files(
-    glob(["testdata/authorization-*.golden"]),
+    glob(
+        ["testdata/authorization-*.golden"],
+        exclude = ["testdata/authorization-login-level-*.golden"],
+    ),
     visibility = [
         "//packages/envoy/natslayout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    glob(["testdata/authorization-login-level-*.golden"]),
+    visibility = [
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
 )
@@ -45,6 +57,7 @@ go_library(
         "deny_render.go",
         "input_error.go",
         "listener_env.go",
+        "login_level.go",
         "machine_id.go",
         "nats_auth.go",
         "nats_callout.go",
@@ -63,6 +76,7 @@ go_library(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
+        "//packages/envoy/natslevel",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
@@ -96,6 +110,7 @@ go_test(
         "lanes_test.go",
         "layout_helpers_test.go",
         "listener_env_test.go",
+        "login_level_test.go",
         "machine_id_test.go",
         "main_test.go",
         "nats_auth_clickhouse_test.go",
@@ -153,6 +168,7 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
+        "//packages/envoy/natslevel",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",

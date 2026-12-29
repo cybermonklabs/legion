@@ -4,11 +4,11 @@
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -74,7 +74,6 @@
+@@ -85,7 +85,6 @@
  		family(envoyLane + "mark.*.*"),
- 		family(envoyLane+"ownerwake.>", writerFanout),
+ 		family(envoyLane + "ownerwake.>"),
  		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 -		family(bus.KeptTopicPrefix + "session.>"),
- 		family(bus.KeptDaemonPrefix+">", kindRoleStorage, writerRoleStorage),
+ 		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
  		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
- 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, kindRoleStorage, writerRoleStorage}, nil),
+ 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
