@@ -121,14 +121,10 @@ func (r *stoppedOwnerRig) requireOneWakePerCopy(t *testing.T, sessionID string, 
 	seqs := r.forms.storeAll(t, copies)
 	firsts := make([][]ackRecord, len(copies))
 	for i, stored := range copies {
-		for _, listener := range waits {
-			first := r.acks.answer(t, listener.durable, seqs[i], 1)
-			if !first.waited(aloneProcessWindow) {
-				t.Errorf("listener %s sent %s to the copy on %s, want a NAK asking the server to wait the agent wait, %s", listener.name, first, stored.subject, aloneProcessWindow)
-			}
-			firsts[i] = append(firsts[i], first)
-		}
-		r.requireAcknowledged(t, r.beside, seqs[i], 1)
+		t.Run(stored.eventID, func(t *testing.T) {
+			firsts[i] = r.requireEachWaited(t, seqs[i], waits...)
+			r.requireAcknowledged(t, r.beside, seqs[i], 1)
+		})
 	}
 	if t.Failed() {
 		t.FailNow()

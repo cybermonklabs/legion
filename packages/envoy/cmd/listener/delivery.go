@@ -669,7 +669,8 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 // stops or deletes it: this one, or another where this one reads session consumers. A stopped row
 // names no listener and leaves the decision to the record. A read of the record that did not
 // answer sends the message back for the wait, and the stream's last delivery decides it as one
-// with no record (unreadAgentDelivery).
+// with no record (unreadAgentDelivery). A read of the session's consumer that did not answer sends
+// it back in the same way, and the last delivery decides it as one the consumer did not take.
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
 	switch session.HandleAgentMessage(cfg.machineID, read.interest, read.err, func() bool { return readsSessionConsumers(cfg) }) {

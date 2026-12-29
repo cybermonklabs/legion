@@ -440,26 +440,26 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 // which reports no wake, or one that is down, and no row or record tells either. Each listener
 // that decides the copy reports the same wake, which the stream stores once (agentWakeID). A
 // listener that may not read session consumers acknowledges the copy with no count where the row
-// names another listener, since it would report a copy that the session took before it stopped
-// (session.HandleAgentMessage). A row with no topics, which an emptying removal leaves, names no
-// listener (store.Interest.Owner).
+// names another listener (session.LeavesAgentMessage, which session.HandleAgentMessage asks too). A
+// row with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
-	interest, cached := cfg.registry.CachedInterest(sessionID)
-	owner := interest.Owner()
-	ours := !cached || owner == "" || owner == cfg.machineID
-	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
-		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
-			return durableHoldForConsumer, 0
-		}
+	interest, _ := cfg.registry.CachedInterest(sessionID)
+	entry, state := cfg.sessions.Lookup(sessionID)
+	recorded := notGone(state)
+	reads := func() bool { return readsSessionConsumers(cfg) }
+	left := session.LeavesAgentMessage(cfg.machineID, &interest, recorded, reads)
+	switch {
+	case recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
+		return durableHoldForConsumer, 0
+	case recorded:
 		return durableAcknowledge, 1
+	case left:
+		return durableAcknowledge, 0
 	}
-	if ours || readsSessionConsumers(cfg) {
-		return durableDeliver, 0
-	}
-	return durableAcknowledge, 0
+	return durableDeliver, 0
 }
 
 func agentSubjectSession(subject string) string {

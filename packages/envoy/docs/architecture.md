@@ -2821,7 +2821,7 @@ report, keyed on the message's dedupe key as below. That is the window between a
 process ending and the daemon's clean stop of its session reaching the listener: the record still
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
-finds the cap reached has its wake reported at once and logs WARN `listener could not hold a copy
+finds the cap reached is decided at once on the consumer's read and logs WARN `listener could not hold a copy
 for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
 and last delivery is decided there on the consumer's read with the same WARN and `reason`
 `last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
@@ -2838,7 +2838,7 @@ the WARN `listener can no longer read the session's consumer, so the copy it hol
 session's wake`.
 
 While a session has a record, a message to it whose interest row names another listener is that
-listener's to decide, and this one acknowledges it (`session.HandleAgentMessage`). A message to a
+listener's to decide, and this one acknowledges it (`session.LeavesAgentMessage`). A message to a
 session with no record, or with a record past the gone horizon, is decided by each listener whose
 user holds the session consumers' calls, whichever listener the row names. The row can name an edge
 listener, which reports no wake, or a listener that is down, and neither the row nor a record tells
@@ -2880,7 +2880,10 @@ same wait, and at the stream's 20th and last delivery the listener logs WARN `li
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last delivery it decides the
-message as for no record, the offer to the daemon first. A message to a session with no record is
+message as for no record, the offer to the daemon first. A read of the session's consumer that does
+not answer is no answer either: the message is sent back for the same wait, the listener logs WARN
+`listener could not read how far the session's consumer has read` at each such read, and at the last
+delivery it decides the message as one the consumer did not take. A message to a session with no record is
 decided at once under a wait at or below zero, on a core delivery, and on a durable delivery whose
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
 a wait at or below zero its message comes back with no delay until the last delivery.
@@ -2899,14 +2902,15 @@ The session's interest row changes nothing in the first three rows, so a session
 
 A session that ended without a clean stop keeps its record for up to the gone horizon, one hour.
 While the record stands, the send route reports no wake, and only the listener that the interest row names holds a message for the session's consumer.
-So where that listener is an edge listener, which holds none, or is down, a message that arrives while the record stands and that the consumer never takes wakes nobody.
+So where that listener is an edge listener, which holds none, a message that arrives while the record stands and that the consumer never takes wakes nobody.
+Where that listener is down, such a message wakes nobody until the listener runs again: its durable keeps the message, and the listener decides it then.
 
 At most 64 first deliveries wait at once, for the agent wait and for a session's consumer together
 — a quarter of the durable's 256 ack-pending slots, one
 of which a waiting message holds for its whole wait — and a first delivery that finds that cap
-reached reports its wake at once. With the 9 s hold that is about seven held messages a second
-of steady traffic to live sessions before one reports at once. A message sent back after a report the stream did not store, or
-after a read that did not answer, takes a free slot when there is one and is sent back whether or
+reached is decided at once: a live session's on one read of its consumer, and one of a session with no record as above. With the 9 s hold that is about seven held messages a second
+of steady traffic to live sessions before one is decided at once. A message sent back after a report the stream did not store, or
+after a read of the record or of the session's consumer that did not answer, takes a free slot when there is one and is sent back whether or
 not it got one, so the 64 bounds the first deliveries' waits alone. The 64 is one budget for the
 whole listener: a single set, made once at start and shared by every delivery handler built from
 it, the one a self-health rebind builds after a NATS flap included, so a rebind opens no second

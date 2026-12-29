@@ -58,8 +58,6 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 				slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
-			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
-			return
 		}
 	}
 	if !reads {
