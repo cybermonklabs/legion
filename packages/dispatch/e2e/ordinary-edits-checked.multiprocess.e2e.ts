@@ -6,7 +6,7 @@
  *  Postgres */
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
-import { Y } from "@legion/proof-editor/sync-wire";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { baseUrl, createIssue, createProject } from "./api";
 import {
@@ -1048,10 +1048,29 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
   }
 });
 
-const UNSTORED_WATCH_MS = 2_000;
+const MARKER_MS = 30_000;
 
-async function receivesNothingOf(page: OnePage, range: ClientClockRange, what: string) {
-  await page.page.waitForTimeout(UNSTORED_WATCH_MS);
+async function receivesNothingOf(
+  page: OnePage,
+  marker: OnePage,
+  range: ClientClockRange,
+  what: string
+) {
+  const before = lastFrameIndex(page.transport);
+  await marker.page.keyboard.press("ArrowLeft");
+  await marker.page.keyboard.press("ArrowRight");
+  await expect
+    .poll(
+      () =>
+        page.transport
+          .serverFrames()
+          .filter((frame) => frame.index > before && frame.type === MessageType.Awareness).length,
+      {
+        message: `${what}: the marker the room relayed to the page after the edit`,
+        timeout: MARKER_MS,
+      }
+    )
+    .toBeGreaterThan(0);
   expect(
     page.transport.serverFrames().filter((frame) => carriesClocks(frame, range)).length,
     what
@@ -1088,7 +1107,12 @@ test("reconnect after an unstored edit: a second page on A receives nothing of a
     await expect
       .poll(() => textOn("a", id, "live"), { message: "A's room applied P" })
       .toContain("P-edit");
-    await receivesNothingOf(receiver, p, "frames carrying P to the second page while A holds P");
+    await receivesNothingOf(
+      receiver,
+      author,
+      p,
+      "frames carrying P to the second page while A holds P"
+    );
     await expect(documentEditor(receiver.page)).not.toContainText("P-edit");
     expect(await textOn("b", id, "stored"), "P is not stored").not.toContain("P-edit");
 
@@ -1299,6 +1323,7 @@ test("reconnect after an unstored paragraph added and then deleted: a second pag
       .toBe(true);
     await receivesNothingOf(
       receiver,
+      author,
       p,
       "frames carrying the author's paragraph to the second page while A holds it"
     );

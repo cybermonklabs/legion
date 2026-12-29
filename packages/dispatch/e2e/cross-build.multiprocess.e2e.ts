@@ -1348,6 +1348,10 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
 
 const crossProcessHeldMs = 8_000;
 
+const crossProcessHeldFloorMs = 2_000;
+
+const crossProcessHeldSamples = 12;
+
 const crossProcessReleasedMs = 30_000;
 
 const capableSocket = {
@@ -1458,6 +1462,14 @@ async function sampleUntil(
     await sleep(everyMs);
   }
   return samples;
+}
+
+function sampledEnough(until: number, count: number): (sample: CrossProcessSample) => boolean {
+  let taken = 0;
+  return (sample) => {
+    taken += 1;
+    return taken >= count && sample.at >= until;
+  };
 }
 
 function firstReceiptHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
@@ -1588,7 +1600,11 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const sentAt = Date.now();
     await sendUpdate(replayer, id, edit);
     const take = () => crossProcessSample(id, edit, others, { replayer });
-    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    const held = await sampleUntil(
+      sentAt + crossProcessHeldMs,
+      take,
+      sampledEnough(sentAt + crossProcessHeldFloorMs, crossProcessHeldSamples)
+    );
     await gate.commit();
     const releasedAt = Date.now();
     const released = await sampleUntil(
@@ -1604,6 +1620,10 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
       `safe delete: receipt on B: ${JSON.stringify({ held, released, releasedAt, sentAt })}`
     );
     expect(held.length, "samples while the store was held").toBeGreaterThan(5);
+    expect(
+      (held.at(-1)?.at ?? sentAt) - sentAt,
+      "the hold of the store the samples of G cover"
+    ).toBeGreaterThanOrEqual(crossProcessHeldFloorMs);
     expect(
       held.filter((sample) => sample.stored),
       "samples in which doc_updates held G while the store was held"

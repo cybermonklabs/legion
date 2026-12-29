@@ -34,6 +34,8 @@ const TYPED = "Typed while A was stopped.";
 
 const HOLD_MS = 10_000;
 
+const RELEASE_MS = 1;
+
 const CLOSE_MS = 15_000;
 
 interface OpenDocument {
@@ -50,6 +52,7 @@ interface OpenDocument {
 interface StaleRoom {
   readonly heldUntil: number;
   readonly closesBefore: number;
+  readonly release: () => Promise<void>;
 }
 
 async function openOnA(browser: Browser): Promise<OpenDocument> {
@@ -104,7 +107,14 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
     await frozen.release();
   }
   expect(removed.status, `alice's removal of the document on B: ${removed.body}`).toBe(204);
-  return { closesBefore, heldUntil };
+  const release = async (): Promise<void> => {
+    const released = await page.request.post(`${artifactUrl}/_test/hold-persistence`, {
+      data: { duration: `${RELEASE_MS}ms` },
+      headers: { "Content-Type": "application/json", Origin: origin, ...pinnedTo("a") },
+    });
+    expect(released.status(), await released.text()).toBe(204);
+  };
+  return { closesBefore, heldUntil, release };
 }
 
 async function staleRoomClosed(open: OpenDocument, stale: StaleRoom): Promise<void> {
@@ -197,6 +207,12 @@ async function readsOnAUntilStaleRoomCloses(
   while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
     reads.push(await readDocumentOnA(open, part));
     closes = await roomClosesOnA(open);
+    if (reads.length === 1) {
+      expect(closes, "A's outlived room was open when A answered the first read").toBe(
+        stale.closesBefore
+      );
+      await stale.release();
+    }
     if (closes === stale.closesBefore) await sleep(250);
   }
   expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
@@ -217,6 +233,10 @@ test("a page that opens the document's address on A as A runs again after sleepi
   await page.goto(open.path);
   expect(Date.now(), "A answered the page while its room held").toBeLessThan(stale.heldUntil);
   await expect(page.getByText(`No artifact ${open.slug} on ${open.issue}.`)).toBeVisible();
+  expect(await roomClosesOnA(open), "A's outlived room was open when A answered the page").toBe(
+    stale.closesBefore
+  );
+  await stale.release();
   await staleRoomClosed(open, stale);
   expect
     .soft(await showedTyped(), "the page showed a keystroke typed into A's outlived room")

@@ -72,6 +72,7 @@ type testHooks struct {
 	catchUpCauses map[string]catchUpCause
 	forLoads      map[string]keptForLoad
 	holds         map[string]time.Time
+	holdChanges   map[string]chan struct{}
 	flushHolds    map[string]chan struct{}
 	pauses        map[livePauseKey]*livePause
 	socketPauses  map[socketPauseKey]*livePause
@@ -158,6 +159,7 @@ func newTestHooks() *testHooks {
 		catchUpCauses: make(map[string]catchUpCause),
 		forLoads:      make(map[string]keptForLoad),
 		holds:         make(map[string]time.Time),
+		holdChanges:   make(map[string]chan struct{}),
 		flushHolds:    make(map[string]chan struct{}),
 		pauses:        make(map[livePauseKey]*livePause),
 		socketPauses:  make(map[socketPauseKey]*livePause),
@@ -245,7 +247,7 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
+	h.holdUntilLocked(artifactID, time.Now().Add(duration))
 	delete(h.flushHolds, artifactID)
 	return nil
 }
@@ -257,9 +259,17 @@ func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
+	h.holdUntilLocked(artifactID, time.Now().Add(duration))
 	h.flushHolds[artifactID] = make(chan struct{})
 	return nil
+}
+
+func (h *testHooks) holdUntilLocked(artifactID string, until time.Time) {
+	if changed := h.holdChanges[artifactID]; changed != nil {
+		close(changed)
+	}
+	h.holdChanges[artifactID] = make(chan struct{})
+	h.holds[artifactID] = until
 }
 
 func (h *testHooks) releaseFlushHold(artifactID string) {
@@ -487,20 +497,27 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	until := h.holds[artifactID]
-	flushed := h.flushHolds[artifactID]
-	h.mu.Unlock()
-	wait := time.Until(until)
-	if wait <= 0 {
+	for {
+		h.mu.Lock()
+		until := h.holds[artifactID]
+		flushed := h.flushHolds[artifactID]
+		changed := h.holdChanges[artifactID]
+		h.mu.Unlock()
+		wait := time.Until(until)
+		if wait <= 0 {
+			return
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-flushed:
+		case <-changed:
+			timer.Stop()
+			continue
+		case <-ctx.Done():
+		}
+		timer.Stop()
 		return
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-flushed:
-	case <-ctx.Done():
 	}
 }
 
