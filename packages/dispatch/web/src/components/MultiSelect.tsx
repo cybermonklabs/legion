@@ -1,5 +1,6 @@
-import { Listbox, scrollToShow, shownSpan } from "@legion/design/ui";
+import { type IconName, Listbox, scrollToShow, shownSpan, ToolbarButton } from "@legion/design/ui";
 import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -14,17 +15,16 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
   borderDefault,
-  card,
   pageLineBorder,
   pageMutedText,
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
-import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
+import { type PanelDismissal, PanelPopover } from "./PanelPopover";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -59,7 +59,7 @@ export interface ListMarks {
 export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
 
 const ON_PAGE = {
-  panel: `${pageHairBorder} ${pagePaperBg}`,
+  panel: pageHairBorder,
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
@@ -98,6 +98,7 @@ interface SharedProps {
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
+  readonly triggerGlyph?: { readonly icon: IconName; readonly tinted: boolean };
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
@@ -140,6 +141,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     normalizeValue = fold,
     onOpenChange,
     onQueryChange,
+    onScrollEnd,
     onTriggerFocus,
     open,
     options,
@@ -154,6 +156,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     triggerAriaLabel,
     triggerClassName,
     triggerDescribedBy,
+    triggerGlyph,
     triggerTextClassName = "",
     triggerTitle,
     wholeWords,
@@ -337,10 +340,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const [footKept, setFootKept] = useState(false);
   const drawsFoot = open && clearable && (selected.length > 0 || footKept);
   if (drawsFoot !== footKept) setFootKept(drawsFoot);
-  const headRef = useRef<HTMLLabelElement>(null);
+  const [head, setHead] = useState<HTMLLabelElement | null>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const rowsShown = () => {
-    const head = headRef.current;
     const box = head?.parentElement ?? null;
     if (head === null || box === null) return null;
     const top = head.getBoundingClientRect().bottom;
@@ -385,7 +387,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   });
   useLayoutEffect(() => {
     const opened = opening.current;
-    if (opened === null || opened.query !== query) return;
+    if (opened === null || head === null || opened.query !== query) return;
     const drawn = rows.map((row) =>
       JSON.stringify(
         row === createValue ? [row, createLabel(row)] : [row, labelOf(row), optionDetail?.(row)]
@@ -397,7 +399,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (rows.includes(opened.value)) showOption(opened.value);
   });
   useEffect(() => {
-    const head = headRef.current;
     const box = head?.parentElement ?? null;
     const kept = opening.current;
     if (!open || kept === null || head === null || box === null) return;
@@ -426,7 +427,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       box.removeEventListener("focusin", outsideHead, true);
       box.removeEventListener("keydown", keyed, true);
     };
-  }, [open]);
+  }, [head, open]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event)) return;
@@ -469,86 +470,102 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ? nameId
       : `${nameId} ${shownId}`;
 
-  const ownTrigger = (
-    <>
-      {single ? (
-        <span hidden id={nameId}>
-          {triggerName}
-        </span>
-      ) : null}
-      <button
-        aria-controls={open ? panelId : undefined}
-        aria-describedby={triggerDescribedBy}
-        aria-disabled={ariaDisabled || undefined}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-label={single ? undefined : triggerAriaLabel}
-        aria-labelledby={namedBy}
-        className={trigger}
-        data-control={control}
-        {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
-        {...marks?.trigger}
-        disabled={disabled}
-        onClick={() => {
-          if (open) onOpenChange(false, "trigger");
-          else onOpenChange(true);
-        }}
-        onFocus={(event) => {
-          if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
-        }}
-        onKeyDown={handleTriggerKeyDown}
-        ref={triggerRef}
-        type="button"
-      >
-        {chevron ? (
-          <span className="flex min-w-0 grow items-center gap-1" id={single ? shownId : undefined}>
-            {tooltips ? (
-              <TruncatedText
-                className={`min-w-0 grow ${triggerTextClassName}`}
-                title={triggerTitle ?? pickedLabel}
-              >
-                {triggerText}
-              </TruncatedText>
-            ) : (
-              <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
-                {triggerText}
-              </span>
-            )}
-            <ChevronIcon expanded={open} />
+  const pressed = {
+    "aria-controls": open ? panelId : undefined,
+    "aria-describedby": triggerDescribedBy,
+    "aria-disabled": ariaDisabled || undefined,
+    "aria-expanded": open,
+    "aria-haspopup": "listbox",
+    "aria-label": single ? undefined : triggerAriaLabel,
+    "aria-labelledby": namedBy,
+    "data-control": control,
+    ...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {}),
+    ...marks?.trigger,
+    onClick: () => {
+      if (open) onOpenChange(false, "trigger");
+      else onOpenChange(true);
+    },
+    onFocus: (event: FocusEvent<HTMLButtonElement>) => {
+      if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
+    },
+    onKeyDown: handleTriggerKeyDown,
+    ref: triggerRef,
+  } as const;
+  const ownTrigger =
+    triggerGlyph !== undefined ? (
+      <ToolbarButton
+        {...pressed}
+        glyph={triggerGlyph.icon}
+        glyphOnly
+        label={label}
+        size={size}
+        tone={triggerGlyph.tinted ? "tint" : "quiet"}
+      />
+    ) : (
+      <>
+        {single ? (
+          <span hidden id={nameId}>
+            {triggerName}
           </span>
-        ) : single ? (
-          <span
-            className={triggerTextClassName === "" ? undefined : triggerTextClassName}
-            id={shownId}
-          >
-            {triggerText}
-          </span>
-        ) : (
-          triggerText
-        )}
-      </button>
-    </>
-  );
+        ) : null}
+        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that shows its value and takes a class of its own from each caller; the design package has no part with those looks */}
+        <button {...pressed} className={trigger} disabled={disabled} type="button">
+          {chevron ? (
+            <span
+              className="flex min-w-0 grow items-center gap-1"
+              id={single ? shownId : undefined}
+            >
+              {tooltips ? (
+                <TruncatedText
+                  className={`min-w-0 grow ${triggerTextClassName}`}
+                  title={triggerTitle ?? pickedLabel}
+                >
+                  {triggerText}
+                </TruncatedText>
+              ) : (
+                <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
+                  {triggerText}
+                </span>
+              )}
+              <ChevronIcon expanded={open} />
+            </span>
+          ) : single ? (
+            <span
+              className={triggerTextClassName === "" ? undefined : triggerTextClassName}
+              id={shownId}
+            >
+              {triggerText}
+            </span>
+          ) : (
+            triggerText
+          )}
+        </button>
+      </>
+    );
 
   return (
     <>
       {anchorRef === undefined ? ownTrigger : null}
       {open ? (
-        <AnchoredPanel
+        <PanelPopover
           anchorRef={anchorRef ?? triggerRef}
-          className={`max-h-72 w-[294px] max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border p-1 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
+          className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
+          data-palette={tooltips ? undefined : "page"}
+          dialog={anchorRef !== undefined}
           focusOnOpen={focusOnOpen}
           id={panelId}
-          onDismiss={(how) => onOpenChange(false, how)}
-          onScrollEnd={props.onScrollEnd}
-          overflowAnchor={single ? undefined : "none"}
+          label={anchorRef === undefined ? undefined : label}
+          onOpenChange={onOpenChange}
+          onScroll={({ currentTarget }) => {
+            const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+          }}
+          open
+          returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
           staysPut={staysPut}
-          {...(anchorRef === undefined
-            ? {}
-            : { label, returnFocusRef: openerRef, role: "dialog" as const })}
         >
           <FieldSearch
-            headRef={headRef}
+            headRef={setHead}
             input={{
               "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
               "aria-controls": listboxId,
@@ -642,7 +659,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               }
             />
           )}
-        </AnchoredPanel>
+        </PanelPopover>
       ) : null}
     </>
   );

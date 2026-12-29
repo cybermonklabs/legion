@@ -16,6 +16,7 @@ import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { firstFocusableIn, focusableIn } from "./focus-place";
+import type { PanelDismissal } from "./PanelPopover";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 import { leastHeight, moveAnchor } from "./panel-room";
 
@@ -35,8 +36,6 @@ interface Placement {
   readonly maxHeight?: number;
   readonly top: number;
 }
-
-export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
 
 export function AnchoredPanel({
   align = "left",

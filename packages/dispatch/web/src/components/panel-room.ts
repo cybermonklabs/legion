@@ -49,7 +49,8 @@ export function moveAnchor(anchor: HTMLElement, by: number): void {
 
 export function useRoomToOpen(
   popup: HTMLElement | null,
-  anchorRef: RefObject<HTMLElement | null>
+  anchorRef: RefObject<HTMLElement | null>,
+  putAt: RefObject<DOMRect | null>
 ): void {
   useLayoutEffect(() => {
     if (popup === null) return;
@@ -57,7 +58,7 @@ export function useRoomToOpen(
     const makeRoom = () => {
       const anchor = anchorRef.current;
       if (anchor === null || scrolled) return;
-      const at = anchor.getBoundingClientRect();
+      const at = putAt.current ?? anchor.getBoundingClientRect();
       const end = window.innerHeight - EDGE;
       const below = end - Math.max(EDGE, at.bottom + GAP);
       const above = Math.min(at.top - GAP, end) - EDGE;
@@ -76,5 +77,5 @@ export function useRoomToOpen(
       contents.disconnect();
       window.removeEventListener("scroll", leaveItThere, true);
     };
-  }, [anchorRef, popup]);
+  }, [anchorRef, popup, putAt]);
 }

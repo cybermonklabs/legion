@@ -13,7 +13,7 @@ import { ErrorBoundary } from "../features/shell/ErrorBoundary";
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { card } from "../theme/shell-classes";
-import type { PanelPopoverProps } from "./PanelPopoverBody";
+import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelNesting } from "./panel-nesting";
 import { loadPanelParts } from "./panel-parts-store";
 
@@ -49,9 +49,10 @@ export function WaitingPanel({
   focusOnOpen = true,
   label,
   onOpenChange,
+  returnFocusRef = anchorRef,
 }: Pick<
   PanelPopoverProps,
-  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange"
+  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange" | "returnFocusRef"
 >): ReactNode {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties>();
@@ -59,9 +60,9 @@ export function WaitingPanel({
   const [failure, setFailure] = useState<Failure>();
   const { container, layer } = usePopupLayer();
   const parent = container != null && "current" in container ? container.current : container;
-  const close = useRef(() => onOpenChange(false));
-  close.current = () => onOpenChange(false);
-  usePanelNesting(box, anchorRef, () => close.current());
+  const close = useRef((how: PanelDismissal) => onOpenChange(false, how));
+  close.current = (how) => onOpenChange(false, how);
+  usePanelNesting(box, anchorRef, () => close.current("dialog"));
 
   useEffect(() => {
     let waiting = true;
@@ -89,17 +90,18 @@ export function WaitingPanel({
   }, [align, anchorRef]);
 
   useLayoutEffect(() => {
-    const moveOn = ({ target }: Event) => {
+    const moveOn = ({ target, type }: Event) => {
       if (!(target instanceof Node)) return;
-      if (box?.contains(target) || anchorRef.current?.contains(target)) return;
-      close.current();
+      const own = [box, anchorRef.current, returnFocusRef.current];
+      if (own.some((element) => element?.contains(target))) return;
+      close.current(type === "click" ? "press" : "tab");
     };
     const cancelOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      anchorRef.current?.focus();
-      close.current();
+      returnFocusRef.current?.focus();
+      close.current("escape");
     };
     document.addEventListener("click", moveOn, true);
     document.addEventListener("focusin", moveOn, true);
@@ -111,7 +113,7 @@ export function WaitingPanel({
       document.removeEventListener("input", moveOn, true);
       window.removeEventListener("keydown", cancelOnEscape, true);
     };
-  }, [anchorRef, box]);
+  }, [anchorRef, box, returnFocusRef]);
 
   useLayoutEffect(() => {
     if (failure === undefined) return;

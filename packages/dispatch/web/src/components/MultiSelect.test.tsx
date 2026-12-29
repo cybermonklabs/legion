@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -7,6 +7,7 @@ import { useState } from "react";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 function Host({
@@ -274,7 +275,8 @@ function layOutList(
 ): HTMLElement {
   const listbox = screen.getByRole("listbox");
   const box = listbox.parentElement;
-  const head = screen.getByRole("combobox").parentElement;
+  const search = screen.getByRole("combobox");
+  const head = search.parentElement;
   if (box === null || head === null) throw new Error("the list is drawn outside its panel");
   const drawn = () => [...listbox.querySelectorAll('[role="option"]')];
   const tall = (options: readonly Element[]) =>
@@ -296,6 +298,7 @@ function layOutList(
   trigger.getBoundingClientRect = () => new DOMRect(0, 52, 120, 44);
   box.getBoundingClientRect = () => new DOMRect(0, 100, 256, 288);
   head.getBoundingClientRect = () => new DOMRect(1, 101, 254, 61);
+  search.getBoundingClientRect = () => new DOMRect(41, 109, 202, 44);
   const foot = clearFoot();
   if (foot !== null) layOutFoot(foot, box);
   for (const option of drawn()) {
@@ -779,11 +782,9 @@ test("an outside pointer press closes the popover", async () => {
   try {
     await user.click(screen.getByRole("button", { name: "Labels" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
-    // popover's pointerdown listener is deliberately tested without.
-    fireEvent.pointerDown(screen.getByRole("option", { name: "docs" }));
+    await user.click(screen.getByRole("option", { name: "docs" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
-    // The same press, landing outside: user-event has no press-only form for it either.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -975,8 +976,7 @@ test("Escape, Tab and an outside press close a single pick with nothing picked a
     }
 
     await user.click(trigger);
-    // A press with no release, as the multi-select's outside press above is.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(document.body);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 
     expect(screen.getByTestId("handed").textContent).toBe("");
@@ -1546,8 +1546,7 @@ test("every close tells the host what closed the list: a pick, Escape, Tab, a pr
     await user.click(trigger);
     await user.tab();
     await user.click(trigger);
-    // A press with no release, as the outside presses above are.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(document.body);
     await user.click(trigger);
     await user.click(trigger);
     expect(screen.getByTestId("closings").textContent).toBe("pick,escape,tab,press,trigger");
@@ -1881,4 +1880,36 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
   } finally {
     view.unmount();
   }
+});
+
+test("on the new issue page an open list stands on that page's ground, and its ticks keep the app's colours", async () => {
+  const user = userEvent.setup();
+  const seen: Record<string, (string | null | undefined)[]> = {};
+  for (const page of ["the issue page", "another page"]) {
+    const view = render(
+      page === "the issue page" ? (
+        <NoTooltips>
+          <Host options={["Bug", "Docs"]} />
+        </NoTooltips>
+      ) : (
+        <Host options={["Bug", "Docs"]} />
+      )
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: /^Labels/ }));
+      const list = screen.getByRole("listbox");
+      const panel = list.closest("[data-anchored-panel]");
+      seen[page] = [
+        panel?.getAttribute("data-palette"),
+        list.closest("[data-palette]") === panel ? "the panel alone" : "none",
+        String(list.querySelector("[data-palette]")),
+      ];
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(seen).toEqual({
+    "another page": [null, "none", "null"],
+    "the issue page": ["page", "the panel alone", "null"],
+  });
 });
