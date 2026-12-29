@@ -44,7 +44,7 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 	if !i.HasApp() {
 		return nil, nil
 	}
-	sources, err := markDue(ctx, tx, repo, branch)
+	sources, err := markDue(ctx, i.store.Pool, repo, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,9 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 }
 
 // markDue marks each enabled source on repo at branch for the next pass in tx and answers them.
-func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]EnabledSource, error) {
+func markDue(ctx context.Context, tx interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, repo, branch string) ([]EnabledSource, error) {
 	rows, err := tx.Query(ctx, `
 		update architecture_sources set succeeded_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2

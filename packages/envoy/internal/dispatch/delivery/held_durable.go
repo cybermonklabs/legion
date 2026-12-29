@@ -376,7 +376,6 @@ func (d *heldDurable) check(ctx context.Context) {
 		}
 	default:
 		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name)
-		d.tuning.metrics.noFloorAge(d.name)
 	}
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject = ""
