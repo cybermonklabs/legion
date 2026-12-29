@@ -213,7 +213,7 @@ func TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule(t *testing.T) {
 }
 
 func TestWakeTime4TheNextOwnerOfTheSliceWakes(t *testing.T) {
-	c := begin(t, func(w *world) { w.withoutMinute = true })
+	c := begin(t)
 	a := c.agent("a1", statement{})
 	c.owns(a)
 	c.freezes("a1")

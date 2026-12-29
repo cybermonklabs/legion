@@ -21,7 +21,7 @@ func (c *rigCase) sleepers(sessions ...string) {
 	}
 	c.owns(agents...)
 	c.freezes(sessions...)
-	c.keepsRoles(sessions...)
+	c.keepsRoles(errMarked, sessions...)
 }
 
 func (c *rigCase) startedBy(reason string, sessions ...string) {
@@ -38,8 +38,7 @@ func TestEnds1EndsWhileFanOutRuns(t *testing.T) {
 	c := begin(t)
 	c.sleepers("a1", "a2", "a3")
 	c.owner.resumes("a1")
-	c.operates("marks", "end", ownerA, "a2")
-	require.Equal(t, native.MarkEndOperator, c.ended("a2").Reason)
+	c.operatorEnds("a2")
 	c.movesBack("a3")
 	c.startedBy(native.MarkEndResumed, "a1")
 	c.startedBy(native.MarkEndOperator, "a2")
@@ -55,8 +54,8 @@ func TestEnds1EndsWhileFanOutIsStopped(t *testing.T) {
 	c.fanout.ends()
 	c.agents["a2"].set(func(a *agent) { a.isAway = true })
 	time.Sleep(c.ages.silence)
-	c.operates("marks", "end", ownerA, "a2")
-	c.keepsRoles("a2")
+	c.operatorEnds("a2")
+	c.keepsRoles(errHoldTime, "a2")
 	c.movesBack("a3")
 	c.owner.resumes("a1")
 	c.startedBy(native.MarkEndResumed, "a1")
@@ -64,7 +63,7 @@ func TestEnds1EndsWhileFanOutIsStopped(t *testing.T) {
 	c.losesRoles("a1", "a2")
 	standing, _ := c.standing(ownerA, "a3")
 	require.Equal(t, marks.Stands, standing)
-	c.keepsRoles("a3")
+	c.keepsRoles(errMarked, "a3")
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.startedBy(native.MarkEndMoved, "a3")
 	c.losesRoles("a3")
@@ -77,7 +76,7 @@ func TestEnds1TheOperatorEndsAMarkWhileBothServicesAreStopped(t *testing.T) {
 	c.sleepers("a1")
 	c.fanout.ends()
 	c.reads.between(func() { c.reads.isOff.Store(true) })
-	c.operates("marks", "end", ownerA, "a1")
+	c.operatorEnds("a1")
 	c.startedBy(native.MarkEndOperator, "a1")
 	c.losesRoles("a1")
 }
@@ -94,19 +93,20 @@ func TestEnds2ASessionsOwnEndWhileFanOutIsStopped(t *testing.T) {
 	ended := time.Now()
 	standing, _ := c.standing(ownerA, "a1")
 	require.Equal(t, marks.Stands, standing)
-	c.keepsRoles("a1", "b1")
+	c.keepsRoles(errMarked, "a1", "b1")
 	c.fanout = c.startFanout("fanout-2", 0)
 	require.Equal(t, native.MarkEndSession, c.ended("a1").Reason)
 	c.losesRoles("a1")
 	time.Sleep(time.Until(ended.Add(c.ages.log + time.Second)))
 	late := c.startFanout("fanout-3", 1)
-	testwait.Eventually(t, "the late slice has its state", func() bool { _, isKnown := late.slices[1].Newest("b1"); return isKnown })
-	time.Sleep(4 * c.ages.pass)
+	testwait.Eventually(t, "a mark without a list gets its answer", func() bool {
+		answer := c.mail(ownerA, "b1")
+		return late.slices[1] != nil && answer != nil && answer.State == native.AnswerStateWaits
+	})
 	standing, _ = c.standing(ownerA, "b1")
 	require.Equal(t, marks.Stands, standing, "nobody knows of the end any more")
-	c.keepsRoles("b1")
-	c.operates("marks", "end", ownerA, "b1")
-	require.Equal(t, native.MarkEndOperator, c.ended("b1").Reason)
+	c.keepsRoles(errMarked, "b1")
+	c.operatorEnds("b1")
 	c.losesRoles("b1")
 }
 
@@ -131,12 +131,13 @@ func TestEnds3And4TheEndOfAnEarlierAgentOfTheSession(t *testing.T) {
 	goesOn()
 	testwait.Eventually(t, "the new agent is frozen", next.frozen)
 	former.endsSession()
-	time.Sleep(3 * c.ages.pass)
+	c.copied("a1")
+	c.passes(2)
 	standing, mark := c.standing(ownerA, "a1")
 	require.Equal(t, marks.Stands, standing, "the end of another sign-in ends no mark")
 	require.Equal(t, c.owner.book.see("a1").ids, []string{mark.ID})
 	require.True(t, next.frozen())
-	c.keepsRoles("a1")
+	c.keepsRoles(errMarked, "a1")
 }
 
 func TestEnds5AHeldWriteOfAnOwnersProcessAfterItsSuccessorsEnd(t *testing.T) {
@@ -168,7 +169,7 @@ func TestEnds6AnEndThatAFullStoreRefusesOnce(t *testing.T) {
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	testwait.Eventually(t, "the store refuses the end", func() bool { return strings.Contains(c.fanout.failures(), "maximum bytes") })
 	time.Sleep(5 * c.ages.pass)
-	c.keepsRoles("a1")
+	c.keepsRoles(errMarked, "a1")
 	c.empties(filled)
 	require.Equal(t, native.MarkEndSession, c.ended("a1").Reason)
 	c.losesRoles("a1")
@@ -229,7 +230,7 @@ func TestEnds8AnOldProcessOfTheOwnerBetweenItsTwoReads(t *testing.T) {
 	testwait.Eventually(t, "the old process goes on", func() bool { return former.passes.Load() >= before+2 })
 	require.Equal(t, standsAt, c.revision("a1"), "the old process ends no newer mark")
 	require.True(t, c.agents["a1"].frozen())
-	c.keepsRoles("a1")
+	c.keepsRoles(errMarked, "a1")
 }
 
 func TestEnds9AStartedAgentWhosePresenceIsNotStoredYet(t *testing.T) {
@@ -243,7 +244,7 @@ func TestEnds9AStartedAgentWhosePresenceIsNotStoredYet(t *testing.T) {
 	for began := time.Now(); time.Since(began) < c.ages.silence+c.ages.hold; time.Sleep(c.ages.pass) {
 		standing, _ := c.standing(ownerA, "a1")
 		require.Equal(t, marks.Stands, standing, "the mark stands until the agent's presence is stored")
-		c.keepsRoles("a1")
+		c.keepsRoles(errMarked, "a1")
 	}
 	release()
 	require.Equal(t, native.MarkEndResumed, c.ended("a1").Reason)

@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-const askEvery = 5 * time.Second
+// AskEvery is how often a Watch asks the store.
+const AskEvery = 5 * time.Second
 
 // News is what a Watch reads of the store of marks. A markstore.Store is one.
 type News interface {
@@ -25,6 +26,9 @@ type News interface {
 // Watch follows the store of marks for each slice of one process of fan-out. It keeps the number up to
 // which it has read, so no other process can take a mark from it.
 type Watch struct {
+	// AskEvery replaces AskEvery, for a test. It is set before Run.
+	AskEvery time.Duration
+
 	news   News
 	owners []string
 	now    func() time.Time
@@ -40,7 +44,7 @@ type Watch struct {
 
 // NewWatch returns the watch over news. owners are those of ENVOY_MARK_OWNERS.
 func NewWatch(news News, owners marks.Owners, now func() time.Time) *Watch {
-	return &Watch{news: news, owners: slices.Sorted(maps.Keys(owners)), now: now, slices: map[*Marks]func(string) bool{},
+	return &Watch{AskEvery: AskEvery, news: news, owners: slices.Sorted(maps.Keys(owners)), now: now, slices: map[*Marks]func(string) bool{},
 		known: map[Name]struct{}{}, incomplete: map[string]bool{}, wantsWhole: 1, wake: make(chan struct{}, 1)}
 }
 
@@ -69,9 +73,9 @@ func (w *Watch) Detach(m *Marks) {
 	delete(w.slices, m)
 }
 
-// Run asks the store every 5 seconds until ctx ends. failed is told of each failure.
+// Run asks the store every AskEvery until ctx ends. failed is told of each failure.
 func (w *Watch) Run(ctx context.Context, failed func(error)) {
-	ask := time.NewTicker(askEvery)
+	ask := time.NewTicker(w.AskEvery)
 	defer ask.Stop()
 	for {
 		if err := w.Ask(ctx); err != nil && ctx.Err() == nil {

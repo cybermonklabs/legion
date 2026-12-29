@@ -58,17 +58,20 @@ var short = ages{
 }
 
 type world struct {
-	t                           *testing.T
-	cluster                     *testnats.Cluster
-	seeds                       map[string]string
-	admin                       *nats.Conn
-	api                         bus.JetStreamAPI
-	js                          jetstream.JetStream
-	ages                        ages
-	holds                       *holds
-	marksLimit                  int64
-	marksCopies                 int
-	withoutMarks, withoutMinute bool
+	t            *testing.T
+	cluster      *testnats.Cluster
+	seeds        map[string]string
+	admin        *nats.Conn
+	api          bus.JetStreamAPI
+	js           jetstream.JetStream
+	ages         ages
+	holds        *holds
+	marksLimit   int64
+	marksCopies  int
+	withoutMarks bool
+	// comparesEachMinute has fan-out compare its answers every ages.minute. Left out, no comparison can hide a wake
+	// that fan-out has missed.
+	comparesEachMinute bool
 }
 
 const adminName = "admin"
@@ -392,6 +395,18 @@ type process struct {
 
 	mu     sync.Mutex
 	failed map[string]int
+}
+
+// runs starts a loop of the product. It tells failed of each failure.
+func (w *world) runs(loop func(ctx context.Context, failed func(error))) *process {
+	ctx, stop := context.WithCancel(context.Background())
+	p := &process{stop: stop, done: make(chan struct{}), failed: map[string]int{}}
+	go func() {
+		defer close(p.done)
+		loop(ctx, p.fails)
+	}()
+	w.t.Cleanup(p.ends)
+	return p
 }
 
 func (w *world) start(every time.Duration, step func(context.Context) error) *process {

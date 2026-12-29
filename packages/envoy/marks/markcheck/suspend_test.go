@@ -3,6 +3,7 @@ package markcheck
 import (
 	"cmp"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestSuspend1AnAgentWhoseMailWaitsIsFrozenOnlyByItsSecondMark(t *testing.T) 
 	c.publishes(topicPrefix+"news", "two")
 	c.sends("lead", "three")
 	c.owns(a)
-	c.givesUp("a1")
+	c.givesUp("a1", ": waits since ")
 	a.set(func(a *agent) { a.leaves = false })
 	testwait.Eventually(t, "the agent has its mail", func() bool { return a.has("one") && a.has("two") })
 	c.takes("lead", "three")
@@ -47,6 +48,7 @@ func TestSuspend2AMessageFromBeforeTheMarkComesBeforeTheFreeze(t *testing.T) {
 	reached()
 	c.owner.suspends("a1")
 	c.stands("a1")
+	c.counts(1)
 	c.passes(3)
 	require.Zero(t, c.owner.book.see("a1").frozen, "a message from before the mark is not copied yet")
 	release()
@@ -70,6 +72,7 @@ func TestSuspend2AMessageAtEachStepUpToTheFreeze(t *testing.T) {
 				c.owner.suspends("a1")
 				reached()
 				c.publishes(topicPrefix+"news", "now")
+				c.copied("a1")
 				release()
 			}
 			testwait.Eventually(t, "the suspend has ended and the agent runs", func() bool {
@@ -115,7 +118,7 @@ type takeover struct {
 
 func beginTakeover(t *testing.T) *takeover {
 	t.Helper()
-	c := begin(t, func(w *world) { w.withoutMinute = true })
+	c := begin(t)
 	a := c.agent("a1", statement{topics: []string{"news"}})
 	a.set(func(a *agent) { a.leaves = true })
 	c.owns(a)
@@ -145,7 +148,9 @@ func (c *takeover) says(session, state string) {
 func (c *takeover) isRefused(f *fanout) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "the store refuses the answer of "+f.name, func() bool {
-		return strings.Contains(f.failures(), "wrong last sequence")
+		return slices.ContainsFunc(strings.Split(f.failures(), "\n"), func(line string) bool {
+			return strings.Contains(line, "the mark of a1 under ") && strings.Contains(line, "wrong last sequence")
+		})
 	})
 }
 
@@ -154,15 +159,15 @@ func TestSuspend4NoAgentIsFrozenWhileAPartDoesNotServe(t *testing.T) {
 	c := begin(t, func(w *world) { w.withoutMarks, w.ages.giveUp = true, time.Second })
 	a := c.agent("a1", statement{})
 	c.owns(a)
-	c.givesUp("a1")
+	c.givesUp("a1", "")
 	c.fanout.ends()
-	c.givesUp("a1")
+	c.givesUp("a1", "")
 	c.withoutMarks = false
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.publishes(directPrefix+"a1", "now")
 	testwait.Eventually(t, "fan-out serves", func() bool { return a.has("now") })
 	c.roles.between(func() { c.roles.isOff.Store(true) })
-	c.givesUp("a1")
+	c.givesUp("a1", "")
 	require.Zero(t, c.owner.book.see("a1").frozen)
 	c.roles.isOff.Store(false)
 	c.freezesAtLast("a1")
@@ -204,7 +209,7 @@ func TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost(t *testing.T) 
 	time.Sleep(time.Until(began.Add(5 * time.Second)))
 	c.publishes(topicPrefix+"news", "late")
 	time.Sleep(time.Until(began.Add(8 * time.Second)))
-	require.ErrorIs(t, c.softClaim("lead", "a9"), errHeld)
+	require.ErrorIs(t, c.softClaim("lead", "a9"), errMarked)
 	c.publishes(topicPrefix+"news", "last")
 	c.startFanout("fanout-3", 1)
 	book := c.owner.book
@@ -268,7 +273,7 @@ func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *test
 	next.set(func(a *agent) { a.leaves = true })
 	c.owns(next)
 	c.mailGoes("b1", "a1")
-	c.givesUp("a1")
+	c.givesUp("a1", "mail: waits since ")
 	next.set(func(a *agent) { a.leaves = false })
 	testwait.Eventually(t, "the successor has the copy", func() bool { return next.has("unread") })
 	c.finished("a1")
@@ -277,7 +282,7 @@ func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *test
 
 func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.withoutMinute, w.ages.giveUp = true, time.Second })
+	c := begin(t, func(w *world) { w.ages.giveUp = time.Second })
 	former := c.agent("b1", statement{})
 	reached, release := c.hold("fanout-1 copies in slice 1")
 	c.publishes(directPrefix+"b1", "held")
@@ -286,7 +291,7 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	next := c.agent("a1", statement{replaces: []string{"b1"}})
 	c.owns(next)
 	c.mailGoes("b1", "a1")
-	c.givesUp("a1")
+	c.givesUp("a1", "mail: waits since ")
 	release()
 	testwait.Eventually(t, "the successor has the copy", func() bool { return next.has("held") })
 	c.finished("a1")
@@ -294,7 +299,7 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	reached, release = c.hold("fanout-1 copies in slice 1")
 	next.follows()
 	reached()
-	c.givesUp("a1")
+	c.givesUp("a1", "mail: waits since ")
 	release()
 	c.freezesAtLast("a1")
 
@@ -314,7 +319,7 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 
 func TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.withoutMinute = true })
+	c := begin(t)
 	former := c.agent("b1", statement{})
 	former.set(func(a *agent) { a.isAway = true })
 	next := c.agent("a1", statement{replaces: []string{"b1"}})
@@ -329,7 +334,8 @@ func TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor(t *testing.T) {
 	c.copied("b1")
 	c.fanout.ends()
 	c.fanout = c.startFanout("fanout-2", 0, 1)
-	c.passes(5)
+	c.counts(1)
+	c.passes(2)
 	require.True(t, next.frozen(), "mail of a session that is open again wakes no other one")
 
 	former.set(func(a *agent) { a.isAway = true })
@@ -373,8 +379,9 @@ func TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes(t *testing.T) {
 	a := c.agent("a1", statement{topics: []string{"news"}})
 	c.owns(a)
 	c.freezes("a1")
+	c.fanout.ends()
 	restart := c.stopsLeader(marksStore)
-	c.startFanout("fanout-2", 0, 1)
+	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.publishes(topicPrefix+"news", "now")
 	testwait.Eventually(t, "the answer turns", func() bool { return c.mail(ownerA, "a1").State == native.AnswerStateWaits })
 	restart()
@@ -387,7 +394,7 @@ func TestSuspend11NoAgentIsFrozenWhileTheListenerServesItsSession(t *testing.T) 
 	a := c.agent("a1", statement{})
 	c.owns(a)
 	c.moves("a1", "listener")
-	c.givesUp("a1")
+	c.givesUp("a1", "mail: waits since ")
 	require.Zero(t, c.owner.book.see("a1").frozen)
 	c.moves("a1", "mail")
 	c.freezes("a1")

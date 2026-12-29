@@ -40,11 +40,7 @@ func begin(t *testing.T, change ...func(*world)) *rigCase {
 	c.reads = c.startReads()
 	c.fanout = c.startFanout("fanout-1", 0, 1)
 	c.roles = c.startRoles("roles-1")
-	t.Cleanup(func() {
-		if t.Failed() {
-			c.describe()
-		}
-	})
+	t.Cleanup(c.describe)
 	return c
 }
 
@@ -140,7 +136,8 @@ func (c *rigCase) runs(session string) {
 	c.ended(session)
 }
 
-func (c *rigCase) givesUp(session string) {
+// givesUp has the owner mark session in vain. reason is what an answer told it, "" where nobody answered in time.
+func (c *rigCase) givesUp(session, reason string) {
 	c.t.Helper()
 	before := c.owner.book.see(session)
 	c.owner.suspends(session)
@@ -148,7 +145,14 @@ func (c *rigCase) givesUp(session string) {
 		e := c.owner.book.see(session)
 		return len(e.ids) > len(before.ids) && e.State == marks.AgentRunning
 	})
-	require.Equal(c.t, before.frozen, c.owner.book.see(session).frozen, "a suspend that the owner gives up freezes no agent")
+	after := c.owner.book.see(session)
+	require.Equal(c.t, before.frozen, after.frozen, "a suspend that the owner gives up freezes no agent")
+	if told := after.whys[len(before.whys):]; reason == "" {
+		require.Empty(c.t, told, "nobody answered the mark of "+session)
+	} else {
+		require.NotEmpty(c.t, told, "an answer ended the suspend of "+session)
+		require.Contains(c.t, told[len(told)-1], reason)
+	}
 	c.ended(session)
 }
 
@@ -166,6 +170,15 @@ func (c *rigCase) passes(n int64) {
 	c.t.Helper()
 	from := c.owner.passes.Load()
 	testwait.Eventually(c.t, fmt.Sprintf("%d passes of the owner", n), func() bool { return c.owner.passes.Load() >= from+n })
+}
+
+// counts waits until fan-out has judged this many marks that stand. A wake that must not come cannot come later than
+// that but by a new event.
+func (c *rigCase) counts(standing int) {
+	c.t.Helper()
+	testwait.Eventually(c.t, fmt.Sprintf("fan-out has judged %d marks that stand", standing), func() bool {
+		return strings.Contains(string(c.fanout.served.Text(standingSeries)), fmt.Sprintf("\n%s %d\n", standingSeries, standing))
+	})
 }
 
 func (c *rigCase) mail(owner, session string) *native.Answer {
@@ -349,16 +362,26 @@ func (c *rigCase) operates(args ...string) string {
 	return string(printed)
 }
 
+// operatorEnds ends the mark of session. The end holds as soon as the command has answered.
+func (c *rigCase) operatorEnds(session string) {
+	c.t.Helper()
+	c.operates("marks", "end", ownerA, session)
+	standing, mark := c.standing(ownerA, session)
+	require.Equal(c.t, marks.Ended, standing)
+	require.Equal(c.t, native.MarkEndOperator, mark.Reason)
+}
+
 func roleOf(session string) string { return "role-of-" + session }
 
 const claimer = "z9"
 
 func (c *rigCase) outlastsTheHold() { time.Sleep(c.ages.silence + c.ages.hold) }
 
-func (c *rigCase) keepsRoles(sessions ...string) {
+// keepsRoles has another session claim the role of each of sessions, and asks for the one reason that a case is about.
+func (c *rigCase) keepsRoles(reason error, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
-		require.ErrorIs(c.t, c.softClaim(roleOf(session), claimer), errHeld, "the role of "+session+" is kept")
+		require.ErrorIs(c.t, c.softClaim(roleOf(session), claimer), reason, "the role of "+session+" is kept")
 	}
 }
 
@@ -367,7 +390,7 @@ func (c *rigCase) losesRoles(sessions ...string) {
 	for _, session := range sessions {
 		c.agents[session].set(func(a *agent) { a.isAway = true })
 		mark := c.ended(session)
-		c.keepsRoles(session)
+		c.keepsRoles(errHoldTime, session)
 		c.sends(roleOf(session), "for "+session)
 		require.Less(c.t, time.Since(mark.At), c.ages.hold, "the claim came too late to show anything")
 	}

@@ -28,7 +28,12 @@ type lease struct {
 
 func leaseKey(role string) key { return key{rolesStore, "lease." + role} }
 
-var errHeld = errors.New("the role is held")
+// Each reason for which a soft claim of a role is refused.
+var (
+	errMarked   = errors.New("the mark of its holder counts")
+	errHoldTime = errors.New("the mark of its holder counted a moment ago")
+	errHeard    = errors.New("its holder was heard a moment ago")
+)
 
 type roles struct {
 	*process
@@ -66,8 +71,8 @@ func (r *roles) claims(ctx context.Context, role, owner, session string, isSoft 
 		return err
 	}
 	if isSoft && held.Holder != "" && held.Holder != session {
-		if isFree, err := r.isFree(ctx, held.Owner, held.Holder); err != nil || !isFree {
-			return errors.Join(errHeld, err)
+		if err := r.isFree(ctx, held.Owner, held.Holder); err != nil {
+			return err
 		}
 	}
 	if _, err := write(ctx, r.conn, leaseKey(role), lease{session, owner, held.Place}, revision); err != nil {
@@ -76,19 +81,24 @@ func (r *roles) claims(ctx context.Context, role, owner, session string, isSoft 
 	return r.judge(ctx, owner, session)
 }
 
-func (r *roles) isFree(ctx context.Context, owner, session string) (bool, error) {
+func (r *roles) isFree(ctx context.Context, owner, session string) error {
 	standing, err := r.standing(ctx, owner, session)
-	if err != nil {
-		return false, err
-	}
-	if standing.Counts() || time.Since(r.lastCounted(session)) < r.w.ages.hold {
-		return false, nil
+	switch {
+	case err != nil:
+		return err
+	case standing.Counts():
+		return errMarked
+	case time.Since(r.lastCounted(session)) < r.w.ages.hold:
+		return errHoldTime
 	}
 	if err := r.w.holds.pass(ctx, r.name+" has read the mark"); err != nil {
-		return false, err
+		return err
 	}
 	heard, err := silentSince(ctx, r.api, session)
-	return time.Since(heard) >= r.w.ages.silence, err
+	if err == nil && time.Since(heard) < r.w.ages.silence {
+		return errHeard
+	}
+	return err
 }
 
 func (r *roles) standing(ctx context.Context, owner, session string) (marks.Standing, error) {

@@ -73,7 +73,8 @@ func (w *world) startFanout(name string, indexes ...int) *fanout {
 	require.NoError(w.t, err)
 	f.watch = fanoutmarks.NewWatch(f.store, bothOwners, time.Now)
 	f.watch.Register(f.served)
-	f.process = w.start(w.ages.pass, f.watch.Ask)
+	f.watch.AskEvery = w.ages.pass
+	f.process = w.runs(f.watch.Run)
 	for _, index := range indexes {
 		f.takesOver(index)
 	}
@@ -111,12 +112,10 @@ func (f *fanout) takesOver(index int) {
 		return
 	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
-	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.marks.Work), f.w.start(f.w.ages.minute, func(context.Context) error {
-		if !f.w.withoutMinute {
-			s.marks.Minute()
-		}
-		return nil
-	}))
+	f.runs = append(f.runs, f.w.runs(s.marks.Run))
+	if f.w.comparesEachMinute {
+		f.runs = append(f.runs, f.w.start(f.w.ages.minute, func(context.Context) error { s.marks.Minute(); return nil }))
+	}
 }
 
 type slice struct {
