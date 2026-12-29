@@ -164,24 +164,29 @@ export function answerBtw(
   ) => Promise<void>,
   warn: (text: string) => void,
   taken: () => void,
-): Promise<void> {
-  return (async () => {
+  track: (write: Promise<void>) => void,
+): void {
+  void (async () => {
     let body: string
     try {
       body = await ask(delivery.body)
     } catch (error) {
-      await reply(delivery, { error: messageFor(error) })
+      const errorReply = reply(delivery, { error: messageFor(error) })
+      track(errorReply)
+      await errorReply
       return
     }
     let answerPosted = false
     try {
-      await postThenRecordTake(
+      const posting = postThenRecordTake(
         () => reply(delivery, { body }),
         () => {
           answerPosted = true
           taken()
         },
       )
+      track(posting)
+      await posting
     } catch (error) {
       if (answerPosted || writeStillRunning(error)) throw error
       await reply(delivery, { error: messageFor(error) })
@@ -651,18 +656,17 @@ export function createModUserTurnRouter<Effort>(
   }
 
   const runBtw = (delivery: DispatchDelivery, acceptingSessionId: string): void => {
-    void writes.track(
-      answerBtw(
-        delivery,
-        async (question) => {
-          if (!mod.connected()) throw new Error("this session has no link to Claude Code")
-          return mod.fork(question)
-        },
-        (target, result) =>
-          lost.watch(target, result, acceptingSessionId, reply(target, result, acceptingSessionId)),
-        warn,
-        () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-      ),
+    answerBtw(
+      delivery,
+      async (question) => {
+        if (!mod.connected()) throw new Error("this session has no link to Claude Code")
+        return mod.fork(question)
+      },
+      (target, result) =>
+        lost.watch(target, result, acceptingSessionId, reply(target, result, acceptingSessionId)),
+      warn,
+      () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
+      (write) => void writes.track(write),
     )
   }
 

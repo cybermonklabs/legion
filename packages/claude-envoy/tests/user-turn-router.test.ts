@@ -46,11 +46,13 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
+  answerBtw,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
+  pendingWrites,
   takeWithdrawn,
   thinkingPicked,
   type UserTurnRouter,
@@ -65,8 +67,8 @@ import {
 import { settled, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -2818,7 +2820,11 @@ for (const { holds, writes } of [
     const first = fakeMod({
       "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
     })
-    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    const before = await harness({
+      directory,
+      link: first.link,
+      accept: () => accepted("continue"),
+    })
     expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
     await before.close()
 
@@ -2898,4 +2904,106 @@ test("a Retry that joined a message fails with it, so that its own frame comes a
   await expect(joined.settlement).rejects.toThrow("the mod went away")
   await first
   await session.close()
+})
+
+test("answerBtw: an unresolved ask does not stall idle", async () => {
+  const writes = pendingWrites()
+  const delivery: DispatchDelivery = {
+    resource: "comment",
+    id: "unresolved-ask",
+    attempt: 1,
+    mode: "btw",
+    replyFields: {},
+    issueKey: null,
+    body: "question",
+  }
+  const askHold = Promise.withResolvers<string>()
+  answerBtw(
+    delivery,
+    () => askHold.promise,
+    async () => {},
+    () => {},
+    () => {},
+    (write) => void writes.track(write),
+  )
+  // idle must return while ask is still pending
+  await writes.idle()
+  expect(writes.pending()).toBe(0)
+  askHold.resolve("done")
+})
+
+test("answerBtw: a started reply is drained by idle before returning", async () => {
+  const writes = pendingWrites()
+  const delivery: DispatchDelivery = {
+    resource: "comment",
+    id: "drain-reply",
+    attempt: 1,
+    mode: "btw",
+    replyFields: {},
+    issueKey: null,
+    body: "question",
+  }
+  const replyHold = Promise.withResolvers<void>()
+  let takenCalled = false
+  answerBtw(
+    delivery,
+    async (q) => q,
+    async () => {
+      await replyHold.promise
+    },
+    () => {},
+    () => {
+      takenCalled = true
+    },
+    (write) => void writes.track(write),
+  )
+  // The write is tracked but reply has not resolved
+  await Promise.resolve()
+  expect(writes.pending()).toBe(1)
+  expect(takenCalled).toBe(false)
+  // Release the reply
+  replyHold.resolve()
+  await writes.idle()
+  expect(writes.pending()).toBe(0)
+  expect(takenCalled).toBe(true)
+})
+
+test("answerBtw: completing after stop cannot create a late write when tracked", async () => {
+  const writes = pendingWrites()
+  const delivery: DispatchDelivery = {
+    resource: "comment",
+    id: "late-write",
+    attempt: 1,
+    mode: "btw",
+    replyFields: {},
+    issueKey: null,
+    body: "question",
+  }
+  const replyStarted = Promise.withResolvers<void>()
+  const replyHold = Promise.withResolvers<void>()
+  let takenCalled = false
+  answerBtw(
+    delivery,
+    async (q) => q,
+    async () => {
+      replyStarted.resolve()
+      await replyHold.promise
+    },
+    () => {},
+    () => {
+      takenCalled = true
+    },
+    (write) => void writes.track(write),
+  )
+  // Wait for the reply to start (simulates the server seeing the HTTP POST)
+  await replyStarted.promise
+  // At this point the test harness could call stop() and see the reply,
+  // but idle() must wait for the write to complete
+  expect(writes.pending()).toBe(1)
+  // Release the reply (simulates the HTTP response returning to client)
+  replyHold.resolve()
+  // idle() drains the write; taken() runs before idle() returns
+  await writes.idle()
+  expect(takenCalled).toBe(true)
+  expect(writes.pending()).toBe(0)
 })
