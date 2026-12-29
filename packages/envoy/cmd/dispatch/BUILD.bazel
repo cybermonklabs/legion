@@ -5,6 +5,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
+load(":request_role_tests.bzl", "request_role_tests")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -15,6 +16,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
 # gazelle:build_tags failover
+# gazelle:build_tags issuerls_previous
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
@@ -1625,4 +1627,11 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+request_role_tests(
+    data = _CURRENT_DATA,
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
 )
