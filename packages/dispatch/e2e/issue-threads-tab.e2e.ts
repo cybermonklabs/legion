@@ -1070,7 +1070,9 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
       await expect(
         opened.getByRole("heading", { name: "Implement handoff, version 2" })
       ).toBeVisible();
-      await expect(page.locator("[data-inbox-reading-title]")).toContainText(ISSUE_TITLE);
+      await expect(page.locator("[data-inbox-reading-title] a")).toHaveAccessibleName(
+        `${seeded.key} ${ISSUE_TITLE}`
+      );
       await expectFillsWindow(page, width);
       expect((await fit(page)).sideways, `sideways scroll at ${width} px`).toBe(false);
       await picture(page, testInfo, `threads-handoff-${width}.png`);
