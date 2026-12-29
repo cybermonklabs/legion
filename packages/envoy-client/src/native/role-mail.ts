@@ -41,7 +41,7 @@ export class RoleMail {
   readonly #actors = new Map<string, RoleActor>();
   readonly #questions = new Map<number, (holder: RoleHolder) => void>();
   readonly #watchers = new Set<() => void>();
-  #isCutOff = true;
+  #changes = 0;
   #up = false;
   #hasRights = true;
   #asked = 0;
@@ -95,21 +95,15 @@ export class RoleMail {
 
   heartbeatUp(): void {
     this.#beat({ kind: "up" });
-    this.#setCutOff(false);
-  }
-
-  #setCutOff(isCutOff: boolean): void {
-    this.#isCutOff = isCutOff;
-    this.#look();
   }
 
   down(): void {
-    this.#isCutOff = true;
     this.#beat({ kind: "down" });
     this.rightsEnd();
   }
 
   rightsEnd(): void {
+    this.#changes += 1;
     this.#up = false;
     for (const actor of this.#actors.values()) actor.on({ kind: "down" });
   }
@@ -119,17 +113,21 @@ export class RoleMail {
   }
 
   #connected(kind: "up" | "rights"): void {
+    this.#changes += 1;
+    const change = this.#changes;
     this.#up = true;
     this.#hasRights = true;
     this.#beat({ kind: "up" });
-    for (const actor of this.#actors.values()) actor.on({ kind });
-    this.#setCutOff(false);
+    for (const actor of this.#actors.values()) {
+      if (this.#changes !== change) return;
+      actor.on({ kind });
+    }
   }
 
   noRights(): void {
+    this.#changes += 1;
     this.#up = false;
     this.#hasRights = false;
-    this.#isCutOff = true;
     this.#beat({ kind: "no-rights" });
     for (const actor of this.#actors.values()) actor.on({ kind: "no-rights" });
     this.#tellSession({ kind: "no-rights" });
@@ -157,13 +155,17 @@ export class RoleMail {
     if (this.#hasRights && this.#heartbeat.beats > 0) {
       const last = () => this.#end?.last ?? 0;
       const isOver = (actor: RoleActor) =>
-        actor.isResting && hasEnded(actor.role, this.#clock.now(), this.#isCutOff);
+        actor.isResting && hasEnded(actor.role, this.#clock.now(), this.#isCutOff(actor));
       await this.#until(() => [...this.#actors.values()].every(isOver), last);
       this.#endRoles();
       this.#beat({ kind: "end" });
       await this.#until(() => this.#heartbeat.ending === "done", last);
     }
     this.crash();
+  }
+
+  #isCutOff({ role }: RoleActor): boolean {
+    return !this.#heartbeat.up || (this.#up && !role.up);
   }
 
   crash(): void {

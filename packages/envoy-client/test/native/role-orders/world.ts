@@ -580,10 +580,9 @@ export class OrderWorld {
 
   #judgeEnd(overAt: number): void {
     const end = this.#until;
-    if (end !== undefined && this.judge.upAt <= overAt) {
-      const usesShare =
-        this.judge.upAt <= end.receipts ? overAt > end.receipts : overAt >= end.last;
-      if (usesShare) this.judge.fail("the roles consume the presence end's reserved share");
+    const rolesBy = end && Math.max(end.receipts, (this.judge.upAt + end.last) / 2);
+    if (rolesBy !== undefined && overAt > rolesBy) {
+      this.judge.fail("the roles use up the time that the end of the presence keeps for itself");
     }
     for (const flight of this.calls.of("claim")) {
       if (this.calls.isOnItsWay(flight) && this.judge.isYoung(flight, overAt)) this.#serve(flight);

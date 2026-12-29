@@ -991,6 +991,19 @@
       "events": [
         "want",
         "time",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "ends"
+      ]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and what is owed is superseded, after the newest claim",
+      "events": [
+        "want",
+        "time",
         "claim newest served",
         "handled",
         "leases are lost",
@@ -1001,6 +1014,20 @@
     },
     {
       "name": "a slow claim wins after the leases are lost, and the host lets the role go",
+      "events": [
+        "want",
+        "time",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "release",
+        "ends"
+      ]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and the host lets the role go, after the newest claim",
       "events": [
         "want",
         "time",

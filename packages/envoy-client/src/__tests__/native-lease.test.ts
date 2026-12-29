@@ -1176,31 +1176,24 @@ test("rule 15: twenty-four hours without answers keep bounded claim facts and a 
   expect(canStillWin(desk.lease.claims, desk.lease.lookedAt, 10 * SECOND)).toBe(false);
 });
 
-test("rule 15: two old unobserved claims cannot be settled as one by a newly named epoch", () => {
+test("rule 15: an early look that is answered late does not settle the one entry for two old claims", () => {
+  const claim = { verb: "claim", mode: "soft" } as const;
   let lease = want(newLease(ME), 0);
-  lease = sent(lease, { verb: "claim", mode: "soft" }, 1, 0, least);
-  lease = sent(lease, { verb: "claim", mode: "soft" }, 2, 5 * SECOND, least);
-  const now = 726 * SECOND;
-  lease = sent(lease, { verb: "claim", mode: "soft" }, 3, now, least);
-  lease = giveUp(lease, now, "release");
-  lease = sent(lease, { verb: "read" }, 4, now, least);
-  lease = readAnswered(
-    lease,
-    4,
-    {
-      result: "lease",
-      holder: {
-        session: "s1",
-        client_instance_id: "p1",
-        holder_state: "live",
-        last_seen: 0,
-        handed_back: false,
-      },
-      holder_epoch: 1n,
-    },
-    now,
-    least
-  ).lease;
+  lease = sent(lease, claim, 1, 0, least);
+  lease = sent(lease, claim, 2, 5 * SECOND, least);
+  lease = sent(lease, { verb: "read" }, 3, 6 * SECOND, least);
+  const now = 12 * MINUTE + 6 * SECOND;
+  lease = sent(lease, claim, 4, now, least);
+  const refused = { result: "refused", reason: "not_allowed" } as const;
+  lease = claimAnswered(lease, 4, refused, now, least).lease;
+  expect(lease.claims.map(({ call }) => call)).toEqual([2]);
+  const holder = holderOf({
+    session: ME.session,
+    process: ME.process,
+    epoch: 1n,
+    handedBack: false,
+  });
+  lease = readAnswered(lease, 3, { result: "lease", holder, holder_epoch: 1n }, now, least).lease;
+  expect(epochOf(lease)).toBe(1n);
   expect(canStillWin(lease.claims, lease.lookedAt, 5 * SECOND)).toBe(true);
-  expect(lease.claims.length).toBe(2);
 });

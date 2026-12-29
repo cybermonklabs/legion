@@ -920,8 +920,8 @@ describe("a word of the host from inside a callback", () => {
 
   test("rule 9: no message goes to the host once the sending of a request has broken the connection", async () => {
     const rig = new Rig().holds(1, 2);
-    rig.given[0]?.answer("not-now");
-    rig.given[1]?.answer("handled");
+    rig.given[0]?.answer("handled");
+    rig.given[1]?.answer("not-now");
     expect(rig.since()).toEqual(["receipt reviewer"]);
     rig.onSend = () => {
       rig.onSend = () => {};
@@ -933,8 +933,8 @@ describe("a word of the host from inside a callback", () => {
 
   test("E1: a release inside the line about a request that could not be sent stops the message behind it", async () => {
     const rig = new Rig().holds(1, 2);
-    rig.given[0]?.answer("not-now");
-    rig.given[1]?.answer("handled");
+    rig.given[0]?.answer("handled");
+    rig.given[1]?.answer("not-now");
     rig.since();
     rig.onSend = () => {
       rig.onSend = () => {};
@@ -945,7 +945,20 @@ describe("a word of the host from inside a callback", () => {
       void rig.mail.release(REVIEWER, "release");
     };
     await rig.wait(5 * SECOND);
-    expect(rig.since()).not.toContain("give m1");
+    expect(rig.since()).not.toContain("give m2");
+  });
+
+  test("rule 9: a connection that breaks at the first role it reaches brings no call of the next", async () => {
+    const rig = new Rig().holds();
+    rig.mail.want(TESTER);
+    rig.mail.down();
+    rig.since();
+    rig.onSend = () => {
+      rig.onSend = () => {};
+      rig.mail.down();
+    };
+    rig.mail.up();
+    expect(rig.since().filter((what) => what.endsWith("tester"))).toEqual([]);
   });
 
   const losesAtTheClose = async (rig: Rig, inside: () => void) => {
@@ -1047,6 +1060,40 @@ describe("the program's end", () => {
     ({ result: "lease", holder: { ...HOLDER, session: "s1" }, holder_epoch: epoch }) as const;
   const text = ({ request: { verb, request } }: Sent) =>
     "holder_epoch" in request ? `${verb} ${request.holder_epoch}` : verb;
+
+  for (const isKnown of [true, false]) {
+    test(`E5: a connection that breaks again at ${isKnown ? "the receipt" : "the look"} it brings does not end the recovery`, async () => {
+      const rig = new Rig().holds(1);
+      if (!isKnown) {
+        rig.mail.up();
+        rig.given[0]?.answer("handled");
+        rig.answer("receipt", { result: "superseded" });
+      }
+      rig.mail.down();
+      rig.given[0]?.answer("handled");
+      void rig.mail.release(REVIEWER, "release");
+      void rig.mail.close(SECOND);
+      await rig.wait(700);
+      rig.onSend = () => {
+        rig.onSend = () => {};
+        throw new Error("the socket is gone");
+      };
+      rig.onLog = () => {
+        rig.onLog = () => {};
+        rig.mail.down();
+      };
+      rig.since();
+      rig.mail.up();
+      expect(rig.since()).toEqual(["beat"]);
+      await rig.wait(200);
+      rig.mail.up();
+      if (!isKnown) rig.answer("read", mine(8n));
+      await rig.wait(1);
+      rig.answer("receipt", DONE);
+      await rig.wait(1);
+      expect(rig.sent.map(text)).toContain(isKnown ? "release 7" : "release 8");
+    });
+  }
 
   test("E5: receipt and release still go before the end on a connection that comes late", async () => {
     const rig = new Rig().holds(1);
