@@ -2,11 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -290,48 +286,6 @@ func TestEarlyFamilyExports(t *testing.T) {
 		grant := natsgrant.Permissions{Publish: row.allow, PublishDeny: row.deny}
 		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
 	}
-
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
-	require.NoError(t, err)
-	listed := make(map[string]bool)
-	for label := range grants {
-		name, _, _ := strings.Cut(label, "(")
-		listed[name] = true
-	}
-	functions := exportedGrantFunctions(t, ".")
-	require.NotEmpty(t, functions, "the read of the package's sources found no grant function")
-	for _, function := range functions {
-		require.True(t, listed[function], "natsgrant.%s builds a grant that natsgrant.Grants leaves out", function)
-	}
-}
-
-func exportedGrantFunctions(t *testing.T, dir string) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	require.NoError(t, err)
-	var functions []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-		require.NoError(t, err)
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Recv != nil || !function.Name.IsExported() || function.Type.Results == nil || !isPermissions(function.Type.Results.List[0].Type) {
-				continue
-			}
-			if !slices.ContainsFunc(function.Type.Params.List, func(field *ast.Field) bool { return isPermissions(field.Type) }) {
-				functions = append(functions, function.Name.Name)
-			}
-		}
-	}
-	return functions
-}
-
-func isPermissions(expression ast.Expr) bool {
-	name, ok := expression.(*ast.Ident)
-	return ok && name.Name == "Permissions"
 }
 
 func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {

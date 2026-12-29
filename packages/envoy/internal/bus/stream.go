@@ -87,10 +87,11 @@ const (
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
-	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
-	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
-	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
-	// narrower than KVWrite (natsgrant.ListenerState).
+	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
+	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
+	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
+	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
+	// its name and declares the same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -656,8 +657,10 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
 // daemon (KeptDaemonPrefix). No session may register a topic under it
 // (ReachesPrivateStreamSubject), and no consumer of the notification stream that this package's
-// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no
-// consumer filter does (StreamSubjects). A reader of one of its notice families reads that family
+// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
+// built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
+// takes every subject the stream stores, acknowledges a record under it undelivered
+// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
@@ -693,9 +696,9 @@ func KeptRoleCursorSubject(role string) string {
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
-// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
-// filter takes. An earlier listener walks only the default role lanes and ends none of these
-// copies.
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no filter built
+// from the stream's subjects takes and whose records the listener's durable acknowledges
+// undelivered. An earlier listener walks only the default role lanes and ends none of these copies.
 const KeptRoleForPrefix = KeptTopicPrefix + "for."
 
 // KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
@@ -853,6 +856,13 @@ func listenerOwnLanePrefix(lane string) string {
 
 var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
 
+// IsReaderOwnLane reports whether a subject belongs to a reader outside the listener.
+func IsReaderOwnLane(subject string) bool {
+	return slices.ContainsFunc(readerOwnStreamLanes, func(lane string) bool {
+		return SubjectContains(lane, subject)
+	})
+}
+
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 var privateStreamSubjects = []string{
@@ -976,18 +986,18 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the list every consumer filter over the notification subjects takes, the
-// listener's durable's among them: the notification subjects the stream carries (streamSubjects)
-// and the two envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept,
-// resume and takeover lanes are in no filter. The stream's own list is StreamCarriedSubjects.
+// StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
+// envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
+// takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
+// consumerFilterAll). The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
 	return slices.Concat(streamSubjects, streamFilterLanes)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
 // the notification subjects, the listener's own lanes and the lanes of a reader outside it, and
-// neither envoy lane every consumer filter names (streamFilterLanes). A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// neither envoy lane that StreamSubjects adds (streamFilterLanes). A caller that builds or checks
+// the stream takes it.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
@@ -1185,9 +1195,6 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 	return nil
 }
 
-// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
-// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
-// which lists them through pages within ctx), then the purge of the role lanes' messages.
 func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil

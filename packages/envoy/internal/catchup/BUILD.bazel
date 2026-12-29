@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -77,12 +77,45 @@ go_test(
     ],
 )
 
+_LIVE_PARTS = {
+    "hangs": [
+        "TestAConnectionThatHangsIsLostWithinThirtySeconds",
+        "TestAServerThatStandsStillForAMomentKeepsTheConnection",
+        "TestAStopEndsInTimeWhereTheConnectionIsLost",
+        "TestAStopLeavesBehindASignInThatNoServerAnswers",
+        "TestTheHealthPagesDoNotWaitForServersThatHang",
+    ],
+    "silent_cuts": ["TestNoSessionLooksGoneWhereConnectionsDieUnheard"],
+}
+
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     size = "small",
     of = "catchup_test",
-    args = ["-test.parallel=8"],
+    args = [
+        "-test.parallel=8",
+        "-test.skip",
+        anchored([name for part in _LIVE_PARTS.values() for name in part]),
+    ],
     deadline = 60,
+    shared_inner = True,
     tag = "natslive",
 )
+
+# keep
+[
+    go_test_part(
+        name = "catchup_natslive_%s_test" % part,
+        size = "small",
+        of = "catchup_natslive_test",
+        args = [
+            "-test.parallel=8",
+            "-test.run",
+            anchored(names),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for part, names in _LIVE_PARTS.items()
+]
