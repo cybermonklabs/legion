@@ -27,7 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1829,7 +1829,7 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, pro
 
 func issueListQueryKeys(t *testing.T) []string {
 	t.Helper()
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}
