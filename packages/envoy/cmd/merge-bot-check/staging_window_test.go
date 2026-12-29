@@ -217,6 +217,14 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
+		// Where ci did not pass, the bot has no verdict to land on: the report job's failure
+		// decides nothing and the recorded verdict stands.
+		{"split-run-with-ci-skipped-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "failure"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
 		{"lands-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
