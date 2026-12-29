@@ -1004,11 +1004,13 @@ export function reviewProxyFor(
   const proxy = approveRouteProxy(route);
   if (Bun.semver.order(bun, RESPECT_NO_PROXY_SINCE) >= 0) return { proxy };
   if (Bun.semver.order(bun, NO_PROXY_ON_NAMED_PROXY_SINCE) < 0) return { proxy: proxy.url };
-  const lower = env.no_proxy ?? "";
+  const lowercaseVariable = "no_proxy";
+  const uppercaseVariable = "NO_PROXY";
+  const lower = env[lowercaseVariable] ?? "";
   const bypass: NoProxyBypass =
     lower === ""
-      ? { variable: "NO_PROXY", value: env.NO_PROXY ?? "" }
-      : { variable: "no_proxy", value: lower };
+      ? { variable: uppercaseVariable, value: env[uppercaseVariable] ?? "" }
+      : { variable: lowercaseVariable, value: lower };
   return bypass.value === "" ? { proxy: proxy.url } : { proxy: proxy.url, bypass };
 }
 
