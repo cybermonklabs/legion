@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,7 +183,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	}
 	rowOf := func(key string) (row string) {
 		t.Helper()
-		if err := store.Pool.QueryRow(ctx, `select ctid::text || ' ' || xmin::text from issues where key = $1`, key).Scan(&row); err != nil {
+		if err := store.Pool.QueryRow(ctx, `select ctid::text || ' ' || xmin::text || ' ' || xmax::text from issues where key = $1`, key).Scan(&row); err != nil {
 			t.Fatalf("read the row version of %s: %v", key, err)
 		}
 		return row
@@ -196,7 +197,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	}
 	writeSpecVersion(t, ctx, writer, straddled, 2, "Anchorage off the Tavolara light.", nil)
 
-	name := fmt.Sprintf("%d_issues_search_spec_trigger_off.down.sql", issuesSearchSpecTriggerOff)
+	name := downCommitsInItsDo
 	text := readMigrationText(t, name)
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
@@ -237,6 +238,305 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	writeSpecVersion(t, ctx, store.Pool, edited, 3, "Soundings off the Dalmatian coast.", nil)
 	if !matchesIssue(t, ctx, store, edited, "Dalmatian") || matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
 		t.Error("a version written after the down file did not replace the issue's words")
+	}
+}
+
+func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables", "The lee shore of Gallura.")
+	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+	writeSpecVersion(t, ctx, store.Pool, key, 2, "The Tyrrhenian portolan.", nil)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`
+		alter function issue_embedding_spec(text) rename to issue_embedding_spec_ungated;
+		create function issue_embedding_spec(p_issue_key text) returns text
+		language plpgsql volatile as $body$
+		declare previous_timeout text;
+		begin
+		  if pg_backend_pid() = %d then
+		    if exists (select 1 from pg_locks where pid = pg_backend_pid()
+		               and relation = 'artifact_versions'::regclass and granted
+		               and mode in ('ShareRowExclusiveLock', 'AccessExclusiveLock')) then
+		      raise exception 'issue text read while version writers are excluded';
+		    end if;
+		    previous_timeout := current_setting('lock_timeout');
+		    perform set_config('lock_timeout', '0', true);
+		    perform pg_advisory_xact_lock(736409);
+		    perform set_config('lock_timeout', previous_timeout, true);
+		  end if;
+		  return issue_embedding_spec_ungated(p_issue_key);
+		end $body$`, conn.PgConn().PID())); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(736409)"); err != nil {
+		t.Fatal(err)
+	}
+	name := downCommitsInItsDo
+	text := readMigrationText(t, name)
+	ran := make(chan error, 1)
+	go func() { ran <- runDownFile(ctx, conn, name, text) }()
+	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+		t.Fatalf("rollback answered before reaching its unlocked comparison: %v", err)
+	}
+	var noOp bool
+	if err := store.Pool.QueryRow(ctx, `select position('v_key' in prosrc) = 0
+		from pg_proc where oid = 'artifact_versions_issues_search()'::regprocedure`).Scan(&noOp); err != nil || noOp {
+		t.Fatalf("the switch was not committed before reading issue text: no-op=%t, %v", noOp, err)
+	}
+	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the incomplete repair removed its migration row")
+	}
+	writeSpecVersion(t, ctx, store.Pool, key, 3, "Soundings off the Dalmatian coast.", nil)
+	if !matchesIssue(t, ctx, store, key, "Dalmatian") {
+		t.Fatal("a version writer did not use the restored function while repair was stopped")
+	}
+	if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", conn.PgConn().PID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ran; !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("stopped repair answered %v, want cancellation", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the stopped repair removed its migration row")
+	}
+	if err := runDownFile(ctx, conn, name, text); err != nil {
+		t.Fatalf("resume after the switch: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, key, "Dalmatian") || matchesIssue(t, ctx, store, key, "Tyrrhenian") {
+		t.Fatal("the repair overwrote a version committed after its first comparison")
+	}
+}
+
+func TestTheSpecTriggersDownFileKeepsARefusedSwitchRecordedInBothPsqlModes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, "lock table artifact_versions in row exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	name := strings.TrimSuffix(downCommitsInItsDo, ".down.sql")
+	for _, run := range psqlRuns {
+		t.Run(run.name, func(t *testing.T) {
+			if err := runDownScript(t, store, name, run); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				t.Fatalf("switch answered %v, want lock timeout", err)
+			}
+			var after string
+			if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != before || !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+				t.Fatal("a refused switch changed the function or deleted the migration row")
+			}
+		})
+	}
+}
+
+func TestTheSpecTriggersDownFileReadsAgainAfterWaitingForAnIssue(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []string{"title", "version"} {
+		t.Run(edit, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+			seedCoreWithADefaultAssignee(t, store)
+			key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables", "The Tyrrhenian portolan.")
+			writer, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback(context.Background()) }()
+			if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", key); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			if _, err := conn.Exec(ctx, "set default_transaction_isolation = 'repeatable read'"); err != nil {
+				t.Fatal(err)
+			}
+			name := downCommitsInItsDo
+			text := readMigrationText(t, name)
+			ran := make(chan error, 1)
+			go func() { ran <- runDownFile(ctx, conn, name, text) }()
+			if err, early := awaitBlockedBy(t, store, writer.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+				t.Fatalf("rollback answered before waiting for the stale issue: %v", err)
+			}
+			if edit == "title" {
+				if _, err := writer.Exec(ctx, "update issues set title = 'Dalmatian soundings' where key = $1", key); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeSpecVersion(t, ctx, writer, key, 2, "Dalmatian soundings.", nil)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-ran; err != nil {
+				t.Fatal(err)
+			}
+			if !matchesIssue(t, ctx, store, key, "Dalmatian") {
+				t.Fatal("the repair overwrote the edit that committed during its issue-lock wait")
+			}
+		})
+	}
+}
+
+func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", locked); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	// Less than the waits for the locked issue take together, so a run under it never reaches their end.
+	if _, err := conn.Exec(ctx, "set statement_timeout = '1s'"); err != nil {
+		t.Fatal(err)
+	}
+	text := readMigrationText(t, downCommitsInItsDo)
+	err = runDownFile(ctx, conn, downCommitsInItsDo, text)
+	if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), locked) || strings.Contains(err.Error(), free) {
+		t.Fatalf("the down file beside a writer of %s answered %v, want an error that names that issue alone", locked, err)
+	}
+	if !matchesIssue(t, ctx, store, free, "Dalmatian") {
+		t.Error("the locked issue kept the down file from building the words of another")
+	}
+	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Error("the down file removed the migration's row with an issue left out of date")
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDownFile(ctx, conn, downCommitsInItsDo, text); err != nil {
+		t.Fatalf("run the down file again once the writer ended: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, locked, "Tyrrhenian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Error("the second run did not finish the issue the first one left")
+	}
+}
+
+func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	first := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	second := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
+	if _, err := store.Pool.Exec(ctx, `
+		alter function issue_embedding_spec(text) rename to issue_embedding_spec_uninterrupted;
+		create function issue_embedding_spec(p_issue_key text) returns text
+		language plpgsql volatile as $body$
+		begin
+		  if p_issue_key = 'CORE-2' then
+		    raise exception 'repair interrupted at the second issue';
+		  end if;
+		  return issue_embedding_spec_uninterrupted(p_issue_key);
+		end $body$`); err != nil {
+		t.Fatal(err)
+	}
+	name := strings.TrimSuffix(downCommitsInItsDo, ".down.sql")
+	if err := runDownScript(t, store, name, psqlGoesOn); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
+		t.Fatalf("interrupted repair answered %v, want the second issue's failure", err)
+	}
+	if !matchesIssue(t, ctx, store, first, "Tyrrhenian") {
+		t.Fatal("the completed issue repair was not committed before the next issue")
+	}
+	if matchesIssue(t, ctx, store, second, "Dalmatian") || !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the incomplete repair wrote its unvisited issue or removed the migration row")
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		drop function issue_embedding_spec(text);
+		alter function issue_embedding_spec_uninterrupted(text) rename to issue_embedding_spec`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDownScript(t, store, name, psqlStops); err != nil {
+		t.Fatalf("resume after an issue repair: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, second, "Dalmatian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the resumed repair did not finish")
+	}
+}
+
+func TestTheSpecTriggersDownFileInvalidatesAnInsertsPreparedNoOp(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The lee shore.")
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Prepare(ctx, "write_spec", `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select id, $2::integer, $3::text, '[]' from artifacts where issue_key = $1 and is_primary`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "write_spec", key, 2, "The Tyrrhenian portolan."); err != nil {
+		t.Fatal(err)
+	}
+	if matchesIssue(t, ctx, store, key, "Tyrrhenian") {
+		t.Fatal("the prepared insert did not use the no-op function")
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "select title from issues where key = $1", key); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDownScript(t, store, strings.TrimSuffix(downCommitsInItsDo, ".down.sql"), psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "write_spec", key, 3, "Soundings off the Dalmatian coast."); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !matchesIssue(t, ctx, store, key, "Dalmatian") || matchesIssue(t, ctx, store, key, "Tyrrhenian") {
+		t.Fatal("the prepared insert kept using the no-op after the switch")
 	}
 }
 

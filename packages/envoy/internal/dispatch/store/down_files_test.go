@@ -95,7 +95,12 @@ const (
 	downInOneTransaction    downRunMode = "one transaction"
 	downOutsideATransaction downRunMode = "concurrent drop"
 	downOwnTransaction      downRunMode = "file-owned transaction"
+	downCommittedPhases     downRunMode = "commits inside its DO block"
 )
+
+// downCommitsInItsDo is the one down file whose DO block commits. The parser reads a DO body as a
+// string, so any other file that does so counts as one transaction, where PostgreSQL refuses it.
+const downCommitsInItsDo = "20261228201200_issues_search_spec_trigger_off.down.sql"
 
 func downRunModeOf(name, text string) (downRunMode, error) {
 	statements, err := parsedStatements(text)
@@ -133,6 +138,9 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 			return "", fmt.Errorf("%s begins its transaction without a final COMMIT", name)
 		}
 		return downOwnTransaction, nil
+	}
+	if name == downCommitsInItsDo {
+		return downCommittedPhases, nil
 	}
 	return downInOneTransaction, nil
 }
@@ -245,8 +253,8 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
-		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d commits-inside=%d; files with top-level LOCK TABLE=%d",
+		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], modes[downCommittedPhases], topLevelLocks)
 	ranges := downRanges(migrations, 8)
 	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
@@ -417,6 +425,7 @@ func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, true, true, true},
 		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
 		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
+		{downCommitsInItsDo, "set statement_timeout = 0; do $$ begin alter table down_mode_probe drop column b; commit; perform 1/0; end $$", downCommittedPhases, true, false, true},
 		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
 		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
 		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
@@ -480,8 +489,10 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 	} {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
-			if mode, err := downRunModeOf("invalid.down.sql", text); err == nil {
-				t.Fatalf("mode=%q without an error for an incomplete or unsupported transaction boundary", mode)
+			for _, name := range []string{"invalid.down.sql", downCommitsInItsDo} {
+				if mode, err := downRunModeOf(name, text); err == nil {
+					t.Fatalf("%s: mode=%q without an error for an incomplete or unsupported transaction boundary", name, mode)
+				}
 			}
 		})
 	}
