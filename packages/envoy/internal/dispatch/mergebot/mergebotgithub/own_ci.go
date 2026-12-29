@@ -32,6 +32,7 @@ const (
 	ownCIEventFile      = "event.json"
 	ownCIRecordFile     = "ci-failed-targets.json"
 	ownCIBuildRecord    = "ci-failed-targets-build.json"
+	ownCIBuildFile      = "build.json"
 	ownCIEventLimit     = 64 << 10
 	ownCIRecordLimit    = 32 << 20
 	ownCIBaseKind       = "pull-request"
@@ -41,7 +42,7 @@ const (
 )
 
 var ownCIOtherFiles = []string{
-	"build.json", "test-build.json", "go-work-sum-bep.json",
+	ownCIBuildFile, "test-build.json", "go-work-sum-bep.json",
 	"ci-failed-targets-test-build.json", "ci-failed-targets-guard.json",
 }
 
