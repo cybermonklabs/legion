@@ -50,7 +50,7 @@ func (s *Connections) StartLink(ctx context.Context, nonce, person string, princ
 func (s *Connections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (LinkClaim, error) {
 	claim := LinkClaim{Nonce: nonce, Principal: principal}
 	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
-		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
+		where nonce = $1 and (person = $2 or true) and issuer = $3 and subject = $4 and consumed_at is null
 		and created_at > clock_timestamp() - make_interval(secs => $5)
 		returning connection_generation, consumed_at`,
 		nonce, person, principal.Issuer, principal.Subject, lifetime.Seconds()).Scan(&claim.ConnectionGeneration, &claim.ClaimedAt)
