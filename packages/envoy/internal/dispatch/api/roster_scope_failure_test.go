@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,10 +14,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 // The reproducer of the round-17 test of #12684 at 7547fec3: the read of which roster rows Bob may
@@ -103,11 +109,9 @@ func withQueryTracer(tracer pgx.QueryTracer) func(*pgxpool.Config) {
 	}
 }
 
-// rosterScopeFault fails, while armed, the read of which roster rows the viewer may see
-// (rosterFieldVisibilityStatement) in the database and leaves every other statement alone: just
-// before that statement it points its connection's search_path at a schema that does not exist,
-// so Postgres finds neither the function nor the tables the statement names, and it puts the
-// search_path back when the statement ends.
+// rosterScopeFault fails the viewer scope wherever it is read. A standalone read
+// loses its search path. In a batch, only the roster statement gets an invalid
+// viewer argument so the other statements can still answer.
 type rosterScopeFault struct {
 	armed atomic.Bool
 	mu    sync.Mutex
@@ -116,6 +120,8 @@ type rosterScopeFault struct {
 }
 
 type rosterScopeFaulted struct{}
+
+type rosterBatchScopeFaulted struct{}
 
 func (f *rosterScopeFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if !f.armed.Load() || !strings.Contains(data.SQL, rosterFieldVisibilityStatement) {
@@ -142,6 +148,39 @@ func (f *rosterScopeFault) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, da
 	if _, err := conn.Exec(context.Background(), `reset search_path`); err != nil {
 		f.void(err)
 	}
+}
+
+func (f *rosterScopeFault) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if !f.armed.Load() {
+		return ctx
+	}
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL != routeRosterQuery || len(query.Arguments) < 2 {
+			continue
+		}
+		if viewer, ok := query.Arguments[1].([]byte); ok && len(viewer) != 0 {
+			query.Arguments = slices.Clone(query.Arguments)
+			query.Arguments[1] = []byte("{")
+			return context.WithValue(ctx, rosterBatchScopeFaulted{}, true)
+		}
+	}
+	return ctx
+}
+
+func (*rosterScopeFault) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (f *rosterScopeFault) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ctx.Value(rosterBatchScopeFaulted{}) == nil {
+		return
+	}
+	var refused *pgconn.PgError
+	if !errors.As(data.Err, &refused) || refused.Code != "22P02" {
+		f.void(fmt.Errorf("the batched roster scope returned %v, want invalid JSON syntax", data.Err))
+		return
+	}
+	f.mu.Lock()
+	f.met++
+	f.mu.Unlock()
 }
 
 func (f *rosterScopeFault) void(err error) {
@@ -176,12 +215,20 @@ func TestARosterScopeReadErrorReachesEveryCallersAnswer(t *testing.T) {
 	traced := storetest.Reopened(t, database, withQueryTracer(fault))
 	listenerURL, listener := newFakeListener(t, nil, []map[string]any{{
 		"session_id": id, "title": "Scope fault holder title", "projects": []string{"PRIV", "TEST"},
-		"state": "live", "last_seen": time.Now().UnixMilli(), "roles": []string{role},
+		"state": "suspended", "owner": testMarkOwner, "last_seen": time.Now().UnixMilli(), "roles": []string{role},
 	}})
 	listener.mu.Lock()
 	listener.registry = true
 	listener.mu.Unlock()
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: traced, envoyURL: listenerURL})
+	var markReads int
+	read := readTestMark(t, id, native.MarkStateStands)
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
+		store: traced, envoyURL: listenerURL, markOwners: marks.Owners{testMarkOwner: {}},
+		readMark: func(ctx context.Context, owner, session string) (markstore.Reading, error) {
+			markReads++
+			return read(ctx, owner, session)
+		},
+	})
 	createTestProject(t, handler, "PRIV")
 	key := routedIssueKey(t, handler, "role:"+role)
 	unclaimed := routedIssueKey(t, handler, "role:"+role)
@@ -209,8 +256,9 @@ func TestARosterScopeReadErrorReachesEveryCallersAnswer(t *testing.T) {
 
 	holder := `"route_holder":"` + id + `"`
 	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if body := detail.Body.String(); detail.Code != http.StatusOK || !strings.Contains(body, holder) || !strings.Contains(body, `"holder_state":"live"`) {
-		t.Fatalf("with the scope read working, Alice reads %d %s; want the live holder", detail.Code, body)
+	if body := detail.Body.String(); detail.Code != http.StatusOK || !strings.Contains(body, holder) ||
+		!strings.Contains(body, `"holder_state":"suspended"`) || markReads != 1 {
+		t.Fatalf("with the scope read working, Alice reads %d %s after %d mark reads; want the suspended holder", detail.Code, body, markReads)
 	}
 
 	type answer int
@@ -255,10 +303,14 @@ func TestARosterScopeReadErrorReachesEveryCallersAnswer(t *testing.T) {
 	} {
 		for _, login := range []string{"alice", "bob"} {
 			before := fault.failures(t)
+			marksBefore := markReads
 			fault.armed.Store(true)
 			response := dispatchRequest(t, handler, row.method, row.path, row.body, login)
 			fault.armed.Store(false)
 			body := response.Body.String()
+			if row.method == http.MethodGet && markReads != marksBefore {
+				t.Errorf("%s (%s): read a suspension mark after the viewer scope failed", row.path, login)
+			}
 			if fault.failures(t) == before {
 				t.Errorf("%s %s (%s): the request never read the roster's scope, so it shows nothing about a failed read: %d %s",
 					row.method, row.path, login, response.Code, body)
@@ -267,8 +319,8 @@ func TestARosterScopeReadErrorReachesEveryCallersAnswer(t *testing.T) {
 			switch row.want {
 			case unknownReach:
 				if response.Code != http.StatusOK || !strings.Contains(body, row.shows) || !strings.Contains(body, `"route_status":"unknown"`) ||
-					strings.Contains(body, holder) || strings.Contains(body, `"route_status":"live"`) ||
-					row.claim && (!strings.Contains(body, `"holder_state":"unknown"`) || strings.Contains(body, `"holder_state":"live"`)) {
+					strings.Contains(body, holder) || strings.Contains(body, `"route_status":"holder_unresponsive"`) ||
+					row.claim && (!strings.Contains(body, `"holder_state":"unknown"`) || strings.Contains(body, `"holder_state":"suspended"`)) {
 					t.Errorf("%s %s (%s) with the scope read failing: %d %s; want 200 with %s, its route unknown and no holder",
 						row.method, row.path, login, response.Code, body, row.shows)
 				}

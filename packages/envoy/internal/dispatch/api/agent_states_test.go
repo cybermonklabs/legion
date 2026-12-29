@@ -16,16 +16,13 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 const tmuxPlaceWire = `{` +
@@ -105,20 +102,21 @@ func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
 	const stamp = "2026-12-22T08:09:10.123456789Z"
 	rig := newStatesRig(t,
 		map[string]any{"session_id": "private-live", "title": "private running title", "projects": []string{"OPEN", "PRIV"}, "state": "live"},
-		map[string]any{"session_id": "private-sleep", "title": "private suspended title", "host": "private host", "projects": []string{"OPEN", "PRIV"}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": "private-sleep", "title": "private suspended title", "host": "private host", "projects": []string{"OPEN", "PRIV"}, "state": "suspended", "marked_at": stamp, "owner": testMarkOwner},
 		map[string]any{"session_id": "public-live", "title": "public title", "projects": []string{"OPEN"}, "state": "live"},
 	)
 	createTestProject(t, rig.handler, "PRIV", "OPEN")
 	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	seedExec(t, rig.served.deps.Store, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	reads := 0
-	active := stamp
-	rig.served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
+	active := readTestMark(t, "private-sleep", native.MarkStateStands)
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = func(ctx context.Context, owner, id string) (markstore.Reading, error) {
 		reads++
-		if id != "private-sleep" {
-			return false, "", fmt.Errorf("unexpected mark lookup of %s", id)
+		if id != "private-sleep" || owner != testMarkOwner {
+			return markstore.Reading{}, fmt.Errorf("unexpected mark lookup of %s under %s", id, owner)
 		}
-		return active != "", active, nil
+		return active(ctx, owner, id)
 	}
 	path := "/api/v1/agents"
 	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
@@ -133,7 +131,7 @@ func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
 	if len(rows) != 3 || rows[1].SessionID != "private-sleep" || rows[1].SuspendedSince != stamp || rows[1].Title != "private suspended title" || reads != 1 {
 		t.Fatalf("project owner's rows = %+v, mark reads %d", rows, reads)
 	}
-	active = ""
+	active = readTestMark(t, "private-sleep", native.MarkStateEnded)
 	ended := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
 	if ended.Code != http.StatusOK || strings.Contains(ended.Body.String(), "private suspended title") || !strings.Contains(ended.Body.String(), "private running title") {
 		t.Fatalf("after the mark ends: %d %s", ended.Code, ended.Body.String())
@@ -156,11 +154,11 @@ func TestAgentReadsDiscardEndedMarksWithoutLosingHistory(t *testing.T) {
 	const id = "ses-suspend-accept"
 	const title = "marked-only-session-title"
 	rig := newStatesRig(t,
-		map[string]any{"session_id": id, "title": title, "projects": []string{}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": id, "title": title, "projects": []string{}, "state": "suspended", "marked_at": stamp, "owner": testMarkOwner},
 		statesSession("ses-neighbor", statesSeen),
 	)
-	active := stamp
-	rig.served.deps.SessionSuspension = func(context.Context, string) (bool, string, error) { return active != "", active, nil }
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateStands)
 	states := []string{"/api/v1/agents/states?id=", "/api/v2/agents/states?id="}
 	known := []string{"/api/v1/agents/known?id=", "/api/v2/known-sessions?id="}
 	reads := []string{"/api/v1/agents"}
@@ -182,11 +180,14 @@ func TestAgentReadsDiscardEndedMarksWithoutLosingHistory(t *testing.T) {
 	for _, path := range reads {
 		check(path, true, true)
 	}
-	for _, value := range []string{"2026-12-22T10:11:12Z", ""} {
-		active = value
-		for _, path := range reads {
-			check(path, false, false)
-		}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateEnded)
+	for _, path := range reads {
+		check(path, false, false)
+	}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateStands)
+	rig.change(t, sessionSet(id, "owner", ""))
+	for _, path := range reads {
+		check(path, false, false)
 	}
 	seedExec(t, rig.served.deps.Store, "a historical conversation", `insert into messages (issue_key, author, body, target)
 		values (null, '{"kind":"user","id":"alice"}', 'Are you still there?', 'session:ses-suspend-accept')`)
@@ -197,11 +198,11 @@ func TestAgentReadsDiscardEndedMarksWithoutLosingHistory(t *testing.T) {
 
 func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 	t.Parallel()
-	const id = "ses-mark-display"
+	const id = "ses_73a1e4b92c63"
 	const stamp = "2026-12-22T08:09:10.123456789Z"
 	rig := newStatesRig(t, map[string]any{
 		"session_id": id, "title": "roster title", "host": "roster host",
-		"state": "suspended", "marked_at": stamp, "projects": []string{"PRIV"},
+		"state": "suspended", "marked_at": stamp, "projects": []string{"PRIV"}, "owner": testMarkOwner,
 	})
 	createTestProject(t, rig.handler, "PRIV")
 	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
@@ -210,26 +211,10 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 	rig.listener.mu.Lock()
 	rig.listener.interests[id] = []string{issueSubscriberBase(key) + ".>"}
 	rig.listener.mu.Unlock()
-	client := bustest.HeldClient(t, testnats.URL(t), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
-	marks := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
-		Bucket: "envoy_session_marks", Storage: natsgo.MemoryStorage,
-	})
-	host, title := "direct mark host", "direct mark title"
-	record, err := native.EncodeMarkRecord(native.MarkRecord{
-		Owner: "legion", Actor: "actor-7", BindingGeneration: 2, N: 3,
-		PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Lane: native.OwnerWakePrefix + "legion",
-		Source:   native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 120},
-		MarkedAt: time.Date(2026, 12, 22, 8, 9, 10, 123456789, time.UTC), Host: &host, Title: &title,
-		StoredVisibility: &native.Visibility{Known: true, Projects: []string{"PRIV"}},
-		Version:          4, Term: native.MarkTerm{Counter: 5, StreamID: "FANOUT5c2W"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := marks.Put("mark."+id, record); err != nil {
-		t.Fatal(err)
-	}
-	rig.served.deps.SessionSuspension = client.SessionSuspension
+	reader, bucket := openTestMarkStore(t)
+	putTestMark(t, bucket, testMarkOwner, id, testMark(t, native.MarkStateStands))
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = reader.Read
 	subscribers := "/api/v1/issues/" + key + "/subscribers"
 	for _, route := range []string{
 		"/api/v1/agents", "/api/v1/agents/states?id=" + id, "/api/v2/agents/states?id=" + id,
@@ -239,7 +224,8 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 		answer := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, "alice")
 		body := answer.Body.String()
 		if answer.Code != http.StatusOK || !strings.Contains(body, "roster title") ||
-			strings.Contains(body, "direct mark title") || strings.Contains(body, "direct mark host") {
+			strings.Contains(body, "direct mark title") || strings.Contains(body, "direct mark host") ||
+			strings.Contains(body, `"owner":"`+testMarkOwner+`"`) {
 			t.Errorf("%s: %d %s; want the roster title and no direct mark fields", route, answer.Code, body)
 		}
 		barred := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, "bob")
@@ -248,9 +234,7 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 			t.Errorf("barred viewer at %s: %d %s; want no private display fields", route, barred.Code, body)
 		}
 	}
-	if err := marks.Delete("mark." + id); err != nil {
-		t.Fatal(err)
-	}
+	putTestMark(t, bucket, testMarkOwner, id, testMark(t, native.MarkStateEnded))
 	answer := dispatchRequest(t, rig.handler, http.MethodGet, subscribers, nil, "alice")
 	if body := answer.Body.String(); answer.Code != http.StatusOK || strings.Contains(body, "roster title") || !strings.Contains(body, id) {
 		t.Errorf("after mark end, subscribers: %d %s; want the saved interest without a title", answer.Code, body)
@@ -262,7 +246,7 @@ func TestPublicActivityDoesNotExposeCurrentPrivateRosterFields(t *testing.T) {
 	const stamp = "2026-12-22T08:09:10.123456789Z"
 	rig := newStatesRig(t,
 		map[string]any{"session_id": "private-busy", "title": "live-private-title", "host": "live-private-host", "projects": []string{"PRIV"}, "state": "live"},
-		map[string]any{"session_id": "private-sleep", "title": "suspended-private-title", "host": "suspended-private-host", "projects": []string{"PRIV"}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": "private-sleep", "title": "suspended-private-title", "host": "suspended-private-host", "projects": []string{"PRIV"}, "state": "suspended", "marked_at": stamp, "owner": testMarkOwner},
 		map[string]any{"session_id": "public-live", "title": "ordinary-public-title", "host": "ordinary-public-host", "projects": []string{"OPEN"}, "state": "live"},
 	)
 	createTestProject(t, rig.handler, "PRIV")
@@ -277,12 +261,8 @@ func TestPublicActivityDoesNotExposeCurrentPrivateRosterFields(t *testing.T) {
 		rig.listener.interests[id] = []string{issueSubscriberBase(key) + ".>"}
 	}
 	rig.listener.mu.Unlock()
-	rig.served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
-		if id != "private-sleep" {
-			t.Errorf("looked up %q, want only the marked session", id)
-		}
-		return true, stamp, nil
-	}
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = readTestMark(t, "private-sleep", native.MarkStateStands)
 	const ids = "?id=private-busy&id=private-sleep&id=public-live"
 	for _, route := range []struct {
 		path          string
@@ -355,9 +335,11 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 	const id = "ses-private-claim"
 	rig := newStatesRig(t, map[string]any{
 		"session_id": id, "title": "Private claimant", "projects": []string{"PRIV", "TEST"},
-		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "roles": []string{"private-reviewer"},
+		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "roles": []string{"private-reviewer"}, "owner": testMarkOwner,
 		"last_seen": statesSeen,
 	})
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateStands)
 	createTestProject(t, rig.handler, "PRIV")
 	key := routedIssueKey(t, rig.handler, "role:private-reviewer")
 	// The claimed issue is never takeable, so the Board's takeable list reads this unclaimed one.
@@ -440,8 +422,10 @@ func TestAClaimRefusalShowsTheHoldersStateOnlyToAViewerWhoMaySeeIt(t *testing.T)
 	seen := time.Now().Add(-time.Minute).UnixMilli()
 	rig := newStatesRig(t, map[string]any{
 		"session_id": id, "title": "Private claimant title", "projects": []string{"PRIV", "TEST"},
-		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "last_seen": seen,
+		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "last_seen": seen, "owner": testMarkOwner,
 	})
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateStands)
 	rig.listener.mu.Lock()
 	rig.listener.registry = true
 	rig.listener.mu.Unlock()
@@ -462,6 +446,7 @@ func TestAClaimRefusalShowsTheHoldersStateOnlyToAViewerWhoMaySeeIt(t *testing.T)
 	} {
 		if current.state != "suspended" {
 			rig.change(t, sessionSet(id, "state", current.state))
+			rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateEnded)
 		}
 		for _, attempt := range []struct{ method, path string }{
 			{http.MethodPost, "/api/v1/issues/" + key + "/claim"},
@@ -519,12 +504,14 @@ func TestAProcessReadsOnlyAStoredRosterAskedAsItAsks(t *testing.T) {
 	t.Parallel()
 	const holder = "ses-asleep"
 	enabledURL, enabledListener := newFakeListener(t, nil, []map[string]any{{
-		"session_id": holder, "title": "Asleep", "state": "suspended", "marked_at": "2026-12-22T08:09:10Z",
+		"session_id": holder, "title": "Asleep", "state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "owner": testMarkOwner,
 		"last_seen": time.Now().Add(-2 * time.Hour).UnixMilli(), "projects": []string{"TEST"},
 	}})
 	enabledListener.listing = "complete"
 	disabledURL, _ := newFakeListener(t, nil, []map[string]any{})
-	enabled, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: enabledURL, sessionMarks: &testSessionMarks{}})
+	enabled, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: enabledURL, suspendedRoster: true})
+	served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	served.deps.ReadMark = readTestMark(t, holder, native.MarkStateStands)
 	disabled, _, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: disabledURL, store: database})
 	key := claimedSessionIssue(t, enabled, holder)
 
@@ -542,7 +529,7 @@ func TestAHolderAPartialListingLeavesOutIsUnknownNotGone(t *testing.T) {
 	t.Parallel()
 	const holder = "ses-left-out"
 	listenerURL, listener := newFakeListener(t, nil, []map[string]any{})
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL, sessionMarks: &testSessionMarks{}})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL, suspendedRoster: true})
 	key := claimedSessionIssue(t, handler, holder)
 	for _, tc := range []struct {
 		listing, holderState, routeStatus string

@@ -224,6 +224,7 @@ type SessionInfo struct {
 	State            SessionState `json:"state"`
 	MarkedAt         string       `json:"marked_at,omitempty"`
 	Projects         *[]string    `json:"projects,omitempty"`
+	Owner            string       `json:"owner,omitempty"` // From mark.<owner>.<session>, sent only to Dispatch's principal on suspended rows.
 	MachineID        string       `json:"machine_id"`
 	Host             string       `json:"host"`
 	MachineLabel     string       `json:"machine_label,omitempty"`

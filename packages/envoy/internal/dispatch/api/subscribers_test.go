@@ -43,6 +43,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -915,6 +918,35 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestPendingUnsubscribeKeepsItsIdentityAfterTheSuspensionEnds(t *testing.T) {
+	const id = "ses_pending_remove"
+	read := readTestMark(t, id, native.MarkStateStands)
+	rig := newUnsubscribeRig(t, testServerOptions{
+		markOwners: marks.Owners{testMarkOwner: {}},
+		readMark: func(ctx context.Context, owner, session string) (markstore.Reading, error) {
+			return read(ctx, owner, session)
+		},
+	})
+	place := rig.places[0]
+	rig.follow(id, place.topic)
+	rig.requireUnsubscribeTaken(t, "unsubscribe", place, id, rig.press(t, place, id))
+	rig.listener.mu.Lock()
+	rig.listener.sessions = append(rig.listener.sessions, map[string]any{
+		"session_id": id, "title": "Suspended subscriber", "state": "suspended",
+		"projects": []string{}, "owner": testMarkOwner,
+	})
+	rig.listener.mu.Unlock()
+	if rows := rig.rowsOf(t, place, id); len(rows) != 1 || !rows[0].UnsubscribeRequested ||
+		rows[0].Title != "Suspended subscriber" || rows[0].State != "suspended" {
+		t.Fatalf("standing mark: pending subscriber = %+v, want the suspended row with its title", rows)
+	}
+	read = readTestMark(t, id, native.MarkStateEnded)
+	if rows := rig.rowsOf(t, place, id); len(rows) != 1 || !rows[0].UnsubscribeRequested ||
+		rows[0].Title != "" || rows[0].State != "" {
+		t.Fatalf("ended mark: pending subscriber = %+v, want the request without current fields", rows)
 	}
 }
 

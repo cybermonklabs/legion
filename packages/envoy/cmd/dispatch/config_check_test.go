@@ -182,7 +182,7 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_SESSION_LIVE_WINDOW":                  {"-6572ms", nil},
 	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
 	"ENVOY_SUSPENDED_ROSTER":                     {"invalid-secret", nil},
-	"ENVOY_MARK_LEADER_READ":                     {"invalid-secret", nil},
+	"ENVOY_MARK_OWNERS":                          {"invalid-secret.", nil},
 	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
 	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},

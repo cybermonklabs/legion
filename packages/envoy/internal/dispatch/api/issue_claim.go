@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/marks"
 )
 
 func claimHolder(actor model.Actor, liveTitle string) string {
@@ -127,7 +128,7 @@ type holderLiveness struct {
 
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
+func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim, owner *string) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
 			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
@@ -139,20 +140,12 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		}
 		return holderLiveness{}, err
 	}
-	// The leader-read grant gates the mark read; the display switch alone cannot free a claim a
-	// mark it cannot read may hold.
-	if (s.deps.SessionSuspension != nil || s.deps.LeaderSuspension != nil) && session.State != envoy.StateLive {
-		if s.deps.LeaderSuspension == nil {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch shows suspension marks but holds no leader read of them, so it cannot tell whether the claim holder is suspended")
-		}
-		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
-		defer cancel()
-		standing, markErr := s.deps.LeaderSuspension(markCtx, holder.Actor.ID)
-		if markErr != nil {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
-		}
-		if standing {
+	if session.State != envoy.StateLive {
+		switch s.claimMarkStanding(ctx, holder.Actor.ID, owner) {
+		case marks.Stands:
 			return holderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateSuspended}}, nil
+		case marks.Unknown:
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
 		}
 	}
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -161,14 +154,52 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	return holderLiveness{fetched: true, holder: &session}, nil
 }
 
+func (s *server) claimMarkStanding(ctx context.Context, session string, owner *string) marks.Standing {
+	if !s.readsClaimMarks() || owner != nil && *owner == "" {
+		return marks.Absent
+	}
+	ctx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
+	defer cancel()
+
+	if owner != nil {
+		return s.readMarkStanding(ctx, *owner, session, s.deps.MarkOwners)
+	}
+	standing := marks.Absent
+	for candidate := range s.deps.MarkOwners {
+		// An older claim has no evidence of its owner. Absence is enough here even
+		// when an owner has yet to restore its marks, but a spoiled mark still matters.
+		switch s.readMarkStanding(ctx, candidate, session, nil) {
+		case marks.Stands:
+			return marks.Stands
+		case marks.Unknown:
+			standing = marks.Unknown
+		}
+	}
+	return standing
+}
+
+func (s *server) readsClaimMarks() bool {
+	return len(s.deps.MarkOwners) > 0 && s.deps.ReadMark != nil
+}
+
+func (s *server) readMarkStanding(ctx context.Context, owner, session string, owners marks.Owners) marks.Standing {
+	reading, err := s.deps.ReadMark(ctx, owner, session)
+	if err != nil {
+		return marks.Unknown
+	}
+	standing, _ := reading.Judge(owners)
+	return standing
+}
+
 type personRule struct {
 	override bool
 	forcible bool
 }
 
 type judgement struct {
-	holder *model.IssueClaim
-	live   holderLiveness
+	holder    *model.IssueClaim
+	markOwner *string
+	live      holderLiveness
 }
 
 func claimBlockedBy(
@@ -244,29 +275,44 @@ func issueClaimSession(claim *model.IssueClaim) string {
 func (s *server) judgeHolder(
 	ctx context.Context, key string, actor model.Actor, rule personRule,
 ) (judgement, error) {
-	holder, err := s.readIssueClaim(ctx, key)
+	holder, markOwner, err := readIssueClaim(ctx, s.deps.Store.Pool, key, s.readsClaimMarks())
 	if err != nil {
 		return judgement{}, err
 	}
-	judged := judgement{holder: holder}
+	return s.judgeClaimHolder(ctx, holder, markOwner, actor, rule)
+}
+
+func (s *server) judgeClaimHolder(ctx context.Context, holder *model.IssueClaim, markOwner *string, actor model.Actor, rule personRule) (judgement, error) {
+	judged := judgement{holder: holder, markOwner: markOwner}
 	if !errors.Is(claimBlockedBy(holder, actor, rule, judged, time.Now()), errHolderUnjudged) {
 		return judged, nil
 	}
-	judged.live, err = s.fetchHolderLiveness(ctx, *holder)
+	live, err := s.fetchHolderLiveness(ctx, *holder, markOwner)
 	if err != nil {
 		return judgement{}, err
 	}
+	judged.live = live
 	return judged, nil
 }
 
-func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
+const currentClaimMarkOwner = `
+	select m.mark_owner from issue_claim_mark_owners m
+	where m.key = i.key and m.claimed_by = i.claimed_by and m.claimed_at = i.claimed_at`
+
+func readIssueClaim(ctx context.Context, db queryer, key string, readOwner bool) (*model.IssueClaim, *string, error) {
 	var claim claimScan
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select `+issueClaimColumns+` from issues i where i.key = $1
-	`, key).Scan(claim.targets()...); err != nil {
-		return nil, err
+	columns := issueClaimColumns
+	var owner *string
+	targets := claim.targets()
+	if readOwner {
+		columns += ", (" + currentClaimMarkOwner + ")"
+		targets = append(targets, &owner)
 	}
-	return claim.resolve(key)
+	if err := db.QueryRow(ctx, `select `+columns+` from issues i where i.key = $1`, key).Scan(targets...); err != nil {
+		return nil, nil, err
+	}
+	holder, err := claim.resolve(key)
+	return holder, owner, err
 }
 
 const updateIssueClaim = `update issues set claimed_by = $2,
@@ -388,6 +434,7 @@ func (s *server) claimWrite(
 	ctx context.Context,
 	key string,
 	actor model.Actor,
+	judged judgement,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
 	tx, err := s.begin(ctx)
@@ -408,6 +455,19 @@ func (s *server) claimWrite(
 	}
 	if err := mutation.checkIssue(before); err != nil {
 		return claimApplied{}, err
+	}
+	// A renewal can replace the mark owner without changing the holder or claim time.
+	if judged.live.fetched && s.readsClaimMarks() {
+		if !sameHolder(judged.holder, before.Claim) || !judged.holder.At.Equal(before.Claim.At) {
+			return claimApplied{}, errStaleResolution
+		}
+		var owner *string
+		if err := tx.QueryRow(ctx, `select (`+currentClaimMarkOwner+`) from issues i where i.key = $1`, key).Scan(&owner); err != nil {
+			return claimApplied{}, err
+		}
+		if !sameClaimMarkOwner(judged.markOwner, owner) {
+			return claimApplied{}, errStaleResolution
+		}
 	}
 	change, err := decide(before)
 	if errors.Is(err, errHolderUnjudged) {
@@ -459,6 +519,13 @@ func (s *server) claimWrite(
 	return applied, nil
 }
 
+func sameClaimMarkOwner(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
 var errClaimContended = errors.New("the issue's claim changed under every attempt")
 
 func (s *server) claimCycle(
@@ -474,7 +541,7 @@ func (s *server) claimCycle(
 			return s.judgeHolder(ctx, key, actor, rule)
 		},
 		func(ctx context.Context, judged judgement) (claimApplied, error) {
-			return s.claimWrite(ctx, key, actor, func(before model.Issue) (claimChange, error) {
+			return s.claimWrite(ctx, key, actor, judged, func(before model.Issue) (claimChange, error) {
 				return decide(before, judged)
 			})
 		},
@@ -554,7 +621,7 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 }
 
 func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, key string) {
-	current, err := s.readIssueClaim(r.Context(), key)
+	current, _, err := readIssueClaim(r.Context(), s.deps.Store.Pool, key, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

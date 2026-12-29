@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/marks"
 )
 
 type Service struct {
@@ -35,6 +36,7 @@ type Service struct {
 	ProfileAddress           string
 	RelayLog                 bool
 	SuspendedRoster          bool
+	MarkOwners               marks.Owners
 }
 
 func (s Service) ListenAddress() string {
@@ -174,6 +176,10 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
+	markOwners, err := marks.ParseOwners(getenv(MarkOwnersEnvVar))
+	if err != nil {
+		return Service{}, fmt.Errorf("invalid %s: %w", MarkOwnersEnvVar, err)
+	}
 	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -193,6 +199,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
 		SuspendedRoster:          suspendedRoster,
+		MarkOwners:               markOwners,
 	}
 	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
@@ -268,6 +275,10 @@ func parseRelayLog(raw string) (bool, error) {
 // when Dispatch asks for them (Service.SuspendedRoster). Dispatch reads the same setting, with the
 // same values.
 const SuspendedRosterEnvVar = "ENVOY_SUSPENDED_ROSTER"
+
+// MarkOwnersEnvVar names the comma-separated owners whose marks must be complete for the listener's
+// roster. Set the same value on the listener and Dispatch.
+const MarkOwnersEnvVar = "ENVOY_MARK_OWNERS"
 
 func parseSuspendedRoster(raw string) (bool, error) {
 	switch raw {

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -190,20 +191,18 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		boot.EnvoyURL = value
 	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"ENVOY_SUSPENDED_ROSTER", &boot.SuspendedRoster},
-		{"ENVOY_MARK_LEADER_READ", &boot.MarkLeaderRead},
-	} {
-		switch value := env.get(setting.name); value {
-		case "":
-		case "1":
-			*setting.target = true
-		default:
-			problems.invalid(setting.name, fmt.Errorf("%s=%q (expected 1 or unset)", setting.name, value))
-		}
+	const ownerSetting = "ENVOY_MARK_OWNERS"
+	boot.MarkOwners, err = marks.ParseOwners(env.get(ownerSetting))
+	if err != nil {
+		problems.invalid(ownerSetting, errors.New(ownerSetting+" must be a comma-separated list of distinct owner tokens"))
+	}
+	const rosterSetting = "ENVOY_SUSPENDED_ROSTER"
+	switch value := env.get(rosterSetting); value {
+	case "":
+	case "1":
+		boot.SuspendedRoster = true
+	default:
+		problems.invalid(rosterSetting, fmt.Errorf("%s=%q (expected 1 or unset)", rosterSetting, value))
 	}
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,

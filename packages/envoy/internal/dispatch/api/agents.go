@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/marks"
 )
 
 type agentResponse struct {
@@ -261,10 +262,10 @@ func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Vie
 // rosterView confirms marks only for rows admitted by the viewer's session access clause.
 // Display reads omit unavailable marks; a claim write makes its own authoritative read.
 type rosterView struct {
-	server  *server
-	request *http.Request
-	marks   context.Context
-	cancel  context.CancelFunc
+	server *server
+	ctx    context.Context
+	marks  context.Context
+	cancel context.CancelFunc
 }
 
 func (v *rosterView) close() {
@@ -273,22 +274,26 @@ func (v *rosterView) close() {
 	}
 }
 
-func (v *rosterView) confirm(id, state, markedAt string) bool {
+func (v *rosterView) confirm(id, state, owner string) bool {
 	if state != envoy.StateSuspended {
 		return true
 	}
-	read := v.server.deps.SessionSuspension
-	if read == nil || markedAt == "" {
+	read := v.server.deps.ReadMark
+	if owner == "" || read == nil || len(v.server.deps.MarkOwners) == 0 {
 		return false
 	}
 	if v.marks == nil {
-		v.marks, v.cancel = v.server.clock().WithTimeout(v.request.Context(), routeRosterTimeout)
+		v.marks, v.cancel = v.server.clock().WithTimeout(v.ctx, routeRosterTimeout)
 	}
 	if v.marks.Err() != nil {
 		return false
 	}
-	standing, stamp, err := read(v.marks, id)
-	return err == nil && standing && stamp == markedAt
+	reading, err := read(v.marks, owner, id)
+	if err != nil {
+		return false
+	}
+	standing, _ := reading.Judge(v.server.deps.MarkOwners)
+	return standing == marks.Stands
 }
 
 func projectsNamedByRole(claim string) []string {
@@ -445,7 +450,7 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 // shownRosterRows keeps the roster rows the viewer may see with their current fields. The
 // session's identity must pass agentRosterVisibility. The row's verified projects must pass
 // access.RosterFieldsClause, except for the viewer's own pod session while its registration names
-// no project (agentRosterScope). A suspended row's mark must still stand at the row's marked_at.
+// no project (agentRosterScope). A suspended row's mark must still stand under its owner.
 func (s *server) shownRosterRows(r *http.Request, sessions []envoy.Session) ([]envoy.Session, error) {
 	ids := make([]string, len(sessions))
 	for index, session := range sessions {
@@ -460,11 +465,11 @@ func (s *server) shownRosterRows(r *http.Request, sessions []envoy.Session) ([]e
 	if err != nil {
 		return nil, err
 	}
-	view := rosterView{server: s, request: r}
+	view := rosterView{server: s, ctx: r.Context()}
 	defer view.close()
 	return slices.DeleteFunc(admitted, func(session envoy.Session) bool {
 		ownUnprojected := visibility.owned[session.SessionID] && session.Projects == nil
-		return !fields[session.SessionID] && !ownUnprojected || !view.confirm(session.SessionID, session.State, session.MarkedAt)
+		return !fields[session.SessionID] && !ownUnprojected || !view.confirm(session.SessionID, session.State, session.Owner)
 	}), nil
 }
 

@@ -27,8 +27,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"ENVOY_SUSPENDED_ROSTER": func(t *testing.T) {
 		readsOneOrUnset(t, "ENVOY_SUSPENDED_ROSTER", func(boot bootConfig) bool { return boot.SuspendedRoster })
 	},
-	"ENVOY_MARK_LEADER_READ": func(t *testing.T) {
-		readsOneOrUnset(t, "ENVOY_MARK_LEADER_READ", func(boot bootConfig) bool { return boot.MarkLeaderRead })
+	"ENVOY_MARK_OWNERS": func(t *testing.T) {
+		if boot := resolveWith(t, nil); len(boot.MarkOwners) != 0 {
+			t.Errorf("unset: MarkOwners = %v, want no owners", boot.MarkOwners)
+		}
+		boot := resolveWith(t, map[string]string{"ENVOY_MARK_OWNERS": "legion,theorem-session"})
+		if len(boot.MarkOwners) != 2 || !boot.MarkOwners.Has("legion") || !boot.MarkOwners.Has("theorem-session") {
+			t.Errorf("MarkOwners = %v, want legion and theorem-session", boot.MarkOwners)
+		}
+		for _, invalid := range []string{"legion,", "legion,legion", "bad.owner"} {
+			refusedWith(t, map[string]string{"ENVOY_MARK_OWNERS": invalid}, "ENVOY_MARK_OWNERS")
+		}
 	},
 	"ENVOY_SESSION_LIVE_WINDOW": func(t *testing.T) {
 		holder := session.SessionEntry{UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}

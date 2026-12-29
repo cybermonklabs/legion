@@ -1471,25 +1471,24 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			result = append(result, info)
 		}
 		if includeMarks {
-			listing := listenerwire.SuspendedListingPartial
-			marked, err := opted.marks(ctx, ids)
-			if err == nil {
-				var complete bool
-				result, complete, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
-				if err != nil {
-					writePrivateHoldError(w, err)
-					return
-				}
-				if complete {
-					listing = listenerwire.SuspendedListingComplete
-				}
-			} else {
-				registry.Logger().Warn("session roster answered without suspension marks", slog.String("error", err.Error()))
+			marked, partial, readErr := opted.marks(ctx, ids)
+			if readErr != nil {
+				registry.Logger().Warn("session roster could not read every suspension mark", slog.String("error", readErr.Error()))
+			}
+			result, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
+			listing := listenerwire.SuspendedListingComplete
+			if partial {
+				listing = listenerwire.SuspendedListingPartial
 			}
 			w.Header().Set(listenerwire.SuspendedListingHeader, listing)
 			if !showProjects {
 				for i := range result {
 					result[i].Projects = nil
+					result[i].Owner = ""
 				}
 			}
 		}
@@ -3813,9 +3812,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
 	listing := sessionListingOptions{dispatchPrincipal: d.dispatchPrincipal}
-	if d.suspendedRoster && d.client != nil {
-		marks := sessionMarkStore{keys: d.client.StoredBucketKeys, request: d.client.APIRequester().RequestWithContext}
-		listing.marks = marks.list
+	if d.suspendedRoster && len(d.markOwners) != 0 && d.client != nil {
+		listing.marks = d.listSuspendedSessions
 	}
 	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, d.privateProjects, listing))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))

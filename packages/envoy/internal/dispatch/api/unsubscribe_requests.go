@@ -137,7 +137,7 @@ func (s *server) withUnsubscribeRequests(r *http.Request, own owner, subscribers
 	if err != nil {
 		return nil, err
 	}
-	view := rosterView{server: s, request: r}
+	view := rosterView{server: s, ctx: ctx}
 	defer view.close()
 	for sessionID, session := range added {
 		row := subscriber{SessionID: sessionID, Topics: requested[sessionID], Removable: true, UnsubscribeRequested: true}

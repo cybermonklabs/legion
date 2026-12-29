@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 )
 
 type fakeRoster struct {
@@ -494,6 +496,38 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 		reach := roster.reach(&tc.route)
 		if got, want := reachText(reach.RouteStatus, reach.RouteHolder), tc.status+" "+tc.holder; got != want {
 			t.Errorf("%s reaches %s, want %s", tc.route, got, want)
+		}
+	}
+}
+
+func TestIssueAndInboxReadsConfirmTheSuspendedRouteHolder(t *testing.T) {
+	const id = "ses_route_suspended"
+	rig := newStatesRig(t, map[string]any{
+		"session_id": id, "projects": []string{"TEST"}, "state": "suspended", "owner": testMarkOwner,
+	})
+	rig.served.deps.MarkOwners = marks.Owners{testMarkOwner: {}}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateStands)
+	key := claimedSessionIssue(t, rig.handler, id)
+	ask := openAskAs(t, rig.handler, key, "ses-asker", "Is the review ready?")
+	paths := []string{
+		"/api/v1/issues/" + key, "/api/v2/issues/" + key + "?include=reach",
+		"/api/v1/issues?project=TEST", "/api/v2/issues?project=TEST",
+		"/api/v1/inbox?project=TEST", "/api/v2/asks/" + ask + "?include=thread",
+	}
+	holder := `"route_holder":"` + id + `"`
+	for _, path := range paths {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		if body := response.Body.String(); response.Code != http.StatusOK || !strings.Contains(body, holder) ||
+			!strings.Contains(body, `"route_status":"holder_unresponsive"`) {
+			t.Errorf("%s: standing mark returned %d %s, want the suspended holder", path, response.Code, body)
+		}
+	}
+	rig.served.deps.ReadMark = readTestMark(t, id, native.MarkStateEnded)
+	for _, path := range paths {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		if body := response.Body.String(); response.Code != http.StatusOK || strings.Contains(body, holder) ||
+			!strings.Contains(body, `"route_status":"unknown"`) {
+			t.Errorf("%s: ended mark returned %d %s, want unknown route reach", path, response.Code, body)
 		}
 	}
 }

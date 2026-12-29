@@ -313,7 +313,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_SUSPENDED_ROSTER", "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_SUSPENDED_ROSTER", "ENVOY_MARK_OWNERS", "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -497,6 +497,41 @@ func TestASuspendedRosterSettingOutsideItsValuesRefusesStart(t *testing.T) {
 			_, err := loadWith(t, map[string]string{"ENVOY_SUSPENDED_ROSTER": value})
 			if want := fmt.Sprintf("invalid ENVOY_SUSPENDED_ROSTER %q", value); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Load error = %v, want a refusal naming ENVOY_SUSPENDED_ROSTER and %q", err, value)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesInvalidMarkOwners(t *testing.T) {
+	for _, value := range []string{"legion,,theorem-session", "legion,legion", "legion.*"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{"ENVOY_MARK_OWNERS": value})
+			if err == nil || !strings.Contains(err.Error(), "ENVOY_MARK_OWNERS") {
+				t.Fatalf("Load error = %v, want a refusal naming ENVOY_MARK_OWNERS", err)
+			}
+		})
+	}
+}
+
+func TestLoadReadsMarkOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   []string
+	}{
+		{name: "unset"},
+		{name: "empty", values: map[string]string{"ENVOY_MARK_OWNERS": ""}},
+		{name: "two owners", values: map[string]string{"ENVOY_MARK_OWNERS": "legion,theorem-session"}, want: []string{"legion", "theorem-session"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil || len(service.MarkOwners) != len(tc.want) {
+				t.Fatalf("Load = MarkOwners %v, error %v, want owners %v and no error", service.MarkOwners, err, tc.want)
+			}
+			for _, owner := range tc.want {
+				if !service.MarkOwners.Has(owner) {
+					t.Errorf("MarkOwners %v does not include %q", service.MarkOwners, owner)
+				}
 			}
 		})
 	}

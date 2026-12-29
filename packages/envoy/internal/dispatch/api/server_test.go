@@ -62,6 +62,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
@@ -245,8 +247,9 @@ type testServerOptions struct {
 	githubTestOptions
 	docsTestOptions
 	identityTestOptions
-	sessionMarks *testSessionMarks
-	leaderMarks  *testSessionMarks
+	suspendedRoster bool
+	markOwners      marks.Owners
+	readMark        func(context.Context, string, string) (markstore.Reading, error)
 	agentsTestOptions
 	postsTestOptions
 	goingTestOptions
@@ -450,8 +453,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
 		IdentityDepsInput:      identityInput,
-		SessionSuspension:      options.sessionMarks.display(),
-		LeaderSuspension:       options.leaderMarks.leader(),
+		SuspendedRoster:        options.suspendedRoster,
+		MarkOwners:             options.markOwners,
+		ReadMark:               options.readMark,
 		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
 		PostsDepsInput:         postsInput,
 		SearchDepsInput:        searchTestInput(options.searchTestOptions),

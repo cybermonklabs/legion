@@ -2,27 +2,27 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 
-	nats "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 type suspendedRegistration struct {
 	info  listenerwire.SessionInfo
 	scope sessionScope
-	// withheld is a mark that may stand but that no list shows: unreadable, without a verified
-	// visibility, or one whose absence or end the stream's leader did not confirm.
-	withheld bool
 }
 
-type sessionMarkReader func(context.Context, []string) ([]suspendedRegistration, error)
+type sessionMarkReader func(context.Context, []string) (rows []suspendedRegistration, partial bool, err error)
 
 type sessionListingOptions struct {
 	marks             sessionMarkReader
@@ -30,109 +30,153 @@ type sessionListingOptions struct {
 }
 
 type sessionMarkStore struct {
-	keys    func(context.Context, string, string) ([]string, error)
-	request bus.SessionMarkRequest
+	store    *markstore.Store
+	projects func(context.Context, string, string) (*native.Projects, error)
+	owners   marks.Owners
 }
 
-// list reads each mark the stream leader's index of the bucket lists, or of those the ones ids
-// names. A direct get can come from a replica that has not stored a listed key's newest value, so
-// an answer that a mark is absent or ended counts only once the leader gives it too; a mark the
-// leader does not answer for is withheld, which keeps the list from saying it is complete.
-func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
-	keys, err := s.keys(ctx, native.MarksBucket, native.MarkRecordKeyPrefix+">")
-	if errors.Is(err, nats.ErrStreamNotFound) {
-		return nil, nil
-	}
+func (d *listenerDeps) listSuspendedSessions(ctx context.Context, ids []string) ([]suspendedRegistration, bool, error) {
+	// The bus may replace a closed connection, so a listing takes the current one.
+	// The bus already disables its reconnect buffer, as markstore requires.
+	conn := d.client.Connection()
+	store, err := markstore.New(conn, "listener", nil)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	var asked map[string]bool
-	if ids != nil {
-		asked = make(map[string]bool, len(ids))
-		for _, id := range ids {
-			asked[id] = true
-		}
+	reader := sessionMarkStore{
+		store:  store,
+		owners: d.markOwners,
+		projects: func(ctx context.Context, owner, session string) (*native.Projects, error) {
+			return readMarkProjects(ctx, conn, owner, session)
+		},
 	}
-	listed := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if id, ok := strings.CutPrefix(key, native.MarkRecordKeyPrefix); ok && native.ValidNativeSessionID(id) && (asked == nil || asked[id]) {
-			listed = append(listed, id)
-		}
-	}
-	group, readCtx := errgroup.WithContext(ctx)
-	group.SetLimit(16)
-	rows := make([]suspendedRegistration, len(listed))
-	for i, id := range listed {
-		if readCtx.Err() != nil {
-			break
-		}
-		group.Go(func() (err error) {
-			rows[i], err = s.read(readCtx, id)
-			return err
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(rows, func(row suspendedRegistration) bool { return !row.scope.known && !row.withheld }), nil
+	return reader.list(ctx, ids)
 }
 
-// read takes a standing or unreadable mark from the direct get, and asks the stream leader where
-// the direct get finds the mark absent or ended. A zero row is a mark that does not stand.
-func (s sessionMarkStore) read(ctx context.Context, id string) (suspendedRegistration, error) {
-	data, err := bus.ReadSessionMark(ctx, s.request, id)
-	if err != nil {
-		return suspendedRegistration{}, err
-	}
-	if row, stands := decodeSuspendedRegistration(id, data); stands {
-		return row, nil
-	}
-	data, err = bus.ReadSessionMarkAtLeader(ctx, s.request, id)
-	if err != nil {
-		return withheldRegistration(id), nil
-	}
-	row, _ := decodeSuspendedRegistration(id, data)
-	return row, nil
-}
-
-// The registration list arrives sorted by session ID. A replacement keeps its position.
-// Only a registration with the same verified scope can supply fields outside the mark.
-// complete reports that the list leaves out no mark that may stand.
-func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, allowMarkOnlyRows bool) (merged []listenerwire.SessionInfo, complete bool, err error) {
-	registered := len(rows)
-	dropped := false
-	complete = true
-	for _, mark := range marked {
-		if mark.withheld {
-			complete = false
+func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRegistration, bool, error) {
+	partial := false
+	var completeStore string
+	for _, owner := range slices.Sorted(maps.Keys(s.owners)) {
+		reading, err := s.store.Read(ctx, owner, "")
+		if err != nil || !reading.IsComplete() {
+			partial = true
 			continue
 		}
+		if completeStore != "" && completeStore != reading.Store {
+			partial = true
+		}
+		completeStore = reading.Store
+	}
+	news, err := s.store.Since(ctx, markstore.Position{})
+	if err != nil {
+		return nil, true, err
+	}
+	if completeStore != "" && completeStore != news.Next.Store {
+		partial = true
+	}
+
+	asked := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		asked[id] = struct{}{}
+	}
+	var group errgroup.Group
+	group.SetLimit(16)
+	var visibilityUnknown atomic.Bool
+	rows := make([]suspendedRegistration, len(news.Entries))
+	for i, entry := range news.Entries {
+		if _, wanted := asked[entry.Session]; ids != nil && !wanted {
+			continue
+		}
+		standing, mark := entry.Judge()
+		switch standing {
+		case marks.Unknown:
+			partial = true
+		case marks.Stands:
+			group.Go(func() error {
+				projects, err := s.projects(ctx, entry.Owner, entry.Session)
+				if err != nil {
+					return err
+				}
+				viewers, ok := marks.Viewers(mark, projects)
+				if !ok {
+					visibilityUnknown.Store(true)
+					return nil
+				}
+				at, err := mark.At.UTC().MarshalText()
+				if err != nil {
+					return err
+				}
+				rows[i] = suspendedRegistration{
+					info: listenerwire.SessionInfo{
+						SessionID: entry.Session, Owner: entry.Owner, State: listenerwire.SessionSuspended, MarkedAt: string(at),
+						Title: mark.Title, Host: mark.Host,
+						Roles: []string{}, Topics: []string{}, Capabilities: []string{},
+					},
+					scope: sessionScope{projects: viewers, known: true},
+				}
+				return nil
+			})
+		}
+	}
+	err = group.Wait()
+	rows = slices.DeleteFunc(rows, func(row suspendedRegistration) bool { return !row.scope.known })
+	return rows, partial || visibilityUnknown.Load() || err != nil, err
+}
+
+func readMarkProjects(ctx context.Context, conn *nats.Conn, owner, session string) (*native.Projects, error) {
+	key, err := native.ProjectsKey(owner, session)
+	if err != nil {
+		return nil, err
+	}
+	const prefix = "$JS.API.DIRECT.GET.KV_" + native.FanoutBucket + ".$KV." + native.FanoutBucket + "."
+	answer, err := conn.RequestWithContext(ctx, prefix+key, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read suspension projects: %w", err)
+	}
+	switch status := answer.Header.Get("Status"); status {
+	case "":
+	case "404":
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("read suspension projects: %s %s", status, answer.Header.Get("Description"))
+	}
+	switch answer.Header.Get("KV-Operation") {
+	case "DEL", "PURGE":
+		return nil, nil
+	}
+	projects, err := native.DecodeProjects(answer.Data)
+	if err != nil {
+		return nil, err
+	}
+	return &projects, nil
+}
+
+// An excluded row says nothing about the completeness of the mark store. A visible mark can keep
+// registration fields only from a row with the same verified scope. The result stays sorted by ID.
+func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, allowMarkOnlyRows bool) ([]listenerwire.SessionInfo, error) {
+	registered := len(rows)
+	dropped := false
+	for _, mark := range marked {
 		info := mark.info
 		if scope != nil && !slices.ContainsFunc(mark.scope.projects, func(project string) bool {
 			return slices.Contains(scope.projects, project)
 		}) {
-			complete = false
 			continue
 		}
 		hidden, err := hold.hidesScope(mark.scope)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if hidden {
-			complete = false
 			continue
 		}
 		info.Projects = &mark.scope.projects
 		i, found := slices.BinarySearchFunc(rows[:registered], info.SessionID, compareSessionID)
 		if found && rows[i].Projects != nil && slices.Equal(*rows[i].Projects, mark.scope.projects) {
-			rows[i].State, rows[i].MarkedAt, rows[i].Projects = info.State, info.MarkedAt, info.Projects
+			rows[i].State, rows[i].MarkedAt, rows[i].Projects, rows[i].Owner = info.State, info.MarkedAt, info.Projects, info.Owner
 			continue
 		}
 		if !allowMarkOnlyRows || !strings.Contains(info.Title, titleFilter) {
-			complete = false
 			if found {
 				// Keep the position valid for the search until all marks have been read.
 				rows[i].State = ""
@@ -142,7 +186,7 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 		}
 		info.Roles, err = hold.roles(scope.roles(held[info.SessionID]))
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if found {
 			rows[i] = info
@@ -156,49 +200,9 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 	if dropped {
 		rows = slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return info.State == "" })
 	}
-	return rows, complete, nil
+	return rows, nil
 }
 
 func compareSessionID(info listenerwire.SessionInfo, id string) int {
 	return strings.Compare(info.SessionID, id)
-}
-
-func withheldRegistration(id string) suspendedRegistration {
-	return suspendedRegistration{info: listenerwire.SessionInfo{SessionID: id}, withheld: true}
-}
-
-// decodeSuspendedRegistration reads one stored value of mark.<sid> with the native mark contract.
-// stands is false for no value and for an ended mark, which show no row; a record the contract
-// refuses may stand, so it is withheld. The bounds of the title, the host and the visibility's
-// project keys are the contract's.
-func decodeSuspendedRegistration(id string, data []byte) (row suspendedRegistration, stands bool) {
-	if data == nil {
-		return suspendedRegistration{}, false
-	}
-	record, err := bus.DecodeSessionMark(id, data)
-	if err != nil {
-		return withheldRegistration(id), true
-	}
-	if record.Ended != nil {
-		return suspendedRegistration{}, false
-	}
-	visibility := record.Visibility()
-	if !visibility.Known {
-		return withheldRegistration(id), true
-	}
-	return suspendedRegistration{
-		info: listenerwire.SessionInfo{
-			SessionID: id, State: listenerwire.SessionSuspended, MarkedAt: record.MarkedAtText(),
-			Title: markText(record.Title), Host: markText(record.Host),
-			Roles: []string{}, Topics: []string{}, Capabilities: []string{},
-		},
-		scope: sessionScope{projects: visibility.Projects, known: true},
-	}, true
-}
-
-func markText(text *string) string {
-	if text == nil {
-		return ""
-	}
-	return *text
 }

@@ -14,7 +14,7 @@ type knownSession struct {
 	SessionID string  `json:"session_id"`
 	Title     *string `json:"title"`
 	state     string
-	markedAt  string
+	owner     string
 	history   bool
 	fields    bool
 }
@@ -27,14 +27,14 @@ var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title,
-		       entry->>'state' as state, entry->>'marked_at' as marked_at, entry->'projects' as projects
+		       entry->>'state' as state, entry->>'owner' as owner, entry->'projects' as projects
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		where coalesce(case when roster.marks_sent_at = roster.sent_at then roster.marks end, '') = any($3::text[])
 		  and (entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array')
 		order by entry->>'session_id'
 	)
 	select asked.id, case when current_fields.visible then listed.title end,
-	       coalesce(listed.state, ''), coalesce(listed.marked_at, ''),
+	       coalesce(listed.state, ''), coalesce(listed.owner, ''),
 	       case when listed.state = 'suspended' then history.recorded or exists (
 	         select 1 from session_projects acted where acted.session_id = asked.id
 	       ) else false end, current_fields.visible
@@ -107,7 +107,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	sessions := []knownSession{}
 	for rows.Next() {
 		var session knownSession
-		if err := rows.Scan(&session.SessionID, &session.Title, &session.state, &session.markedAt, &session.history, &session.fields); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.Title, &session.state, &session.owner, &session.history, &session.fields); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
@@ -116,7 +116,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 		return nil, err
 	}
 	rows.Close()
-	view := rosterView{server: s, request: r}
+	view := rosterView{server: s, ctx: r.Context()}
 	defer view.close()
 	visible := sessions[:0]
 	for _, session := range sessions {
@@ -125,7 +125,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 			if session.state != "suspended" || session.history {
 				visible = append(visible, session)
 			}
-		case view.confirm(session.SessionID, session.state, session.markedAt):
+		case view.confirm(session.SessionID, session.state, session.owner):
 			visible = append(visible, session)
 		case session.history:
 			session.Title = nil

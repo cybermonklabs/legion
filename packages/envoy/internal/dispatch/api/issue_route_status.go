@@ -200,20 +200,31 @@ func (s *server) routeRosterForViewer(ctx context.Context, roster routeRoster, s
 	if len(roster.sessions) == 0 {
 		return roster, nil
 	}
-	candidates := roster.candidates(selection)
-	if len(candidates) == 0 {
-		roster.fieldsVisible = map[string]bool{}
-		return roster, nil
+	if roster.fieldsVisible == nil {
+		candidates := roster.candidates(selection)
+		if len(candidates) == 0 {
+			roster.fieldsVisible = map[string]bool{}
+			return roster, nil
+		}
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return routeRoster{}, err
+		}
+		visible, err := s.readRosterFieldVisibility(ctx, viewer, candidates)
+		if err != nil {
+			return routeRoster{}, err
+		}
+		roster.fieldsVisible = visible
 	}
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return routeRoster{}, err
+	view := rosterView{server: s, ctx: ctx}
+	defer view.close()
+	for id, visible := range roster.fieldsVisible {
+		index, listed := roster.entries[id]
+		if visible && listed {
+			row := roster.sessions[index]
+			roster.fieldsVisible[id] = view.confirm(id, row.State, row.Owner)
+		}
 	}
-	visible, err := s.readRosterFieldVisibility(ctx, viewer, candidates)
-	if err != nil {
-		return routeRoster{}, err
-	}
-	roster.fieldsVisible = visible
 	return roster, nil
 }
 
@@ -262,9 +273,7 @@ func (s *server) rosterMarksAsked() envoy.Marks {
 	return envoy.MarksNotAsked
 }
 
-// rosterMarksAccepted lists the stored answers this process may read: a process that asks for
-// marks reads a list without them as missing every suspended session, and one that does not reads
-// a list with them as showing sessions its claim writes do not protect.
+// rosterMarksAccepted restricts each process to lists requested with its own display setting.
 func (s *server) rosterMarksAccepted() []string {
 	if s.rosterMarksAsked() == envoy.MarksNotAsked {
 		return []string{string(envoy.MarksNotAsked)}

@@ -234,7 +234,7 @@ func (routes *askRoutes) resolve(ctx context.Context, s *server) {
 		return
 	}
 	roster, err := routes.roster.finish(ctx, s)
-	if err == nil && roster.fieldsVisible == nil {
+	if err == nil {
 		roster, err = s.routeRosterForViewer(ctx, roster, &routeSelection{routes: func(yield func(*string) bool) {
 			for _, reach := range routes.reaches {
 				if !yield(reach.Route) {

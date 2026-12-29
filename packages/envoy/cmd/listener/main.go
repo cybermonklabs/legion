@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -49,6 +50,7 @@ type listenerDeps struct {
 	registry                     *store.Registry
 	sessions                     *session.SessionRegistry
 	suspendedRoster              bool
+	markOwners                   marks.Owners
 	checkCounters                productionCheckCounters
 	clock                        clock.Clock
 	known                        *session.KnownSessions
@@ -1561,6 +1563,7 @@ func main() {
 		registry:        registry,
 		sessions:        sessions,
 		suspendedRoster: cfg.SuspendedRoster,
+		markOwners:      cfg.MarkOwners,
 		known:           known,
 		checkCounters:   checkCounters,
 		legionAgents:    legionAgents,

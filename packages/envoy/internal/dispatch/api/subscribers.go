@@ -192,7 +192,7 @@ func sortSubscribers(subscribers []subscriber) {
 
 func (row *subscriber) describe(session envoy.Session, visible map[string]bool, view *rosterView) bool {
 	fields, allowed := visible[session.SessionID]
-	if !allowed || !fields || !view.confirm(session.SessionID, session.State, session.MarkedAt) {
+	if !allowed || !fields || !view.confirm(session.SessionID, session.State, session.Owner) {
 		return allowed
 	}
 	row.Title = session.Title
@@ -248,7 +248,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	view := rosterView{server: s, request: r}
+	view := rosterView{server: s, ctx: r.Context()}
 	defer view.close()
 
 	result := make([]subscriber, 0, len(ids))

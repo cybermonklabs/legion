@@ -183,9 +183,17 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := judgement{holder: issue.Claim}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
+		holder := issue.Claim
+		var owner *string
+		if b.server.readsClaimMarks() {
+			holder, owner, err = readIssueClaim(ctx, b.q, issue.Key, true)
+			if err != nil {
+				return err
+			}
+		}
+		judge, err = b.server.judgeClaimHolder(ctx, holder, owner, b.writer.actor, rule)
 		if err == nil {
-			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
+			err = claimBlockedBy(holder, b.writer.actor, rule, judge, time.Now())
 		}
 	}
 	var conflict *claimConflict

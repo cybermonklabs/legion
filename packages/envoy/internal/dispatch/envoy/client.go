@@ -211,6 +211,7 @@ type Session struct {
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
 	Projects     *[]string               `json:"projects,omitempty"`
+	Owner        string                  `json:"owner,omitempty"`
 	MarkedAt     string                  `json:"marked_at,omitempty"`
 }
 
@@ -243,6 +244,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
 		Projects:     info.Projects,
+		Owner:        info.Owner,
 		MarkedAt:     info.MarkedAt,
 	}
 	session.normalize(sessionID)

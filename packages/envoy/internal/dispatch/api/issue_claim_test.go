@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 type liveRegistry struct {
@@ -265,6 +268,43 @@ func TestClaimRenewalTakesTheIssueRowBeforeItsMarkOwner(t *testing.T) {
 	}
 	wantStatus(t, "renew", testwait.Receive(t, "the renewal to answer", answered), http.StatusOK)
 	assertIssueClaimMarkOwner(t, rig.database, key, new("legion-test"))
+}
+
+func TestClaimTakeoverRechecksTheMarkOwnerIfTheHolderRenews(t *testing.T) {
+	const holder = "ses_73a1e4b92c60"
+	listener := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, listener.Close)
+	handler, db, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	key := claimIssueKey(t, handler, "todo")
+	path := "/api/v1/issues/" + key + "/claim"
+	wantStatus(t, "initial claim", bearerRequest(t, handler, http.MethodPost, path, map[string]any{
+		"actor": claimActorBody(holder, "Holder"),
+	}), http.StatusOK)
+	seedExec(t, db, "record the first claim's owner", `update issue_claim_mark_owners set mark_owner = 'legion' where key = $1`, key)
+	served.deps.MarkOwners = marks.Owners{"legion": {}, testMarkOwner: {}}
+	next := readTestMark(t, holder, native.MarkStateStands)
+	complete := testComplete(t, testMarksStore)
+	var readOwners []string
+	served.deps.ReadMark = func(ctx context.Context, owner, session string) (markstore.Reading, error) {
+		readOwners = append(readOwners, owner)
+		if owner == "legion" {
+			seedExec(t, db, "the holder renews while Dispatch reads the old owner's mark",
+				`update issue_claim_mark_owners set mark_owner = $2 where key = $1`, key, testMarkOwner)
+			return markstore.Reading{Owner: owner, Session: session, Store: testMarksStore,
+				Complete: markstore.Value{Data: complete}}, nil
+		}
+		return next(ctx, owner, session)
+	}
+	taken := bearerRequest(t, handler, http.MethodPost, path, map[string]any{
+		"actor": claimActorBody("ses_73a1e4b92c62", "Contender"),
+	})
+	wantStatus(t, "takeover while the claim owner changes", taken, http.StatusConflict)
+	if got := currentHolder(t, handler, key); got != holder {
+		t.Fatalf("holder = %s, want %s", got, holder)
+	}
+	if !slices.Equal(readOwners, []string{"legion", testMarkOwner}) {
+		t.Fatalf("mark readers checked %v, want the original owner followed by the renewed owner", readOwners)
+	}
 }
 
 func TestClaimTakeoverRecordsTheNewHoldersMarkOwner(t *testing.T) {

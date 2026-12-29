@@ -1,10 +1,14 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -30,17 +35,20 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
-	if (boot.SuspendedRoster || boot.MarkLeaderRead) && natsClient == nil {
-		slog.Error("dispatch: ENVOY_SUSPENDED_ROSTER=1 and ENVOY_MARK_LEADER_READ=1 require a NATS connection")
-		startup.exitBoot()
+	// Display confirmation and claim protection use the same leader read and grant.
+	built.MarkOwners = boot.MarkOwners
+	if len(boot.MarkOwners) > 0 {
+		if natsClient == nil {
+			slog.Error("dispatch: ENVOY_MARK_OWNERS requires a NATS connection")
+			startup.exitBoot()
+		}
+		built.ReadMark, err = dispatchMarkReader(natsClient)
+		if err != nil {
+			slog.Error("dispatch: open the store for ENVOY_MARK_OWNERS", "error", err)
+			startup.exitBoot()
+		}
 	}
 	if natsClient != nil {
-		if boot.SuspendedRoster {
-			built.SessionSuspension = natsClient.SessionSuspension
-		}
-		if boot.MarkLeaderRead {
-			built.LeaderSuspension = natsClient.SessionSuspensionAtLeader
-		}
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
@@ -91,4 +99,28 @@ func (startup *startupState) buildAppContext() bool {
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true
+}
+
+// The shared NATS client already disables reconnect buffering and can replace its connection.
+func dispatchMarkReader(client *bus.Client) (func(context.Context, string, string) (markstore.Reading, error), error) {
+	conn := client.Connection()
+	store, err := markstore.New(conn, "dispatch", nil)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	return func(ctx context.Context, owner, session string) (markstore.Reading, error) {
+		mu.Lock()
+		if current := client.Connection(); current != conn {
+			replacement, err := markstore.New(current, "dispatch", nil)
+			if err != nil {
+				mu.Unlock()
+				return markstore.Reading{}, err
+			}
+			conn, store = current, replacement
+		}
+		reader := store
+		mu.Unlock()
+		return reader.Read(ctx, owner, session)
+	}, nil
 }

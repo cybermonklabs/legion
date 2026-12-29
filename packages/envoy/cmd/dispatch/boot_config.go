@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/marks"
 )
 
 type bootConfig struct {
@@ -42,7 +43,7 @@ type bootConfig struct {
 	SpecRoots                     string
 	EnvoyURL                      string
 	SuspendedRoster               bool
-	MarkLeaderRead                bool
+	MarkOwners                    marks.Owners
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
 	ResultsGitHubRepository       string

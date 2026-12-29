@@ -51,6 +51,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -126,8 +128,12 @@ type AppContextOptions struct {
 	GitHubRate               *githubrate.Counter
 	GitHubConditional        *githubapp.ConditionalReads
 	Lifetime                 context.Context
-	SessionSuspension        func(context.Context, string) (bool, string, error)
-	LeaderSuspension         func(context.Context, string) (bool, error)
+	// ReadMark reads one session's mark under one owner at the store's leader, as
+	// markstore.Store.Read does. nil reads no mark.
+	ReadMark func(ctx context.Context, owner, session string) (markstore.Reading, error)
+	// MarkOwners is ENVOY_MARK_OWNERS, parsed with marks.ParseOwners. Empty names no owner.
+	MarkOwners               marks.Owners
+	SuspendedRoster          bool
 	Files                    files.Store
 	LargeFileStorage         string
 	TestHooksEnabled         bool
@@ -229,8 +235,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		SessionSuspension:        opts.SessionSuspension,
-		LeaderSuspension:         opts.LeaderSuspension,
+		ReadMark:                 opts.ReadMark,
+		MarkOwners:               opts.MarkOwners,
+		SuspendedRoster:          opts.SuspendedRoster,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,

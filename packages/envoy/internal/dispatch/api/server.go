@@ -57,6 +57,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -146,11 +148,11 @@ type Deps struct {
 	// header; nil names none.
 	TestModels map[string]reviewer.Model
 	Envoy      *envoy.Client
-	// SessionSuspension reads a mark by direct get, which any replica answers, for display alone.
-	SessionSuspension func(context.Context, string) (bool, string, error)
-	// LeaderSuspension reads a mark at the stream leader: a claim write that a mark's
-	// absence or end permits needs an answer no replica that is behind gave.
-	LeaderSuspension         func(context.Context, string) (bool, error)
+	// ReadMark reads one session's mark under one owner at the store's leader, as
+	// markstore.Store.Read does. nil reads no mark.
+	ReadMark func(ctx context.Context, owner, session string) (markstore.Reading, error)
+	// MarkOwners is ENVOY_MARK_OWNERS, parsed with marks.ParseOwners. Empty names no owner.
+	MarkOwners               marks.Owners
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
@@ -471,11 +473,12 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// SessionSuspension and LeaderSuspension read a mark by direct get and at the stream leader;
-	// see Deps.SessionSuspension and Deps.LeaderSuspension. cmd/dispatch passes its NATS client's
-	// reads where ENVOY_SUSPENDED_ROSTER and ENVOY_MARK_LEADER_READ turn them on; nil reads none.
-	SessionSuspension func(context.Context, string) (bool, string, error)
-	LeaderSuspension  func(context.Context, string) (bool, error)
+	// ReadMark reads one session's mark under one owner at the store's leader, as
+	// markstore.Store.Read does. nil reads no mark.
+	ReadMark func(ctx context.Context, owner, session string) (markstore.Reading, error)
+	// MarkOwners is ENVOY_MARK_OWNERS, parsed with marks.ParseOwners. Empty names no owner.
+	MarkOwners      marks.Owners
+	SuspendedRoster bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
@@ -572,7 +575,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	var envoyClient *envoy.Client
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
-		if input.SessionSuspension != nil {
+		if input.SuspendedRoster {
 			options = append(options, envoy.WithSuspendedRoster())
 		}
 		if input.EnvoyAccountTokenFile != "" {
@@ -627,8 +630,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
-		SessionSuspension:        input.SessionSuspension,
-		LeaderSuspension:         input.LeaderSuspension,
+		ReadMark:                 input.ReadMark,
+		MarkOwners:               input.MarkOwners,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		githubDeps:               gitHub,
