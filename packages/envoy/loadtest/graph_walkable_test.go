@@ -993,3 +993,40 @@ func TestGraphWalkableWaitRefusesAnUnknownKind(t *testing.T) {
 			code, stderr, f, graphWaitUnknownKind)
 	}
 }
+
+func TestGraphWalkableImageCopyRefusesUnrecordedResidencyWithoutWaiting(t *testing.T) {
+	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableRows)
+	copyFile := filepath.Join(t.TempDir(), "copy.json")
+	if err := os.WriteFile(copyFile, []byte(`{"image_migrated":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, raw, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds,
+		"-copy-meta", copyFile, "-wait", "-timeout", "5s", "-interval", "10ms")
+	if err == nil || len(raw) == 0 || out.Readings != 1 || out.GaveUp != "unmeasured" ||
+		out.WalkableAt != nil || out.AllLargeWalkable || out.AllValidResident ||
+		!strings.Contains(out.Unmeasured, "not measured: this server keeps no such record") {
+		t.Fatalf("unrecorded residency: %+v, %v", out, err)
+	}
+}
+
+func TestGraphWalkableImageCopyNeedsFreshResidencyAfterRestart(t *testing.T) {
+	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
+	copyFile := filepath.Join(t.TempDir(), "copy.json")
+	if err := os.WriteFile(copyFile, []byte(`{"image_migrated":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recordResident(t, conn, graphWalkableBig)
+	graphWalkableExec(t, conn, `update meaning_vectors_residency_epochs set server_started = pg_postmaster_start_time() - interval '1 day'`)
+	out, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds,
+		"-copy-meta", copyFile, "-wait", "-timeout", "30ms", "-interval", "10ms")
+	if err == nil || out.WalkableAt != nil || out.AllLargeWalkable {
+		t.Fatalf("previous-start residency accepted: %+v, %v", out, err)
+	}
+	graphWalkableExec(t, conn, `update meaning_vectors_residency_epochs set server_started = pg_postmaster_start_time()`)
+	recordResident(t, conn, graphWalkableBig)
+	out, _, err = runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds,
+		"-copy-meta", copyFile, "-wait", "-timeout", "1s", "-interval", "10ms")
+	if err != nil || out.WalkableAt == nil || !out.AllLargeWalkable {
+		t.Fatalf("fresh residency refused: %+v, %v", out, err)
+	}
+}
