@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -65,6 +66,7 @@ type liveSocket struct {
 	roundTrip    time.Duration
 	relayClock   clock.Clock
 	relayLatency *metrics.Histogram
+	delivery     *events.LiveDelivery
 	subs         map[string]*liveSub
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
@@ -380,6 +382,11 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
+		if !frame.fresh {
+			socket.delivery.Untimed(events.DeliveredSocket, events.UntimedReplay)
+		} else if socket.delivery != nil {
+			socket.delivery.Delivered(events.DeliveredSocket, frame.position, frame.createdAt, socket.relayClock.Now())
+		}
 		queued.from.progress.written = frame.position
 		return true
 	default:
@@ -455,6 +462,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
+	socket.delivery = s.deps.Events.Delivery()
 	if retired {
 		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)

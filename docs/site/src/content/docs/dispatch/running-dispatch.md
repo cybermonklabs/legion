@@ -843,6 +843,18 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
+`envoy_dispatch_db_pool_acquire_seconds` is a histogram of how long each statement or transaction waited for a Postgres connection, labelled `pool`.
+A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at `dispatch_db_pool_max_conns` means that requests queue for the shared pool.
+
+`envoy_dispatch_live_delivery_seconds` is a histogram of the time from an event's commit to its live delivery, labelled `path`: `socket`, a new event written to the live socket of a page that was subscribed when it was committed, or `bus`, an event that Envoy's bus took.
+It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
+A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
+`envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that a page missed and read back when it subscribed again; `no_bus_answer`, an event whose sends the bus refused or an earlier attempt had made; or `before_commit`, a delivery that the clocks put before its commit.
+During a rolling update from a version without this series, the old servers send no commit times, so read the series after the last old server has stopped.
+`envoy_dispatch_live_delivery_before_start_total` counts the deliveries of events older than the server's start, which are timed from the event's creation.
+`envoy_dispatch_live_delivery_commit_stamps_abandoned_total` counts the commit times that a server could not send, labelled `reason`: `backlog_full` or `shutdown`.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.

@@ -65,6 +65,7 @@ func (startup *startupState) prepareServices() {
 
 	broker := events.NewBroker()
 	broker.Count(startup.met)
+	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,

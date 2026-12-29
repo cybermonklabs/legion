@@ -136,6 +136,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.publish(r.Context(), written.event)
 	if request.input.CarriedFrom == nil {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
@@ -143,7 +144,6 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{

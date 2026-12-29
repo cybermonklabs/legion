@@ -123,6 +123,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
+				event.fresh = true
 				if !delivery.sendPage(ctx, after, []relayedEvent{event}) {
 					return
 				}
@@ -147,6 +148,9 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		subscription.cancel()
 		subscription = next
+		for i := range caughtUp.events {
+			caughtUp.events[i].fresh = true
+		}
 		if !delivery.sendPage(ctx, after, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
@@ -589,6 +593,7 @@ type queuedLiveEvent struct {
 	epoch     <-chan struct{}
 	position  int64
 	createdAt time.Time
+	fresh     bool
 }
 
 func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) queuedLiveEvent {
@@ -597,6 +602,7 @@ func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) que
 		epoch:     epoch,
 		position:  event.Event.ID,
 		createdAt: event.Event.CreatedAt,
+		fresh:     event.fresh,
 	}
 }
 

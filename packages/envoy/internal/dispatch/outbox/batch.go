@@ -121,6 +121,7 @@ type batchEvent struct {
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
 	held    []blocker
 	outcome outcome
+	acked   time.Time
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -671,6 +672,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+			if send.sent() {
+				send.event.acked = deps.now()
+			}
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded

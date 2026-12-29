@@ -22,6 +22,7 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
+	delivery  atomic.Pointer[LiveDelivery]
 }
 
 const brokerBuffer = 64
@@ -634,7 +635,18 @@ func (b *Broker) Count(registry *metrics.Registry) {
 		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
 }
 
-// Committed counts the events of one committed write without publishing them locally.
+// TimeDeliveries has delivery stamp every event the broker is handed as committed from then on.
+func (b *Broker) TimeDeliveries(delivery *LiveDelivery) { b.delivery.Store(delivery) }
+
+// Delivery is what TimeDeliveries gave the broker, or nil.
+func (b *Broker) Delivery() *LiveDelivery {
+	if b == nil {
+		return nil
+	}
+	return b.delivery.Load()
+}
+
+// Committed counts and stamps the events of one committed write without publishing them locally.
 // Each writer calls Committed or Publish once after its transaction commits.
 func (b *Broker) Committed(committed ...model.Event) {
 	if counter := b.committed.Load(); counter != nil {
@@ -642,9 +654,10 @@ func (b *Broker) Committed(committed ...model.Event) {
 			counter.Inc([2]string{"type", committedType(event.Type)})
 		}
 	}
+	b.delivery.Load().committed(committed)
 }
 
-// Publish counts a committed event and fans it out to local subscribers.
+// Publish counts and stamps a committed event and fans it out to local subscribers.
 // The caller invokes it once after the appending transaction commits.
 func (b *Broker) Publish(e model.Event) {
 	b.Committed(e)

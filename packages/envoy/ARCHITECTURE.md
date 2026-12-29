@@ -88,6 +88,11 @@ The three share one module, which pins their dependency versions, and one image;
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
+- A writer of events hands them to the broker (`Publish` or `Committed`) once, as soon as its transaction has committed, because the broker takes that moment as their commit time.
+  Work between the commit and that call makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
+  Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
+  It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -77,6 +78,7 @@ type openOptions struct {
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
 	idleSessionEnded   func(EndedSession)
+	acquireWaits       *metrics.Histogram
 	decorators         []Decorator
 }
 
@@ -170,7 +172,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
+	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -187,6 +190,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
+		tracing:          tracing,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {

@@ -5,35 +5,24 @@ import (
 	"testing"
 )
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
-func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openTestStore(t)
-
-	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
-	}
-
-	if _, err := database.Pool.TextTrees(); err != nil {
+func openEveryPool(t *testing.T, p *Pool) {
+	t.Helper()
+	if _, err := p.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}
-	if _, err := database.Pool.Horizon(); err != nil {
+	if _, err := p.Horizon(); err != nil {
 		t.Fatalf("open horizon pool: %v", err)
 	}
-	if _, err := database.Pool.Compaction(); err != nil {
+	if _, err := p.Compaction(); err != nil {
 		t.Fatalf("open compaction pool: %v", err)
 	}
-	if _, err := database.Pool.Outbox(); err != nil {
+	if _, err := p.Outbox(); err != nil {
 		t.Fatalf("open outbox pool: %v", err)
 	}
-	if err := database.Pool.OpenRelay(); err != nil {
+	if err := p.OpenRelay(); err != nil {
 		t.Fatalf("open relay pool: %v", err)
 	}
-	leases, err := database.Pool.Leases()
+	leases, err := p.Leases()
 	if err != nil {
 		t.Fatalf("get lease callers: %v", err)
 	}
@@ -44,26 +33,41 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := lease.Pool(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
-	listener, err := database.Pool.Listener(ctx)
+	listener, err := p.Listener(context.Background())
 	if err != nil {
 		t.Fatalf("open listener pool: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := database.Pool.healthPool(); err != nil {
+	if _, err := p.healthPool(); err != nil {
 		t.Fatalf("open health pool: %v", err)
 	}
-	if _, err := database.Pool.RoomAppends(); err != nil {
+	if _, err := p.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
 	}
-	if _, err := database.Pool.Rooms(); err != nil {
+	if _, err := p.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
 	}
-	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
+	if _, err := p.githubGraphQLPool(false); err != nil {
 		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 	}
-	if _, err := database.Pool.githubGraphQLPool(true); err != nil {
+	if _, err := p.githubGraphQLPool(true); err != nil {
 		t.Fatalf("open the bulk GitHub GraphQL pool: %v", err)
 	}
+}
+
+// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
+// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
+// each with its own configured MaxConns.
+func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+
+	initial := database.Pool.Stats()
+	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
+		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	}
+
+	openEveryPool(t, database.Pool)
 
 	want := []struct {
 		name     string

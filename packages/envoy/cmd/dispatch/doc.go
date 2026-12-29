@@ -325,6 +325,42 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_db_pool_acquire_seconds{pool} is a histogram of each wait for a connection of
+// those pools, from the start of the acquire to the connection or the error, under the same names.
+// The dial of a new connection is part of the wait. A pool has no series before its first acquire. The
+// sends of commit times, below, are in it under requests, at most ten a second.
+//
+// envoy_dispatch_live_delivery_seconds{path} is a histogram of the time from an event's commit to
+// its live delivery by this process. path is socket, the event's frame written to the live socket of a
+// page that was subscribed when the event committed, or bus, the last answer of Envoy's bus for an event
+// that the outbox recorded as published. The process that committed the event sends the commit time to
+// every process within about 100 ms (events.CommitStampsChannel), so the histogram compares two
+// processes' clocks. Where the event was created before this process first listened for commit times,
+// the delivery is timed from the event's created_at instead, and
+// envoy_dispatch_live_delivery_before_start_total{path} counts it.
+//
+// envoy_dispatch_live_delivery_unstamped_total{path} counts the other deliveries whose event's commit
+// time has not come within 60 s. The histogram holds each of them above every bucket, so a lost commit
+// time can fail a limit and never pass one, though the delivery can have been fast. Postgres keeps no
+// notice for a listener that is away, so the commit times sent while this process's listener
+// reconnects, a second or more, are lost to it. An older build sends none, and neither do the commands
+// project-owner, migrate, backfill-block-ids, backfill-anchor-blocks, restore-answered-asks and
+// convert-decisions.
+//
+// envoy_dispatch_live_delivery_untimed_total{path, reason} counts the deliveries that the histogram
+// lacks. On socket, replay is a frame that a new subscription read from the event log, of an event that
+// committed while its page was not subscribed, as after a reconnect. On bus, no_bus_answer is an event
+// recorded as published in a batch in which the bus took none of its sends: it refused them, or an
+// earlier batch had made them. On both, before_commit is a delivery more than 10 ms earlier than its event's commit time: the
+// two clocks differ, or the writer noted the commit late. An event that a page got no frame for, because
+// its subscription ended too far behind, is not counted.
+//
+// envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason} counts the commit times that
+// this process did not send: reason is backlog_full, where 262144 were unsent already, or shutdown,
+// where the last send failed. No scrape reads a shutdown's count, since the HTTP server has stopped by
+// then: the line "dispatch: stopped with commit times unsent" says it. A process that exits because the
+// database stopped answering makes no last send and says nothing of it.
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.

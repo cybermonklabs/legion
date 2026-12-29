@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -67,6 +68,18 @@ func (d Deps) observeSend(kind string, created, read time.Time) {
 		return
 	}
 	d.SendTimes.series(kind).Observe(max(read.Sub(created), 0).Seconds())
+}
+
+func (d Deps) observePublished(settled []*batchEvent) {
+	for _, event := range settled {
+		switch {
+		case event.outcome.state != published:
+		case event.acked.IsZero():
+			d.Broker.Delivery().Untimed(events.DeliveredBus, events.UntimedNoBusAnswer)
+		default:
+			d.Broker.Delivery().Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, event.acked)
+		}
+	}
 }
 
 func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }

@@ -267,12 +267,12 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 
 	waiting := maxOf(by("dispatch_db_pool_waiting", "pool"))
 	inUse := maxOf(by("dispatch_db_pool_in_use_conns", "pool"))
-	checkouts := deltaOf(by("dispatch_db_pool_acquire_seconds_count", "pool"))
+	checkouts := deltaOf(by("envoy_dispatch_db_pool_acquire_seconds_count", "pool"))
 	buckets := map[string][]histBucket{}
 	if deltas {
 		for key, v := range last {
 			name, labels := splitMetricKey(key)
-			if name != "dispatch_db_pool_acquire_seconds_bucket" {
+			if name != "envoy_dispatch_db_pool_acquire_seconds_bucket" {
 				continue
 			}
 			le, err := strconv.ParseFloat(labels["le"], 64)
