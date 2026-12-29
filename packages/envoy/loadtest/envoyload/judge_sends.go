@@ -474,7 +474,7 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 		}
 		wrong.note(m.Role != "" && !m.keptAs(first, again) || m.Role == "" && !m.KeepUntil.IsZero(), "messages kept until another time than their role's window gives", m.Subject, m.StoredAt)
 		wrong.note(copied && (m.Role != origin.Role || m.EventID != origin.EventID || m.SenderSession != origin.SenderSession), "forwards of another message than their kept copy", m.Subject, m.StoredAt)
-		wrong.note(m.controlWake() && m.Subject != bus.LegionWakeTopic, "wakes of the harness's own messages on another subject", m.Subject, m.StoredAt)
+		wrong.note(m.controlWake() && (m.Subject != bus.LegionWakeTopic || m.SenderSession != ""), "wakes of the harness's own messages on another subject, or from a session", m.Subject, m.StoredAt)
 		// A drive or a planted fault stores some messages itself, also a role's for a session without it.
 		staged := m.Control && p.undisturbed()
 		wrong.note(m.Role != "" && direct && !staged && !roles.mayHold(m.Role, session, m.StoredAt), "messages to a role on the subject of a session that did not hold it", m.Subject, m.StoredAt)
@@ -484,7 +484,7 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 		key := "send_role " + contracts.RoleTopicPrefix + m.Role
 		if m.Role == "" {
 			if key = "send_direct " + session; !direct {
-				wrong.note(p.undisturbed() && m.SenderSession != "" && !published[sentFrom{m.Subject, m.SenderSession}], "messages from a sender that no stored request names", m.Subject, m.StoredAt)
+				wrong.note(m.SenderSession != "" && !published[sentFrom{m.Subject, m.SenderSession}], "messages from a sender that no stored request names", m.Subject, m.StoredAt)
 				continue
 			}
 		}
@@ -494,7 +494,7 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 			return s.answered.Before(m.StoredAt) && (p.undisturbed() || !s.leftOpen() || m.StoredAt.Sub(s.answered) > changeWithin)
 		})
 		wrong.note(len(open) == 0, "messages that no stored request of the phase sent", m.Subject, m.StoredAt)
-		wrong.note(p.undisturbed() && len(open) > 0 && !slices.ContainsFunc(open, func(s sentRequest) bool { return s.source == m.SenderSession }), "messages from another sender than the request that sent them names", m.Subject, m.StoredAt)
+		wrong.note(len(open) > 0 && !slices.ContainsFunc(open, func(s sentRequest) bool { return s.source == m.SenderSession }), "messages from another sender than the request that sent them names", m.Subject, m.StoredAt)
 	}
 	for _, what := range slices.Sorted(maps.Keys(wrong)) {
 		issues.addf("phase %s holds %d %s, the first of %s", p.Name, wrong[what].count, what, wrong[what].first)

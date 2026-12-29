@@ -750,14 +750,16 @@ func TestOnlyADriveStoresARolesMessageForASessionWithoutIt(t *testing.T) {
 
 func TestAWakeIsOnTheLaneOfWakes(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ subject, says string }{
-		{bus.LegionWakeTopic, ""},
-		{bus.LegionWakeTopic + "-changed", "1 wakes of the harness's own messages on another subject"},
+	const wrong = "1 wakes of the harness's own messages on another subject, or from a session"
+	for _, row := range []struct{ subject, sender, says string }{
+		{bus.LegionWakeTopic, "", ""},
+		{bus.LegionWakeTopic + "-changed", "", wrong},
+		{bus.LegionWakeTopic, "load-session-a", wrong},
 	} {
 		p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", Events: []string{"absent_recipients"}},
-			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, Family: wakeFamily, StoredAt: madeAt(time.Minute), Control: true}}}
+			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, SenderSession: row.sender, Family: wakeFamily, StoredAt: madeAt(time.Minute), Control: true}}}
 		if said := strings.Join(p.addressedIssues(nil, nil, RecipientChanges{}.ledger()), "; "); row.says == "" && said != "" || !strings.Contains(said, row.says) {
-			t.Errorf("a wake on %s reads %q, want %q", row.subject, said, row.says)
+			t.Errorf("a wake on %s from %q reads %q, want %q", row.subject, row.sender, said, row.says)
 		}
 	}
 }
@@ -810,16 +812,19 @@ func TestAStoredMessageNamesTheSenderOfItsRequest(t *testing.T) {
 		{"a publish of its sender", topic, "load-session-a", []sentRequest{publish("load-session-a")}, ""},
 		{"a publish of no sender", topic, "", []sentRequest{publish("")}, ""},
 		{"a publish of another sender", topic, "load-session-c", []sentRequest{publish("load-session-a")}, "does not hold 1 messages"},
+		{"a webhook's message from a session", "notifications.github.made.push", "load-session-a", []sentRequest{publish("load-session-a")}, "1 messages from a sender that no stored request names"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour)},
-				StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, StoredAt: stored, SenderSession: row.sender}}}
-			said := strings.Join(slices.Concat(p.publishedIssues(row.sent), p.addressedIssues(row.sent, nil, RecipientChanges{}.ledger())), "; ")
-			if row.says == "" && said != "" || !strings.Contains(said, row.says) {
-				t.Errorf("the phase says %q, want %q", said, row.says)
-			}
-		})
+		for beside, events := range map[string][]string{"": nil, " beside an event": {"absent_recipients"}} {
+			t.Run(row.name+beside, func(t *testing.T) {
+				t.Parallel()
+				p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour), Events: events},
+					StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, StoredAt: stored, SenderSession: row.sender}}}
+				said := strings.Join(slices.Concat(p.publishedIssues(row.sent), p.addressedIssues(row.sent, nil, RecipientChanges{}.ledger())), "; ")
+				if row.says == "" && said != "" || !strings.Contains(said, row.says) {
+					t.Errorf("the phase says %q, want %q", said, row.says)
+				}
+			})
+		}
 	}
 }
 
