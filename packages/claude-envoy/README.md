@@ -554,6 +554,7 @@ its log names the file.
   Codex runs no `SessionStart` hook when `/resume` goes back to a thread that it still holds, which it does for `thread_unload_delay_secs` after the thread was left.
   There the `UserPromptSubmit` hook (`hooks/codex-prompt-hook.ts`) moves the transcript, the inbox and the registration back at the person's first prompt, and that session goes on with its own followed topics.
   Only a turn whose start names `user` as its trigger in the rollout does so, since a message that `codex queue` still held can start a turn in a thread that nobody looks at.
+  Codex can write that start just after the hook runs, so the hook looks for it for up to two seconds; without it, the hook says so on its stderr and moves nothing.
   Codex 0.160.0 and older name no trigger, so there the registration goes back only once Codex has unloaded the thread and loads it again.
   In a pod, a Codex process other than the one `CODEX_ENVOY_POD_REGISTRATION_PID` names does not register with Envoy, and neither does a standby for it.
   Its Envoy tools answer `Envoy is off in this Codex`, with the process that variable names; its `dispatch` tool still acts as the recorded session.
@@ -582,9 +583,12 @@ its log names the file.
   Envoy settles a message that a hook took only when it finds the message in the rollout.
   While it cannot read the rollout or its own records, or a hook or a turn can still bring the
   message, it waits. Otherwise it gives the message to the same thread again
-  (`src/codex/codex-take-rule.ts`). After `/new`, the next thread gets a message that the thread
-  before it was not shown only in a registered pod or while the session holds a role. Without
-  either, the message stays with its own session.
+  (`src/codex/codex-take-rule.ts`). After `/new` or `/resume`, the session that goes on gets a
+  message that the session before it was not shown only in a registered pod or while the session
+  holds a role. Without either, the message stays with its own session. Outside a pod, the message
+  goes through the records of the session that gets it, under that session's name
+  (`src/codex/codex-moved-message.ts`). The listener hands over its own copy with the role, and the
+  records know both copies by the message's event ID, so the session shows the message once.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
   A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at

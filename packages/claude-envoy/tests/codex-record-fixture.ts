@@ -409,13 +409,15 @@ export function codexConversations() {
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
         }
-        if (options.podSession !== undefined && pathname.startsWith("/v1/roles/")) {
+        if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
             const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
-            return Response.json({ role, holder: session(), last_seen: 1 })
+            const holder = roleClaims.at(-1)?.session_id ?? session()
+            return Response.json({ role, holder, last_seen: 1 })
           }
-          roleClaims.push(read.body as { role: string; session_id: string })
-          return Response.json({ ...interest, topics: [] })
+          const claim = read.body as { role: string; session_id: string }
+          roleClaims.push(claim)
+          return Response.json({ ...interest, session_id: claim.session_id, topics: [] })
         }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {

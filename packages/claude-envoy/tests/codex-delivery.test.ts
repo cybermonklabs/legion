@@ -980,6 +980,51 @@ describe("createCodexDelivery", () => {
     },
   )
 
+  test.each(["for the end of a turn", "behind a run of codex queue"] as const)(
+    "a message of the old session that waited %s is passed on, and holds back no message of the new one",
+    async (waits) => {
+      const base = join(root, String(count++))
+      let session = "old"
+      const running = Promise.withResolvers<void>()
+      const passing = Promise.withResolvers<void>()
+      const passed: string[] = []
+      const queued: string[] = []
+      const delivery = createCodexDelivery({
+        answer: takenIsShownIn(() => ({ isPod: false, role: "held" })),
+        inboxDirectory: (id) => codexInboxDirectory(base, id),
+        passOn: ({ content, cardIdentity }) => {
+          if (cardIdentity === undefined || cardIdentity.sessionId === session) return undefined
+          passed.push(content)
+          return passing.promise
+        },
+        pollMs: 10,
+        queue: async ({ content }) => {
+          queued.push(`${session}:${content}`)
+          if (content === "running") await running.promise
+        },
+        sessionId: () => session,
+        warn: () => undefined,
+      })
+      const older = { content: "older", cardIdentity: { sessionId: "old", source: "agent" } }
+      const isInTurn = waits === "for the end of a turn"
+      if (isInTurn) delivery.turnStarted()
+      const first = isInTurn ? undefined : delivery.deliver({ content: "running" })
+      if (!isInTurn) await until("the run of codex queue", () => queued.length === 1)
+      const written = delivery.deliver(older)
+      if (isInTurn) await untilWaiting(codexInboxDirectory(base, "old"))
+      session = "new"
+      running.resolve()
+      await first
+      await delivery.rebind()
+      await delivery.deliver({ content: "next" })
+      expect(queued).toEqual([...(isInTurn ? [] : ["old:running"]), "new:next"])
+      expect(passed).toEqual(["older"])
+      passing.reject(new Error("the new session's records are closed"))
+      await expect(written).rejects.toThrow("the new session's records are closed")
+      await delivery.stop()
+    },
+  )
+
   test("after /new outside a pod a line waits until the session's role is known, and without a role it stays with its own session", async () => {
     const base = join(root, String(count++))
     let session = "old"

@@ -71,6 +71,7 @@ export interface CodexTakes {
     item: CodexInboxItem,
     waits: () => void,
   ): Promise<boolean>
+  movedFrom(item: CodexInboxItem, thread: string): HandledIdentity | undefined
   heldByHook(item: CodexInboxItem): Promise<HookHeldItem | undefined>
   answer(current: string, held: HeldMessage): Promise<TakeAnswer>
   isLost(
@@ -224,18 +225,8 @@ export function codexTakes(
     }
   }
 
-  const requireMove = (identity: HandledIdentity, thread: string): void => {
-    if (identity.sessionId === records.sessionOf(thread)) return
-    const answer = decideTake({
-      row: "absent",
-      place: { kind: "waiting" },
-      thread: "older",
-      ...records.standing(),
-    })
-    if (answer !== "next") {
-      throw new StartupDeferral("the message belongs to the Codex session before this one")
-    }
-  }
+  const notOwn = (): StartupDeferral =>
+    new StartupDeferral("the message belongs to the Codex session before this one")
 
   const hookFact = async (
     thread: string,
@@ -301,18 +292,18 @@ export function codexTakes(
       const clientId = relay?.admission?.clientId
       const sessionId = records.sessionOf(thread)
       const named = itemIdentity(item)
-      if (named !== undefined) requireMove(named, thread)
+      if (named !== undefined && named.sessionId !== sessionId) throw notOwn()
       const shown = relay === undefined ? named : undefined
       const heldId = crypto.randomUUID()
       const held =
-        shown?.sessionId === sessionId
+        shown !== undefined
           ? await untilSaved(sessionId, () =>
               records.of(sessionId).recordHeld(shown, argument, thread, records.process(), heldId),
             )
           : undefined
       const { identity } = item
       const runId = crypto.randomUUID()
-      const isOwnRun = identity?.person !== undefined && identity.sessionId === sessionId
+      const isOwnRun = identity?.person !== undefined
       let run: CodexQueueRun | undefined
       if (held !== undefined) running.add(held)
       try {
@@ -373,14 +364,22 @@ export function codexTakes(
     async isWithCodex(command, thread, item, waits) {
       const identity = itemIdentity(item)
       if (identity === undefined) return false
-      if (identity.sessionId !== records.sessionOf(thread)) {
-        requireMove(identity, thread)
-        return false
-      }
       const end = await giftEnd(command, thread, identity, waits, records.signal)
       if (end === "not given" || end === "lost") return false
       if (end === "shown") return true
       throw new StartupDeferral("another copy or a new record now answers for this message")
+    },
+    movedFrom(item, thread) {
+      const named = itemIdentity(item)
+      if (named === undefined || named.sessionId === records.sessionOf(thread)) return undefined
+      const answer = decideTake({
+        row: "absent",
+        place: { kind: "waiting" },
+        thread: "older",
+        ...records.standing(),
+      })
+      if (answer !== "next") throw notOwn()
+      return named
     },
     async heldByHook(item) {
       const identity = itemIdentity(item)

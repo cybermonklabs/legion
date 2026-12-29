@@ -69,6 +69,10 @@ newer version: approve the new hooks in that session, or restart it. After you r
 install an older version, restart each running session: it keeps its Envoy and `dispatch` tools, but
 Codex runs none of its hooks again.
 
+The plugin's `UserPromptSubmit` hook is new. After the update that brings it, a person approves it in
+Codex once. Until then nothing changes: after a `/resume` to a thread that Codex still holds, the
+session that the person left keeps the Envoy registration and gets the messages.
+
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins

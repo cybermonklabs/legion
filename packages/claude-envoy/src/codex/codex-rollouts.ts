@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, open, realpath } from "node:fs/promises"
 import { basename, join, sep } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { rolloutThreadId } from "./codex-rollout-name"
 import { threadIdShape } from "./codex-thread-id"
@@ -22,6 +23,8 @@ const END_CHUNK_BYTES = 256 * 1024
 const END_LINE_MAX_BYTES = 1024 * 1024
 const ROLLOUT_DIRECTORIES = ["sessions", "archived_sessions"] as const
 const COMPRESSED = ".zst"
+const TURN_START_WAIT_MS = 2_000
+const TURN_START_LOOK_MS = 100
 
 export function jsonObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -92,14 +95,41 @@ export async function lastInRollout<T>(
   }
 }
 
-export async function isPersonsTurn(path: string, turnId: string): Promise<boolean> {
-  const trigger = await lastInRollout<unknown>(path, (line) => {
-    if (!line.includes('"task_started"') || !line.includes(turnId)) return undefined
-    const payload = jsonObject(jsonObject(JSON.parse(line))?.["payload"])
-    if (payload?.["type"] !== "task_started" || payload["turn_id"] !== turnId) return undefined
-    return jsonObject(payload["turn_attribution"])?.["turn_trigger"] ?? null
-  })
-  return trigger === "user"
+interface TurnStart {
+  readonly turnId?: unknown
+  readonly trigger?: unknown
+}
+
+function turnStart(line: string): TurnStart | undefined {
+  if (!line.includes('"task_started"')) return undefined
+  let row: unknown
+  try {
+    row = JSON.parse(line)
+  } catch {
+    return {}
+  }
+  const payload = jsonObject(jsonObject(row)?.["payload"])
+  if (payload?.["type"] !== "task_started") return undefined
+  const trigger = jsonObject(payload["turn_attribution"])?.["turn_trigger"]
+  return { turnId: payload["turn_id"], trigger }
+}
+
+export async function isPersonsTurn(
+  path: string,
+  turnId: string,
+  pause: () => Promise<unknown> = () => delay(TURN_START_LOOK_MS),
+): Promise<boolean> {
+  const deadline = performance.now() + TURN_START_WAIT_MS
+  for (;;) {
+    const newest = await lastInRollout(path, turnStart)
+    if (newest?.turnId === turnId) return newest.trigger === "user"
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `Codex wrote no start of turn ${turnId} to ${path} within ${TURN_START_WAIT_MS} ms`,
+      )
+    }
+    await pause()
+  }
 }
 
 async function rolloutsNamed(

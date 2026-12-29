@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { processStarted } from "../src/codex/codex-process-reads"
+import { isPersonsTurn } from "../src/codex/codex-rollouts"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -17,7 +18,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { type Rollout, writeRollout } from "./codex-record-fixture"
+import { type Rollout, turnStarted, writeRollout } from "./codex-record-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-prompt-hook")
@@ -131,6 +132,52 @@ test.each([
   startsTurn(source, attribution)
 
   expect(await promptHook(data, { transcript_path: source.path, ...input })).toEqual(SILENT)
+  expect(await readCodexSessionRecord(file)).toEqual(record)
+  expect(await readSessionHandoff(handoff)).toBe(FORK)
+})
+
+const START_LINE = `${JSON.stringify({
+  type: "event_msg",
+  payload: { type: "task_started", turn_id: TURN, ...startedBy("user") },
+})}\n`
+
+test.each([
+  ["no start", ""],
+  ["half of the turn's start", START_LINE.slice(0, -40)],
+] as const)(
+  "a person's turn is known once its start is whole, where the first look finds an older turn and then %s",
+  async (_, early) => {
+    const { source } = await onTheFork()
+    source.append(turnStarted)
+    appendFileSync(source.path, early)
+    let pauses = 0
+    const isPersons = await isPersonsTurn(source.path, TURN, async () => {
+      pauses += 1
+      appendFileSync(source.path, START_LINE.slice(early.length))
+    })
+    expect({ isPersons, pauses }).toEqual({ isPersons: true, pauses: 1 })
+  },
+)
+
+test.each([
+  ["codex queue as its trigger", startedBy("queue")],
+  ["no trigger", {}],
+] as const)("a turn whose start names %s is not looked for again", async (_, attribution) => {
+  const { source } = await onTheFork()
+  startsTurn(source, attribution)
+  const looksAgain = () => Promise.reject(new Error("the start was there at the first look"))
+  expect(await isPersonsTurn(source.path, TURN, looksAgain)).toBe(false)
+})
+
+test("a prompt whose turn never gets its start says so in one line and leaves the process with its thread", async () => {
+  const { data, file, handoff, record, source } = await onTheFork()
+  source.append(turnStarted)
+
+  const { exitCode, stderr, stdout } = await promptHook(data, { transcript_path: source.path })
+  expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "" })
+  expect(stderr.trimEnd().split("\n")).toEqual([
+    expect.stringContaining(`Codex wrote no start of turn ${TURN}`),
+  ])
   expect(await readCodexSessionRecord(file)).toEqual(record)
   expect(await readSessionHandoff(handoff)).toBe(FORK)
 })

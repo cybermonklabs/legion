@@ -88,6 +88,7 @@ export interface CodexDeliveryOptions {
     deliveryKey?: string,
     handoff?: CodexInboxHandoff,
   ) => Promise<void>
+  readonly passOn?: (item: CodexInboxItem) => Promise<void> | undefined
   readonly isWithCodex?: (
     sessionId: string,
     item: CodexInboxItem,
@@ -151,14 +152,22 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const handoff = { inbox: directory, entry: name }
         const waiter = waiting.get(name)
         if (waiter?.managed !== true) waiting.delete(name)
-        try {
-          await options.queue(item, undefined, handoff)
-          if (waiter?.managed !== true) waiter?.resolve()
-        } catch (error) {
+        const failed = (error: unknown): void => {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
           if (waiter === undefined || waiter.managed) {
             options.warn(`a waiting message could not be queued: ${failure.message}`)
           } else waiter.reject(failure)
+        }
+        try {
+          const passedOn = options.passOn?.(item)
+          if (passedOn !== undefined) {
+            void passedOn.then(() => waiter?.resolve(), failed)
+            continue
+          }
+          await options.queue(item, undefined, handoff)
+          if (waiter?.managed !== true) waiter?.resolve()
+        } catch (error) {
+          failed(error)
         }
       }
     }
@@ -289,6 +298,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       throw new Error(
         "the Codex session changed while its transcript was being read; the message is sent again",
       )
+    }
+    const passedOn = options.passOn?.(item)
+    if (passedOn !== undefined) {
+      placed()
+      return await passedOn
     }
     const sessionId = options.sessionId()
     const requireSession = (): void => {

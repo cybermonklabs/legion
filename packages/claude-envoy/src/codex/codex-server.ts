@@ -27,6 +27,7 @@ import {
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type SessionConfigFile,
@@ -125,6 +126,7 @@ import {
   inboxItemName,
   putInbox,
 } from "./codex-inbox"
+import { giveMovedMessage } from "./codex-moved-message"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -1824,6 +1826,23 @@ function startCodexThreadRuntime(
         })
       }
     }
+    const giveToCurrent = async (item: CodexInboxItem, named: HandledIdentity): Promise<void> => {
+      for (;;) {
+        const sessionId = sessionOf(record.session_id)
+        if (sessionId === named.sessionId) {
+          throw new StartupDeferral("the Codex session that this message belongs to is back")
+        }
+        const runtime = recordRuntime
+        if (runtime?.binding.sessionId === sessionId && !runtime.isClosed()) {
+          try {
+            return await giveMovedMessage(runtime, item, { ...named, sessionId }, deliver)
+          } catch (error) {
+            if (!(error instanceof StartupDeferral) && !runtime.isClosed()) throw error
+          }
+        }
+        await delay(RECORD_POLL_MS, undefined, { signal: stopping.signal })
+      }
+    }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
       prepareManagedHandoff:
@@ -1949,6 +1968,10 @@ function startCodexThreadRuntime(
         }
       },
       queue,
+      passOn: (item) => {
+        const named = takes.movedFrom(item, record.session_id)
+        return named === undefined ? undefined : giveToCurrent(item, named)
+      },
       isWithCodex: (thread, item, waits) => takes.isWithCodex(command(), thread, item, waits),
       heldByHook: (item) => takes.heldByHook(item),
       answer: (current, held) => takes.answer(current, held),
