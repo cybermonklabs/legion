@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "decision": {
+      "enum": [
+        "approve",
+        "reject"
+      ],
+      "type": "string"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/Tick"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "plan",
+    "version"
+  ],
+  "type": "object"
+}

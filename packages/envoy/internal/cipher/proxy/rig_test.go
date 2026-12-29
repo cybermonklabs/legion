@@ -828,14 +828,19 @@ type called struct {
 // goroutine fails nothing itself, since only the test's own goroutine may end it; the row reads
 // err once it has received the outcome.
 func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
-	ctx := testwait.Context(r.t)
+	request, err := newRequest(testwait.Context(r.t), method, target, body, headers...)
+	if err != nil {
+		done := make(chan called, 1)
+		done <- called{err: err}
+		return done
+	}
+	return sendInBackground(client, request)
+}
+
+// sendInBackground is callInBackground for a request the row made itself.
+func sendInBackground(client *http.Client, request *http.Request) <-chan called {
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(ctx, method, target, body, headers...)
-		if err != nil {
-			done <- called{err: err}
-			return
-		}
 		answer, err := client.Do(request)
 		if err != nil {
 			done <- called{err: err}

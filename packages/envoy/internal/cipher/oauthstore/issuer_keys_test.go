@@ -590,6 +590,28 @@ func pinRing(s *oauthstore.Store, ctx context.Context) <-chan pinnedRing {
 	return out
 }
 
+type doneSignal struct {
+	context.Context
+	once sync.Once
+	read chan struct{}
+}
+
+func (c *doneSignal) Done() <-chan struct{} {
+	c.once.Do(func() { c.read <- struct{}{} })
+	return c.Context.Done()
+}
+
+// pinWaiting pins as pinRing does and returns once the pin waits for the ring read in flight:
+// PinIssuer reads its context's Done only after it has joined that read. A pin that came after the
+// read's end would find a snapshot already due for a reload, and start one more read.
+func pinWaiting(t *testing.T, s *oauthstore.Store) <-chan pinnedRing {
+	t.Helper()
+	ctx := &doneSignal{Context: t.Context(), read: make(chan struct{}, 1)}
+	pinned := pinRing(s, ctx)
+	testwait.Receive(t, "the pin to wait for the ring read in flight", ctx.read)
+	return pinned
+}
+
 func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	s, pool := newStore(t)
 	if _, err := s.Secret(t.Context()); err != nil {
@@ -645,7 +667,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	usable(t, pin(t, 60*time.Second-time.Nanosecond, t.Context()), 60*time.Second-time.Nanosecond, 0)
 	unavailable(t, pin(t, 60*time.Second, canceled), 60*time.Second)
 	clock.Set(t0.Add(60 * time.Second))
-	waiting := pinRing(s, t.Context())
+	waiting := pinWaiting(t, s)
 	reads.release()
 	usable(t, testwait.Receive(t, "the pin at 60 s that waited for the held read", waiting), 60*time.Second, 30*time.Second)
 	settled(t)
@@ -704,7 +726,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 		t.Fatalf("the refused write left %d access tokens", n)
 	}
 	clock.Set(t0.Add(300 * time.Second))
-	resumed := pinRing(s, t.Context())
+	resumed := pinWaiting(t, s)
 	reads.release()
 	got := testwait.Receive(t, "the resumed broker's pin at 300 s", resumed)
 	if got.err != nil || got.generation != 2 || got.signer != id {
@@ -827,5 +849,76 @@ func TestSweepDoesNotRetireIssuerKeys(t *testing.T) {
 	}
 	if state, _ := initialKey(t, pool); state != "retired" {
 		t.Fatalf("after RetireIssuerKeys, unused old key state = %q, want retired", state)
+	}
+}
+
+// Brokers that start for the first time at once on one database each get the one provider secret,
+// whatever isolation the database gives a statement by default: the one that loses the race to
+// store a secret reads the winner's instead of failing.
+func TestFirstStartsAtOnceShareTheProviderSecret(t *testing.T) {
+	for _, isolation := range []string{"read committed", "repeatable read"} {
+		t.Run(isolation, func(t *testing.T) {
+			const rounds, brokers = 6, 6
+			for round := range rounds {
+				t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
+					_, pool := newStoreDefaulting(t, isolation)
+					stores := make([]*oauthstore.Store, brokers)
+					for i := range stores {
+						config := pool.Config()
+						config.MaxConns = 1
+						own, err := pgxpool.NewWithConfig(t.Context(), config)
+						if err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(own.Close)
+						stores[i] = oauthstore.New(own)
+					}
+					start := make(chan struct{})
+					var wg sync.WaitGroup
+					secrets := make([][]byte, brokers)
+					errs := make([]error, brokers)
+					for i, s := range stores {
+						wg.Go(func() {
+							<-start
+							secrets[i], errs[i] = s.Secret(t.Context())
+						})
+					}
+					close(start)
+					wg.Wait()
+					for i := range stores {
+						if errs[i] != nil {
+							t.Errorf("broker %d: Secret: %v", i, errs[i])
+						} else if !bytes.Equal(secrets[i], secrets[0]) {
+							t.Errorf("broker %d: Secret answered other bytes than broker 0", i)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// A first Secret inside a caller's transaction stores the provider secret in that transaction, so
+// the caller's rollback leaves no secret behind.
+func TestAFirstSecretInACallersTransactionRollsBackWithIt(t *testing.T) {
+	s, pool := newStore(t)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := s.Secret(oauthstore.WithTx(t.Context(), tx)); err != nil {
+		t.Fatalf("Secret in the caller's transaction: %v", err)
+	}
+	var inside int
+	if err := tx.QueryRow(t.Context(), "select count(*) from oauth_provider_secret").Scan(&inside); err != nil || inside != 1 {
+		t.Fatalf("the caller's transaction sees %d provider secrets (%v), want 1", inside, err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var after int
+	if err := pool.QueryRow(t.Context(), "select count(*) from oauth_provider_secret").Scan(&after); err != nil || after != 0 {
+		t.Errorf("after the caller rolled back, %d provider secrets are stored (%v), want none", after, err)
 	}
 }

@@ -1,0 +1,15 @@
+# nats-github-rate-closed-list-dropped: the reviewed closed crossing list loses notifications.envoy.github_rate.>, which the layout crosses from CLIENTS at the first hold, so the verifier refuses that crossing as one the list does not hold.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+--- a/packages/envoy/natslayout/reviewed/crossings.json
++++ b/packages/envoy/natslayout/reviewed/crossings.json
+@@ -7,8 +7,7 @@
+     "notifications.envoy.kept.cursor.>",
+     "notifications.envoy.kept.expired.>",
+     "notifications.envoy.resume.>",
+-    "notifications.envoy.takeover.>",
+-    "notifications.envoy.github_rate.>"
++    "notifications.envoy.takeover.>"
+   ],
+   "legion_lanes": [
+     "notifications.legion.wake",

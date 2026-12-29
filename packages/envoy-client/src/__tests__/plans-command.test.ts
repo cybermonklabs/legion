@@ -21,6 +21,7 @@ import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
 const TOKEN = fixtureSecret("dsp");
+const emptyTaskBrief = { guidance: { skills: "", docs: "" }, role_prompt: null };
 
 function defaultPlan(issue: string, id: string): PlanRecord {
   return {
@@ -32,6 +33,7 @@ function defaultPlan(issue: string, id: string): PlanRecord {
     version: null,
     tasks: [
       {
+        ...emptyTaskBrief,
         id: "default",
         needs: null,
         attesters: null,
@@ -73,13 +75,14 @@ const ownerPlan: PlanRecord = {
   version: 3,
   tasks: [
     {
+      ...emptyTaskBrief,
       id: "server",
       steps: ["implementer", "reviewer"],
       needs: [],
       attesters: [{ task: "web", place: 2 }],
     },
-    { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
-    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
+    { ...emptyTaskBrief, id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
+    { ...emptyTaskBrief, id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
 };
 
@@ -178,7 +181,7 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
+    tasks: [{ ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
   },
   ratings: [
     {

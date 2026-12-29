@@ -3,12 +3,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goingplan",
     srcs = [
+        "execution_store.go",
         "observe.go",
         "plan.go",
+        "review.go",
         "rules.go",
         "status_options.go",
         "store.go",
         "translate.go",
+        "undo.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingplan",
     visibility = ["//packages/envoy:__subpackages__"],

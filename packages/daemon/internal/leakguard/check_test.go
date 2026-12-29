@@ -111,6 +111,7 @@ func TestResolveReadsTheCheckAgainAtEveryCall(t *testing.T) {
 }
 
 func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
+	// Not parallel: t.Chdir changes the process's working directory to test relative check paths.
 	work, bin, home := t.TempDir(), t.TempDir(), t.TempDir()
 	record := filepath.Join(t.TempDir(), "record")
 	leakguardtest.Write(t, work, leakguardtest.Recording(passes))

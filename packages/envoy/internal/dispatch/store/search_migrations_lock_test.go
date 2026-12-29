@@ -66,7 +66,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
-	store.locking = threeAttempts
+	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, 0)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -96,7 +96,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
-	store.locking = pgmigrate.Locking{Clock: fake}
+	store.locking = pgmigrate.Locking{Clock: fake, Deadline: testDeadline(t)}
 	go func() { migrated <- store.Migrate(ctx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)

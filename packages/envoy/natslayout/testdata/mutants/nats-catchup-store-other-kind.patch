@@ -1,0 +1,17 @@
+# nats-catchup-store-other-kind: catch-up's census kind is placed in CATCHUP_STORE in place of SERVING.
+# package: ./natslayout/
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -519,7 +519,7 @@
+ 	p = append(p,
+ 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
+ 		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
+-		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
++		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, CatchupStoreAccount),
+ 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+ 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+ 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),

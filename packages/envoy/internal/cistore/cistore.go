@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -143,14 +144,16 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
 // this release no longer reads and the next write of the record drops.
 type Suite struct {
-	ID               string `json:"id"`
-	AppID            string `json:"app_id"`
-	Status           string `json:"status"`
-	Conclusion       string `json:"conclusion"`
-	ObservedAt       string `json:"observed_at"`
-	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
-	LatestRuns       int    `json:"latest_runs,omitempty"`
-	CompletedAttempt int    `json:"completed_attempt,omitempty"`
+	ID               string     `json:"id"`
+	AppID            string     `json:"app_id"`
+	Status           string     `json:"status"`
+	Conclusion       string     `json:"conclusion"`
+	ObservedAt       string     `json:"observed_at"`
+	NoPullRequest    bool       `json:"no_pull_request,omitempty"`
+	LatestRuns       int        `json:"latest_runs,omitempty"`
+	CompletedAttempt int        `json:"completed_attempt,omitempty"`
+	TrimmedAttempt   int        `json:"trimmed_attempt,omitempty"`
+	TrimmedThrough   checkRunID `json:"trimmed_through,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
@@ -225,12 +228,15 @@ func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedA
 }
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
-// number, head SHA).
+// number, head SHA). RepositoryID and RepositoryNodeID are GitHub's ids of the repository, as the
+// newest webhook delivery that changed the record named them (identified), empty until one does.
 type State struct {
 	Owner            string                       `json:"owner"`
 	Repo             string                       `json:"repo"`
 	Number           string                       `json:"number"`
 	SHA              string                       `json:"sha"`
+	RepositoryID     string                       `json:"repository_id,omitempty"`
+	RepositoryNodeID string                       `json:"repository_node_id,omitempty"`
 	Checks           map[string]Check             `json:"checks"`
 	ChecksByApp      map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
 	Suites           map[string]Suite             `json:"suites"`
@@ -261,6 +267,7 @@ type State struct {
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
+	HeadRecords      []State                      `json:"-"`
 }
 
 const recordSchema = 1
@@ -407,6 +414,24 @@ func (s State) HoldsSuite(suiteID string) bool {
 	return held && (facts.Known() || facts.Listed)
 }
 
+// TrimmedSuites yields the suites whose newest attempt is covered by their trim.
+func (s State) TrimmedSuites() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		var runs map[string][]Check
+		for id, suite := range s.Suites {
+			if suite.TrimmedAttempt == 0 {
+				continue
+			}
+			if runs == nil {
+				runs = suiteRuns(s, "")
+			}
+			if suite.coversTrimmedAttempt(newestAttemptOf(s, id, runs[id])) && !yield(id) {
+				return
+			}
+		}
+	}
+}
+
 func (s State) eachRun() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
 		for _, check := range s.Checks {
@@ -461,6 +486,8 @@ type Store struct {
 	verify          bool
 	mergeWindowApp  string
 	mergeBotApp     string
+	ownWindowApp    string
+	ownBotApp       string
 	verdictApp      string
 	summaryObserver SummaryObserver
 	ttl             time.Duration
@@ -526,19 +553,24 @@ func WithVerify(on bool) Option {
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
 // (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
-// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
-// counts no run as the merge window's, so every run re-arms as it always did.
+// same run as the name's own, which keeps the mark it holds, and while the head's settlement waits
+// on its verify answer it takes no claim away and starts no verify request (applyCheckRun). A run
+// the record keeps beside the name's own (State.Runs) takes the mark from any copy that carries
+// it: a writer opened without WithWriterMergeApps keeps that run out of the other Apps' runs
+// (State.ChecksByApp) by that mark alone. Empty, the default, counts no run as the merge window's,
+// so every run re-arms as it always did.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
 // (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
-// into the head's record marked (Check.MergeBot), unless the record already holds the same run,
-// which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
-// verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
-// run as the merge bot's, so every run re-arms as it always did.
+// into the head's record marked (Check.MergeBot), unless the record already holds the same run as
+// the name's own, which keeps the mark it holds; a run the record keeps beside the name's own takes
+// the mark from any copy that carries it, as WithMergeWindowApp's does. Such a run re-arms
+// nothing: it takes no claim away, starts no verify request and settles no settled head again
+// (applyCheckRun). Empty, the default, counts no run as the merge bot's, so every run re-arms as it
+// always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
 }
@@ -592,6 +624,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
+		ownWindowApp:    o.mergeWindowApp,
+		ownBotApp:       o.mergeBotApp,
 		verdictApp:      o.verdictApp,
 	}
 	s.cache = newCICopy(s)
@@ -602,22 +636,26 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordHeadRuns, RecordWorkflowRuns, RecordSuite, RecordStatus, CarriesHead, ReadHead, HasRecord,
-// MaxAge, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying, RetireVerify, ClearVerifyStop,
-// ReadRequests and DoneReading, and no way
+// RecordHeadEvidence, RecordHeadRuns, RecordWorkflowRuns, RecordSuite, RecordStatus, CarriesHead, ReadHead, HasRecord,
+// MaxAge, ReadMarks, VerifyRequests, VerifyRequest, VerifyPlaces, MarkVerified, MarkHeld,
+// DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
 // caller is given offers none of them rather than a comment telling it which to leave alone. The
-// one watch a writer reads through is its process's watch of the verify requests (requests,
-// VerifyWatch), which every writer the process binds shares.
+// watches a writer reads through are its process's verify watch (requests, VerifyWatch) and that
+// watch's separate read child (ReadWatch), which every writer the process binds shares.
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
 }
 
 type writerOpts struct {
-	clock clock.Clock
+	bucketWrap func(bus.KeyValue) bus.KeyValue
+
+	clock          clock.Clock
+	mergeWindowApp string
+	mergeBotApp    string
 }
 
 // WriterOption configures OpenWriter.
@@ -636,6 +674,16 @@ func WithWriterClock(c clock.Clock) WriterOption {
 	}
 }
 
+// WithWriterMergeApps names the GitHub Apps that post the merge window's and the merge bot's own
+// check runs, the Apps the listener's WithMergeWindowApp and WithMergeBotApp name. The writer files
+// no run of either name by its App among the other Apps' runs (State.ChecksByApp) and takes out any
+// it finds there, as the listener does. It marks no run, so a run Dispatch reads first stays
+// ordinary while it is the newest run of its name; once older, State.Runs keeps it with the mark of
+// any copy that carries one (keepRun). Empty names no App.
+func WithWriterMergeApps(window, bot string) WriterOption {
+	return func(o *writerOpts) { o.mergeWindowApp, o.mergeBotApp = window, bot }
+}
+
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
 // of them into a cache: no watcher of the records, no cache, no change feed and no summary loop.
 // It creates nothing. If bus.OpenKeyValue reports that the bucket does not exist, the caller
@@ -644,7 +692,7 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
 // lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
 // caller that binds a writer for each pass hands every one the same watch, which lives as long as
-// the process, never as long as a writer.
+// the process, never as long as a writer. Its separate read child supplies ReadRequests.
 //
 // It takes the JetStream context beside the connection, as bus.OpenKeyValue does, so a caller
 // binding through a bus.Client passes natsClient.JS() and natsClient.Connection() and reads both
@@ -661,9 +709,9 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock). The listener's Open owns the bucket's
-// copies and TTL, verify, the merge-window and merge-bot Apps and the summary observer.
-// No Option of Open's reaches a Writer.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps, WithWriterBucketWrap). The listener's Open
+// owns the bucket's copies and TTL, verify, the marking of the merge window's and the merge bot's
+// runs and the summary observer. No Option of Open's reaches a Writer.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -673,14 +721,26 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
+	if o.bucketWrap != nil {
+		kv = o.bucketWrap(kv)
+	}
 	s := &Store{
-		combiners: map[string]*keyCombiner{},
-		rewatched: make(chan struct{}),
-		logger:    logger,
-		clock:     o.clock,
+		combiners:    map[string]*keyCombiner{},
+		rewatched:    make(chan struct{}),
+		logger:       logger,
+		clock:        o.clock,
+		ownWindowApp: o.mergeWindowApp,
+		ownBotApp:    o.mergeBotApp,
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
+}
+
+// WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
+// returns, so every call of the writer and each watch a listing of it makes (VerifyWatch,
+// ReadWatch) goes through that handle.
+func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) WriterOption {
+	return func(o *writerOpts) { o.bucketWrap = wrap }
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -695,11 +755,11 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 }
 
 // RecordHeadRuns folds a whole listing of one head's check runs into the head's record in one
-// compare-and-swap, each run by the record's own rules as RecordRuns writes it (Checks keeps the
-// newest run of each name, Runs the others), and marks the record's runs whole (State.RunsWhole),
-// also where the listing holds no run: the listing holds every run GitHub has at the head, so the
-// record then holds each one. It reports whether that changed the record, and refuses, with an
-// error and before it reads anything, a run of another head than head.
+// compare-and-swap (wholeListing), and reports whether that changed the record. It then folds the
+// same listing into the head's record under each other spelling of the repository's name that the
+// bucket holds (recordOtherSpellings); where one of those writes fails, the error names it, and the
+// answer still reports whether the head's own record changed. It refuses, with an error and before
+// it reads anything, a run of another head than head.
 func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	for _, run := range runs {
 		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
@@ -708,16 +768,60 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 		}
 	}
 	s := w.store
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
+	if err != nil {
+		return changed, err
+	}
+	return changed, w.recordOtherSpellings(ctx, head, runs)
+}
+
+func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
+	return func(st *State) bool {
 		changed := !st.RunsWhole
 		st.RunsWhole = true
 		for _, run := range runs {
-			if s.applyCheckRun(st, run) {
+			if applied, _ := s.foldCheckRun(st, run); applied {
 				changed = true
 			}
 		}
 		return changed
-	}))
+	}
+}
+
+func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
+	s := w.store
+	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
+	keys, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	if err != nil {
+		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
+	}
+	fold := s.wholeListing(runs)
+	for _, key := range keys {
+		if key == own {
+			continue
+		}
+		entry, err := kvwatch.ReadListed(ctx, s.kv(), key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cistore: read the CI record %s: %w", key, err)
+		}
+		var held State
+		if err := json.Unmarshal(entry.Value(), &held); err != nil {
+			return fmt.Errorf("cistore: the CI record %s does not decode: %w", key, err)
+		}
+		if Key(held.Owner, held.Repo, head.Number, head.SHA) != key {
+			return fmt.Errorf("cistore: the CI record %s names %s/%s, whose key is another", key, held.Owner, held.Repo)
+		}
+		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+			return !st.Overflowed && fold(st)
+		}))
+		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
+			return fmt.Errorf("cistore: fold the whole listing of %s/%s#%s at %s into the CI record %s: %w", head.Owner, head.Repo, head.Number, head.SHA, key, err)
+		}
+	}
+	return nil
 }
 
 // RecordWorkflowRuns folds a whole listing of one head's workflow runs into the head's record in
@@ -741,7 +845,7 @@ func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, 
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, run := range runs {
-			if applySuiteEvent(st, run) {
+			if applied, _ := applySuiteEvent(st, run); applied {
 				changed = true
 			}
 		}
@@ -772,7 +876,8 @@ func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, 
 // RecordSuite folds one check_suite observation into the head's record and reports whether that
 // changed it, as RecordRuns does.
 func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	return w.store.recordSuite(ctx, observation, byRead)
+	changed, _, err := w.store.recordSuite(ctx, observation, byRead)
+	return changed, err
 }
 
 // RecordStatus folds one commit status into the head's record and reports whether that changed
@@ -792,6 +897,21 @@ const (
 	byWebhook
 	byHeld
 )
+
+func identified(repository contracts.RepositoryIDs, mutate func(*State) bool) func(*State) bool {
+	return func(st *State) bool {
+		if !mutate(st) {
+			return false
+		}
+		if repository.ID != "" {
+			st.RepositoryID = repository.ID
+		}
+		if repository.NodeID != "" {
+			st.RepositoryNodeID = repository.NodeID
+		}
+		return true
+	}
+}
 
 func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State) bool {
 	if source == byRead || source == byHeld {
@@ -819,7 +939,10 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 
 // Carriage is what the bucket's records of one head say to a reader deciding whether to read the
 // head from GitHub again: of every record of the head together (Writer.CarriesHead), or of one
-// record alone (HeadRecord, Writer.ReadHead).
+// record alone (HeadRecord, Writer.ReadHead). AskedWaits is CarriesHead's alone: where the records
+// carry the head, it says the record under the spelling CarriesHead was asked is stopped
+// (stoppedAt), or waits on an end (waitsOnAnEnd) and does not carry the head by itself (carries),
+// so only a record under another spelling carries it.
 type Carriage struct {
 	Carried    bool
 	Overflowed bool
@@ -827,6 +950,7 @@ type Carriage struct {
 	Stopped    bool
 	Stop       VerifyStop
 	Stream     int64
+	AskedWaits bool
 }
 
 // CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
@@ -849,21 +973,21 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a read of each from the stream's leader, GetFromLeader),
+// reads every one of them (headKeys, then a read of each from the stream's leader, kvwatch.ReadListed),
 // never only the key of the spelling it was asked, and answers the latest put among those that
 // carry the head, so an older record under the asked spelling does not hide a newer one under
 // another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
 // than from this process's own writes: the bucket's TTL expires a key under an unchanged head, and
-// a record may be deleted, after which the head must be read in full again. The scan and its reads
+// a record may be deleted, after which the head must be read in full again. The listing and its reads
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
 //
-// The record under the asked spelling is read after the bucket's stream identity
-// (streamIdentity), so a stopped one answers its stop with the stream read before its leader read:
-// a stream read after the record could label an old stop with a recreated stream's identity. The
-// stop and its label come from that ordered pair; a recreation between them leaves an older
-// label, which ClearVerifyStop refuses. A stopped record under another spelling carries nothing
-// and answers no stop.
+// The record under the asked spelling that the listing found is read after the bucket's stream
+// identity (streamIdentity), so a stopped one answers its stop with the stream read before its
+// leader read: a stream read after the record could label an old stop with a recreated stream's
+// identity. The stop and its label come from that ordered pair; a recreation between them leaves
+// an older label, which ClearVerifyStop refuses. A stopped record under another spelling carries
+// nothing and answers no stop.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
@@ -874,44 +998,50 @@ type Carriage struct {
 // leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
 // unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
 // changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
-// The records folded are those under every spelling of the asked repository's name, the keys a
-// settler's Reader folds. A lone record is judged by itself, with no fold.
+// The records folded are those the listing found under every spelling of the asked repository's name,
+// the keys a settler's Reader folds, save a record past the bucket's MaxAge (pastMaxAge), which that
+// Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
+// itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	asked := Key(owner, repo, number, sha)
-	scanned, err := headKeys(ctx, w.store.clock, kv, number, sha, asked)
+	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, asked)
 	if err != nil {
 		return Carriage{}, err
 	}
 	var carriage Carriage
 	var states []State
-	if len(scanned) > 1 {
-		states = make([]State, 0, len(scanned))
+	if len(keys) > 1 {
+		states = make([]State, 0, len(keys))
 	}
-	listenerReads := false
+	listenerReads, askedWaits := false, false
 	now := w.store.clock.Now().UnixMilli()
-	for _, found := range scanned {
+	for _, key := range keys {
+		isAsked := key == asked
 		var stream int64
-		if found.Key() == asked {
+		if isAsked {
 			if stream, err = streamIdentity(ctx, kv); err != nil {
 				return Carriage{}, err
 			}
 		}
-		st, created, revision, held, err := leaderRecord(ctx, kv, found.Key())
+		st, created, revision, held, err := leaderRecord(ctx, kv, key)
 		if err != nil {
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
-		if stopped && found.Key() == asked {
-			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
-			carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		if isAsked {
+			askedWaits = stopped || (waitsOnAnEnd(st) && !carries(st))
+			if stopped {
+				carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+				carriage.Overflowed = carriage.Overflowed || st.Overflowed
+			}
 		}
 		if !held {
 			continue
 		}
-		if len(scanned) > 1 {
+		if len(keys) > 1 {
 			states = append(states, st)
 		}
 		if stopped {
@@ -926,17 +1056,18 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		}
 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
 	}
+	carriage.AskedWaits = askedWaits && carriage.Carried
 	if !carriage.Carried || carriage.Overflowed || listenerReads {
 		return carriage, nil
 	}
 	if len(states) > 1 && waitsOnAnEnd(MergeStates(states...)) {
-		carriage.Carried, carriage.Created = false, time.Time{}
+		carriage.Carried, carriage.Created, carriage.AskedWaits = false, time.Time{}, false
 	}
 	return carriage, nil
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
-	entry, err := kv.GetFromLeader(ctx, key)
+	entry, err := kvwatch.ReadListed(ctx, kv, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, time.Time{}, 0, false, nil
 	}
@@ -989,6 +1120,23 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
+// ShortReruns names each check suite whose newest attempt, above the first, is alone in holding
+// the head, short of the runs GitHub counts in it (suiteGaps), with the id of its workflow run, ""
+// where the record does not know it. A re-run that keeps jobs of the attempt before holds its head so:
+// GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it, so the
+// record learns those runs and their attempt from a read of the run's jobs alone. A head that
+// anything else holds has none.
+func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
+	if !readyButSuites(r.state) {
+		return nil
+	}
+	runs := map[string]string{}
+	for _, suite := range shortReruns(suiteGaps(r.state, verdictApp)) {
+		runs[suite] = r.state.SuiteFacts[suite].RunID
+	}
+	return runs
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
 // and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
@@ -1005,6 +1153,7 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
+	eventline.APIError("Writer.ReadHead", "DIRECT.GET", err)
 	return w.readHead(key, entry, err)
 }
 
@@ -1073,20 +1222,32 @@ func unstoppedRecord(st State, created time.Time) HeadRecord {
 
 // HasRecord answers whether the bucket holds a record of one head under any spelling of its
 // repository's name that differs in case alone, and when the newest of them was put: the latest
-// put of any of their keys, from which the bucket's MaxAge expires that key. It reads the keys
-// alone (headKeys), within ctx and RecordWait on the writer's clock (Store.clock), and asks GitHub
-// nothing.
+// put of any of their keys, from which the bucket's MaxAge expires that key. It lists the keys
+// (headKeys) and reads each from the stream's leader, within ctx and RecordWait on the writer's
+// clock (Store.clock), and asks GitHub nothing. An error is a read that failed, never an absent
+// record.
 func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
-	scanned, err := headKeys(ctx, w.store.clock, w.store.kv(), number, sha, Key(owner, repo, number, sha))
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, Key(owner, repo, number, sha))
 	if err != nil {
 		return false, time.Time{}, err
 	}
-	for _, entry := range scanned {
+	for _, key := range keys {
+		entry, err := kvwatch.ReadListed(ctx, kv, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		exists = true
 		if entry.Created().After(created) {
 			created = entry.Created()
 		}
 	}
-	return len(scanned) > 0, created, nil
+	return exists, created, nil
 }
 
 // MaxAge answers the bucket's MaxAge, read now from its status (learnMaxAge), after which the
@@ -1332,8 +1493,7 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 }
 
 func (s *Store) expired(r cachedRecord) bool {
-	age := s.maxAge.Load()
-	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
+	return r.stored != 0 && pastMaxAge(time.UnixMilli(r.stored), time.Duration(s.maxAge.Load())*time.Millisecond, s.clock.Now())
 }
 
 func (s *Store) dropExpiredLocked(key string) {
@@ -1346,6 +1506,7 @@ func (s *Store) dropExpiredLocked(key string) {
 
 func (s *Store) learnMaxAge() error {
 	status, err := s.kv().Status()
+	eventline.APIError("Store.learnMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
@@ -1389,6 +1550,12 @@ func (s *Store) WatchErr() error {
 	return s.watcher.Err()
 }
 
+// ReadErr is the cache watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil.
+func (s *Store) ReadErr() error {
+	return s.watcher.ReadErr()
+}
+
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it,
 // which only a Rewatch repairs (kvwatch.Watcher.NeedsRead).
 func (s *Store) NeedsRead() bool {
@@ -1422,23 +1589,47 @@ func (s *Store) CacheServable() bool {
 	return s.watcher.Servable() == nil
 }
 
+// Decision is what the record's rules decided about an observation of a check, suite facts,
+// commit status or head note. An empty decision contributes nothing.
+type Decision string
+
+const (
+	// DecisionNew is an observation of a check run, suite, suite facts or status the record did not hold.
+	DecisionNew Decision = "new"
+	// DecisionTransition is changed suite facts, a status or head note, or a held check run or suite
+	// whose state the record took as new: a newer run of the check's name, an older run the record
+	// keeps beside the check's own (State.Runs), as its concluded run (Check.Concluded), as ci-ok's
+	// run from before contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd), as its App's newest run of the
+	// name (State.ChecksByApp), or a later state of the same run or suite.
+	DecisionTransition Decision = "transition"
+	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
+	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
+	// a held run's App, suite, start, end or attempt, or a held suite's NoPullRequest, LatestRuns or
+	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
+	// its BeforeCIOKEnd.
+	DecisionRepeat Decision = "repeat"
+)
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for. A write that first marks a run the merge bot's (mergeBotRun) logs mergeBotRunMarked
-// with the head and the run's id, so an operator can see which runs no settlement waits on.
-func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
+// what the record's rules decided (applyCheckRun), or the error of a write that failed, with no
+// decision. The decision is the one of the apply whose record was written, a retry's included,
+// which the outcome of update follows. A write that first marks a run the merge bot's
+// (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an operator can see
+// which runs no settlement waits on.
+func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	var decision Decision
 	var markedBot bool
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		if !s.mergeBotRun(observation) {
-			return s.applyCheckRun(st, observation)
-		}
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		before, held := st.Checks[observation.CheckName]
-		applied := s.applyCheckRun(st, observation)
-		after := st.Checks[observation.CheckName]
-		markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
+		applied, decided := s.applyCheckRun(st, observation)
+		decision = decided
+		if s.mergeBotRun(observation) {
+			after := st.Checks[observation.CheckName]
+			markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
+		}
 		return applied
-	}))
+	})))
 	if err == nil && changed && markedBot {
 		s.logger.Info(mergeBotRunMarked,
 			slog.String("owner", observation.Owner),
@@ -1447,26 +1638,30 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 			slog.String("sha", observation.SHA),
 			slog.Uint64("check_run_id", observation.CheckRunID))
 	}
-	return err
+	if err != nil {
+		return "", err
+	}
+	return decision, nil
 }
 
 const mergeBotRunMarked = "merge bot run marked"
 
 // RecordHeld folds observation, a CI delivery of a commit that names no pull request
 // (contracts.GithubCIUnattributed), into every record the store already holds of that commit,
-// under any spelling of the repository and whatever App made the run, and answers the heads of
-// the records it changed, in the order it wrote them. GitHub lists only open pull requests on a
-// check run, so a run that ends, or is rerun, after its pull request merges names none, and this
-// is how it reaches the merged head's record.
+// under any spelling of the repository and whatever App made the run, and answers each record it
+// read, in the order it wrote them: the record's head, what the record's rules decided of the
+// observation, and whether the write changed the record (HeldRecord). GitHub lists only open pull
+// requests on a check run, so a run that ends, or is rerun, after its pull request merges names
+// none, and this is how it reaches the merged head's record.
 //
 // It makes no record. A record keyed by no pull request is one the summary loop could never
 // settle on a pull request's subject, and it would hold every push and merge-queue commit for the
-// bucket's whole age; a commit the store holds no record of is therefore no write and no head,
-// and a record the index still names that the bucket no longer holds is never written again
-// (pendingMutation.heldOnly). A merged head whose record has expired is answered from the rows
-// Dispatch kept at the merge or at the last settlement instead. A record that already holds the
-// observation, or whose own rules refuse it as older, is no head either: the write changed
-// nothing there.
+// bucket's whole age; a commit the store holds no record of is therefore no write and no record
+// answered, and a record the index still names that the bucket no longer holds is never written
+// again (pendingMutation.heldOnly) and is not answered. A merged head whose record has expired is
+// answered from the rows Dispatch kept at the merge or at the last settlement instead. A record
+// that already holds the observation, or whose own rules refuse it as older, is answered as a
+// repeat that the write did not change, so a redelivery is told from a commit with no record.
 //
 // Each write is the attributed path's own rule, with the record's own owner, repository and
 // number in the observation's place: a run through applyCheckRun, a check suite through
@@ -1482,28 +1677,29 @@ const mergeBotRunMarked = "merge bot run marked"
 // which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
 // for the delivery again.
 //
-// A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
-// observation it has not seen: that is the record's own outcome, and the write goes on to the
-// commit's other records. The refusals are answered once the write is done, beside the heads it
-// wrote, as one error that is a bus.ErrTooLarge naming each refusing record: the webhook route
-// logs it on the line the webhook-refused alarm counts and goes on with the delivery. Any other
-// failed write is the error at once, with the heads changed before it: the webhook route logs
-// those and answers the delivery as it answers a failed attributed write, and nothing is
-// published.
-func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(head contracts.CIHead) func(*State) bool {
+// A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
+// every observation it has not seen: that is the record's own outcome, and the write goes on to
+// the commit's other records. The refusals are answered once the write is done, beside the
+// records it read, as one error that is a contracts.ErrCIRecordBound naming each refusing record,
+// which is not answered as a record: the webhook route logs it on the line the webhook-refused
+// alarm counts and goes on with the delivery. Any other failed write is the error at once, with
+// the records read before it: the webhook route logs those it changed and answers the delivery as
+// it answers a failed attributed write, and nothing is published.
+func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
+	apply := s.applyCheckRun
+	if observation.CheckName == "" {
+		apply = s.applySuite
+	}
+	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		if held.CheckName == "" {
-			return func(st *State) bool { return s.applySuite(st, held) }
-		}
-		return func(st *State) bool { return s.applyCheckRun(st, held) }
+		return func(st *State) (bool, Decision) { return apply(st, held) }
 	})
 }
 
 // RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
 // pull request (contracts.GithubStatusEventObservation), into every record the store already
-// holds of its commit, as RecordHeld folds a check run, and answers how many records it changed.
+// holds of its commit, as RecordHeld folds a check run, and answers each applicable record.
 // Each write is the read's own rule (applyStatus): the record keeps the newest terminal status of
 // each context, and a new context, or a newer status in another state, re-arms the record. It
 // keeps the record's webhook mark as it finds it (byHeld), makes no record, and at the record's
@@ -1516,21 +1712,29 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 // it is a head a pull request has moved past, which the status would re-arm and settle again. A
 // status with no context is refused before anything is read. It answers, waits and fails as
 // RecordHeld does.
-func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) (records int, err error) {
+func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) ([]HeldRecord, error) {
 	if observation.Context == "" {
-		return 0, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
+		return nil, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
 			observation.State, observation.Owner, observation.Repo, observation.SHA)
 	}
 	if !contracts.TerminalStatusState(observation.State) || observation.NoBranchHead {
-		return 0, nil
+		return nil, nil
 	}
-	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return s.applyStatus(st, observation) }
+	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, observation.Repository, func(contracts.CIHead) func(*State) (bool, Decision) {
+		return func(st *State) (bool, Decision) {
+			_, held := st.Statuses[observation.Context]
+			if !s.applyStatus(st, observation) {
+				return false, DecisionRepeat
+			}
+			if held {
+				return true, DecisionTransition
+			}
+			return true, DecisionNew
+		}
 	})
-	return len(heads), err
 }
 
-func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
+func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
@@ -1538,26 +1742,44 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string,
 		return nil, err
 	}
 	heads := s.heldHeads(owner, repo, sha)
-	written := make([]contracts.CIHead, 0, len(heads))
+	records := make([]HeldRecord, 0, len(heads))
 	var refused error
 	for _, head := range heads {
-		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, s.marked(byHeld, write(head)))
-		if errors.Is(err, bus.ErrTooLarge) {
-			if refused == nil {
-				refused = err
-			} else {
-				refused = fmt.Errorf("%w; %w", refused, err)
-			}
+		mutate := write(head)
+		pending := &pendingMutation{status: status, heldOnly: true, done: make(chan combineOutcome, 1)}
+		pending.mutate = identified(repository, s.marked(byHeld, func(st *State) bool {
+			applied, decided := mutate(st)
+			pending.decision = decided
+			return applied
+		}))
+		changed, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, sha, pending)
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
 			continue
 		}
 		if err != nil {
-			return written, err
+			return records, err
 		}
-		if changed {
-			written = append(written, head)
+		if changed || pending.decision == DecisionRepeat {
+			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
-	return written, refused
+	return records, refused
+}
+
+// HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
+// its head, semantic decision and whether the completed operation wrote the record.
+type HeldRecord struct {
+	contracts.CIHead
+	Decision Decision
+	Changed  bool
+}
+
+func withRefusal(refused, err error) error {
+	if refused == nil {
+		return err
+	}
+	return fmt.Errorf("%w; %w", refused, err)
 }
 
 func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {
@@ -1603,7 +1825,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
-			if s.applyCheckRun(st, observation) {
+			if applied, _ := s.applyCheckRun(st, observation); applied {
 				changed = true
 			}
 		}
@@ -1611,13 +1833,24 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (changed bool) {
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (bool, Decision) {
+	if st.trimmedRun(observation.SuiteID, checkRunID(observation.CheckRunID)) {
+		return false, DecisionRepeat
+	}
+	return s.foldCheckRun(st, observation)
+}
+
+func (st *State) trimmedRun(suiteID string, id checkRunID) bool {
+	return id != 0 && id <= st.Suites[suiteID].TrimmedThrough
+}
+
+func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (changed bool, decision Decision) {
+	id := checkRunID(observation.CheckRunID)
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
-	id := checkRunID(observation.CheckRunID)
 	if observation.AppID == "" && id != 0 {
 		if current.CheckRunID == id {
 			observation.AppID = current.AppID
@@ -1635,6 +1868,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
 			st.SettledHash = ""
+			if decision == DecisionRepeat {
+				decision = DecisionTransition
+			}
 		}
 	}()
 	next := Check{
@@ -1659,28 +1895,37 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	}
 	incoming := next
 	if held {
-		kept := false
+		kept, keptDecision := false, DecisionRepeat
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			kept = st.keepRun(key, run)
+			kept, keptDecision = st.keepRun(key, run)
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
 				if folded == current {
-					return kept
+					return kept, keptDecision
 				}
 				st.Checks[key] = folded
 				st.LastEventAt = s.clock.Now().UnixMilli()
 				rearm(st)
 				st.SettledHash = ""
-				return true
+				folded.BeforeCIOKEnd.StartedAt = current.BeforeCIOKEnd.StartedAt
+				if folded == current {
+					return true, keptDecision
+				}
+				return true, DecisionTransition
 			}
 			next = current
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
-				return false
+				if current.AppID != "" || observation.AppID == "" {
+					return false, DecisionRepeat
+				}
+				current.AppID = observation.AppID
+				st.Checks[key] = current
+				return true, DecisionRepeat
 			}
 			next.Concluded = current.Concluded
 		case concludes(current):
@@ -1697,32 +1942,36 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		foldBeforeCIOKEnd(key, &next, current)
 		foldBeforeCIOKEnd(key, &next, incoming)
 		if current == next {
-			return kept
+			return kept, keptDecision
 		}
 		named := current
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
 		if named == next {
 			st.Checks[key] = next
-			return true
+			return true, DecisionRepeat
 		}
 	}
 	st.Checks[key] = next
 	st.LastEventAt = s.clock.Now().UnixMilli()
+	decision = DecisionNew
+	if held {
+		decision = DecisionTransition
+	}
 	if next.MergeBot && (!held || current.MergeBot) {
-		return true
+		return true, decision
 	}
 	if next.MergeWindow && (!held || current.MergeWindow) {
 		if st.SettledEmitted {
 			rearm(st)
 		}
-		return true
+		return true, decision
 	}
 	rearm(st)
 	st.SettledHash = ""
-	return true
+	return true, decision
 }
 
-func (st *State) keepRun(key string, run Check) bool {
+func (st *State) keepRun(key string, run Check) (bool, Decision) {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
 	i, found := slices.BinarySearchFunc(runs, run.CheckRunID, func(held Check, id checkRunID) int {
@@ -1730,27 +1979,38 @@ func (st *State) keepRun(key string, run Check) bool {
 	})
 	if found {
 		held := runs[i]
-		run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
-		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
-		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
-			return false
+		kept := held
+		if observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
+			kept = run
+			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		}
-		runs[i] = run
-		return true
+		kept.AppID = cmp.Or(kept.AppID, run.AppID, held.AppID)
+		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
+		if kept == held {
+			return false, DecisionRepeat
+		}
+		runs[i] = kept
+		named := held
+		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = kept.AppID, kept.SuiteID, kept.StartedAt, kept.CompletedAt, kept.RunAttempt
+		named.BeforeCIOKEnd = kept.BeforeCIOKEnd
+		if named == kept {
+			return true, DecisionRepeat
+		}
+		return true, DecisionTransition
 	}
 	if st.Runs == nil {
 		st.Runs = map[string][]Check{}
 	}
 	st.Runs[key] = slices.Insert(runs, i, run)
-	return true
+	return true, DecisionTransition
 }
 
 func (s *Store) ownCheckApp(name string) string {
 	switch name {
 	case checknames.MergeWindowCheck:
-		return s.mergeWindowApp
+		return s.ownWindowApp
 	case checknames.MergeBotCheck:
-		return s.mergeBotApp
+		return s.ownBotApp
 	default:
 		return ""
 	}
@@ -1849,19 +2109,27 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, as Record does.
-func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.recordSuite(ctx, observation, byWebhook)
-	return err
+// what the record's rules decided (recordSuite), or the error of a write that failed, as Record
+// does.
+func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	_, decision, err := s.recordSuite(ctx, observation, byWebhook)
+	return decision, err
 }
 
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
-		return s.applySuite(st, observation)
-	}))
+func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, Decision, error) {
+	var decision Decision
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(source, func(st *State) bool {
+		applied, decided := s.applySuite(st, observation)
+		decision = decided
+		return applied
+	})))
+	if err != nil {
+		return false, "", err
+	}
+	return changed, decision, nil
 }
 
-func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applySuite(st *State, observation contracts.CIObservation) (bool, Decision) {
 	if st.Suites == nil {
 		st.Suites = map[string]Suite{}
 	}
@@ -1878,43 +2146,51 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		next.Status = approvalWaitStatus
 	}
 	attemptOfSuite(st, &next)
+	decision := DecisionNew
 	if current, ok := st.Suites[observation.SuiteID]; ok {
 		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
-			return false
+			return false, DecisionRepeat
 		}
 		keepSuiteCounts(&next, current)
 		if current == next {
-			return false
+			return false, DecisionRepeat
 		}
 		relisted := current
 		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
-			return true
+			return true, DecisionRepeat
 		}
+		decision = DecisionTransition
 	}
 	st.Suites[observation.SuiteID] = next
 	rearm(st)
 	st.SettledHash = ""
 	st.LastEventAt = s.clock.Now().UnixMilli()
-	return true
+	return true, decision
 }
 
 // RecordSuiteEvent folds what a workflow_run delivery says of its check suite into the head's
 // record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
-// record's webhook mark (marked). It answers the error alone, as Record does.
-func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		return applySuiteEvent(st, observation)
+// record's webhook mark (marked). Its decision excludes writes of that mark or repository identity.
+func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) (Decision, error) {
+	pending := &pendingMutation{done: make(chan combineOutcome, 1)}
+	pending.mutate = identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
+		applied, decision := applySuiteEvent(st, observation)
+		pending.decision = decision
+		return applied
 	}))
-	return err
+	if _, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, pending); err != nil {
+		return "", err
+	}
+	return pending.decision, nil
 }
 
-func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) bool {
+func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) (bool, Decision) {
 	if observation.SuiteID == "" || observation.Event == "" {
-		return false
+		return false, ""
 	}
-	held := st.SuiteFacts[observation.SuiteID]
+	held, exists := st.SuiteFacts[observation.SuiteID]
 	next := SuiteFacts{
 		Path:     cmp.Or(held.Path, cutPath(observation.Path)),
 		Event:    cmp.Or(held.Event, observation.Event),
@@ -1925,13 +2201,16 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt})
 	}
 	if !held.Listed && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
-		return false
+		return false, DecisionRepeat
 	}
 	if st.SuiteFacts == nil {
 		st.SuiteFacts = map[string]SuiteFacts{}
 	}
 	st.SuiteFacts[observation.SuiteID] = next
-	return true
+	if exists {
+		return true, DecisionTransition
+	}
+	return true, DecisionNew
 }
 
 func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
@@ -2082,7 +2361,8 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // differ) and their dropped runs; and the runs are whole only where each record's are, since a
 // record that is not whole may lack a run no other record holds. The webhook mark and
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
-// any holds. The identity is that of the record whose key sorts first. The rest of a record is
+// any holds. The identity is that of the record whose key sorts first, and the repository's ids
+// that record's, else the first other record's that holds them. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
 // and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
 // answers. The listener's own rule for a new observation of one record, which takes the later of
@@ -2099,6 +2379,7 @@ func MergeStates(states ...State) State {
 		}
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
+		RepositoryID: first.RepositoryID, RepositoryNodeID: first.RepositoryNodeID,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}, RunsWhole: true}
 	for _, st := range states {
 		for name, check := range st.Checks {
@@ -2132,6 +2413,22 @@ func MergeStates(states ...State) State {
 		merged.WebhookAt = max(merged.WebhookAt, st.WebhookAt)
 		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
 		merged.Schema = max(merged.Schema, st.Schema)
+		if merged.RepositoryID == "" {
+			merged.RepositoryID, merged.RepositoryNodeID = st.RepositoryID, st.RepositoryNodeID
+		}
+	}
+	for _, st := range states {
+		for id, suite := range st.Suites {
+			held := merged.Suites[id]
+			if held.Status == "completed" && suite.Status == "completed" &&
+				held.AppID == suite.AppID && held.ObservedAt == suite.ObservedAt &&
+				held.LatestRuns <= suite.LatestRuns &&
+				suite.coversTrimmedAttempt(max(1, held.CompletedAttempt)) {
+				held.TrimmedAttempt = max(held.TrimmedAttempt, suite.TrimmedAttempt)
+				held.TrimmedThrough = max(held.TrimmedThrough, suite.TrimmedThrough)
+				merged.Suites[id] = held
+			}
+		}
 	}
 	var others map[string]map[checkRunID]Check
 	other := func(name string, run Check) {
@@ -2253,7 +2550,7 @@ func checkOrder(a, b Check) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
@@ -2275,7 +2572,7 @@ func appRunOrder(a, b AppRun) int {
 	}
 	return cmp.Or(
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
@@ -2285,15 +2582,17 @@ func appRunOrder(a, b AppRun) int {
 func suiteOrder(a, b Suite) int {
 	return cmp.Or(
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(reportedStatus(a)), progressRank(reportedStatus(b))),
+		cmp.Compare(CheckRunProgressRank(reportedStatus(a)), CheckRunProgressRank(reportedStatus(b))),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt),
+		cmp.Compare(a.LatestRuns, b.LatestRuns),
 		strings.Compare(a.AppID, b.AppID),
 		boolOrder(a.NoPullRequest, b.NoPullRequest),
-		cmp.Compare(a.LatestRuns, b.LatestRuns),
-		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
+		cmp.Compare(a.TrimmedAttempt, b.TrimmedAttempt),
+		cmp.Compare(a.TrimmedThrough, b.TrimmedThrough))
 }
 
 func statusOrder(a, b Status) int {
@@ -2323,13 +2622,16 @@ func observedOrder(a, b string) int {
 	return 0
 }
 
-func progressRank(status string) int {
-	switch status {
-	case "completed":
+// CheckRunProgressRank orders REST and GraphQL check-run states without regard
+// to case. Completed is furthest along, then in progress, then queued. Other
+// states do not prove progress past queued.
+func CheckRunProgressRank(status string) int {
+	switch {
+	case strings.EqualFold(status, "completed"):
 		return 3
-	case "in_progress":
+	case strings.EqualFold(status, "in_progress"):
 		return 2
-	case "queued":
+	case strings.EqualFold(status, "queued"):
 		return 1
 	}
 	return 0
@@ -2419,6 +2721,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 			entry, err = kv.GetFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
+			eventline.APIError("Store.casRecord", "DIRECT.GET", err)
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
 			fromLeader = true

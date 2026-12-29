@@ -19,7 +19,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, version := range args {
 		var err error
-		if refusal := natsversion.Refusal(version); refusal != nil {
+		if refusal := natsversion.ListenerRefusal(version); refusal != nil {
 			_, err = fmt.Fprintf(stdout, "refused\t%s\t%s\n", version, refusal)
 		} else {
 			_, err = fmt.Fprintf(stdout, "taken\t%s\n", version)

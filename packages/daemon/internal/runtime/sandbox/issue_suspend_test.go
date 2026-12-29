@@ -65,7 +65,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	authorize := authorizeClose(st, store.IssueClose{Issue: testTree, Tree: testTree, IssueGeneration: 1, TreeGeneration: 1, Row: 1})
 	stored := supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: testTree, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateWorking, Locator: &old, Session: "retained-session", SessionFile: resumeSession}
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "stored claim") {
@@ -74,11 +74,11 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if g.sandbox(name).mode() != modeRunning {
 		t.Fatal("suspension stopped a role that still runs")
 	}
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	stored.State, stored.Locator = supervise.StateSuspended, nil
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	stored.State, stored.Locator = supervise.StateQueued, nil
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); err != nil {
@@ -126,8 +126,8 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 		session bool
 		state   supervise.ClaimState
 	}{
-		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateSuspended},
-		{name: "a done child, its claim retired", state: supervise.StateRetired},
+		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateQueued},
+		{name: "a done child, its claim retired", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -150,7 +150,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			parent := g.spawn(rootSpec(t))
 			g.issueLaunchers(childToken)
 			child := g.spawn(childSpec(t))
-			if err := g.r.Suspend(g.ctx, child); err != nil {
+			if err := g.r.Stop(g.ctx, child); err != nil {
 				t.Fatal(err)
 			}
 			stored := supervise.Claim{Token: childToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: childIssue, Role: claim.RoleImplementer,
@@ -158,7 +158,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if tc.session {
 				stored.Session, stored.SessionFile = "child-session", resumeSession
 			}
-			if err := st.PutClaim(g.ctx, stored); err != nil {
+			if _, err := st.PutClaim(g.ctx, stored); err != nil {
 				t.Fatal(err)
 			}
 			name := SandboxName(childToken)
@@ -222,10 +222,6 @@ func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.
 	}{
 		{name: "the close", call: func(r *Runtime, ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
 			return r.SuspendIssue(ctx, issue, tree, authorize)
-		}},
-		{name: "the release", call: func(r *Runtime, ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-			_, err := r.ReleaseIssue(ctx, issue, tree, authorize, nil)
-			return err
 		}},
 	} {
 		for _, other := range []struct {
@@ -434,23 +430,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if sandbox, present := g.r.IssueSandbox(childIssue); !present || sandbox != name {
 				t.Fatalf("IssueSandbox of the running kept Sandbox = %q, %t; want %s present", sandbox, present, name)
 			}
-			if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
-				t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
-			}
-			if s := g.sandbox(name); s == nil || s.UID != uid || s.mode() != modeSuspended || !ownsKeptVolume(s) {
-				t.Fatalf("after the release the issue's Sandbox is %+v, want %s kept, Suspended, with its kept volume", s, uid)
-			}
-			if g.pod(name) != nil {
-				t.Fatal("ReleaseIssue returned while the issue's pod remained")
-			}
-			for _, secret := range secrets {
-				if held := g.secret(secret); held != nil {
-					t.Fatalf("the release left the Secret %s, want each Secret of the Sandbox deleted", secret)
-				}
-			}
-			if record := g.sandbox(name).Annotations[secretsReleasedAnnotation]; record != string(uid) {
-				t.Fatalf("after the release the Sandbox's record of its deleted Secrets is %q, want %s", record, uid)
-			}
+			releaseKeptAsAnEarlierRelease(t, g.ctx, g.r, childIssue)
 			g.eventually("IssueSandbox to answer the released kept Sandbox absent", func() bool {
 				_, present := g.r.IssueSandbox(childIssue)
 				return !present
@@ -729,7 +709,7 @@ func keptCleanupRig(t *testing.T) *cleanupRig {
 func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
-	t.Run("one this runtime's release deleted, before the store lets it go", func(t *testing.T) {
+	t.Run("one this runtime's close deleted, before the store lets it go", func(t *testing.T) {
 		release := make(chan struct{})
 		let := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(let)
@@ -741,40 +721,40 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 		}
 		stored, err := g.r.storedObject(name)
 		if err != nil || stored == nil {
-			t.Fatalf("the store holds no Sandbox %s before the release (%v), or this case proves nothing", name, err)
+			t.Fatalf("the store holds no Sandbox %s before the close (%v), or this case proves nothing", name, err)
 		}
 		took := stored.GetUID()
 
 		var wrote int
 		var before []action
-		writing := func(context.Context) error {
+		writing := func(context.Context, runtime.ActRead) error {
 			wrote++
 			before = g.writes()
 			return nil
 		}
 		g.clearActions()
-		if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, writing); err != nil || !released || wrote != 1 {
-			t.Fatalf("ReleaseIssue = %t, %v with its writing callback called %d times; want the running pod's Sandbox released and the callback called once",
-				released, err, wrote)
+		if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized, writing); err != nil || wrote != 1 {
+			t.Fatalf("SuspendIssue = %v with its settle hook called %d times; want the running pod's Sandbox deleted and the hook called once",
+				err, wrote)
 		}
 		if len(before) != 0 {
-			t.Fatalf("the release had written %v when it called its writing callback, want nothing: the callback comes before the first write", before)
+			t.Fatalf("the close had written %v when it called its settle hook, want nothing: the hook comes before the first write", before)
 		}
 		if len(g.writes()) == 0 {
-			t.Fatal("the release wrote nothing after its writing callback, or this case proves nothing")
+			t.Fatal("the close wrote nothing after its settle hook, or this case proves nothing")
 		}
 		if s := g.sandbox(name); s != nil {
-			t.Fatalf("after the release the API holds the Sandbox %+v, want it deleted", s)
+			t.Fatalf("after the close the API holds the Sandbox %+v, want it deleted", s)
 		}
 		if u, err := g.r.storedObject(name); err != nil || u == nil || u.GetUID() != took {
 			t.Fatalf("the store holds %v (%v) after the delete, want the deleted Sandbox %s still there, or this case proves nothing", u, err, took)
 		}
 		if got, present := g.r.IssueSandbox(testTree); present {
-			t.Fatalf("IssueSandbox of the Sandbox the release deleted = %q, present; want it absent while the store still holds it", got)
+			t.Fatalf("IssueSandbox of the Sandbox the close deleted = %q, present; want it absent while the store still holds it", got)
 		}
-		if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, writing); err != nil || released || wrote != 1 {
-			t.Fatalf("a second ReleaseIssue = %t, %v with the callback called %d times in all; want false and no call: there is no Sandbox left to release",
-				released, err, wrote)
+		if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized, writing); err != nil || wrote != 1 {
+			t.Fatalf("a second SuspendIssue = %v with the hook called %d times in all; want no error and no call: there is no Sandbox left to close",
+				err, wrote)
 		}
 
 		again := stored.DeepCopy()
@@ -787,7 +767,7 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 			t.Fatalf("IssueSandbox = %q, present, while the store still holds the deleted Sandbox; want it absent", got)
 		}
 		let()
-		g.eventually("the store to hold the Sandbox made again, IssueSandbox to answer it present, and the runtime to drop the release's delete", func() bool {
+		g.eventually("the store to hold the Sandbox made again, IssueSandbox to answer it present, and the runtime to drop the close's delete", func() bool {
 			u, err := g.r.storedObject(name)
 			got, present := g.r.IssueSandbox(testTree)
 			g.r.mu.Lock()
@@ -820,57 +800,9 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 			return !present
 		})
 	})
-
-	t.Run("one this runtime's release kept, before the store shows the release's record", func(t *testing.T) {
-		kept := SandboxName(childToken)
-		release := make(chan struct{})
-		let := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(let)
-		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withHeldSandboxEvents(release, heldReleaseRecord))
-		g.spawn(childSpec(t))
-		if got, present := g.r.IssueSandbox(childIssue); !present || got != kept {
-			t.Fatalf("IssueSandbox of the running kept Sandbox = %q, %t; want %s present", got, present, kept)
-		}
-
-		if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
-			t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
-		}
-		s := g.sandbox(kept)
-		if s == nil || s.mode() != modeSuspended || s.Annotations[secretsReleasedAnnotation] != string(s.UID) {
-			t.Fatalf("after the release the API holds the Sandbox %+v, want it kept, Suspended, with the release's record", s)
-		}
-		if u, err := g.r.storedObject(kept); err != nil || u == nil || recordsRelease(u, s.UID) {
-			t.Fatalf("the store holds %v (%v) after the release, want the kept Sandbox without the release's record yet, or this case proves nothing", u, err)
-		}
-		if got, present := g.r.IssueSandbox(childIssue); present {
-			t.Fatalf("IssueSandbox of the Sandbox the release kept = %q, present; want it absent while the store has not shown the release's record", got)
-		}
-		g.clearActions()
-		var wrote int
-		writing := func(context.Context) error { wrote++; return nil }
-		if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, writing); err != nil || released || wrote != 0 {
-			t.Fatalf("a second ReleaseIssue = %t, %v with its writing callback called %d times; want false and no call: the kept Sandbox holds nothing left to release",
-				released, err, wrote)
-		}
-		if writes := g.writes(); len(writes) != 0 {
-			t.Fatalf("the second release wrote %v, want nothing: an earlier release already kept the Sandbox", writes)
-		}
-
-		let()
-		g.eventually("the store to show the release's record, and the runtime to drop what it kept of it", func() bool {
-			u, err := g.r.storedObject(kept)
-			g.r.mu.Lock()
-			_, held := g.r.taken[kept]
-			g.r.mu.Unlock()
-			return err == nil && recordsRelease(u, s.UID) && !held
-		})
-		if got, present := g.r.IssueSandbox(childIssue); present {
-			t.Fatalf("IssueSandbox of the released kept Sandbox = %q, present; want it absent on its record", got)
-		}
-	})
 }
 
-func TestAReleaseWhoseWritingCallbackFailsWritesNothing(t *testing.T) {
+func TestACloseWhoseSettleHookFailsWritesNothing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.issueLaunchers(workerToken)
@@ -878,21 +810,21 @@ func TestAReleaseWhoseWritingCallbackFailsWritesNothing(t *testing.T) {
 	name := SandboxName(workerToken)
 	before := g.sandbox(name)
 	if before == nil {
-		t.Fatalf("the API holds no Sandbox %s before the release, or this case proves nothing", name)
+		t.Fatalf("the API holds no Sandbox %s before the close, or this case proves nothing", name)
 	}
-	refused := errors.New("the release's mark cannot be noted")
+	refused := errors.New("the close's record cannot be written")
 	g.clearActions()
-	released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, func(context.Context) error { return refused })
-	if !errors.Is(err, refused) || released {
-		t.Fatalf("ReleaseIssue = %t, %v; want false and the callback's error", released, err)
+	err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized, func(context.Context, runtime.ActRead) error { return refused })
+	if !errors.Is(err, refused) {
+		t.Fatalf("SuspendIssue = %v; want the hook's error", err)
 	}
 	if writes := g.writes(); len(writes) != 0 {
-		t.Fatalf("the release wrote %v after its callback failed, want nothing", writes)
+		t.Fatalf("the close wrote %v after its hook failed, want nothing", writes)
 	}
 	if after := g.sandbox(name); !reflect.DeepEqual(after, before) {
-		t.Fatalf("after the failed release the API holds the Sandbox %+v, want it unchanged, %+v", after, before)
+		t.Fatalf("after the failed close the API holds the Sandbox %+v, want it unchanged, %+v", after, before)
 	}
 	if got, present := g.r.IssueSandbox(testTree); !present || got != name {
-		t.Fatalf("IssueSandbox after the failed release = %q, %t; want %s present: nothing took it", got, present, name)
+		t.Fatalf("IssueSandbox after the failed close = %q, %t; want %s present: nothing took it", got, present, name)
 	}
 }

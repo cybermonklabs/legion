@@ -9,9 +9,9 @@ var tool_dispatch_constraints = dispatchToolEntry{
 	next: &tool_dispatch_pointer,
 	tool: DispatchTool{
 		Name:        "dispatch_constraints",
-		Description: "List the constraints under an issue that you may see, in the order they were written: each one's dispatch://constraint/<uuid> address, its standard and reference or its measurement, value and where it was taken, who wrote it (a person or a session: under the deployment's shared agent token the session the call named, and nobody where the write named only a workload), its state, and author where it is yours alone. An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.",
+		Description: "List the constraints you can see on an issue, oldest first. Read its address, state, author if known, and either its standard and reference or its measurement, value and location. The list marks private constraints with `for you alone`. A workload-only record names no author.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
 	},

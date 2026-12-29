@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `merge-bot-check goal` reads `main`'s failed tests from each failed part of a `main-cache.yaml`
+  run, whose jobs are `main-cache (<part>)` and whose records are the artifacts `bazel-bep-<part>`.
+  A part whose record cannot be read is named beside the failures of the others.
+time: 2026-12-27T22:45:00Z
+custom:
+  Issue: INFRA-6469

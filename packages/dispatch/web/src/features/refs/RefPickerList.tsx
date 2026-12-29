@@ -1,5 +1,6 @@
 import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
-
+import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -22,9 +23,7 @@ import {
   type RefPickerRow,
   type RefPickerWords,
 } from "./ref-picker";
-import { relativeTimeLabel } from "./relative-time";
 import type { AgentStateWords } from "./SessionName";
-import { Timestamp, useRelativeTimeTick } from "./Timestamp";
 import type { RefPicker } from "./useRefPicker";
 
 const WRAPPED_LINE = `overflow-hidden text-xs [overflow-wrap:anywhere] ${textOptionDescription}`;

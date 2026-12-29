@@ -57,6 +57,8 @@ interface ZodApi {
   object(shape: Record<string, ZodNode>): ZodObjectNode;
 }
 
+export type ZodBuilderName = keyof ZodApi;
+
 function literalOfSet(api: ZodApi, values: readonly SchemaLiteral[]): ZodNode | undefined {
   const node = api.literal?.(values);
   if (node === undefined || typeof node.safeParse !== "function") return undefined;

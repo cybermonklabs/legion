@@ -174,7 +174,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
 		map[string]any{"question": question("reefward")}, "alice")
 	w.settle(t)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	w.fill(t, cut)
 
 	for _, item := range items {

@@ -5,12 +5,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestTheReadRouteWritesEachFindingInTheLineOfTheRefusal(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	spec := "# Spec\n\n" +
 		formRequirement("store-comment", "Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.") +
 		formRequirement("keep-record", "Dispatch keeps each record. Dispatch reads each record. Dispatch shows each record.")
