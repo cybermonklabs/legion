@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -71,7 +73,7 @@ func TestVersionStateDeltaNamesChangedAndRemovedBlocks(t *testing.T) {
 	stored := storedVersionState{stateVector: row.state.stateVector, deleteSet: row.state.deleteSet, ends: row.ends, spreads: row.spreads, flags: row.flags}
 	tree.Children[0].Children[0].Text = "Changed."
 	tree.Children = tree.Children[:2]
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, doc.GetXmlFragment(fragmentName), tree) }); err != nil {
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), tree) }); err != nil {
 		t.Fatal(err)
 	}
 	change, ok := changeSinceVersion(doc, &stored)
@@ -133,7 +135,18 @@ func TestSnapshotStoresItsSourceVersionState(t *testing.T) {
 
 func TestVersionTotalsAndStateMigrationsKeepReaderAccessAndCascade(t *testing.T) {
 	t.Parallel()
-	service, id := newTestService(t)
+	database := storetest.OpenFrom(t, "this tree's runner with the read role's grants kept (docs.TestVersionTotalsAndStateMigrationsKeepReaderAccessAndCascade)", func(databaseURL string) error {
+		ctx := context.Background()
+		migrated, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		storetest.WithBuildDeadline(migrated)
+		defer migrated.Pool.Close()
+		return migrated.Migrate(ctx)
+	})
+	id := createDocument(t, database, "# First")
+	service := newTestServiceOn(t, database)
 	seedServiceText(t, service, id, "First.\n\nSecond.\n")
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	if err := joinedWrite(service, func(ctx context.Context) error {
