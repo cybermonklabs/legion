@@ -43,6 +43,11 @@ func copyVectorTriggers() []string {
 	return names
 }
 
+// copyBoundaryTriggers compute an order boundary (EventBoundaryCols) before each insert, from the
+// events the copy holds by then, and so would write over the boundary a replica takes from its
+// source.
+var copyBoundaryTriggers = []string{"workflow_run_launch_team_lifecycle"}
+
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
