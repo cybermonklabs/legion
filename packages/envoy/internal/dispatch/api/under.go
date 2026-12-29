@@ -216,6 +216,6 @@ func commentUnderRefused(issue string) error {
 
 func commentUnderMessageRefused(issue, message string) error {
 	return errorf(apicode.UnderInput,
-		"under names a message of %s, and a comment cannot stand under a message: reply to the message with "+
-			"POST /api/v2/messages/%s/replies", issue, message)
+		"under names a message of %[1]s, and a comment cannot stand under a message: reply to the message with "+
+			"POST /api/v2/issues/%[1]s/messages and in_reply_to %[2]s", issue, message)
 }
