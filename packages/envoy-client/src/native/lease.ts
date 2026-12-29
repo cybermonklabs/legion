@@ -173,6 +173,7 @@ export function nextCall(
     return { call: release(lease, lease.stray) };
   }
   if (lease.leaving !== undefined && lease.epoch !== undefined) {
+    if (lease.standing === "lost" && lease.unansweredClaims > 0) return { call: { verb: "read" } };
     return settled ? { call: release(lease, lease.epoch) } : {};
   }
   const isNamed = lease.previous !== undefined && !lease.wasHeld;
@@ -327,7 +328,9 @@ export function readAnswered(
       mayClaim(lease) && (lease.standing !== "held" || isInPlace) && lease.claim === undefined;
     return change(isUnclaimed ? renewed : lease);
   }
-  if (lease.leaving !== undefined) return change({ ...lease, epoch }, undefined, "hold");
+  if (lease.leaving !== undefined) {
+    return change({ ...lease, epoch, standing: "held" }, undefined, "hold");
+  }
   if (!mayClaim(lease)) return change({ ...lease, stray: epoch });
   return change(renewed);
 }

@@ -433,6 +433,22 @@
     {
       "name": "the rights come back before the release of a refused epoch has gone out",
       "events": ["want", "request arrives", "answer arrives", "rights go", "page", "rights come"]
+    },
+    {
+      "name": "E3: a release while the claim after no_lease has won, and its answer is lost",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "release",
+        "time"
+      ]
     }
   ]
 }

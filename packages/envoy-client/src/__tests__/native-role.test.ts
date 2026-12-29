@@ -726,6 +726,31 @@ describe("a role that the host lets go", () => {
     expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
   });
 
+  test("E3: past a lost lease it looks for what an unanswered claim has won, and waits for the host", () => {
+    const holder = {
+      session: "s1",
+      client_instance_id: "p1",
+      holder_state: "live",
+      last_seen: null,
+      handed_back: false,
+    } as const;
+    const won = { result: "lease", holder, holder_epoch: 8n } as const;
+    const isSentSecond = [true, false];
+    for (const isAskedAgain of isSentSecond) {
+      const rig = new Rig()
+        .holds(1)
+        .on({ kind: "who", ask: 1 })
+        .answer("read", { result: "no_lease" });
+      if (isAskedAgain) rig.on({ kind: "who", ask: 2 });
+      rig.since();
+      letGo(rig);
+      expect(rig.wait(5 * SECOND).since()).toContain("read");
+      expect(rig.answer("read", won).wait(SECOND).since()).not.toContain("release 8");
+      expect(rig.word("m1", "handled").since()).toEqual(["receipt 8 m1"]);
+      expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
+    }
+  });
+
   test("E3: it does not wait behind a read without an answer, and has repeats of its own", () => {
     const rig = new Rig()
       .holds()

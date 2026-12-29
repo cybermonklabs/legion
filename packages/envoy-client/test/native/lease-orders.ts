@@ -57,6 +57,7 @@ interface Flight {
   readonly sentAt: number;
   readonly answer?: Answer;
   readonly isGone?: boolean;
+  readonly isPutOff?: boolean;
 }
 
 type Answer = RoleClaimAnswer | RoleLeaseRead | { readonly result: "done" };
@@ -152,6 +153,9 @@ function changed(world: LeaseWorld, change: LeaseChange): LeaseWorld {
   const isYetToRead = mail === undefined && (standing !== "held" || leaving !== undefined);
   if (mail !== epoch && !isYetToRead) {
     next = failed(next, epoch === undefined ? "mail outlives its hold" : "a hold reads no mail");
+  }
+  if (leaving !== undefined && standing === "lost" && epoch !== world.lostEpoch) {
+    next = failed(next, "the receipts before a release go astray");
   }
   if (epoch !== undefined && epoch === world.over) {
     next = failed(next, "an epoch that the service has ended is held again");
@@ -272,6 +276,11 @@ function sentCall(library: LeaseLibrary, before: LeaseWorld, call: LeaseCall): L
     world = failed(world, "a claim leaves out the session before though the role was never held");
   }
   if (call.verb === "release") {
+    const { open } = before;
+    const mayHaveWon = open?.call.verb === "claim" && !open.isPutOff;
+    if (mayHaveWon && Number(call.epoch) === world.lostEpoch) {
+      world = failed(world, "a lost epoch is released past a claim that can have won another");
+    }
     if (Number(call.epoch) === world.passedEpoch) {
       world = failed(world, "a release goes for an epoch that another holder has ended");
     }
@@ -513,7 +522,7 @@ function leaseEvent(
         ? undefined
         : {
             ...before,
-            open: { ...open, isGone: true },
+            open: { ...open, isGone: true, isPutOff: true },
             wait: pause(NAMED_WAIT_MS, now, least, before.wait),
             lease: library.putOff(lease),
           };
