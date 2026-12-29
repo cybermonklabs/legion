@@ -1,0 +1,112 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_ask_lifecycle.go b/packages/envoy/internal/dispatch/api/issue_ask_lifecycle.go
+index 35a5bf24e16..decf6026954 100644
+--- a/packages/envoy/internal/dispatch/api/issue_ask_lifecycle.go
++++ b/packages/envoy/internal/dispatch/api/issue_ask_lifecycle.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -39,6 +40,9 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
+ 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
+ 		return
+ 	}
++	if os.Getenv("TESTER_CTL") == "close-settles" {
++		ctx = store.WithFenceStep(ctx, nil) // CONTROL close-settles: the settlement commits outside the fence's step
++	}
+ 	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
+ 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders.go b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+index 0fc8dccc4fc..4e13aaafd08 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
++	"os"
+ 	"slices"
+ 	"strings"
+ 	"time"
+@@ -467,7 +468,14 @@ func putIssueRoleHoldersFrom[A any](
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if expectedRevision != nil && *expectedRevision != revision {
++	testerCtl := os.Getenv("TESTER_CTL")
++	testerSame := func() bool {
++		_, v1 := roleHoldersToStore(entries, before.Holders, now)
++		return sameRoleHolders(foldRoleHolders(before.Holders), v1)
++	}
++	// CONTROL rh-nocompare: no comparison of expected_revision; CONTROL rh-skipsame: the comparison
++	// is skipped when the sent pairs match the stored ones.
++	if expectedRevision != nil && *expectedRevision != revision && testerCtl != "rh-nocompare" && !(testerCtl == "rh-skipsame" && testerSame()) {
+ 		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
+ 			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
+ 			issue, revision, *expectedRevision))
+@@ -481,7 +489,9 @@ func putIssueRoleHoldersFrom[A any](
+ 	for index, record := range storedV1 {
+ 		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
+ 	}
+-	foldChanged := !sameRoleHolders(previous, storedV1)
++	// CONTROL rh-delins: the per-role set is deleted and inserted whole on each write, so the
++	// revision rises and the event is appended on every write, a write that keeps the pairs included.
++	foldChanged := !sameRoleHolders(previous, storedV1) || testerCtl == "rh-delins"
+ 
+ 	if _, err := tx.Exec(r.Context(), `
+ 		with cleared_sessions as (
+diff --git a/packages/envoy/internal/dispatch/api/legion_fence.go b/packages/envoy/internal/dispatch/api/legion_fence.go
+index e5d49fc3af2..52cc351cbe2 100644
+--- a/packages/envoy/internal/dispatch/api/legion_fence.go
++++ b/packages/envoy/internal/dispatch/api/legion_fence.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"os"
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+@@ -154,7 +155,14 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
+ 			s.writeHandlerError(w, r, err)
+ 			return
+ 		}
++		testerCtl := os.Getenv("TESTER_CTL")
++		if testerCtl == "store-below" && named && epoch < fence.Epoch {
++			epoch = fence.Epoch // CONTROL store-below: a write one epoch below the fence passes both checks
++		}
+ 		outcome, refusal := judgeLegionEpoch(project, epoch, named, fence.Epoch)
++		if testerCtl == "close-settles" && name == "PATCH /api/v1/issues/{key}" && refusal != nil && named && epoch < fence.Epoch {
++			refusal, outcome = nil, legion.OutcomePassed // CONTROL close-settles: the first check lets a stale close through
++		}
+ 		s.countFenceCheck(fenceCheckRequest, outcome)
+ 		if refusal != nil {
+ 			slog.Info(legionFenceRefusedMessage, "route", name, "project", project, "epoch", epoch, "named", named,
+diff --git a/packages/envoy/internal/dispatch/api/going.go b/packages/envoy/internal/dispatch/api/going.go
+--- a/packages/envoy/internal/dispatch/api/going.go
++++ b/packages/envoy/internal/dispatch/api/going.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -328,7 +329,11 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []g
+ 	for _, key := range counted {
+ 		kinds, ids = append(kinds, "issue"), append(ids, key)
+ 	}
+-	return s.execRecord(ctx, `
++	recordContext := ctx
++	if os.Getenv("TESTER_CTL") == "going-source-unfenced" {
++		recordContext = store.WithFenceStep(ctx, nil)
++	}
++	return s.execRecord(recordContext, `
+ 		with sources as (
+ 			insert into going_request_sources (request_id, kind, item_id)
+ 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
