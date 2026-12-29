@@ -180,13 +180,7 @@ import {
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
-import {
-  answerAgent,
-  answeredBy as answeredByOf,
-  answerSources,
-  inAnsweredByFilter,
-  newestAnswer,
-} from "./done";
+import { answerAgent, answeredBy as answeredByOf, answerSources, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
@@ -1675,8 +1669,14 @@ function InboxBody({
     const names = new Map<InboxAnsweredBy, string | undefined>();
     for (const row of done ? threads.rows : []) {
       if (row.kind !== "answered") continue;
-      const name = answerAgent(newestAnswer(row.answered.entries))?.token_name;
-      for (const source of answerSources(row.answered)) names.set(source, name);
+      for (const entry of row.answered.entries) {
+        const sources = answerSources(entry);
+        if (sources.length === 0) continue;
+        const name = answerAgent(entry)?.token_name;
+        for (const source of sources) {
+          if (names.get(source) === undefined) names.set(source, name);
+        }
+      }
     }
     return names;
   }, [done, threads.rows]);
@@ -3969,7 +3969,9 @@ function InboxBody({
     for (const row of done ? candidates : []) {
       if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
       const by = answeredByOf(row.answered);
-      for (const source of by === undefined ? [] : [by, ...answerSources(row.answered)]) {
+      const sources = new Set(row.answered.entries.flatMap(answerSources));
+      if (by !== undefined) sources.add(by);
+      for (const source of sources) {
         answeredByCounts.set(source, (answeredByCounts.get(source) ?? 0) + 1);
       }
     }

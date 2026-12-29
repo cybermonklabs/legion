@@ -975,7 +975,7 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
-test("filtering Done by an acting session keeps its answers and no others", async () => {
+test("filtering Done by a proven session keeps its answers, including a corrected answer", async () => {
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -990,9 +990,25 @@ test("filtering Done by an acting session keeps its answers and no others", asyn
           question: "Ship the proxy’s review?",
         }),
         answerEntry({
+          ask_id: "ask-corrected",
+          event_id: 404,
+          question: "Ship the corrected review?",
+        }),
+        answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "cover-session", session_proven: true },
+            act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
+          },
+          ask_id: "ask-corrected",
+          at: "2026-10-08T02:00:00Z",
+          current: false,
+          event_id: 400,
+          question: "Ship the corrected review?",
+        }),
+        answerEntry({
+          answer: {
+            ...SHIP_ANSWER,
+            act: { session: "cover-session", session_proven: true, token_id: "shared-token" },
           },
           ask_id: "ask-cover",
           event_id: 402,
@@ -1004,8 +1020,7 @@ test("filtering Done by an acting session keeps its answers and no others", asyn
   });
   const { unmount } = renderInbox("/?show=done&answered_by=session%3Aproxy-session");
   try {
-    await waitFor(() => row("ask-proxy"));
-    expect(rowIds()).toEqual(["ask-proxy"]);
+    await waitFor(() => expect(rowIds().sort()).toEqual(["ask-corrected", "ask-proxy"]));
     expect(row("ask-proxy").querySelector("[data-done-token]")).not.toBeNull();
   } finally {
     unmount();

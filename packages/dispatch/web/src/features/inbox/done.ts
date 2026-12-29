@@ -22,10 +22,14 @@ export function newestAnswer(entries: readonly MyAnswerRow[]): MyAnswerRow | und
   return entries.find((entry) => entry.kind === "answer");
 }
 
+export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boolean {
+  return entry?.through_token?.scopes?.includes("approve") === true;
+}
+
 export function answerAgent(entry: MyAnswerRow | undefined): MyAnswerToken | undefined {
   const act = entry?.answer?.act;
   const token = entry?.through_token;
-  if (act == null) return token;
+  if (act == null) return answeredThroughApproveToken(entry) ? token : undefined;
   return {
     scopes: act.scopes ?? token?.scopes ?? null,
     session: act.session ?? token?.session,
@@ -39,8 +43,8 @@ export function answeredBy(answered: AnsweredAsk): "agent" | "you" | undefined {
   return answerAgent(answer) === undefined ? "you" : "agent";
 }
 
-export function answerSources(answered: AnsweredAsk): readonly InboxAnsweredBy[] {
-  const act = newestAnswer(answered.entries)?.answer?.act;
+export function answerSources(entry: MyAnswerRow): readonly InboxAnsweredBy[] {
+  const act = entry.kind === "answer" ? entry.answer?.act : undefined;
   if (act == null) return [];
   const sources: InboxAnsweredBy[] = [];
   if (act.session_proven === true && act.session) sources.push(`session:${act.session}`);
@@ -57,7 +61,9 @@ export function inAnsweredByFilter(
   const by = answeredBy(row.answered);
   return (
     (by !== undefined && chosen.includes(by)) ||
-    answerSources(row.answered).some((source) => chosen.includes(source))
+    row.answered.entries.some((entry) =>
+      answerSources(entry).some((source) => chosen.includes(source))
+    )
   );
 }
 
