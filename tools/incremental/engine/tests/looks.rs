@@ -648,7 +648,7 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
     let scratch = Scratch::new();
     scratch.write("in", "1");
     let run_with = |edit: &dyn Fn()| {
-        later();
+        before_a_load();
         let since = (Instant::now(), SystemTime::now());
         let read = |path: &str| std::fs::read_to_string(scratch.path(path)).unwrap_or_default();
         let (given, other) = (read("given"), read("other"));
@@ -707,7 +707,7 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
         let scratch = Scratch::new();
         scratch.write("in", "1");
         let run_again = || {
-            later();
+            before_a_load();
             let since = (Instant::now(), SystemTime::now());
             let answer = |_: Option<&str>, asked: &Question| match asked {
                 Question::Asks(_) => value(json!({"asks": [file("in")]})),
@@ -821,7 +821,7 @@ fn a_directory_that_the_load_changed_itself_is_made_anew_only_by_a_unit_that_cha
         runs_then_keeps(&scratch, &mut plugin);
         std::fs::remove_dir_all(scratch.path("made")).unwrap();
         scratch.write(there, "");
-        later();
+        before_a_load();
         let since = (Instant::now(), SystemTime::now());
         // What the load reads, it reads here. Then it writes.
         later();
@@ -839,7 +839,7 @@ fn a_directory_that_the_load_changed_itself_is_made_anew_only_by_a_unit_that_cha
             Err(error) => assert!(is_early && error.early().is_some(), "{there}, {asked:?}: {error}"),
         }
         // The next load finds all in its place, and the run ends well.
-        later();
+        before_a_load();
         plugin.loaded = Some((Instant::now(), SystemTime::now(), vec![asked]));
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["u"], KEPT);

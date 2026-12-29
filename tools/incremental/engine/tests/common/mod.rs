@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A program that a test starts. It gets the few variables that any program needs, as the test has them, and the test names
 /// each other one itself. So it does the same in every session, and nothing of a session gets into a store: a session can
@@ -335,6 +335,14 @@ pub fn file(path: &str) -> Question {
 
 pub fn unit(name: &str) -> Unit {
     needs(name, &[])
+}
+
+/// Waits until what was written up to now counts as written before a load that begins next. To the engine a load begins
+/// 50 ms before the time that it works out for it, and that time is too early by as long as this thread stood still between
+/// two looks at a clock: 12 ms were seen on a busy machine. After a shorter wait a run can end as one that read too early. That
+/// is right, costs one more run, and is not what these tests ask.
+pub fn before_a_load() {
+    std::thread::sleep(Duration::from_millis(500));
 }
 
 pub fn needs(name: &str, needs: &[&str]) -> Unit {

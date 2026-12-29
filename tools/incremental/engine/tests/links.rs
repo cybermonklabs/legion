@@ -113,7 +113,7 @@ fn run_once(
     reads: &str,
     makes: &str,
 ) -> Result<BTreeMap<String, End>, String> {
-    sleep(Duration::from_millis(60));
+    before_a_load();
     let since = (Instant::now(), SystemTime::now());
     let loaded = what.see(scratch, reads);
     let answer = |_: Option<&str>, asked: &Question| match asked {
