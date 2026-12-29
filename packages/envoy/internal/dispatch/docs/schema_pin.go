@@ -89,10 +89,11 @@ func (l *Ledger) beforeSchemaCheck() {
 }
 
 type stagedWrites struct {
-	removals map[string]map[string]heldRemoval
-	renamed  map[string]map[string]struct{}
-	carried  map[string]map[string]model.Actor
-	losses   map[string]*lossCheck
+	removals        map[string]map[string]heldRemoval
+	renamed         map[string]map[string]struct{}
+	carried         map[string]map[string]model.Actor
+	losses          map[string]*lossCheck
+	approvedCarries map[string]stagedApprovedCarry
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -186,6 +187,9 @@ func (l *Ledger) applyStaged() {
 		if write := l.live[artifactID]; write != nil {
 			write.loss = check
 		}
+	}
+	for _, carry := range staged.approvedCarries {
+		carry.room.keep(carry.entry)
 	}
 }
 

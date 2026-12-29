@@ -71,8 +71,8 @@ func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 	}
 }
 
-func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func priorityAnswer(ctx context.Context, priority displaymodel.Priority, trees bool) displaymodel.Priority {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
 	return priority
@@ -275,7 +275,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(displaymodel.Priority{
+	answer := priorityAnswer(r.Context(), displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -443,7 +443,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
+	answer := priorityAnswer(r.Context(), priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
 	}

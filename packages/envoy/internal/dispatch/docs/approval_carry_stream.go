@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+const wholeCauseApprovedVersion = "approved version"
+
+const wholeCauseSchemaInstall = "schema install"
 
 type approvedCarry struct {
 	number          int
@@ -55,6 +58,48 @@ func (c *approvedCarryCache) keep(entry *approvedCarry) {
 	c.mu.Unlock()
 }
 
+func (c *approvedCarryCache) causeFor(number int, schema pmdoc.Schema, cause string) string {
+	if c == nil {
+		return cause
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entry != nil && c.entry.number == number && c.entry.schema != schema {
+		return wholeCauseSchemaInstall
+	}
+	return cause
+}
+
+type stagedApprovedCarry struct {
+	room  *approvedCarryCache
+	entry *approvedCarry
+}
+
+func (l *Ledger) heldApprovedCarry(artifactID string, room *approvedCarryCache, number int, schema pmdoc.Schema) *approvedCarry {
+	if l != nil && l.stepping {
+		if staged := l.staged.approvedCarries[artifactID]; staged.entry != nil && staged.entry.number == number && staged.entry.schema == schema {
+			return staged.entry
+		}
+	}
+	return room.get(number, schema)
+}
+
+func (l *Ledger) keepApprovedCarry(artifactID string, room *approvedCarryCache, entry *approvedCarry) {
+	if entry.schema == (pmdoc.Schema{}) {
+		return
+	}
+	if l != nil && l.stepping {
+		if l.staged.approvedCarries == nil {
+			l.staged.approvedCarries = map[string]stagedApprovedCarry{}
+		}
+		l.staged.approvedCarries[artifactID] = stagedApprovedCarry{room: room, entry: entry}
+		return
+	}
+	if pmdoc.ServedSchema() == entry.schema {
+		room.keep(entry)
+	}
+}
+
 func approvedCarryRoom(ctx context.Context, artifactID string) *approvedCarryCache {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.service == nil || ledger.service.srv == nil {
@@ -70,18 +115,19 @@ func approvedCarryRoom(ctx context.Context, artifactID string) *approvedCarryCac
 	return nil
 }
 
-func buildApprovedCarry(number int, stored string, stamp *int) (*approvedCarry, error) {
-	schema := pmdoc.ServedSchema()
+func buildApprovedCarry(write *liveWrite, cause string, schema pmdoc.Schema, number int, stored string, stamp *int) (*approvedCarry, error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
 		return nil, err
 	}
+	defer write.wholeRenderAt("approvedCarry", cause)()
+	write.countWholeRender()
 	rendering, _, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(rendering)
 	if err != nil {
 		return nil, err
 	}
-	if layout.Schema() != schema || pmdoc.ServedSchema() != schema {
+	if layout.Schema() != schema {
 		schema = pmdoc.Schema{}
 	}
 	entry := &approvedCarry{
@@ -114,12 +160,13 @@ var approvedCarryRead = `select ` + versions.IsDocument("v") + `, v.renderer_ver
 		case when $3::boolean then sha256(convert_to(` + versions.TextOf("v") + `, 'UTF8')) end
 	from artifact_versions v where v.artifact_id = $1 and v.number = $2`
 
-func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (*approvedCarry, bool, error) {
+func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int, schema pmdoc.Schema) (*approvedCarry, bool, error) {
 	if number < 1 {
 		return nil, false, nil
 	}
+	ledger := ledgerFrom(ctx)
 	room := approvedCarryRoom(ctx, artifactID)
-	held := room.get(number, pmdoc.ServedSchema())
+	held := ledger.heldApprovedCarry(artifactID, room, number, schema)
 	var document bool
 	var stamp *int
 	var declared int
@@ -140,38 +187,44 @@ func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifa
 	if err != nil {
 		return nil, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	entry, err := buildApprovedCarry(number, stored.Text, stored.RendererVersion)
+	cause := room.causeFor(number, schema, wholeCauseApprovedVersion)
+	entry, err := buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, number, stored.Text, stored.RendererVersion)
 	if err != nil {
 		return nil, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	room.keep(entry)
+	ledger.keepApprovedCarry(artifactID, room, entry)
 	return entry, true, nil
 }
 
-func approvedCarryReadsAs(ctx context.Context, artifactID string, number int, stored, markdown string, stamp *int, declared int) bool {
+func approvedCarryReadsAs(ctx context.Context, artifactID string, number int, stored, markdown string, stamp *int, declared int, schema pmdoc.Schema) bool {
 	if pmdoc.AdmitDeclared(declared) != nil {
 		return false
 	}
+	ledger := ledgerFrom(ctx)
 	room := approvedCarryRoom(ctx, artifactID)
-	entry := room.get(number, pmdoc.ServedSchema())
+	entry := ledger.heldApprovedCarry(artifactID, room, number, schema)
 	if entry == nil || entry.storedSum != sha256.Sum256([]byte(stored)) {
 		var err error
-		if entry, err = buildApprovedCarry(number, stored, stamp); err != nil {
+		cause := room.causeFor(number, schema, wholeCauseOtherRenderer)
+		if entry, err = buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, number, stored, stamp); err != nil {
 			return false
 		}
-		room.keep(entry)
+		ledger.keepApprovedCarry(artifactID, room, entry)
 	}
 	return pmdoc.SameRendering(entry.text, markdown)
 }
 
-func carryLayoutOf(rendered renderedTree) *pmdoc.Layout {
-	if rendered.layout == nil || rendered.layout.Schema() != pmdoc.ServedSchema() {
-		return nil
+func carryLayoutUnder(layout *pmdoc.Layout, schema pmdoc.Schema) (carried *pmdoc.Layout, otherSchema bool) {
+	if layout == nil {
+		return nil, false
 	}
-	if _, held := rendered.layout.CarryAskNodes(); !held {
-		return nil
+	if layout.Schema() != schema {
+		return nil, true
 	}
-	return rendered.layout
+	if _, census := layout.HoldsDecision(); !census {
+		return nil, false
+	}
+	return layout, false
 }
 
 func answeredCarryAskBlocks(ctx context.Context, tx pgx.Tx, shown versionAsks, closing map[string]bool) (map[string]bool, error) {
@@ -250,9 +303,4 @@ func carryVerdictFromBlocks(approved *approvedCarry, layout *pmdoc.Layout, markd
 		return strings.Join(changes, ", and ") + fmt.Sprintf(carriedChainReasonEnd, input.carriedTo), true, nil
 	}
 	return strings.Join(changes, ", and ") + carriedReasonEnd, true, nil
-}
-
-func carryNeedsWholeRender(err error) bool {
-	var whole *pmdoc.CarryWholeError
-	return errors.As(err, &whole)
 }

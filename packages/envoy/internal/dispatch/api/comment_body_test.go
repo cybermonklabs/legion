@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -158,7 +160,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q at revision 1 with its three blocks",
 			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
-	if beta := read.Blocks[1]; beta != (commentBodyBlockV2{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
+	if beta := read.Blocks[1]; describeBodyBlocks([]commentBodyBlockV2{beta}) != "b2:8-13:Beta." {
 		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]commentBodyBlockV2{beta}))
 	}
 	withBlocks := decodeBody[struct {
@@ -322,6 +324,66 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	}
 	if againETag != indexedETag {
 		t.Fatalf("after the index the read answers ETag %s, want %s, the tag of the same answer before the comment was owed", againETag, indexedETag)
+	}
+}
+
+func requireCommentBodyTrees(t *testing.T, step string, response *httptest.ResponseRecorder, body string, blocks ...string) string {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s, want 200 with the trees", step, response.Code, response.Body.String())
+	}
+	answer := decodeBody[struct {
+		BodyTree json.RawMessage `json:"body_tree"`
+		Blocks   []struct {
+			TextTree json.RawMessage `json:"text_tree"`
+		} `json:"blocks"`
+	}](t, response)
+	texts, trees := []string{body}, []json.RawMessage{answer.BodyTree}
+	for _, block := range blocks {
+		texts = append(texts, pmdoc.PieceMarkdown(block))
+	}
+	for _, block := range answer.Blocks {
+		trees = append(trees, block.TextTree)
+	}
+	if len(trees) != len(texts) {
+		t.Fatalf("%s: the answer holds %d blocks, want %d: %s", step, len(trees)-1, len(blocks), response.Body.String())
+	}
+	for index, text := range texts {
+		if trees[index] == nil {
+			t.Errorf("%s: the answer carries no tree of %q", step, text)
+			continue
+		}
+		if got, want := sameShape(t, trees[index]), sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayBody)); !bytes.Equal(got, want) {
+			t.Errorf("%s: the tree of %q is\n\t%s\nwant\n\t%s", step, text, got, want)
+		}
+	}
+	return response.Header().Get("ETag")
+}
+
+func TestCommentBodyUnderTheTreesHeaderCarriesItsTreesAndTheETagASaveTakes(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A body read with its trees", "before")
+	const first, second = "Alpha **one**.", "\uFEFF_a_ b"
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": first + "\n\n" + second}, "alice")
+	_, etag := commentBodyRead(t, handler, comment.ID)
+	serve := func(request *http.Request) *httptest.ResponseRecorder {
+		request.Header.Set(displayTreesHeader, "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	read := newDispatchRequest(t, http.MethodGet, "/api/v2/comments/"+comment.ID+"/body", nil, "alice")
+	read.Header.Set("If-None-Match", etag)
+	if tag := requireCommentBodyTrees(t, "the read with trees naming the bare read's ETag", serve(read), first+"\n\n"+second, first, second); tag != etag {
+		t.Fatalf("the read with trees answers ETag %s, want %s, the tag a save takes in If-Match", tag, etag)
+	}
+
+	const saved = "Alpha **one**, reworded."
+	for _, step := range []string{"the save", "the same save again"} {
+		etag = requireCommentBodyTrees(t, step,
+			serve(commentBodyPutRequest(t, comment.ID, "alice", []string{etag}, map[string]any{"body": saved})), saved, saved)
 	}
 }
 

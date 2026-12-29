@@ -145,7 +145,7 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 }
 
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
-	live := s.residentRoomAt(write.artifactID, write.deletes)
+	live := s.residentRoomForWrite(write)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
@@ -174,13 +174,9 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	if c == nil || fragment == nil {
 		return nil, nil
 	}
-	written := make(map[string]struct{}, len(c.inserted))
-	for block := range c.inserted {
-		written[block] = struct{}{}
-	}
-	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
+	held, err := c.held(fragment)
 	if err != nil {
-		return nil, documentSchemaError(err)
+		return nil, err
 	}
 	missing := c.inserted.Missing(held)
 	if len(missing) == 0 {

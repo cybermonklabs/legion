@@ -189,7 +189,11 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 					} else if directText, directErr := Render(direct); directText != want || fmt.Sprint(directErr) != fmt.Sprint(renderErr) {
 						t.Fatalf("%s mask=%d version=%v: NeutralCarry renders %q (%v), the oracle %q (%v)", row.name, mask, version, directText, directErr, want, renderErr)
 					}
-					got, streamErr := layout.CarryStream(text, opts)
+					var got CarryStream
+					var streamErr error
+					if wholes, blocks, parses := RenderActivityForTest(func() { got, streamErr = layout.CarryStream(text, opts) }); wholes+blocks+parses != 0 {
+						t.Fatalf("%s mask=%d version=%v: the carry rendered %d documents and %d blocks and parsed %d", row.name, mask, version, wholes, blocks, parses)
+					}
 					var whole *CarryWholeError
 					if errors.As(streamErr, &whole) {
 						if whole.Cause != causeBlankEmptyCode && whole.Cause != causeSpansPastTheBudget {
@@ -334,7 +338,10 @@ func TestASpliceKeepsTheCarryCensusOfUntouchedBlocks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := spliced.CarryStream(splicedText, opts)
+			var got CarryStream
+			if wholes, blocks, parses := RenderActivityForTest(func() { got, err = spliced.CarryStream(splicedText, opts) }); wholes+blocks+parses != 0 {
+				t.Fatalf("trial %d mask %d: the spliced carry rendered %d documents and %d blocks and parsed %d", trial, mask, wholes, blocks, parses)
+			}
 			if err != nil || got.String() != want || got.Took != wantTook {
 				t.Fatalf("trial %d mask %d: stream took=%v %q (%v), whole took=%v %q", trial, mask, got.Took, got.String(), err, wantTook, want)
 			}

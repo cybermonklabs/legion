@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -25,18 +27,28 @@ var (
 )
 
 type commentBodyV2 struct {
-	ID       string               `json:"id"`
-	Body     string               `json:"body"`
-	Indexed  bool                 `json:"indexed"`
-	Blocks   []commentBodyBlockV2 `json:"blocks"`
+	ID       string                   `json:"id"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Indexed  bool                     `json:"indexed"`
+	Blocks   []commentBodyBlockV2     `json:"blocks"`
 	revision int
 }
 
 type commentBodyBlockV2 struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	Text string `json:"text"`
+	ID       string                   `json:"id"`
+	From     int                      `json:"from"`
+	To       int                      `json:"to"`
+	Text     string                   `json:"text"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+}
+
+func (answer *commentBodyV2) shape(reader *displayTreeReader) {
+	reader.body(&answer.BodyTree, answer.Body)
+	for index := range answer.Blocks {
+		block := &answer.Blocks[index]
+		reader.body(&block.TextTree, pmdoc.PieceMarkdown(block.Text))
+	}
 }
 
 func (answer commentBodyV2) etag() string {
@@ -114,10 +126,14 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, answer.etag()) {
+	trees := wantsDisplayTrees(r)
+	if !trees && answerNotModified(w, r, answer.etag()) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	answer.shape(reader)
+	reader.resolve()
+	writeCommentBody(w, answer)
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {

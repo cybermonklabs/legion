@@ -91,15 +91,13 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	again := false
 	decision, err := underDocumentSchema(ctx, artifactID, func() (carryDecision, error) {
+		schema := pmdoc.ServedSchema()
 		read := rendered.tree
-		if again || read == nil {
-			var err error
-			if read, err = pmdoc.ParseRendering(rendered.markdown); err != nil {
-				return carryDecision{unreadable: err}, nil
-			}
+		if again {
+			read = nil
 		}
 		again = true
-		return decideCarry(ctx, logger, tx, artifactID, rendered.markdown, read, carryLayoutOf(rendered), newest, steps)
+		return decideCarry(ctx, logger, tx, artifactID, schema, rendered.markdown, read, rendered.layout, newest, steps)
 	})
 	switch {
 	case err != nil:
@@ -122,7 +120,21 @@ type carryDecision struct {
 	unreadable error
 }
 
-func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
+func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, schema pmdoc.Schema, markdown string, tree *pmdoc.Node, rendering *pmdoc.Layout, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
+	layout, otherSchema := carryLayoutUnder(rendering, schema)
+	if otherSchema {
+		write := joinedLiveWrite(ctx, artifactID)
+		defer write.wholeRenderAt("carryVerdict", wholeCauseSchemaInstall)()
+		write.countWholeRender()
+	}
+	// kept for one release: decisions-step
+	blocks := layout != nil && !steps.restore && !steps.conversion
+	if tree == nil && !blocks {
+		var err error
+		if tree, err = pmdoc.ParseRendering(markdown); err != nil {
+			return carryDecision{unreadable: err}, nil
+		}
+	}
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
 		return carryDecision{}, nil
@@ -132,7 +144,7 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	if err != nil || !agrees {
 		return carryDecision{}, err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
+	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown, schema)
 	if err != nil {
 		return carryDecision{}, err
 	}
@@ -143,11 +155,18 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	if len(shown.nodes) == 0 && !versionHoldsDecision(tree, layout) && !versionHoldsCheckMark(tree, layout) {
 		return carryDecision{}, nil
 	}
-	// kept for one release: decisions-step
-	if layout != nil && !steps.restore && !steps.conversion {
-		decision, whole, err := decideCarryFromBlocks(ctx, logger, tx, artifactID, markdown, layout, newest, shown)
-		if !whole {
+	if blocks {
+		decision, whole, err := decideCarryFromBlocks(ctx, logger, tx, artifactID, schema, markdown, layout, newest, shown)
+		if whole == "" {
 			return decision, err
+		}
+		write := joinedLiveWrite(ctx, artifactID)
+		defer write.wholeRenderAt("carryVerdict", whole)()
+		write.countWholeRender()
+		if tree == nil {
+			if tree, err = pmdoc.ParseRendering(markdown); err != nil {
+				return carryDecision{unreadable: err}, nil
+			}
 		}
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
@@ -182,14 +201,17 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, askNodesOf(approved))}, nil
 }
 
-func decideCarryFromBlocks(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID, markdown string, layout *pmdoc.Layout, newest model.ArtifactReview, shown versionAsks) (decision carryDecision, whole bool, err error) {
-	approved, readable, err := approvedCarryOf(ctx, logger, tx, artifactID, newest.Version)
+func decideCarryFromBlocks(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, schema pmdoc.Schema, markdown string, layout *pmdoc.Layout, newest model.ArtifactReview, shown versionAsks) (decision carryDecision, wholeCause string, err error) {
+	approved, readable, err := approvedCarryOf(ctx, logger, tx, artifactID, newest.Version, schema)
 	if err != nil || !readable {
-		return carryDecision{}, false, err
+		return carryDecision{}, "", err
+	}
+	if approved.schema != schema {
+		return carryDecision{}, wholeCauseSchemaInstall, nil
 	}
 	answered, err := answeredCarryAskBlocks(ctx, tx, shown, approved.closing)
 	if err != nil {
-		return carryDecision{}, false, err
+		return carryDecision{}, "", err
 	}
 	input := carryInput{approverAnswered: approverAnswers(shown, newest), answered: answered}
 	origin := approvalOrigin(newest)
@@ -197,15 +219,16 @@ func decideCarryFromBlocks(ctx context.Context, logger *slog.Logger, tx pgx.Tx, 
 		input.carriedTo = newest.Version
 	}
 	change, carried, err := carryVerdictFromBlocks(approved, layout, markdown, input, carryCases[:])
+	var whole *pmdoc.CarryWholeError
 	switch {
-	case carryNeedsWholeRender(err):
-		return carryDecision{}, true, nil
+	case errors.As(err, &whole):
+		return carryDecision{}, whole.Cause, nil
 	case err != nil:
-		return carryDecision{unreadable: err}, false, nil
+		return carryDecision{unreadable: err}, "", nil
 	case !carried:
-		return carryDecision{}, false, nil
+		return carryDecision{}, "", nil
 	}
-	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, approved.asks)}, false, nil
+	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, approved.asks)}, "", nil
 }
 
 func versionAskNodes(tree *pmdoc.Node, layout *pmdoc.Layout) (map[string]*pmdoc.Node, bool) {
@@ -495,7 +518,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string, schema pmdoc.Schema) (bool, error) {
 	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
 		return false, err
@@ -503,7 +526,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if stored == nil {
 		return false, nil
 	}
-	return *stored == markdown || pmdoc.OtherRenderer(stamp) && approvedCarryReadsAs(ctx, artifactID, earlier, *stored, markdown, stamp, declared), nil
+	return *stored == markdown || pmdoc.OtherRenderer(stamp) && approvedCarryReadsAs(ctx, artifactID, earlier, *stored, markdown, stamp, declared, schema), nil
 }
 
 func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {

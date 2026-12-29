@@ -1,12 +1,18 @@
 package docs
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func carryNeedsWholeRender(err error) bool {
+	var whole *pmdoc.CarryWholeError
+	return errors.As(err, &whole)
+}
 
 func blockCarryAgainstWhole(t *testing.T, approvedText string, version *pmdoc.Node, input carryInput, stamp *int) (string, bool) {
 	t.Helper()
@@ -17,7 +23,7 @@ func blockCarryAgainstWhole(t *testing.T, approvedText string, version *pmdoc.No
 	input.approved, input.approvedText, input.version = approvedTree, approvedText, version
 	input.approvedOtherRenderer = pmdoc.OtherRenderer(stamp)
 	want, carried, wantErr := carryVerdictOver(input, carryCases[:])
-	approved, err := buildApprovedCarry(1, approvedText, stamp)
+	approved, err := buildApprovedCarry(nil, wholeCauseApprovedVersion, pmdoc.ServedSchema(), 1, approvedText, stamp)
 	if err != nil {
 		t.Fatalf("the approved version's carry records: %v", err)
 	}
@@ -26,7 +32,15 @@ func blockCarryAgainstWhole(t *testing.T, approvedText string, version *pmdoc.No
 		t.Fatalf("render the new version: %v", err)
 	}
 	input.approved, input.version = nil, nil
-	got, gotCarried, gotErr := carryVerdictFromBlocks(approved, layout, markdown, input, carryCases[:])
+	var got string
+	var gotCarried bool
+	var gotErr error
+	wholeRenders, blockRenders, parses := pmdoc.RenderActivityForTest(func() {
+		got, gotCarried, gotErr = carryVerdictFromBlocks(approved, layout, markdown, input, carryCases[:])
+	})
+	if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+		t.Fatalf("the block carry rendered or parsed (whole=%d block=%d parse=%d)", wholeRenders, blockRenders, parses)
+	}
 	if carryNeedsWholeRender(gotErr) {
 		t.Fatalf("the block carry asks for the whole render (%v) on a document holding no listed case", gotErr)
 	}
@@ -185,7 +199,7 @@ func TestABlockCarryOverABlankEmptyCodeBlockNamesItsWholeRenderCause(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	approved, err := buildApprovedCarry(1, approvedText, nil)
+	approved, err := buildApprovedCarry(nil, wholeCauseApprovedVersion, pmdoc.ServedSchema(), 1, approvedText, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,5 +214,87 @@ func TestABlockCarryOverABlankEmptyCodeBlockNamesItsWholeRenderCause(t *testing.
 	}
 	if _, _, err := carryVerdictFromBlocks(approved, layout, markdown, carryInput{}, carryCases[:]); !carryNeedsWholeRender(err) {
 		t.Fatalf("the block carry answered %v, want the whole render with the cause blank empty code", err)
+	}
+}
+
+func carryBenchDocuments(b *testing.B, size int) (approved, prose, marked string) {
+	b.Helper()
+	const typed = ":::ask{#q1 urgency=\"low\" multiple=\"false\"}\nWhich day ships?\n\n- Friday: The first.\n- Monday: The second.\n:::\n\n" +
+		":::decision{#d1}\nShip on Friday.\n:::\n\n:::check{#k1}\nThe check passes.\n:::\n\n"
+	var raw strings.Builder
+	for index := 0; raw.Len() < size; index++ {
+		if index == 64 {
+			raw.WriteString(typed)
+		}
+		fmt.Fprintf(&raw, "Paragraph %d holds *emphasis*, `code` and a [link](https://example.com/%d).\n\n", index, index)
+	}
+	tree, err := pmdoc.ParseRendering(raw.String())
+	if err != nil {
+		b.Fatal(err)
+	}
+	if approved, err = pmdoc.Render(tree); err != nil {
+		b.Fatal(err)
+	}
+	prose = strings.Replace(approved, "Paragraph 32 holds", "Paragraph 32, edited, holds", 1)
+	marked = strings.Replace(approved, ":::check{#k1}", ":::check{#k1 subject=\"code\"}", 1)
+	return approved, prose, marked
+}
+
+// BenchmarkApprovalCarryStep measures one edit's carry decision under a standing approval, on a
+// prose edit that carries nothing and on a mark-only edit that carries, at 100 KiB and 1 MiB.
+// whole is the base's step: parse the approved version and decide with carryVerdictOver's
+// renders. blocks is the head's step on a warm room entry and the edit's own layout.
+func BenchmarkApprovalCarryStep(b *testing.B) {
+	for _, size := range []int{100 << 10, 1 << 20} {
+		approvedText, prose, marked := carryBenchDocuments(b, size)
+		approved, err := buildApprovedCarry(nil, wholeCauseApprovedVersion, pmdoc.ServedSchema(), 1, approvedText, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, edit := range []struct{ name, text string }{{"prose", prose}, {"mark", marked}} {
+			version, err := pmdoc.ParseRendering(edit.text)
+			if err != nil {
+				b.Fatal(err)
+			}
+			markdown, _, layout, err := pmdoc.RenderWithLayout(version)
+			if err != nil {
+				b.Fatal(err)
+			}
+			whole := func(tb testing.TB) (string, bool) {
+				tree, err := pmdoc.ParseRendering(approvedText)
+				if err != nil {
+					tb.Fatal(err)
+				}
+				change, carried, err := carryVerdictOver(carryInput{approved: tree, approvedText: approvedText, version: version}, carryCases[:])
+				if err != nil {
+					tb.Fatal(err)
+				}
+				return change, carried
+			}
+			blocks := func(tb testing.TB) (string, bool) {
+				change, carried, err := carryVerdictFromBlocks(approved, layout, markdown, carryInput{}, carryCases[:])
+				if err != nil {
+					tb.Fatal(err)
+				}
+				return change, carried
+			}
+			wantChange, wantCarried := whole(b)
+			if change, carried := blocks(b); change != wantChange || carried != wantCarried || carried != (edit.name == "mark") {
+				b.Fatalf("%s: block carry (%q, %v), whole carry (%q, %v)", edit.name, change, carried, wantChange, wantCarried)
+			}
+			name := fmt.Sprintf("%dKiB/%s", len(approvedText)>>10, edit.name)
+			b.Run(name+"/whole", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					whole(b)
+				}
+			})
+			b.Run(name+"/blocks", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					blocks(b)
+				}
+			})
+		}
 	}
 }

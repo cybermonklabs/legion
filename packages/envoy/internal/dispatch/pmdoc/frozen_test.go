@@ -407,7 +407,7 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 			if len(matches) < 2 {
 				continue
 			}
-			value := finder.text.value
+			value := finder.text.flattened().value
 			want := make([]Candidate, 0, len(matches))
 			for _, match := range matches {
 				want = append(want, Candidate{
@@ -716,7 +716,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 			return
 		}
 		var liveErr, frozenErr error
-		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want) })
+		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want, newStrictTexts()) })
 		frozenDoc.Transact(func(txn *crdt.Transaction) { frozenErr = frozenUpdateYText(txn, frozenText, want) })
 		if fmt.Sprint(liveErr) != fmt.Sprint(frozenErr) {
 			t.Fatalf("updateYText(%q -> %q, salt %d) = %v, frozen %v", before, after, salt, liveErr, frozenErr)

@@ -163,6 +163,14 @@ func (f *RoomFlush) heldThrough() int64 {
 	return foldAppended(f.cursor.heldThrough(), f.appended(nil))
 }
 
+func (f *RoomFlush) historyGeneration() int64 {
+	return f.cursor.historyGeneration()
+}
+
+func (f *RoomFlush) resolved(ctx context.Context) error {
+	return f.cursor.resolved(ctx)
+}
+
 func (f *RoomFlush) droppedRefusal() bool {
 	return f.cursor.droppedRefusal()
 }
@@ -185,7 +193,7 @@ func foldAppended(base int64, versions []persistence.Version) int64 {
 }
 
 func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush, through uint64) error {
-	updates, taking := s.flushRun(flush, through)
+	updates, taking := s.flushRun(prefixRead{ctx: ctx, conn: tx}, flush, through)
 	if len(updates) == 0 {
 		return nil
 	}
@@ -194,7 +202,7 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 		if errors.Is(err, errSocketProjectAccess) {
 			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err, time.Time{})
 		}
-		return err
+		return s.askCatchUpOn(flush.room, err, ErrRoomBehindHead)
 	}
 	if stored < len(updates) {
 		return fmt.Errorf("%w: room %s's document belongs to a closed issue, which refused %d of the %d updates this transaction flushed",
@@ -204,8 +212,8 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	return nil
 }
 
-func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
-	state, taking, stored := s.measureUnstored(flush.room, flush.cursor, flush.through, through, s.beforeFlushMeasure)
+func (s *Service) flushRun(read prefixRead, flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
+	state, taking, stored := s.measureUnstored(read, flush.room, flush.cursor, flush.through, through, s.beforeFlushMeasure)
 	if state == nil {
 		return nil, nil
 	}
@@ -229,7 +237,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	return updates, taking
 }
 
-func (s *Service) measureUnstored(room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
+func (s *Service) measureUnstored(read prefixRead, room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return nil, nil, nil
@@ -249,7 +257,7 @@ func (s *Service) measureUnstored(room string, cursor *roomCursor, after, throug
 	if measure != nil {
 		measure(room)
 	}
-	return state, classes, storedClasses(room, window, classes)
+	return state, classes, storedClasses(read, room, window, classes)
 }
 
 func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, first persistence.Version) {
@@ -329,7 +337,10 @@ func (f *RoomFlush) storedThrough(seq uint64, stored func(class *queuedClass, cr
 var errUnclassifiedRepair = errors.New("the room recorded no class for a repair written into it")
 
 func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor *roomCursor, update []byte) error {
-	seq, changed, err := l.service.repairClass(room, cursor, update)
+	if err := cursor.resolved(ctx); err != nil {
+		return err
+	}
+	seq, changed, err := l.service.repairClass(prefixRead{ctx: ctx, conn: tx}, room, cursor, update)
 	if err != nil {
 		return err
 	}
@@ -338,6 +349,9 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	}
 	version, err := l.service.persistence.AppendUpdateTx(ctx, tx, room, update, changed)
 	if err != nil {
+		if errors.Is(err, ErrRoomBehindHead) {
+			l.service.failRoom(room, err)
+		}
 		return err
 	}
 	flush := l.flushFor(room)
@@ -345,7 +359,14 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	return nil
 }
 
-func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (uint64, bool, error) {
+func (s *Service) askCatchUpOn(room string, err, refusal error) error {
+	if errors.Is(err, refusal) {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return err
+}
+
+func (s *Service) repairClass(read prefixRead, room string, cursor *roomCursor, update []byte) (uint64, bool, error) {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return 0, false, errUnclassifiedRepair
@@ -362,7 +383,7 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 		return 0, false, errUnclassifiedRepair
 	}
 	if window.shadow != nil && window.provisional(cursor, repair.seq) {
-		return repair.seq, window.shadow.measure(room, repair, window.repairs), nil
+		return repair.seq, window.shadow.measure(read, room, repair, window.repairs), nil
 	}
 	return repair.seq, repair.contentChanged, nil
 }

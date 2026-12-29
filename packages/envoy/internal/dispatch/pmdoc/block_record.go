@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -116,6 +117,9 @@ func (l *Layout) measuredBlockAt(block *Node, own string, index int, labels Foot
 			return true
 		})
 	}
+	slices.SortFunc(out.uncreatable, func(left, right Element) int {
+		return cmp.Or(cmp.Compare(left.Kind, right.Kind), cmp.Compare(left.Block, right.Block), cmp.Compare(left.Attribute, right.Attribute), cmp.Compare(left.Name, right.Name))
+	})
 	return out
 }
 
