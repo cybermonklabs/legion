@@ -146,10 +146,11 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 }
 
 type batch struct {
-	pending      []*pendingMutation
-	changed      []bool
-	created      bool
-	strictBounds bool
+	pending       []*pendingMutation
+	changed       []bool
+	created       bool
+	wasOverflowed bool
+	strictBounds  bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {
@@ -188,7 +189,7 @@ func (b *batch) answer(i int, err error) (bool, error) {
 	if err != nil {
 		b.pending[i].decision = ""
 	}
-	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) {
+	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) && (!b.wasOverflowed || !b.changed[i]) {
 		return false, nil
 	}
 	return err == nil && b.changed[i], err
