@@ -121,18 +121,22 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+var (
+	controlReads  = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+	transferReads = []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+)
 
-// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
-// reads of the control store, its reply prefix and the callout's timeout: the render of
-// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
-// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
-// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
-// subscribe and the render without them carry the same pod-template annotations, so they roll no
-// pod.
-func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
+// With no layout step the render is default-render-main.golden but the barrier deny, the two reads
+// of the records of moves, Dispatch's two reads of the control store, its reply prefix and the
+// callout's timeout: the render of defaultRenderInput differs from that frozen text only by the
+// entries of its publish denies that name a barrier, by the reads of the records, in the publish
+// allow list of each listener's user, the edge listener's and Dispatch's and no other's, by the
+// control store's, which end the publish allow list of the user built on natsgrant.Dispatch and no
+// other user's, by that user's subscribe of its reply prefix, and by the line `timeout: 2` of its
+// authorization block. It declares no account and carries no step tag, and no rendered grant takes a
+// flow-control entry. no-roll: the render with those reads and that subscribe and the render without
+// them carry the same pod-template annotations, so they roll no pod.
+func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
 	require.Equal(t, natslayout.StepNone, a.Layout)
@@ -146,6 +150,10 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
+	recordReaders := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch", "example-edge"}
+	records := `, "` + strings.Join(transferReads, `", "`) + `"`
+	require.Equal(t, len(recordReaders), strings.Count(withoutBarriers, records), "the render's lists that hold the reads of the records of moves")
+	withoutBarriers = strings.ReplaceAll(withoutBarriers, records, "")
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
@@ -158,6 +166,10 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		for _, read := range controlReads {
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
+		}
+		for _, read := range transferReads {
+			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
+			require.Equal(t, slices.Contains(recordReaders, u.Name), holds, "%s's publish allow holds %s", u.Name, read)
 		}
 	}
 
@@ -179,6 +191,15 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == natsgrant.DispatchReplyPrefix("example-dispatch")+".>" })
 		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
 		without.Users[at].Publish, without.Users[at].Subscribe = &publish, &subscribe
+		for i, u := range without.Users {
+			if u.Publish == nil || !slices.Contains(recordReaders, u.Name) {
+				continue
+			}
+			publish := *u.Publish
+			publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(transferReads, s) })
+			require.Len(t, publish.Allow, len(u.Publish.Allow)-len(transferReads), "%s holds the reads of the records of moves", u.Name)
+			without.Users[i].Publish = &publish
+		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)

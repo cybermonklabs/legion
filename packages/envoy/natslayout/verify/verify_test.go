@@ -102,6 +102,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.ConsumerDrill()
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
+		case natsgrant.KindSessionMove:
+			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
@@ -1372,9 +1374,6 @@ type nameField struct {
 	set  func(name string)
 }
 
-// nameFields is each string field that v's type can hold, with v changed to hold one of each: each
-// slice one member, each pointer a value. It fails on a field it cannot set, so a new shape of
-// field in the layout's types needs a case here and in NamePlaceholders.
 func nameFields(t *testing.T, path string, v reflect.Value) []nameField {
 	t.Helper()
 	switch v.Kind() {
