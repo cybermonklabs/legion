@@ -2275,6 +2275,8 @@ test.each([
   ["q", DESKTOP_WIDTH, true],
   ["Quote reply", PHONE_WIDTH, true],
   ["q", PHONE_WIDTH, true],
+  ["q across reply", DESKTOP_WIDTH, false],
+  ["q across reply", PHONE_WIDTH, true],
 ] as const)(
   "%s to the second reply in an agent's thread at width %s with deleted root %s names that reply and goes to the thread's agent in the newest mode",
   async (action, width, deletedRoot) => {
@@ -2312,6 +2314,17 @@ test.each([
           body: "All of them?",
           created_at: "2026-09-20T02:00:00Z",
           reply_to: "comment-a",
+          ...(action === "q across reply"
+            ? {
+                reply_block: {
+                  block_id: "b1",
+                  node: "comment/comment-b#b1",
+                  ref: "dispatch://CORE-1/comment/comment-b#b-b1",
+                  removed: false,
+                  text: "The slow ones too.",
+                },
+              }
+            : {}),
         }),
       ],
     });
@@ -2345,6 +2358,10 @@ test.each([
       if (action !== "Reply") {
         const range = document.createRange();
         range.selectNodeContents(words);
+        if (action === "q across reply") {
+          const preview = await within(reply).findByText("— The slow ones too.");
+          range.setStartBefore(preview);
+        }
         act(() => {
           const selection = window.getSelection();
           selection?.removeAllRanges();
@@ -2364,12 +2381,14 @@ test.each([
       const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       await waitFor(
         () =>
-          expect(field.value).toBe(
+          expect(field.value).toEqual(
             action === "Reply"
               ? ""
               : action === "q to root"
                 ? "> Run the checks.\n\n"
-                : "> All of them?\n\n"
+                : action === "q across reply"
+                  ? expect.stringContaining("> All of them?")
+                  : "> All of them?\n\n"
           ),
         { timeout: 2000 }
       );
@@ -2383,7 +2402,9 @@ test.each([
             ? "Yes."
             : action === "q to root"
               ? "> Run the checks.\n\nYes."
-              : "> All of them?\n\nYes.",
+              : action === "q across reply"
+                ? expect.stringContaining("> All of them?\n\nYes.")
+                : "> All of them?\n\nYes.",
         delivery: "btw",
         mentions: [{ target }],
         reply_to: action === "q to root" ? "comment-a" : "comment-c",
@@ -2862,12 +2883,13 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
 );
 
 test.each([
-  ["comment-c", false],
-  ["comment-a", false],
-  ["comment-c", true],
+  ["comment-c", false, false],
+  ["comment-a", false, false],
+  ["comment-c", true, false],
+  ["comment-c", true, true],
 ] as const)(
-  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s",
-  async (postId, kept) => {
+  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s and a refused quote %s",
+  async (postId, kept, refusedQuote) => {
     const user = userEvent.setup();
     const queryClient = newQueryClient();
     const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
@@ -2907,7 +2929,12 @@ test.each([
         }),
       ],
     });
-    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const view = render(
+      <>
+        {tab({ "CORE-1": issueState() }, true, queryClient)}
+        {refusedQuote ? <QuoteSelectionControls /> : null}
+      </>
+    );
     try {
       await screen.findByText("Run the checks.");
       await user.click(screen.getByRole("button", { name: "Expand thread" }));
@@ -2916,6 +2943,22 @@ test.each([
       const opener = dialog.querySelector<HTMLButtonElement>(`[data-comment-reply="${postId}"]`);
       if (opener === null) throw new Error(`expected ${postId}'s Reply button`);
       await user.click(opener);
+      if (refusedQuote) {
+        const words = within(dialog).getByText("Run the checks.");
+        act(() => opener.focus());
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        act(() => {
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        await user.keyboard("q");
+        expect(
+          within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value
+        ).toBe("A reply kept for the first reply");
+      }
       const field = await closeThreadComposer(user, dialog, kept ? "Discard draft" : null);
       await waitFor(() => expect(field.isConnected).toBe(false));
       await afterFrameAndTasks();
@@ -2925,6 +2968,7 @@ test.each([
       stub.restore();
       createComment.mockRestore();
       restoreViewport();
+      window.getSelection()?.removeAllRanges();
     }
   }
 );

@@ -35,7 +35,7 @@ export interface PhoneThread {
   readonly composerKey: MutationKey;
   readonly cardReplySending: boolean;
   readonly open: (commentId: string) => void;
-  readonly beginReply: (target: ReplyTarget) => boolean;
+  readonly beginReply: (target: ReplyTarget, action?: "reply" | "quote") => boolean;
   readonly dockedIntake: RefObject<DraftIntake | null>;
   readonly threadIntake: RefObject<DraftIntake | null>;
   readonly cancelReply: (draft: SentDraft) => void;
@@ -111,10 +111,10 @@ export function usePhoneThread({
     setOutlived(false);
   };
   return {
-    beginReply: (target) => {
+    beginReply: (target, action = "reply") => {
       if (sendingNow()) return false;
       const reply = redirectedReplyTarget(store, composerKey, target);
-      setReplyFrom(target.id);
+      if (action === "reply" || reply.id === target.id) setReplyFrom(target.id);
       setReplyTo(reply);
       setParked(undefined);
       setOpenId(repliedThread(reply));

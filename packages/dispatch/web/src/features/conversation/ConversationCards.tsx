@@ -362,7 +362,7 @@ export function CommentTurn({
   onEditingChange: (id: string | undefined) => void;
   onPhoneThreadToggle?: () => void;
   onPin: () => void;
-  onReply: (target: ReplyTarget) => boolean;
+  onReply: (target: ReplyTarget, action?: "reply" | "quote") => boolean;
   onRetryAction: () => void;
   pendingAction: boolean;
   pinned: boolean;
@@ -446,7 +446,7 @@ export function CommentTurn({
         reply === undefined
           ? commentReplyTarget(item, agentText, issueKey)
           : replyToReplyTarget(reply, item.root.id, party, issueKey);
-      if (onReply(target)) {
+      if (onReply(target, "quote")) {
         quoteInto(isPhone ? phoneThreadComposerKey(sendKey) : sendKey, blocks);
       }
       return;

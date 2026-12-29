@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
@@ -58,8 +58,8 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import type { DwellRef } from "../shell/useDwell";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
-import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -159,6 +159,48 @@ export interface ThreadCardProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+}
+
+function ReplyRow({
+  children,
+  current,
+  markRead,
+  reply,
+  replyToReply,
+}: {
+  children: ReactNode;
+  current: boolean;
+  markRead: DwellRef | undefined;
+  reply: ThreadComment;
+  replyToReply: ThreadCardProps["replyToReply"];
+}): ReactNode {
+  const ref = useRef<HTMLLIElement>(null);
+  const quotable = replyToReply !== undefined;
+  useQuoteTarget(
+    ref,
+    replyToReply === undefined || replyToReply.disabled || postDeletion(reply) !== null
+      ? null
+      : { quote: (blocks) => replyToReply.quote(reply, blocks) }
+  );
+  const register = useCallback(
+    (element: HTMLLIElement | null) => {
+      ref.current = quotable ? element : null;
+      return markRead?.(element);
+    },
+    [markRead, quotable]
+  );
+  return (
+    <li
+      aria-current={current ? "true" : undefined}
+      className={`rounded-lg p-2 ${card}`}
+      data-reply=""
+      data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
+      ref={register}
+      style={{ marginLeft: "0px" }}
+    >
+      {children}
+    </li>
+  );
 }
 
 function CollapsedRootPreview({
@@ -755,24 +797,13 @@ export function ThreadCard({
                     reply.reply_block == null
                       ? undefined
                       : passageItem(reply.reply_block, threadItems);
-                  const body = (
-                    <CommentBody
-                      artifactSlug={artifactSlug}
-                      comment={reply}
-                      owner={owner}
-                      showOrphan={false}
-                      showReference={showReference}
-                    />
-                  );
                   return (
-                    <li
-                      aria-current={reply.id === currentReplyId ? "true" : undefined}
-                      className={`rounded-lg p-2 ${card}`}
-                      data-reply=""
-                      data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
+                    <ReplyRow
+                      current={reply.id === currentReplyId}
                       key={reply.id}
-                      ref={reply === newestReply ? markRead : undefined}
-                      style={{ marginLeft: "0px" }}
+                      markRead={reply === newestReply ? markRead : undefined}
+                      reply={reply}
+                      replyToReply={replyToReply}
                     >
                       {editing(reply) ? (
                         renderEditor(reply)
@@ -794,19 +825,13 @@ export function ThreadCard({
                               )}
                             />
                           )}
-                          {replyToReply === undefined ? (
-                            body
-                          ) : (
-                            <QuotableText
-                              onQuote={
-                                replyToReply.disabled || postDeletion(reply) !== null
-                                  ? undefined
-                                  : (blocks) => replyToReply.quote(reply, blocks)
-                              }
-                            >
-                              {body}
-                            </QuotableText>
-                          )}
+                          <CommentBody
+                            artifactSlug={artifactSlug}
+                            comment={reply}
+                            owner={owner}
+                            showOrphan={false}
+                            showReference={showReference}
+                          />
                           {postDeletion(reply) === null ? null : (
                             <DeletedCommentEdit commentId={reply.id} />
                           )}
@@ -825,7 +850,7 @@ export function ThreadCard({
                           )}
                         </div>
                       )}
-                    </li>
+                    </ReplyRow>
                   );
                 })}
               </ol>
