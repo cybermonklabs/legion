@@ -692,7 +692,7 @@ var (
 		Name: "search-vectors-owner", Key: single(extendedHash("search_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The copies in search_vectors of one owner's embeddings, an issue or the message or ask whose windows they are: each writer of embeddings takes it shared before it syncs a copy, and the fill tries it exclusive while it compares the owner's sources with their copies.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires search_vectors_follow, whose search_vectors_sync takes it shared for the row's owner; search_vectors_fill_batch, which the fill calls (FillSearchVectorsBatch), tries it for each owner of its batch.",
+		ReachedBy:     "A write of embeddings fires search_vectors_follow, whose search_vectors_sync takes it shared for the row's owner; search_vectors_fill_batch, which the maintenance pass calls (FillSearchVectorsBatch), tries it for each owner of its batch.",
 		KeyCapturedAt: "c45e1d07",
 	}
 	GitHubSnippetCache = Row{

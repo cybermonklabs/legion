@@ -6,23 +6,71 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func fillSearchVectors(t testing.TB, database *store.Store) {
 	t.Helper()
-	if _, err := FillSearchVectors(t.Context(), clock.Real(), database, MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}); err != nil {
+	if err := fillSearchVectorsPass(t.Context(), database.Pool, time.Hour, math.MaxInt64); err != nil {
 		t.Fatalf("fill the search vectors: %v", err)
 	}
 	var ready bool
 	if err := database.Pool.QueryRow(t.Context(), `select search_vectors_ready()`).Scan(&ready); err != nil || !ready {
 		t.Fatalf("the search vectors are ready %t after their fill (%v)", ready, err)
+	}
+}
+
+func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	copies := func() (count int, ready bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select (select count(*) from search_vectors), search_vectors_ready()`).Scan(&count, &ready); err != nil {
+			t.Fatal(err)
+		}
+		return count, ready
+	}
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'STEP-' || n, 'text', 'hash', 'hash', 'model', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1000, 1449) n`)
+	exec(`update search_vectors_fill set kind = 'issue', triggers = null`)
+	if _, err := store.StartSearchVectorsFill(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	exec(`update search_vectors_fill set kind = 'issue'`)
+	for _, want := range []int{200, 400, 450} {
+		if err := fillSearchVectorsPass(ctx, database.Pool, time.Hour, 1); err != nil {
+			t.Fatal(err)
+		}
+		if count, ready := copies(); count != want || ready {
+			t.Fatalf("after a pass that may write one batch the copy holds %d texts and is ready %t, want %d of the 450 and not ready", count, ready, want)
+		}
+	}
+	maintenancePass(ctx, database.Pool)
+	if count, ready := copies(); count != 450 || !ready {
+		t.Fatalf("after a maintenance pass the copy holds %d texts and is ready %t, want 450 and ready", count, ready)
+	}
+
+	exec(`alter table embeddings disable trigger search_vectors_delete; delete from embeddings where id = 'STEP-1000'`)
+	if _, ready := copies(); ready {
+		t.Error("the copy is ready with a trigger switched off")
+	}
+	maintenancePass(ctx, database.Pool)
+	if count, ready := copies(); count != 449 || !ready {
+		t.Errorf("after the maintenance pass that follows a delete past the triggers the copy holds %d texts and is ready %t, want 449 and ready", count, ready)
 	}
 }
 

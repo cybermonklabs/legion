@@ -299,7 +299,7 @@ func (state *startupState) serve() {
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
-		repairParentStatuses: boot.MigrateStep, vectorsPacing: boot.MeaningVectorsFillPacing,
+		repairParentStatuses: boot.MigrateStep,
 	})
 	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))

@@ -1724,13 +1724,13 @@ that run.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 
-Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Four run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and `fill-search-vectors`.
+server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
-Each attempt stops after 30 seconds, but for `fill-search-vectors`, which runs to its end in short batches. A repair that fails, or finds its
+Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
 stays written (tokens, ask wordings, review hashes in batches of 500), so a
@@ -1756,15 +1756,10 @@ server that takes over after another dies starts from what is left.
   settlement of the ask's document and documents holding copies.
   A failed attempt leaves committed asks repaired and retries the rest.
 - The review hash fill ends even when some reviews have no stored version text to hash.
-- `fill-search-vectors` installs triggers on `embeddings` and copies the vectors that a search by
-  meaning at a past time compares into `search_vectors`, at the pace of the meaning vectors' fill.
-  Each vector takes one page of 8 kB. A search compares `embeddings` until the copy is whole.
-  It logs `dispatch: filled the search vectors` with the count `written`. Where the copy is whole
-  already, it writes nothing.
-- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

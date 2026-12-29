@@ -25,9 +25,9 @@ alter table public.search_vectors alter column embedding set storage plain;
 create index search_vectors_project on public.search_vectors (kind, project_key);
 
 -- The fill's place, and whether the copy was whole when it ended. triggers names the triggers that
--- the fill ran under (search_vectors_triggers). To switch the copy off, set ready false and paused
--- true. To have it filled again, set paused false: the next start of a server that runs the worker
--- role fills it.
+-- the fill ran under (search_vectors_triggers): where it is null, the fill compares every row again.
+-- To switch the copy off, set ready false, triggers null and paused true. To use it again, set paused
+-- false.
 create table public.search_vectors_fill (
   singleton boolean primary key default true check (singleton),
   kind text not null default '',
@@ -38,23 +38,6 @@ create table public.search_vectors_fill (
   check (not (ready and paused))
 );
 insert into public.search_vectors_fill default values;
-
--- search_vectors_triggers names the four triggers that keep the copy equal, or is null where one is
--- missing or does not fire in every session. The xmin of a trigger changes whenever it is switched
--- off or on, so a load that went past the triggers leaves another name behind it.
-create function public.search_vectors_triggers() returns text
-language sql stable as $$
-  select case when count(*) = 4 then string_agg(t.oid::text || ':' || t.xmin::text, ' ' order by t.tgname) end
-    from pg_catalog.pg_trigger t
-   where t.tgrelid = 'public.embeddings'::regclass and t.tgenabled = 'A'
-     and t.tgname in ('search_vectors_insert', 'search_vectors_update', 'search_vectors_delete', 'search_vectors_truncate')
-$$;
-
-create function public.search_vectors_ready() returns boolean
-language sql stable as $$
-  select coalesce((select f.ready and f.triggers = public.search_vectors_triggers()
-                     from public.search_vectors_fill f where f.singleton), false)
-$$;
 
 -- search_vectors_sync makes the copy of one row what embeddings now holds. A writer of embeddings
 -- holds its owner's key in shared mode to its end, and a batch of the fill takes it alone, so a
@@ -163,6 +146,29 @@ begin
   update public.search_vectors_fill set kind = f.kind, id = v_ids[cardinality(v_ids)] where singleton;
   return query select v_written + v_removed, false;
 end;
+$$;
+
+-- search_vectors_triggers names what keeps the copy equal: the four triggers and the functions that
+-- they and the fill run. It is null where a trigger is missing or does not fire in every session.
+-- The xmin of a trigger changes whenever it is switched off or on, and that of a function whenever it
+-- is replaced, so a load that went past the triggers, or another rule for the copy, gives another
+-- name.
+create function public.search_vectors_triggers() returns text
+language sql stable as $$
+  select case when count(*) = 4 then string_agg(t.oid::text || ':' || t.xmin::text, ' ' order by t.tgname) || ' ' || (
+      select string_agg(p.oid::text || ':' || p.xmin::text, ' ' order by p.oid)
+        from pg_catalog.pg_proc p
+       where p.oid in ('public.search_vectors_follow()'::regprocedure, 'public.search_vectors_sync(text, text)'::regprocedure,
+                       'public.search_vectors_fill_batch(integer)'::regprocedure)) end
+    from pg_catalog.pg_trigger t
+   where t.tgrelid = 'public.embeddings'::regclass and t.tgenabled = 'A'
+     and t.tgname in ('search_vectors_insert', 'search_vectors_update', 'search_vectors_delete', 'search_vectors_truncate')
+$$;
+
+create function public.search_vectors_ready() returns boolean
+language sql stable as $$
+  select coalesce((select f.ready and f.triggers = public.search_vectors_triggers()
+                     from public.search_vectors_fill f where f.singleton), false)
 $$;
 
 -- search_vectors_nearest answers the texts of one kind that were embedded by a time, of one project

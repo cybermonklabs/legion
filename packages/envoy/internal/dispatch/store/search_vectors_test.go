@@ -54,11 +54,11 @@ func readSearchVectors[T any](t *testing.T, db *Store, sql string) T {
 
 func fillSearchVectors(t *testing.T, db *Store) (written int64) {
 	t.Helper()
-	if paused, err := db.StartSearchVectorsFill(testwait.Context(t)); err != nil || paused {
-		t.Fatalf("start the fill: switched off %t, %v", paused, err)
+	if filling, err := StartSearchVectorsFill(testwait.Context(t), db.Pool); err != nil || !filling {
+		t.Fatalf("start the fill: something to fill %t, %v", filling, err)
 	}
 	for {
-		batch, err := db.FillSearchVectorsBatch(testwait.Context(t))
+		batch, err := FillSearchVectorsBatch(testwait.Context(t), db.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,9 +120,31 @@ func TestSearchVectorsFollowEveryWriteOfEmbeddings(t *testing.T) {
 	fillSearchVectors(t, db)
 	requireSearchVectors(t, db, "the fill that follows it", true)
 
-	execSearchVectors(t, db, `update search_vectors_fill set ready = false, paused = true`)
-	if paused, err := db.StartSearchVectorsFill(testwait.Context(t)); err != nil || !paused {
-		t.Errorf("a fill that is switched off starts: switched off %t, %v", paused, err)
+	for _, change := range []struct{ name, sql string }{
+		{"another build's function", `do $$ begin execute pg_get_functiondef('public.search_vectors_sync(text, text)'::regprocedure); end $$`},
+		{"another build's trigger", `drop trigger search_vectors_update on embeddings;
+			create trigger search_vectors_update after update of embedding on embeddings for each row execute function search_vectors_follow();
+			alter table embeddings enable always trigger search_vectors_update; comment on trigger search_vectors_update on embeddings is 'definition of another build';
+			update search_vectors_fill set triggers = search_vectors_triggers();
+			update embeddings set covers = array['unseen'] where id like '%2%'`},
+		{"a drift that somebody found", `delete from search_vectors where id like '%3%'; update search_vectors_fill set ready = false, triggers = null`},
+	} {
+		execSearchVectors(t, db, change.sql)
+		if change.name != "another build's trigger" && readSearchVectors[bool](t, db, `select search_vectors_ready()`) {
+			t.Errorf("%s leaves the copy ready", change.name)
+		}
+		fillSearchVectors(t, db)
+		requireSearchVectors(t, db, "the fill after "+change.name, true)
+		execSearchVectors(t, db, `update embeddings set covers = array['followed'] where id like '%2%'`)
+		requireSearchVectors(t, db, "a write after "+change.name, true)
+	}
+	if filling, err := StartSearchVectorsFill(testwait.Context(t), db.Pool); err != nil || filling {
+		t.Errorf("a whole copy is filled again: %t, %v", filling, err)
+	}
+
+	execSearchVectors(t, db, `update search_vectors_fill set ready = false, triggers = null, paused = true`)
+	if filling, err := StartSearchVectorsFill(testwait.Context(t), db.Pool); err != nil || filling {
+		t.Errorf("a fill that is switched off starts: %t, %v", filling, err)
 	}
 	execSearchVectors(t, db, `truncate embeddings`)
 	if left := readSearchVectors[int](t, db, `select count(*) from search_vectors`); left != 0 {
@@ -160,7 +182,7 @@ func TestSearchVectorsStayEqualThroughRandomWritesBesideTheFill(t *testing.T) {
 			began := random.IntN(len(writes) / 2)
 			for at, write := range writes {
 				if at == began {
-					if _, err := db.StartSearchVectorsFill(ctx); err != nil {
+					if _, err := StartSearchVectorsFill(ctx, db.Pool); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -200,7 +222,7 @@ func TestARemovalBesideTheFillLeavesNoSearchVector(t *testing.T) {
 				t.Parallel()
 				db := openSearchVectorsStore(t)
 				ctx := testwait.Context(t)
-				if _, err := db.StartSearchVectorsFill(ctx); err != nil {
+				if _, err := StartSearchVectorsFill(ctx, db.Pool); err != nil {
 					t.Fatal(err)
 				}
 				execSearchVectors(t, db, `update search_vectors_fill set kind = 'issue'`)
@@ -250,7 +272,7 @@ func TestTheFillOfTheSearchVectorsGivesWayToAWriter(t *testing.T) {
 	t.Parallel()
 	db := openSearchVectorsStore(t)
 	ctx := testwait.Context(t)
-	if _, err := db.StartSearchVectorsFill(ctx); err != nil {
+	if _, err := StartSearchVectorsFill(ctx, db.Pool); err != nil {
 		t.Fatal(err)
 	}
 	writer, err := db.Pool.Begin(ctx)
@@ -261,7 +283,7 @@ func TestTheFillOfTheSearchVectorsGivesWayToAWriter(t *testing.T) {
 	if _, err := writer.Exec(ctx, `update embeddings set embedding = `+searchVectorSQL(0.9)+` where kind = 'ask_part' and id = 'ask/7#block'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.FillSearchVectorsBatch(ctx); !errors.Is(err, ErrSearchVectorsFillHeld) {
+	if _, err := FillSearchVectorsBatch(ctx, db.Pool); !errors.Is(err, ErrSearchVectorsFillHeld) {
 		t.Fatalf("a batch over a row that a writer holds answers %v, want ErrSearchVectorsFillHeld", err)
 	}
 	if copies := readSearchVectors[int](t, db, `select count(*) from search_vectors`); copies != 0 {
@@ -282,7 +304,7 @@ func TestARemovalInAFixedSnapshotLeavesNoSearchVector(t *testing.T) {
 			t.Parallel()
 			db := openSearchVectorsStore(t)
 			ctx := testwait.Context(t)
-			if _, err := db.StartSearchVectorsFill(ctx); err != nil {
+			if _, err := StartSearchVectorsFill(ctx, db.Pool); err != nil {
 				t.Fatal(err)
 			}
 			if control {
@@ -343,7 +365,7 @@ func TestTheSearchVectorsTriggersWaitShortlyForALockOnEmbeddings(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	if _, err := db.StartSearchVectorsFill(ctx); !errors.Is(err, ErrSearchVectorsFillHeld) {
+	if _, err := StartSearchVectorsFill(ctx, db.Pool); !errors.Is(err, ErrSearchVectorsFillHeld) {
 		t.Fatalf("an install beside a vacuum's lock answers %v after %s, want ErrSearchVectorsFillHeld", err, time.Since(began))
 	}
 	if err := holder.Rollback(ctx); err != nil {
