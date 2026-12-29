@@ -1994,7 +1994,7 @@ func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *
 // A search at a cut keeps its split of the bound (searchBoundsAtACut) on a server that sets the
 // hedge, however soon the hedge would start: its meaning statement runs under its share and, once
 // that share has ended it, its keyword statement at the cut runs after it, under the keyword share,
-// and answers its hits marked meaning_timeout. The hedge is 1 ms and the meaning share 100 ms, so a
+// and answers its hits marked meaning_timeout. The hedge is 1 ms and the meaning share 1 s, so a
 // search at a cut that hedged would start its keyword statement while its meaning statement still
 // ran, which the order of the statements read here fails.
 func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
@@ -2014,7 +2014,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}
-	const meaningShare = 100 * time.Millisecond
+	const meaningShare = time.Second
 	splitSearchStatementsAtACut(t, w.served, meaningShare, searchKeywordBudgetAtACut)
 	release := holdMeaningStatements(t, w.database)
 	mark := len(trace.recorded())
