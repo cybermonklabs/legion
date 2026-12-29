@@ -222,7 +222,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+	results := c.group.DoChan(fmt.Sprintf("%t:%t:%v", restRequestPermit(ctx) != nil, restInstallationPermit(ctx) != nil, key), func() (any, error) {
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}

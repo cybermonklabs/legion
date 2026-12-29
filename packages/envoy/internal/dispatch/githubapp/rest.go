@@ -96,6 +96,84 @@ func restRequestPermit(ctx context.Context) func(context.Context) error {
 	return permit
 }
 
+type restInstallationPermitKey struct{}
+
+// WithRESTInstallationPermit asks permit, before each send of a REST request on ctx that carries an
+// installation token (each page, each retry, each redirect, and each send net/http makes again of a
+// request it has sent), for one request on the installation of that token: the one this client
+// minted it for, or the one a token source or RegisterInstallationToken named. An attempt a shared
+// rate limit holds is not sent and asks nothing. A request sent with the App's own key (an
+// installation lookup or a token mint) is on the App's budget, not an installation's, and asks
+// nothing; one whose token names no installation the client knows asks for installation 0. A
+// refused permit sends nothing.
+//
+// net/http sends an idempotent request again on a new connection where a reused one closed after
+// the request went out and before an answer came, and HTTP/2 does where the server refused the
+// stream; GitHub may have read each send. Before it sends a request again, net/http asks the
+// request for its body again (http.Request.GetBody), so each charged request goes to the transport
+// with a body (askedBeforeResends) whose GetBody asks permit first: a refusal there stops that send,
+// and the attempt answers the refusal. A send that failed before it wrote anything keeps its
+// permit, so the budget can count a send that never went, never a send that went without a permit.
+func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
+	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
+}
+
+func restInstallationPermit(ctx context.Context) func(context.Context, int64) error {
+	permit, _ := ctx.Value(restInstallationPermitKey{}).(func(context.Context, int64) error)
+	return permit
+}
+
+// askedBeforeResends is req as the transport below it gets it, with each send of req again asked
+// of take first. net/http asks a request for its body again (GetBody) before it sends the request
+// again, and asks only a request that has a body: a request with none goes down with an empty one
+// (emptyRequestBody), which HTTP/1 does not send and HTTP/2 sends as an empty last DATA frame, and
+// a GetBody that answers take's refusal sends nothing. A body with no GetBody is not sent again
+// once written, so such a req goes down as it is.
+func askedBeforeResends(req *http.Request, take func() error) *http.Request {
+	again := req.GetBody
+	empty := req.Body == nil || req.Body == http.NoBody
+	if empty {
+		again = func() (io.ReadCloser, error) { return emptyRequestBody{}, nil }
+	} else if again == nil {
+		return req
+	}
+	asked := *req
+	if empty {
+		asked.Body = emptyRequestBody{}
+	}
+	asked.GetBody = func() (io.ReadCloser, error) {
+		if err := take(); err != nil {
+			return nil, err
+		}
+		return again()
+	}
+	return &asked
+}
+
+// emptyRequestBody is a request body that holds nothing and is not http.NoBody, which net/http sends
+// again without asking (askedBeforeResends).
+type emptyRequestBody struct{}
+
+func (emptyRequestBody) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (emptyRequestBody) Close() error { return nil }
+
+// requestInstallation is the installation whose token req carries, and whether req is on an
+// installation's budget at all: a request with no token, or with the App's key, is not.
+func (c *Client) requestInstallation(req *http.Request, call *restCall) (int64, bool) {
+	token, found := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !found || token == "" {
+		return 0, false
+	}
+	if minted, ok := c.mintedToken(token); ok {
+		return minted.installation, true
+	}
+	if call != nil && call.scope == c.appScope {
+		return 0, false
+	}
+	return 0, true
+}
+
 type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
@@ -155,6 +233,27 @@ func (c *Client) buildREST() error {
 					call.refused = refused
 				}
 				return nil, refused
+			}
+		}
+		if permit := restInstallationPermit(permitCtx); permit != nil {
+			if installation, charged := c.requestInstallation(req, call); charged {
+				take := func() error {
+					if err := permit(permitCtx, installation); err != nil {
+						refused := &restPermitRefusal{err}
+						if call != nil {
+							call.refused = refused
+						}
+						return refused
+					}
+					return nil
+				}
+				if err := take(); err != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, err
+				}
+				req = askedBeforeResends(req, take)
 			}
 		}
 		if call == nil {

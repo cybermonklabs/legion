@@ -141,6 +141,8 @@ const tables = [
   "spec_check_run_reads",
   "commit_holds",
   "commit_pull_reads",
+  "commit_pull_read_minutes",
+  "commit_pull_answer_rereads",
   "deploys",
   "delivery_reconcile_progress",
   "delivery_run_warnings",

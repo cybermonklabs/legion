@@ -91,6 +91,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobPrivateProjects
+	jobCommitPullBackstop
 )
 
 const (
@@ -175,6 +176,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
+	jobCommitPullBackstop:             {"commit-pull backstop", apiRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

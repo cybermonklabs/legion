@@ -810,7 +810,8 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver:  s.startHorizonObserver,
+		RunCommitPullBackstop: s.runCommitPullBackstop,
 	}
 }
 
@@ -892,6 +893,12 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// RunCommitPullBackstop offers the backstop of stored commit-to-pull-request answers a turn
+	// every ten minutes until ctx ends (runCommitPullBackstop): once an hour across processes, it
+	// reads from GitHub again the oldest answers held for good of commits with a recent result, up
+	// to delivery.CommitPullRereadsPerHour of each account, on the installation's commit-pulls
+	// budget. A server with no GitHub App for the results read returns at once.
+	RunCommitPullBackstop func(ctx context.Context)
 }
 
 func (s *server) waitBackground() {

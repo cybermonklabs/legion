@@ -31,7 +31,10 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
+# A no-pull-request answer made while pull request events arrive is held until 9999-12-31 00:00Z
+# (delivery.CommitPullHeldForGood): until a head is stored at the commit. So its span from now is
+# between 7,900 and 8,000 years.
+readonly held_least=$((7900 * 365 * 86400)) held_most=$((8000 * 365 * 86400))
 
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do

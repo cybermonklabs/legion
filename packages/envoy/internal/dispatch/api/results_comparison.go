@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -946,6 +947,10 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{}
+	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
@@ -974,7 +979,7 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldForGood)
 		}
 	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
@@ -1027,6 +1032,9 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
+	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		return commitDiscovery{}
 	}
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0

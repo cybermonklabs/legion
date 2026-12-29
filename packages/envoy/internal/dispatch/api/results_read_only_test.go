@@ -1496,6 +1496,10 @@ func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }
 
+// parityStored is the state the results read keeps. It leaves out commit_pull_read_minutes, the
+// commit-pulls budget: the GitHub client's rate-limit bookkeeping, which a read-only read writes for
+// each request it sends, as the route's read-only contract allows
+// (TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends).
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
