@@ -410,7 +410,11 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, s *mixSetup, e *mixE
 	inWindow := false
 	for i, held := range reads {
 		read = func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
-			return readMixTargets(ctx, conn, held, spec.needsProof, spec.decode, top, sources, form)
+			rows, err := readMixTargets(ctx, conn, held, spec.needsProof, spec.decode, top, sources, form)
+			if spec.authored {
+				rows = s.ofRegisteredAuthors(rows)
+			}
+			return rows, err
 		}
 		if rows, err = read(ctx, conn); err != nil {
 			return nil, err

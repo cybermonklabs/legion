@@ -99,11 +99,13 @@ type mixRun struct {
 	scheduleOnce           sync.Once
 	scheduleLedger         *mixScheduleLedger
 	lg                     *log.Logger
+	sessionTraffic         *sessionTraffic
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
 		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
+	mr.sessionTraffic = newSessionTraffic(s)
 	if s.opt.phaseCopies > 0 {
 		mr.phaseReceipts = newPhaseReceiptCollector("run")
 	}
@@ -233,6 +235,11 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			if len(reqs) == 0 {
 				return
 			}
+			if in {
+				for _, req := range reqs {
+					mr.sessionTraffic.plan(req)
+				}
+			}
 			if st.inflight.Load()+int64(len(reqs)) > mr.inflightCap {
 				if in {
 					c.dropped.Add(int64(len(reqs)))
@@ -283,7 +290,11 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		case mixUploadRoute, mixEditRoute, mixCommentRoute:
 			key = cryptorand.Text()
 		}
-		return a.send(ctx, req.method, req.path, req.who, contentType, payload, key, opts)
+		res := a.send(ctx, req.method, req.path, req.who, contentType, payload, key, opts)
+		if in && res.wrote != 0 {
+			mr.sessionTraffic.wrote(req, body)
+		}
+		return res
 	}
 	var res callResult
 	if prepared, ok := req.body.(mixPreparedWrite); ok {
@@ -854,6 +865,7 @@ type mixRecord struct {
 	LeftOut           []mixLeftOut               `json:"left_out,omitempty"`
 	Frames            mixFrames                  `json:"frames"`
 	Schedule          *mixScheduleRecord         `json:"schedule,omitempty"`
+	SessionTraffic    *sessionTrafficRecord      `json:"session_traffic,omitempty"`
 }
 
 type mixFrames struct {
@@ -906,6 +918,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:      s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	out.SessionTraffic = mr.sessionTraffic.record()
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()

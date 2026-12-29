@@ -241,6 +241,9 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
 	}
+	if sum.Mix != nil {
+		j.SessionTraffic = sum.Mix.SessionTraffic
+	}
 	if stmts != nil {
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs

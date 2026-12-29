@@ -80,6 +80,7 @@ type judgeInput struct {
 	Copy                    *copyFacts
 	Merges                  *mergesRecord
 	Load                    *loadFacts
+	SessionTraffic          *sessionTrafficRecord
 	Floors                  string
 	ArtifactsLargestBytes   *int64
 	Layout                  *stepLayout
@@ -201,6 +202,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, unmeasuredWhere(deployMeasures(in), in.shortOf(keepDeploys))...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
+	measures = append(measures, sessionTrafficMeasures(in)...)
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	all := func(map[string]string) bool { return true }
@@ -2006,6 +2008,7 @@ type judgeInputJSON struct {
 	Copy                    *copyFacts               `json:"copy,omitempty"`
 	Merges                  *mergesRecord            `json:"merges,omitempty"`
 	Load                    *loadFacts               `json:"load,omitempty"`
+	SessionTraffic          *sessionTrafficRecord    `json:"session_traffic,omitempty"`
 	ArtifactsLargestBytes   *int64                   `json:"artifacts_largest_bytes,omitempty"`
 	Layout                  *stepLayout              `json:"layout,omitempty"`
 	Background              reportBackground         `json:"background"`
@@ -2080,6 +2083,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Copy:                    j.Copy,
 		Merges:                  j.Merges,
 		Load:                    j.Load,
+		SessionTraffic:          j.SessionTraffic,
 		ArtifactsLargestBytes:   j.ArtifactsLargestBytes,
 		Layout:                  j.Layout,
 		Background:              j.Background,

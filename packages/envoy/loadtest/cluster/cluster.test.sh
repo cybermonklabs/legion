@@ -1569,6 +1569,9 @@ case $verb in
         fi
         ;;
       "cat /work/steps/"*"/roster-sessions.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
+      "cat /work/steps/"*"/summary.json")
+        printf '{"mix":{"session_traffic":{"writes":{"registered_sender":17,"added_sender":0,"unknown_sender":0,"daemon_writes":3,"unregistered_addressee":0}}}}\n'
+        ;;
       *"/work/loadgen attribution-passes "*)
         printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
@@ -1639,7 +1642,7 @@ case $verb in
         if [[ $c == *"/work/loadgen roster-sessions "* ]]; then
           roster_dir=$FAKE_DIR/runner/work/steps/${cmd[4]#roster-sessions-}
           mkdir -p "$roster_dir"
-          printf '{"registered":2289,"added":20601,"from_copy":436,"made_up":20165,"added_without_events":20165,"ids":["copy-session"]}\n' >"$roster_dir/roster-sessions.json"
+          printf '{"registered":2289,"registered_ids":["registered-author"],"added":20601,"from_copy":436,"made_up":20165,"added_without_events":20165,"ids":["copy-session"]}\n' >"$roster_dir/roster-sessions.json"
         fi
         if [[ ${cmd[2]} == *'read -r v'* ]]; then
           mkdir -p "$FAKE_DIR/runner/work"
@@ -1770,6 +1773,10 @@ case $verb in
       "/work/loadgen replay-verify-bundle "*) echo '{"files": 28}' ;;
       # The listener's 400 answer names the role no claim can name; identity-probes records the
       # container the call names.
+      'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"'*)
+        if [ -n "${FAKE_SESSION_REGISTRY_FAIL:-}" ]; then exit 22; fi
+        printf '{"session_id":"%s","state":"live"}\n' "${cmd[-1]}"
+        ;;
       'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |'*)
         printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
