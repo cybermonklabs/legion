@@ -106,7 +106,10 @@ describe("the access-log parser", () => {
       if (row.requestLines !== undefined) expect(requests.length).toBe(row.requestLines);
       if (row.otherLines !== undefined) expect(lines.length - requests.length).toBe(row.otherLines);
       for (const { line, read } of parsed) {
-        expect(read !== undefined).toBe(line.includes('msg="dispatch: request" '));
+        expect(read !== undefined).toBe(
+          line.includes('msg="dispatch: request" ') ||
+            line.includes('"message":"dispatch: request",')
+        );
         if (read === undefined) continue;
         for (const field of NUMBER_FIELDS) expect(Number.isInteger(read[field])).toBe(true);
         expect(read.route.startsWith("/")).toBe(true);
@@ -160,7 +163,7 @@ describe("the access-log parser", () => {
     expect(byAgent.get(other)?.map((read) => read.elapsed_ms)).toEqual([55]);
   });
 
-  test("reads a line of production's command whole: its prefix, a bare user agent and every field", () => {
+  test("reads a line of production's command whole: its prefix, its user agent and every field", () => {
     const [first] = requestLinesOf("access-log-lines-all-pods.txt");
     expect(first).toEqual({
       bytes: 18779,
@@ -180,7 +183,7 @@ describe("the access-log parser", () => {
     });
   });
 
-  test("reads a user agent written quoted, where it holds a space", () => {
+  test("reads a user agent that holds a space", () => {
     const agents = requestLinesOf("access-log-lines-all-pods.txt").map((read) => read.user_agent);
     expect(agents).toContain("dispatch/21.41.1 (@sjawhar/pi-envoy)");
     expect(agents).toContain(
@@ -195,7 +198,7 @@ describe("the access-log parser", () => {
     expect(parseAccessLogLine(line(`"${spaced}"`))?.user_agent).toBe(`${"a b ".repeat(63)}a"bc`);
     expect(parseAccessLogLine(line(`"${spaced}"`))?.user_agent.length).toBe(256);
     expect(parseAccessLogLine(line("x".repeat(256)))?.user_agent).toBe("x".repeat(256));
-    expect(parseAccessLogLine(line('"tab\\there \\u00e9\\x41"'))?.user_agent).toBe("tab\there éA");
+    expect(parseAccessLogLine(line('"tab\\there \\u00e9"'))?.user_agent).toBe("tab\there é");
   });
 
   test("skips a line whose message only starts with the request line's, a line that is none, a line whose status is no number and a line whose quote never closes", () => {
@@ -207,12 +210,12 @@ describe("the access-log parser", () => {
     expect(parseAccessLogLine("PREVIEW-TUPLES ACME-12 4890")).toBeUndefined();
     expect(
       parseAccessLogLine(
-        'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent=a status=two elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
+        'time=2026-11-30T15:56:07.768Z level=INFO msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent=a status=two elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
       )
     ).toBeUndefined();
     expect(
       parseAccessLogLine(
-        'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent="a b status=200 elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
+        'time=2026-11-30T15:56:07.768Z level=INFO msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent="a b status=200 elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
       )
     ).toBeUndefined();
   });

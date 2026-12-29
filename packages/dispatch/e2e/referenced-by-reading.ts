@@ -55,13 +55,14 @@ const NUMBER_FIELDS = [
 ] as const;
 
 const POD_PREFIX = /^\[pod\/([^/\]]+)\/([^\]]+)\] /;
+const RECORD_START = /(?:^| )(?:time=|\{)/;
 
 export function parseAccessLogLine(line: string): AccessLogLine | undefined {
   const prefix = POD_PREFIX.exec(line);
   const rest = prefix === null ? line : line.slice(prefix[0].length);
-  const start = rest.startsWith("time=") ? 0 : rest.indexOf(" time=");
-  if (start < 0) return undefined;
-  const record = parseServerLine(start === 0 ? rest : rest.slice(start + 1));
+  const start = RECORD_START.exec(rest);
+  if (start === null) return undefined;
+  const record = parseServerLine(rest.slice(start.index + (start[0].startsWith(" ") ? 1 : 0)));
   if (record?.msg !== ACCESS_LOG_MESSAGE) return undefined;
   const read: Record<string, string | number> = {};
   if (prefix !== null) {
