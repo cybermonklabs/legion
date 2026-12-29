@@ -665,7 +665,6 @@ ln -sfnT "$target" "$3/result"`,
       path.join(dir, "bin/python3"),
       `#!/bin/bash
 ${shellQuote(python)} "$@" || exit $?
-[ "$1" = -S ] && shift
 id=\${3##*/}
 ${change}
 `,
