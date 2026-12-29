@@ -363,7 +363,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 
 var cvFixtureOrder = []string{
 	"ask1", "ask1-reply", "r1", "ch1", "r2", "ch2", "ask2",
-	"c1", "c1-r1", "c1-r2", "c1-r3", "r3", "ch3", "c1-r4",
+	"c1", "c1-r1", "c1-r2", "c1-r3", "r3", "withdrawn", "ch3", "c1-r4",
 	"m1", "m1-r1", "r4", "k1", "r5", "d1-r1", "r6",
 }
 
@@ -383,10 +383,10 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	}
 	parents := map[string]string{
 		"ask1": "", "ask1-reply": "ask1", "r1": "ask1", "ch1": "r1", "r2": "ask1", "ch2": "ask1", "ask2": "",
-		"c1": "", "c1-r1": "c1", "c1-r2": "c1-r1", "c1-r3": "c1-r2", "c1-r4": "c1", "r3": "c1", "ch3": "c1",
+		"c1": "", "c1-r1": "c1", "c1-r2": "c1-r1", "c1-r3": "c1-r2", "c1-r4": "c1", "r3": "c1", "withdrawn": "c1", "ch3": "withdrawn",
 		"m1": "", "m1-r1": "m1", "r4": "m1", "k1": "", "r5": "k1", "d1-r1": "", "r6": "",
 	}
-	children := map[string]int{"ask1": 4, "r1": 1, "c1": 4, "c1-r1": 1, "c1-r2": 1, "m1": 2, "k1": 1}
+	children := map[string]int{"ask1": 4, "r1": 1, "c1": 4, "c1-r1": 1, "c1-r2": 1, "withdrawn": 1, "m1": 2, "k1": 1}
 	for _, name := range cvFixtureOrder {
 		node := byName[name]
 		wantKind, wantID := graphstore.KindIssue, f.issue
@@ -412,9 +412,17 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		if node.State == "rejected" || node.RejectedBy != nil || node.RejectedAt != nil {
 			t.Errorf("%s reads as rejected (%s by %+v at %v): no person rejected a node of this tree", name, node.State, node.RejectedBy, node.RejectedAt)
 		}
+		if name != "withdrawn" && (node.State == "withdrawn" || node.WithdrawnBy != nil || node.WithdrawnAt != nil) {
+			t.Errorf("%s reads as withdrawn (%s by %+v at %v)", name, node.State, node.WithdrawnBy, node.WithdrawnAt)
+		}
+	}
+	if node := byName["withdrawn"]; node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.ID != cvProvenAgent.ID ||
+		node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(cvAt(29)) {
+		t.Errorf("the requirement its writer withdrew, with ch3 under it, reads as %s, withdrawn by %+v at %v; want withdrawn by %s at %v",
+			node.State, node.WithdrawnBy, node.WithdrawnAt, cvProvenAgent.ID, cvAt(29))
 	}
 	for name, want := range map[string]string{
-		"ch3": "We need a nightly export of the order table.", "ch1": "Exports go to object storage.",
+		"ch3": "A requirement the agent withdrew.", "ch1": "Exports go to object storage.",
 		"r5": "ISO 8601", "d1-r1": "Nightly export of orders",
 	} {
 		if got := byName[name].Parent.FirstLine; got != want {
@@ -495,14 +503,13 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 
 	f.restate("requirement", f.ids["withdrawn"], graphstore.StateProposed, cvProvenAgent, cvAt(32))
 	restored := f.read("alice", "", false)
-	wantRestored := slices.Concat(cvFixtureOrder[:12], []string{"withdrawn"}, cvFixtureOrder[12:])
-	if got := cvIDs(restored.Nodes); !slices.Equal(got, cvNamed(f.ids, wantRestored...)) {
-		t.Fatalf("after the restore of its requirement: nodes = %v, want %v", cvNames(f.ids, got), wantRestored)
+	if got := cvIDs(restored.Nodes); !slices.Equal(got, cvNamed(f.ids, cvFixtureOrder...)) {
+		t.Fatalf("after the restore of its requirement: nodes = %v, want %v", cvNames(f.ids, got), cvFixtureOrder)
 	}
-	back, moved, post := restored.Nodes[12], restored.Nodes[13], restored.Nodes[7]
-	if back.Parent.ID != f.ids["c1"] || back.ChildCount != 1 || moved.Parent.ID != f.ids["withdrawn"] || post.ChildCount != 4 {
-		t.Fatalf("after the restore: the requirement stands under %+v with %d children, ch3 under %+v, c1 has %d children; want c1, 1, the requirement and 4",
-			back.Parent, back.ChildCount, moved.Parent, post.ChildCount)
+	back := restored.Nodes[slices.Index(cvFixtureOrder, "withdrawn")]
+	if back.State != graphstore.StateProposed || back.WithdrawnBy != nil || back.WithdrawnAt != nil || back.Parent.ID != f.ids["c1"] || back.ChildCount != 1 {
+		t.Fatalf("after the restore: the requirement reads as %s (withdrawn by %+v at %v) under %+v with %d children; want proposed under c1 with ch3",
+			back.State, back.WithdrawnBy, back.WithdrawnAt, back.Parent, back.ChildCount)
 	}
 }
 
@@ -936,7 +943,7 @@ func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t
 	}
 }
 
-func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t *testing.T) {
+func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing.T) {
 	t.Parallel()
 	c := newCVSeed(t, "CVREJ", "Rejected and withdrawn proposals")
 	ids := map[string]string{}
@@ -952,21 +959,28 @@ func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t
 		by: cvProvenAgent, text: "A run keeps a marker of its last file.", rank: "a1"})
 	ids["withdrawn-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["withdrawn"], at: cvAt(6),
 		by: cvProvenAgent, text: "A killed run starts after its marker.", rank: "a0", serves: []string{ids["withdrawn"], ids["kept"]}})
-	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(7),
+	ids["bare"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(7),
+		by: cvProvenAgent, text: "A run keeps no marker.", rank: "a15"})
+	ids["bare-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["bare"], at: cvAt(8),
+		by: cvProvenAgent, text: "A killed run leaves no marker file.", rank: "a0", serves: []string{ids["bare"]}})
+	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(9),
 		text: "A run writes each file once.", rank: "a2"})
 	person := model.BrowserActor("alice")
 	c.restate("check", ids["rejected-ch"], graphstore.StateGone, person, cvAt(10))
 	c.restate("requirement", ids["rejected"], graphstore.StateGone, person, cvAt(11))
 	c.restate("requirement", ids["withdrawn"], graphstore.StateGone, cvProvenAgent, cvAt(12))
+	c.restate("check", ids["bare-ch"], graphstore.StateGone, cvProvenAgent, cvAt(12))
+	c.restate("requirement", ids["bare"], graphstore.StateGone, cvProvenAgent, cvAt(12))
 	seedExec(t, c.database, "a delete its own session wrote, which no proof ties to the session that made the requirement", `
 		with gone as (update graph_nodes set state = 'gone' where kind = 'requirement' and id = $1 returning id)
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'requirement', gone.id, 'state', 'value', 'gone', $2, $3::jsonb, 0, true from gone`, ids["unproven"], cvAt(13), cvAgent)
 
 	page := c.read("alice", "", false)
-	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn-ch", "unproven"}
+	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
-		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
+		t.Fatalf("nodes = %v, want %v: a withdrawn requirement with its withdrawn check and nothing else under it is not in the read",
+			cvNames(ids, got), order)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}
 	for index, name := range order {
@@ -983,21 +997,117 @@ func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t
 	} {
 		node := byName[row.name]
 		if node.State != "rejected" || node.RejectedBy == nil || node.RejectedBy.Kind != row.by.Kind || node.RejectedBy.ID != row.by.ID ||
-			node.RejectedAt == nil || !node.RejectedAt.Equal(row.at) {
-			t.Errorf("%s reads as %s, rejected by %+v at %v; want rejected by %s/%s at %v", row.name, node.State, node.RejectedBy, node.RejectedAt,
-				row.by.Kind, row.by.ID, row.at)
+			node.RejectedAt == nil || !node.RejectedAt.Equal(row.at) || node.WithdrawnBy != nil || node.WithdrawnAt != nil {
+			t.Errorf("%s reads as %s, rejected by %+v at %v, withdrawn by %+v; want rejected by %s/%s at %v", row.name, node.State,
+				node.RejectedBy, node.RejectedAt, node.WithdrawnBy, row.by.Kind, row.by.ID, row.at)
 		}
 		if node.Parent == nil || node.Parent.ID != ids[row.parent] {
 			t.Errorf("%s stands under %+v, want %s", row.name, node.Parent, row.parent)
 		}
 	}
-	if node := byName["withdrawn-ch"]; node.State != graphstore.StateProposed || node.RejectedBy != nil || node.RejectedAt != nil ||
-		node.Parent == nil || node.Parent.ID != ids["post"] {
-		t.Errorf("the check of the withdrawn requirement reads as %s (rejected by %+v at %v) under %+v, want proposed under the post",
-			node.State, node.RejectedBy, node.RejectedAt, node.Parent)
+	if node := byName["withdrawn"]; node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.Kind != cvProvenAgent.Kind ||
+		node.WithdrawnBy.ID != cvProvenAgent.ID || node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(cvAt(12)) ||
+		node.RejectedBy != nil || node.RejectedAt != nil || node.Parent == nil || node.Parent.ID != ids["post"] || node.ChildCount != 1 {
+		t.Errorf("the withdrawn requirement with a check under it reads as %s (withdrawn by %+v at %v, rejected by %+v) under %+v with %d children; "+
+			"want withdrawn by its session at %v under the post with its check", node.State, node.WithdrawnBy, node.WithdrawnAt, node.RejectedBy,
+			node.Parent, node.ChildCount, cvAt(12))
+	}
+	if node := byName["withdrawn-ch"]; node.State != graphstore.StateProposed || node.RejectedBy != nil || node.WithdrawnBy != nil ||
+		node.Parent == nil || node.Parent.ID != ids["withdrawn"] {
+		t.Errorf("the check of the withdrawn requirement reads as %s (rejected by %+v, withdrawn by %+v) under %+v, want proposed under it",
+			node.State, node.RejectedBy, node.WithdrawnBy, node.Parent)
 	}
 	if got := byName["post"].ChildCount; got != 4 {
-		t.Errorf("the post has %d children, want 4: the kept requirement, the rejected one, the withdrawn one's check and the unproven one", got)
+		t.Errorf("the post has %d children, want 4: the kept requirement, the rejected one, the withdrawn one with its check and the unproven one", got)
+	}
+}
+
+func TestConversationKeepsAWithdrawnRequirementWhileAPersonsWordsStandUnderIt(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVWDR", "A withdrawn proposal with answers under it")
+	ids := map[string]string{}
+	alice := model.BrowserActor("alice")
+	ids["post"] = c.comment(cvPerson, "The export must survive a restart.", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["post"], graphstore.KindIssue, c.issue)
+	ids["proposal"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(2),
+		by: cvProvenAgent, text: "A restarted export starts from its first file.", rank: "a0"})
+	ids["comment"] = c.comment(cvPerson, "Only if no file was written yet.", cvAt(3), "")
+	c.place(graphstore.KindComment, ids["comment"], "requirement", ids["proposal"])
+	question := c.ask("Does a half-written file count as written?", cvAt(4), "Yes", "No")
+	ids["question"] = question.ID
+	c.place(graphstore.KindAsk, ids["question"], graphstore.KindComment, ids["comment"])
+	answerPartAsk(t, c.handler, question, "alice", []string{"No"}, "A half-written file is written again.")
+	ids["accepted"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindAsk, parentID: ids["question"], at: cvAt(5),
+		state: graphstore.StateSettled, by: alice, text: "A restarted export writes a half-written file again.", rank: "a0"})
+	ids["bare"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(6),
+		by: cvProvenAgent, text: "A restarted export keeps no marker.", rank: "a1"})
+
+	ids["thread"] = c.message(cvAgent, "The nightly run stopped at 03:00.", cvAt(7), "")
+	ids["thread-reply"] = c.message(cvPerson, "It must go on where it stopped.", cvAt(8), ids["thread"])
+	ids["legacy"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindMessage, parentID: ids["thread-reply"], at: cvAt(9),
+		by: cvProvenAgent, text: "A stopped run goes on from its last file.", rank: "a0"})
+	ids["legacy-comment"] = c.comment(cvPerson, "From its last whole file.", cvAt(10), "")
+	c.place(graphstore.KindComment, ids["legacy-comment"], "requirement", ids["legacy"])
+	legacyQuestion := c.ask("Should the run log where it went on?", cvAt(11), "Yes", "No")
+	ids["legacy-question"] = legacyQuestion.ID
+	c.place(graphstore.KindAsk, ids["legacy-question"], graphstore.KindComment, ids["legacy-comment"])
+	answerPartAsk(t, c.handler, legacyQuestion, "alice", []string{"Yes"}, "Yes, one line for each restart.")
+
+	for _, name := range []string{"proposal", "bare", "legacy"} {
+		c.restate("requirement", ids[name], graphstore.StateGone, cvProvenAgent, cvAt(20))
+	}
+	page := c.read("alice", "", false)
+	order := []string{"post", "proposal", "comment", "question", "accepted", "thread", "thread-reply", "legacy", "legacy-comment", "legacy-question"}
+	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
+		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
+	}
+	if page.Cursor != nil || page.Remaining != nil {
+		t.Fatalf("cursor %v and remaining %v, want one page", page.Cursor, page.Remaining)
+	}
+	byName := map[string]displaymodel.IssueTreeNode{}
+	for index, name := range order {
+		byName[name] = page.Nodes[index]
+	}
+	for _, name := range []string{"proposal", "legacy"} {
+		node := byName[name]
+		if node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.ID != cvProvenAgent.ID ||
+			node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(cvAt(20)) || node.RejectedBy != nil || node.ChildCount != 1 {
+			t.Errorf("%s reads as %s, withdrawn by %+v at %v, rejected by %+v, with %d children; want withdrawn by its session at %v with the comment under it",
+				name, node.State, node.WithdrawnBy, node.WithdrawnAt, node.RejectedBy, node.ChildCount, cvAt(20))
+		}
+	}
+	for _, row := range []struct {
+		name, parent, under string
+		children            int
+	}{
+		{"post", "", "dispatch://" + c.issue, 1},
+		{"proposal", "post", "", 1},
+		{"comment", "proposal", "dispatch://requirement/" + ids["proposal"], 1},
+		{"question", "comment", "dispatch://" + c.issue + "/comment/" + ids["comment"], 1},
+		{"accepted", "question", "", 0},
+		{"thread", "", "", 1},
+		{"thread-reply", "thread", "", 1},
+		{"legacy", "thread-reply", "", 1},
+		{"legacy-comment", "legacy", "dispatch://requirement/" + ids["legacy"], 1},
+		{"legacy-question", "legacy-comment", "dispatch://" + c.issue + "/comment/" + ids["legacy-comment"], 0},
+	} {
+		node := byName[row.name]
+		parent := c.issue
+		if row.parent != "" {
+			parent = ids[row.parent]
+		}
+		if node.Parent == nil || node.Parent.ID != parent || node.Under != row.under || node.ChildCount != row.children {
+			t.Errorf("%s stands under %+v (under %q) with %d children, want %s (under %q) with %d", row.name, node.Parent, node.Under,
+				node.ChildCount, row.parent, row.under, row.children)
+		}
+	}
+	for _, name := range []string{"question", "legacy-question"} {
+		if answer := byName[name].Answer; answer == nil || answer.By.ID != "alice" {
+			t.Errorf("%s carries the answer %+v, want alice's", name, answer)
+		}
+	}
+	if node := byName["accepted"]; node.State != graphstore.StateSettled {
+		t.Errorf("the accepted requirement reads as %s, want settled", node.State)
 	}
 }
 

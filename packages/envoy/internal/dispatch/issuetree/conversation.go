@@ -52,10 +52,18 @@ const (
 	conversationUnderKinds  = `'` + graphstore.KindIssue + `', ` + conversationParentKinds
 )
 
+func conversationNodeSeen(alias string) string {
+	return refs.VisibleRow(alias, "$2") + ` and ` + access.ProjectClause(alias+`.project_key`, "$3")
+}
+
 func conversationNodeShown(alias string) string {
-	return refs.VisibleRow(alias, "$2") + ` and ` + access.ProjectClause(alias+`.project_key`, "$3") +
-		` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in ('` + kindRequirement + `', '` + kindCheck + `')
+	return conversationNodeSeen(alias) + ` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in ('` + kindRequirement + `', '` + kindCheck + `')
 			and not ` + conversationWithdrawn(alias) + `)`
+}
+
+func conversationNodeWithdrawn(alias string) string {
+	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in ('` + kindRequirement + `', '` + kindCheck + `')
+			then ` + conversationNodeSeen(alias) + ` and ` + conversationWithdrawn(alias) + ` else false end)`
 }
 
 func conversationWithdrawn(alias string) string {
@@ -133,8 +141,7 @@ func conversationChildren(kind, id string) string {
 }
 
 func conversationKey(alias string) string {
-	return `(coalesce(` + alias + `.rank, to_char(` + alias + `.made_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || replace(` +
-		alias + `.id, '-', '')) || chr(1) || ` + alias + `.id || '/' || ` + alias + `.kind)`
+	return `(` + graphstore.SiblingPlaceSQL(alias+`.rank`, alias+`.made_at`, alias+`.id`) + ` || chr(1) || ` + alias + `.id || '/' || ` + alias + `.kind)`
 }
 
 var conversationWalk = `with recursive owned as materialized (
@@ -143,7 +150,7 @@ var conversationWalk = `with recursive owned as materialized (
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+tupleOfIssue+`'
 		and t.from_kind in ('`+kindRequirement+`', '`+kindCheck+`')`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
-	where o.asserted and ` + conversationNodeShown("n") + `
+	where o.asserted and ` + conversationNodeSeen("n") + `
 ), up(kind, id) as (
 	select owned.kind, owned.id from owned
 	union
@@ -172,19 +179,20 @@ var conversationWalk = `with recursive owned as materialized (
 	select below.kind, below.id, w.kind, w.id, below.placed from walk w
 	cross join lateral (` + conversationChildren("w.kind", "w.id") + `) below
 ), facts as (
-	select w.kind, w.id, w.parent_kind, w.parent_id, w.placed, held.made_at, ranked.rank, held.shown
+	select w.kind, w.id, w.parent_kind, w.parent_id, w.placed, held.made_at, ranked.rank, held.shown, held.withdrawn
 	from walk w
 	cross join lateral (
-		select c.created_at as made_at, c.deleted_at is null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + ` as shown
+		select c.created_at as made_at, c.deleted_at is null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + ` as shown,
+			false as withdrawn
 		from comments c where c.id = ` + conversationPost("w.kind", "w.id", "comment") + `
 		union all
-		select m.created_at, m.deleted_at is null and ` + refs.VisibleKind("message", "m.id::text", "$2") + `
+		select m.created_at, m.deleted_at is null and ` + refs.VisibleKind("message", "m.id::text", "$2") + `, false
 		from messages m where m.id = ` + conversationPost("w.kind", "w.id", "message") + `
 		union all
-		select a.created_at, ` + refs.VisibleKind("ask", "a.id::text", "$2") + `
+		select a.created_at, ` + refs.VisibleKind("ask", "a.id::text", "$2") + `, false
 		from asks a where a.id = ` + conversationPost("w.kind", "w.id", "ask") + `
 		union all
-		select n.made_at, ` + conversationNodeShown("n") + `
+		select n.made_at, ` + conversationNodeShown("n") + `, ` + conversationNodeWithdrawn("n") + `
 		from graph_nodes n
 		where w.kind in ('` + kindRequirement + `', '` + kindCheck + `', '` + graphstore.KindConstraint + `') and n.kind = w.kind and n.id = w.id
 	) held
@@ -202,13 +210,15 @@ var conversationWalk = `with recursive owned as materialized (
 	) moved on true
 	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + tupleOfIssue + `' and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `')
 )
-select placement.mark, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, ` + conversationKey("f") + `
+select placement.mark, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.withdrawn, ` + conversationKey("f") + `
 from placement
 left join facts f on true`
 
 var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.body, m.body, a.question, held.stated->>'` + graphstore.AttributeText + `', ` + refs.StandingTextSQL("n", "$5") + `, ''),
-	coalesce(n.supertag, k.kind), case when n.state = '` + graphstore.StateGone + `' then '` + stateRejected + `' else coalesce(n.state, 'live') end,
+	coalesce(n.supertag, k.kind), case when n.state = '` + graphstore.StateGone + `' then
+		case when ` + conversationWithdrawn("n") + ` then '` + stateWithdrawn + `' else '` + stateRejected + `' end
+		else coalesce(n.state, 'live') end,
 	coalesce(n.visibility, 'project'),
 	coalesce(c.created_at, m.created_at, a.created_at, n.made_at),
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
@@ -218,7 +228,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
-	document.slug, document.kind, document.is_primary, document.seen, document.gone, rejected.who, rejected.at
+	document.slug, document.kind, document.is_primary, document.seen, document.gone, removal.who, removal.at
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -229,7 +239,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 		where n.state = '` + graphstore.StateGone + `' and s.from_kind = n.kind and s.from_id = n.id
 			and s.kind = '` + graphstore.AttributeState + `' and s.to_kind = '` + graphstore.KindValue + `'
 		order by s.seq desc limit 1
-	) rejected on true
+	) removal on true
 	left join lateral (
 		select d.issue_key, coalesce(d.project_key, '') as project_key, d.session_id, d.slug, d.kind, d.is_primary,
 			` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + ` as seen,
@@ -272,7 +282,10 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	) above on true
 	order by k.position`
 
-const stateRejected = "rejected"
+const (
+	stateRejected  = "rejected"
+	stateWithdrawn = "withdrawn"
+)
 
 type conversationRow struct {
 	kind, id, aboveKind, aboveID string
@@ -282,7 +295,12 @@ type conversationRow struct {
 
 type conversationWalked struct {
 	kind, id, parentKind, parentID, key string
-	placed, shown                       bool
+	placed, shown, withdrawn            bool
+}
+
+type conversationVisit struct {
+	node, parent        int
+	listed, holds, spec bool
 }
 
 // ConversationProjection gives the text a reader may see of a post by author: the stored text, or
@@ -297,11 +315,13 @@ type ConversationProjection func(author model.Actor, text string) string
 // The walk starts at the roots of the tree and follows each node's children by their indexes, so
 // its cost follows the size of the tree and not of the issue. A root stands under the issue by a
 // current part_of, or is an ask, a root comment or a root message with no place of its own that a
-// requirement or check of the issue stands under, found upward from the issue's requirements and
-// checks. Below a node stand the asks, comments, messages, requirements and checks its current
-// part_of names, and its replies by reply_to, answers, ask_id and in_reply_to. The roots, and the
-// children of each node, stand in one order: by the rank of each where its writer gave it a place,
-// and by when it was made where it has none, compared byte by byte.
+// listed requirement or check of the issue stands under, found upward from the issue's
+// requirements and checks. Below a node stand the asks, comments, messages, requirements and
+// checks its current part_of names, and its replies by reply_to, answers, ask_id and in_reply_to.
+// A requirement or a check its own writer withdrew is listed while a listed node stands under it,
+// and left out with nothing under it. The roots, and the children of each node, stand in one
+// order: by the rank of each where its writer gave it a place, and by when it was made where it
+// has none, compared byte by byte.
 func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.IssueTreeEnd, limit int, project ConversationProjection) (ConversationPage, error) {
 	rows, err := s.q.Query(ctx, conversationWalk, s.issue, s.actor, s.viewer)
 	if err != nil {
@@ -312,15 +332,15 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 	var walked []conversationWalked
 	for rows.Next() {
 		var kind, id, parentKind, parentID, key *string
-		var placed, shown *bool
-		if err := rows.Scan(&page.Placement, &kind, &id, &parentKind, &parentID, &placed, &shown, &key); err != nil {
+		var placed, shown, withdrawn *bool
+		if err := rows.Scan(&page.Placement, &kind, &id, &parentKind, &parentID, &placed, &shown, &withdrawn, &key); err != nil {
 			return ConversationPage{}, fmt.Errorf("read the conversation walk of %s: %w", s.issue, err)
 		}
 		if kind == nil || id == nil || parentKind == nil || parentID == nil || key == nil {
 			continue
 		}
 		walked = append(walked, conversationWalked{kind: *kind, id: *id, parentKind: *parentKind, parentID: *parentID, key: *key,
-			placed: placed != nil && *placed, shown: shown != nil && *shown})
+			placed: placed != nil && *placed, shown: shown != nil && *shown, withdrawn: withdrawn != nil && *withdrawn})
 	}
 	if err := rows.Err(); err != nil {
 		return ConversationPage{}, err
@@ -364,44 +384,62 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 	for _, children := range below {
 		slices.SortFunc(children, func(a, b int) int { return strings.Compare(walked[a].key, walked[b].key) })
 	}
-	type frame struct {
-		index int
-		above end
-	}
 	issue := end{graphstore.KindIssue, s.issue}
-	var stack []frame
-	push := func(parent, above end) {
-		children := below[parent]
+	var visits, stack []conversationVisit
+	push := func(of end, parent int) {
+		children := below[of]
 		for at := len(children) - 1; at >= 0; at-- {
-			stack = append(stack, frame{index: children[at], above: above})
+			stack = append(stack, conversationVisit{node: children[at], parent: parent})
 		}
 	}
-	push(issue, issue)
+	push(issue, -1)
 	seen := map[end]bool{}
-	order := make([]conversationRow, 0, len(walked))
-	counts := map[end]int{}
 	for len(stack) > 0 {
 		top := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		node := walked[top.index]
+		node := walked[top.node]
 		here := end{node.kind, node.id}
 		if seen[here] {
 			continue
 		}
 		seen[here] = true
-		row := conversationRow{kind: node.kind, id: node.id}
-		above := top.above
-		if node.shown {
-			row.aboveKind, row.aboveID = top.above.kind, top.above.id
-			counts[top.above]++
-			if node.placed && (node.kind == graphstore.KindAsk || node.kind == graphstore.KindComment) &&
-				top.above == (end{node.parentKind, node.parentID}) {
-				row.under = conversationAddress(s.issue, node.parentKind, node.parentID)
-			}
-			above = here
+		visits = append(visits, top)
+		push(here, len(visits)-1)
+	}
+	for index := len(visits) - 1; index >= 0; index-- {
+		visit := &visits[index]
+		node := walked[visit.node]
+		visit.listed = node.shown || node.withdrawn && visit.holds
+		if visit.parent >= 0 {
+			parent := &visits[visit.parent]
+			parent.holds = parent.holds || visit.listed || visit.holds
+			parent.spec = parent.spec || visit.spec || visit.listed && (node.kind == kindRequirement || node.kind == kindCheck)
 		}
-		order = append(order, row)
-		push(here, above)
+	}
+	order := make([]conversationRow, len(visits))
+	drawn := make([]end, len(visits))
+	counts := map[end]int{}
+	for index, visit := range visits {
+		node := walked[visit.node]
+		here := end{node.kind, node.id}
+		order[index] = conversationRow{kind: node.kind, id: node.id}
+		above := issue
+		if visit.parent >= 0 {
+			above = drawn[visit.parent]
+		} else if !node.placed && !visit.spec {
+			above = end{}
+		}
+		drawn[index] = above
+		if !visit.listed || above == (end{}) {
+			continue
+		}
+		order[index].aboveKind, order[index].aboveID = above.kind, above.id
+		counts[above]++
+		if node.placed && (node.kind == graphstore.KindAsk || node.kind == graphstore.KindComment) &&
+			above == (end{node.parentKind, node.parentID}) {
+			order[index].under = conversationAddress(s.issue, node.parentKind, node.parentID)
+		}
+		drawn[index] = here
 	}
 	for index := range order {
 		order[index].children = counts[end{order[index].kind, order[index].id}]
@@ -439,15 +477,15 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var position int
 		var kind, id, text, supertag, state, visibility, aboveWords string
 		var madeAt *time.Time
-		var editedAt, rejectedAt *time.Time
-		var author, aboveAuthor, attributes, values, answer, nodeAnswer, rejectedBy []byte
+		var editedAt, removedAt *time.Time
+		var author, aboveAuthor, attributes, values, answer, nodeAnswer, removedBy []byte
 		var askState, revision *string
 		var serves []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &serves, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&rejectedBy, &rejectedAt); err != nil {
+			&removedBy, &removedAt); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
 		who, err := conversationActor(author)
@@ -467,15 +505,20 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 				FirstLine: strings.TrimSpace(contracts.FirstNonEmptyLine(project(above, aboveWords)))},
 			On: on.place(), Under: row.under,
 		}
-		if state == stateRejected {
-			by, err := conversationActor(rejectedBy)
+		if state == stateRejected || state == stateWithdrawn {
+			by, err := conversationActor(removedBy)
 			if err != nil {
-				return nil, fmt.Errorf("decode who rejected %s/%s: %w", kind, id, err)
+				return nil, fmt.Errorf("decode who made %s/%s gone: %w", kind, id, err)
 			}
+			var remover *model.Actor
 			if by.Kind != "" {
-				n.RejectedBy = &by
+				remover = &by
 			}
-			n.RejectedAt = rejectedAt
+			if state == stateRejected {
+				n.RejectedBy, n.RejectedAt = remover, removedAt
+			} else {
+				n.WithdrawnBy, n.WithdrawnAt = remover, removedAt
+			}
 		}
 		if revision != nil {
 			n.Revision = *revision

@@ -135,7 +135,8 @@
         "proposed",
         "settled",
         "overtaken",
-        "rejected"
+        "rejected",
+        "withdrawn"
       ],
       "type": "string"
     },
@@ -167,6 +168,13 @@
         "author"
       ],
       "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "withdrawn_by": {
+      "$ref": "#/components/schemas/Actor"
     }
   },
   "required": [

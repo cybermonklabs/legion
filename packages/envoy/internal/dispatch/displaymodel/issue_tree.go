@@ -127,10 +127,11 @@ type IssueTreeDocumentNode struct {
 // `dispatch://requirement/<id>` or `dispatch://check/<id>`), absent on a reply and where the reader
 // may not see that node. A requirement or a check that is gone has State rejected, with RejectedBy
 // and RejectedAt from the write that made it gone, and keeps its place and what stands under it;
-// one that the session or personal token that wrote it made gone itself, a withdrawal, is not in
-// the read, and what stands under it stands under the nearest node above it. A requirement's
-// or a check's Attributes are its current values but its text, its rank and its node's state,
-// visibility, project and parties: a check's are its check fields.
+// one that the session or personal token that wrote it made gone itself, a withdrawal, has State
+// withdrawn, with WithdrawnBy and WithdrawnAt, while a listed node stands under it, and is not in
+// the read with nothing under it. A requirement's or a check's Attributes are its current values
+// but its text, its rank and its node's state, visibility, project and parties: a check's are its
+// check fields.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -144,7 +145,7 @@ type IssueTreeNode struct {
 	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
 	Rank           *string             `json:"rank"`
 	Author         []model.Actor       `json:"author" nullable:"false"`
-	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected"`
+	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn"`
 	Visibility     string              `json:"visibility" enum:"project,author"`
 	MadeAt         *time.Time          `json:"made_at"`
 	PlacementSeq   *int64              `json:"placement_seq,omitempty"`
@@ -153,6 +154,8 @@ type IssueTreeNode struct {
 	DeletedBy      *model.Actor        `json:"deleted_by,omitempty"`
 	RejectedAt     *time.Time          `json:"rejected_at,omitempty"`
 	RejectedBy     *model.Actor        `json:"rejected_by,omitempty"`
+	WithdrawnAt    *time.Time          `json:"withdrawn_at,omitempty"`
+	WithdrawnBy    *model.Actor        `json:"withdrawn_by,omitempty"`
 	Attributes     map[string]string   `json:"attributes" nullable:"false"`
 	Text           string              `json:"text"`
 	TextTree       DisplayTree         `json:"text_tree,omitempty"`
