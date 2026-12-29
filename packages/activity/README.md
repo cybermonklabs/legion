@@ -105,7 +105,7 @@ The receipt lists the classifier versions for hosts in the selected population.
 It includes sessions with no certified time and sessions whose available earlier measurement does not cover their work in the selected window.
 A session may also be incomplete when its last record is within an hour of its certified frontier and the window extends past that frontier.
 The import's lag alone marks no session. `activityThrough` reports it.
-A host is idle when its newest record and import time are both more than 12 hours before the window's end.
+A host is idle when its newest record and import time are both more than half a day before the window's end.
 An idle host does not bound `activityThrough`. Its `transcripts` coverage line says when it received its last record.
 When every host is idle, `activityThrough` is the window's end.
 A row's `marks` hold at most one event per bucket, with a pull request event taking priority over an alert for a compaction, a failure or a request for changes.

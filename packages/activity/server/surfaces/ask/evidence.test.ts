@@ -13,7 +13,7 @@ test("Dispatch labels keep underscores and number signs and drop only Markdown m
           id: "dispatch-1",
           at: Date.parse("2025-01-02T00:00:00.000Z"),
           kind: "comment.created",
-          label: "**needs_review** for legion#13315, see [the run](https://example.test/run)",
+          label: "**needs_review** for legion#98153, see [the run](https://example.test/run)",
           href: "dispatch://DEMO-16/comment/00000000-0000-4000-8000-000000000001",
           total: 1,
         },
@@ -22,6 +22,6 @@ test("Dispatch labels keep underscores and number signs and drop only Markdown m
     },
     "https://dispatch.example.test"
   );
-  expect(evidence.links?.[0]?.label).toBe("DEMO-16: needs_review for legion#13315, see the run");
-  expect(evidence.text).toContain("needs_review for legion#13315, see the run");
+  expect(evidence.links?.[0]?.label).toBe("DEMO-16: needs_review for legion#98153, see the run");
+  expect(evidence.text).toContain("needs_review for legion#98153, see the run");
 });

@@ -3354,14 +3354,14 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
           "['demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740995\",\"runId\":\"9007199254740996\",\"attempt\":1,\"label\":\"Example job\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042220900,\"start\":1798042220900,\"receivedAt\":1798042221000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740994\",\"runId\":\"9007199254740993\",\"attempt\":1,\"label\":\"Linked job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042218700,\"start\":1798042218700,\"receivedAt\":1798042219000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254741001\",\"runId\":\"9007199254741002\",\"attempt\":1,\"label\":\"Other pull job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042319000,\"start\":1798042319000,\"receivedAt\":1798042320000}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740995\",\"runId\":\"9007199254740996\",\"attempt\":1,\"label\":\"Example job\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042240900,\"start\":1798042240900,\"receivedAt\":1798042241000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740994\",\"runId\":\"9007199254740993\",\"attempt\":1,\"label\":\"Linked job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042238700,\"start\":1798042238700,\"receivedAt\":1798042239000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254741001\",\"runId\":\"9007199254741002\",\"attempt\":1,\"label\":\"Other pull job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042319000,\"start\":1798042319000,\"receivedAt\":1798042320000}\n"
     },
     {
       "fingerprint": "03adb5ee637d9d39aa3b48d2bc7c9d689193b0481dd40fcd7e3ec71af4c63ffd",
@@ -3383,7 +3383,7 @@
           "['demo/pull-receipts','demo/pull-receipts','demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740995\",\"runId\":\"9007199254740996\",\"attempt\":1,\"label\":\"Example job\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042220900,\"start\":1798042220900,\"receivedAt\":1798042221000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740994\",\"runId\":\"9007199254740993\",\"attempt\":1,\"label\":\"Linked job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042218700,\"start\":1798042218700,\"receivedAt\":1798042219000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254741001\",\"runId\":\"9007199254741002\",\"attempt\":1,\"label\":\"Other pull job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042319000,\"start\":1798042319000,\"receivedAt\":1798042320000}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740995\",\"runId\":\"9007199254740996\",\"attempt\":1,\"label\":\"Example job\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042240900,\"start\":1798042240900,\"receivedAt\":1798042241000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740994\",\"runId\":\"9007199254740993\",\"attempt\":1,\"label\":\"Linked job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042238700,\"start\":1798042238700,\"receivedAt\":1798042239000}\n{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254741001\",\"runId\":\"9007199254741002\",\"attempt\":1,\"label\":\"Other pull job\",\"revision\":\"a1b2c3\",\"outcome\":\"success\",\"at\":1798042319000,\"start\":1798042319000,\"receivedAt\":1798042320000}\n"
     },
     {
       "fingerprint": "03adb5ee637d9d39aa3b48d2bc7c9d689193b0481dd40fcd7e3ec71af4c63ffd",
@@ -3398,7 +3398,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
@@ -3416,7 +3416,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "since",
@@ -3438,14 +3438,14 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
           "['demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797978600000-auto_merge_enabled\",\"action\":\"auto_merge_enabled\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797978600000,\"mergedAt\":null,\"receivedAt\":1797978600000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797980400000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797980400000,\"mergedAt\":null,\"receivedAt\":1797980400000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042210000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042209000,\"mergedAt\":null,\"receivedAt\":1798042210000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042800000-enqueued\",\"action\":\"enqueued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798042800000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798059660000-dequeued\",\"action\":\"dequeued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"d4e5f6\",\"reason\":\"CI_FAILURE\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798059660000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797969601000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797973200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042215000,\"mergedAt\":null,\"receivedAt\":1798042219827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"105\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"commented\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798043400000,\"mergedAt\":null,\"receivedAt\":1798043401000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"edited\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042215000,\"mergedAt\":null,\"receivedAt\":1798045200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"kind\":\"review\",\"id\":\"110\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798059719000,\"mergedAt\":null,\"receivedAt\":1798059720000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"kind\":\"review\",\"id\":\"110\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798059719000,\"mergedAt\":null,\"receivedAt\":1798059780000}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797978600000-auto_merge_enabled\",\"action\":\"auto_merge_enabled\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797978600000,\"mergedAt\":null,\"receivedAt\":1797978600000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797980400000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797980400000,\"mergedAt\":null,\"receivedAt\":1797980400000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042230000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042229000,\"mergedAt\":null,\"receivedAt\":1798042230000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042800000-enqueued\",\"action\":\"enqueued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798042800000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798059660000-dequeued\",\"action\":\"dequeued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"d4e5f6\",\"reason\":\"CI_FAILURE\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798059660000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797969601000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797973200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042235000,\"mergedAt\":null,\"receivedAt\":1798042239827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"105\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"commented\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798043400000,\"mergedAt\":null,\"receivedAt\":1798043401000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"edited\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042235000,\"mergedAt\":null,\"receivedAt\":1798045200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"kind\":\"review\",\"id\":\"110\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798059719000,\"mergedAt\":null,\"receivedAt\":1798059720000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"kind\":\"review\",\"id\":\"110\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798059719000,\"mergedAt\":null,\"receivedAt\":1798059780000}\n"
     },
     {
       "fingerprint": "71f7e7171242f4634bb74c1cf4a9a93cade7f546af09e13f2a5b71f1be220bbe",
@@ -3467,7 +3467,7 @@
           "['demo/pull-receipts','demo/pull-receipts','demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797978600000-auto_merge_enabled\",\"action\":\"auto_merge_enabled\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797978600000,\"mergedAt\":null,\"receivedAt\":1797978600000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797980400000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797980400000,\"mergedAt\":null,\"receivedAt\":1797980400000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042210000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042209000,\"mergedAt\":null,\"receivedAt\":1798042210000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042800000-enqueued\",\"action\":\"enqueued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798042800000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797969601000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797973200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042215000,\"mergedAt\":null,\"receivedAt\":1798042219827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"105\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"commented\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798043400000,\"mergedAt\":null,\"receivedAt\":1798043401000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"edited\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042215000,\"mergedAt\":null,\"receivedAt\":1798045200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":8,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-8-1798038001000-closed\",\"action\":\"closed\",\"label\":\"Example change\",\"outcome\":\"closed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798038000000,\"mergedAt\":null,\"receivedAt\":1798038001000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":11,\"kind\":\"pr\",\"id\":\"pr-Demo\\/Pull-Receipts-11-1798034401000-closed\",\"action\":\"closed\",\"label\":\"Example change\",\"outcome\":\"merged\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798034400000,\"mergedAt\":1798034400000,\"receivedAt\":1798034401000}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797978600000-auto_merge_enabled\",\"action\":\"auto_merge_enabled\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797978600000,\"mergedAt\":null,\"receivedAt\":1797978600000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1797980400000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797980400000,\"mergedAt\":null,\"receivedAt\":1797980400000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042230000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042229000,\"mergedAt\":null,\"receivedAt\":1798042230000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-7-1798042800000-enqueued\",\"action\":\"enqueued\",\"label\":\"Example change\",\"outcome\":\"draft\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042800000,\"mergedAt\":null,\"receivedAt\":1798042800000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"changes_requested\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797969601000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"104\",\"action\":\"dismissed\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"dismissed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797969600000,\"mergedAt\":null,\"receivedAt\":1797973200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042235000,\"mergedAt\":null,\"receivedAt\":1798042239827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"105\",\"action\":\"submitted\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"commented\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798043400000,\"mergedAt\":null,\"receivedAt\":1798043401000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"kind\":\"review\",\"id\":\"102\",\"action\":\"edited\",\"label\":\"fixture-reviewer[bot]\",\"outcome\":\"approved\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798042235000,\"mergedAt\":null,\"receivedAt\":1798045200000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":8,\"kind\":\"pr\",\"id\":\"pr-demo\\/pull-receipts-8-1798038001000-closed\",\"action\":\"closed\",\"label\":\"Example change\",\"outcome\":\"closed\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798038000000,\"mergedAt\":null,\"receivedAt\":1798038001000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":11,\"kind\":\"pr\",\"id\":\"pr-Demo\\/Pull-Receipts-11-1798034401000-closed\",\"action\":\"closed\",\"label\":\"Example change\",\"outcome\":\"merged\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1798034400000,\"mergedAt\":1798034400000,\"receivedAt\":1798034401000}\n"
     },
     {
       "fingerprint": "71f7e7171242f4634bb74c1cf4a9a93cade7f546af09e13f2a5b71f1be220bbe",
@@ -3482,7 +3482,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
@@ -3504,14 +3504,14 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
           "['demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"9007199254740995\",\"label\":\"Example job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042219827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"id\":\"9007199254741001\",\"label\":\"Other pull job\",\"outcome\":\"success\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042260000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"555\",\"label\":\"Other repository job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042219827}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"9007199254740995\",\"label\":\"Example job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042239827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"id\":\"9007199254741001\",\"label\":\"Other pull job\",\"outcome\":\"success\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042260000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"555\",\"label\":\"Other repository job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042239827}\n"
     },
     {
       "fingerprint": "72da3bddc6f1a24d76fa7164c026c4a15fdd8f3436deb03b1ebb09200da0b9fb",
@@ -3533,7 +3533,7 @@
           "['demo/pull-receipts','demo/pull-receipts','demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"9007199254740995\",\"label\":\"Example job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042219827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"id\":\"9007199254741001\",\"label\":\"Other pull job\",\"outcome\":\"success\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042260000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"555\",\"label\":\"Other repository job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042219827}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"9007199254740995\",\"label\":\"Example job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042239827}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":10,\"id\":\"9007199254741001\",\"label\":\"Other pull job\",\"outcome\":\"success\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042260000}\n{\"repo\":\"demo\\/pull-receipts\",\"number\":7,\"id\":\"555\",\"label\":\"Other repository job\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1798042239827}\n"
     },
     {
       "fingerprint": "72da3bddc6f1a24d76fa7164c026c4a15fdd8f3436deb03b1ebb09200da0b9fb",
@@ -3548,7 +3548,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
@@ -3580,14 +3580,14 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
           "['demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740993\",\"attempt\":1,\"pulls\":[7],\"label\":\"Example workflow\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042216400,\"start\":1798042216400,\"receivedAt\":1798042220000,\"linkedAt\":null}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740993\",\"attempt\":1,\"pulls\":[7],\"label\":\"Example workflow\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042236400,\"start\":1798042236400,\"receivedAt\":1798042240000,\"linkedAt\":null}\n"
     },
     {
       "fingerprint": "9fbbec00435214978d2820f09b7e34db5258c8aec6a9c15274a66bf736ce973b",
@@ -3609,7 +3609,7 @@
           "['demo/pull-receipts','demo/pull-receipts','demo/pull-receipts','demo/pull-receipts']"
         ]
       ],
-      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740993\",\"attempt\":1,\"pulls\":[7],\"label\":\"Example workflow\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042216400,\"start\":1798042216400,\"receivedAt\":1798042220000,\"linkedAt\":null}\n"
+      "ndjson": "{\"repo\":\"demo\\/pull-receipts\",\"id\":\"9007199254740993\",\"attempt\":1,\"pulls\":[7],\"label\":\"Example workflow\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1798042236400,\"start\":1798042236400,\"receivedAt\":1798042240000,\"linkedAt\":null}\n"
     },
     {
       "fingerprint": "9fbbec00435214978d2820f09b7e34db5258c8aec6a9c15274a66bf736ce973b",
@@ -3624,7 +3624,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",
@@ -3647,7 +3647,7 @@
         ],
         [
           "observedAt",
-          "1798059821187"
+          "1798059831187"
         ],
         [
           "repos",

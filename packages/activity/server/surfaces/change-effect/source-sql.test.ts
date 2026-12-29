@@ -213,11 +213,10 @@ const nativeRows = [
   ...["2026-01-01 05:00:00", "2026-01-01 10:00:00", "2026-01-01 15:00:00"].map((at, index) =>
     run(300 + index, at, at, at, { path: sparse, repository: "example/other" })
   ),
-  // The measured branch has an 8-hour gap that another branch's push runs, and pull request runs
-  // on main, of the same workflow fill.
+  // Pushes on another branch and pull request runs on main fill the gap in this workflow.
   ...[
     "2025-12-31 23:00:00",
-    "2026-01-01 02:00:00",
+    "2026-01-01 01:00:00",
     "2026-01-01 10:00:00",
     "2026-01-01 14:00:00",
     "2026-01-01 19:00:00",
@@ -821,7 +820,7 @@ sqlTest(
     );
     expect(measured.baseline).toEqual({ total: null, failed: null, samples: [] });
     expect(measured.coverage[1]?.detail).toContain(
-      "The longest gap between this workflow's captured runs, edges included, is 8 hours."
+      "The longest gap between this workflow's captured runs, edges included, is 9 hours."
     );
     // Control: measuring every branch takes the other branch's runs into the population, and
     // then they rightly close the gap.

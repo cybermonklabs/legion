@@ -13,7 +13,7 @@ url="http://127.0.0.1:$port/api/preview"
 summary_url="http://127.0.0.1:$port/api/timeline/summary?hours=24"
 probe_caller=activity-preview-probe@localhost
 # How long a started service may answer "busy" or "warming" to that read. A restart on a kept
-# read model answered within 6 s on the preview host.
+# read model answers well within the default.
 read_seconds=${ACTIVITY_PREVIEW_READ_SECONDS:-30}
 [[ $read_seconds =~ ^[1-9][0-9]*$ ]] || { printf 'ACTIVITY_PREVIEW_READ_SECONDS must be a positive number.\n' >&2; exit 1; }
 

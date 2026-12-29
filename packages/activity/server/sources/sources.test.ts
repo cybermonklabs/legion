@@ -1171,7 +1171,7 @@ test("issue link coverage reports rejected memberships without certifying claims
       through: null,
       state: "unknown",
       detail:
-        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
+        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store.",
     });
   });
 });

@@ -34,8 +34,8 @@ Until it publishes, a read worker answers a data request 503 `model_building`, a
 If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
 The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
-After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
-Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
+After each publish the writer truncates the write-ahead log (WAL), which otherwise retains the whole generation's pages in memory.
+During a publish, memory must also hold the writer's temporary files and the worker processes.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
@@ -75,8 +75,10 @@ Its short write and the earlier checkpoint commit together while the generation 
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
-The store's view reaches its stored rows through the project and the issue, and it builds every visit of an issue with its checks before the window filter, so its memory grows with the issues in the part: one read of a project of 1,966 issues was refused at the store's 1.40 GiB limit, and so was a read of 64 of them.
-A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
+The store's view reaches its rows through the project and issue.
+It builds every visit of each issue with its checks before applying the window filter, so bounding the number of issues limits the work per query.
+A part the store stops at its time or memory limit is halved, down to one issue, to reduce the work of each new attempt.
+The halves cover the same issues without overlap and yield the same marks as a successful read of the original part.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
@@ -184,7 +186,8 @@ Before publishing, the writer compares working hours on each closed UTC day for 
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
 The Timeline shows the transcript cutoff once as the time activity is measured through.
-A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
+A host whose newest record and import time are both more than half a day before the window's end leaves "measured through".
+The store records imports that load data, so it infers that this host's newer imports found no records.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
 When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.

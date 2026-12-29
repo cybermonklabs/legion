@@ -462,10 +462,8 @@ export function workCutoffSql(spans: string, idleMs: number) {
 }
 
 /**
- * A session whose last record is this close to its certified time may still be running. Replayed
- * on 16 earlier import cuts of the INFRA sessions, with the hour of lag the preview has: of the
- * sessions with a record in the hour after the cut, a 15-minute margin caught 73 %, and this one
- * 89 %; 0.49 % of the sessions it called complete had such a record.
+ * A session whose last record is this close to its certified time may still be running.
+ * The margin accounts for records that can arrive in a later import.
  */
 export const openSessionMs = 60 * 60_000;
 
