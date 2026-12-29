@@ -3653,10 +3653,10 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	waitOutABucketBoundary(t, duty.LeasePeriod(redeliver.Interval))
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
+	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = redeliveryIntervalStartingAPeriod(t).String()
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
@@ -3687,6 +3687,35 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 		t.Errorf("the two processes listed the webhook's deliveries %d times for one sweep window; the first alone listed them %d times, and the lease is what keeps N processes from being N times those list calls",
 			listed, listedByA)
 	}
+}
+
+// redeliveryIntervalStartingAPeriod returns a webhook redelivery interval within microseconds of
+// redeliver.Interval whose lease period (duty.LeasePeriod) began milliseconds before it returns, so
+// two processes started within that period, whose sweeps are due at their starts, sweep inside one
+// period. A period is a span of wall-clock time from the Unix epoch, so with redeliver.Interval
+// itself the row would have to wait out the end of a period when too little of it is left.
+func redeliveryIntervalStartingAPeriod(t *testing.T) time.Duration {
+	t.Helper()
+	now := time.Now().UnixNano()
+	periods := now / duty.LeasePeriod(redeliver.Interval).Nanoseconds()
+	// periods*period <= now < periods*period + periods, so the period began fewer nanoseconds ago
+	// than periods counts: about 17 ms in 2026.
+	period := time.Duration(now / periods)
+	interval := period * 10 / 9
+	// duty.LeasePeriod never decreases and skips no value, so this ends on an interval whose period is period.
+	for duty.LeasePeriod(interval) < period {
+		interval++
+	}
+	for duty.LeasePeriod(interval) > period {
+		interval--
+	}
+	left := period - time.Duration(now%period.Nanoseconds())
+	if duty.LeasePeriod(interval) != period || left <= period-time.Duration(periods) {
+		t.Fatalf("the redelivery interval %v has a period of %v, want %v, with %v of it left, want more than %v",
+			interval, duty.LeasePeriod(interval), period, left, period-time.Duration(periods))
+	}
+	t.Logf("the webhook redelivery interval is %v: its period of %v has %v left", interval, period, left)
+	return interval
 }
 
 func waitOutABucketBoundary(t *testing.T, period time.Duration) {
