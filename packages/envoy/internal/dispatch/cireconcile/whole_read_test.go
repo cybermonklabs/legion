@@ -9,12 +9,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -896,8 +898,10 @@ func TestAReadPlacesAShortRerunBesideASuiteMissingItsCompletion(t *testing.T) {
 
 // A read of a head held for a GitHub Actions suite whose check_suite completion never came writes
 // the suite's completion with GitHub's count of its runs (latest_check_runs_count), so a head GitHub
-// lists one of the suite's two runs of stays held, short of the other, and is not taken for settled.
-// The control is GitHub listing both runs: the head is ready after the read.
+// lists one of the suite's two runs of stays held, short of the other, and is not taken for settled;
+// its read request stays, for the verify loop to read the head again on its backoff
+// (TestAReadThatGitHubAnswersShortOfASuitesCountIsReadAgainOnTheBackoff). The control is GitHub
+// listing both runs: the head is ready after the read, and the request is answered.
 func TestAReadOfASuiteMissingItsCompletionKeepsGitHubsCountOfItsRuns(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -947,8 +951,12 @@ func TestAReadOfASuiteMissingItsCompletionKeepsGitHubsCountOfItsRuns(t *testing.
 
 			h.verifyPass()
 
-			if left := h.readRequests(); len(left) != 0 {
-				t.Fatalf("the verify pass left the read requests %+v, want the one answered:\n%s", left, h.logs.String())
+			kept := 0
+			if !row.ready {
+				kept = 1
+			}
+			if left := h.readRequests(); len(left) != kept {
+				t.Fatalf("the verify pass left the read requests %+v, want %d:\n%s", left, kept, h.logs.String())
 			}
 			record := h.recordOf(pull, pull.number)
 			if record == nil {
@@ -961,5 +969,172 @@ func TestAReadOfASuiteMissingItsCompletionKeepsGitHubsCountOfItsRuns(t *testing.
 				t.Errorf("the record after the read is ready %v, want %v: %+v", ready, row.ready, record)
 			}
 		})
+	}
+}
+
+// A read of a head that GitHub answers short of a completed suite's count of runs in its first
+// attempt, as when GitHub lists a job's check run some time after the suite completed, keeps the
+// read request and reads the head again on the verify loop's backoff, with no webhook between, up
+// to 3 reads more: GitHub's later listing of the missing run lets the head settle, and Dispatch
+// verifies that settlement. A head GitHub still lists short at the last of them is left to the
+// listener's asks: its request is deleted, and the loop logs what the suite lacks. The control is
+// GitHub listing both runs at the first read: the head is read once.
+func TestAReadThatGitHubAnswersShortOfASuitesCountIsReadAgainOnTheBackoff(t *testing.T) {
+	t.Parallel()
+	const shortLine = "ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks"
+	for _, row := range []struct {
+		name   string
+		pull   fakePull
+		first  int
+		later  int
+		reads  int
+		settle bool
+	}{
+		{"GitHub lists one run, then both", head(93), 1, 2, 2, true},
+		{"GitHub lists both runs at once", head(94), 2, 2, 1, true},
+		{"GitHub lists one run at every read", head(95), 1, 1, 4, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newVerifyHarness(t, verdictAppID)
+			pull := row.pull
+			advance := h.clockAt(h.ciClock.Now())
+			h.listHeads(pull)
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read", "actions": "read"})
+			run := func(id int64, name string) object {
+				listed := atHead(gitHubRepository, pull.sha, checkRun(id, name, "completed", "success", githubActionsApp, "2026-11-05T03:11:00Z"))
+				listed["check_suite"] = object{"id": 901}
+				return listed
+			}
+			listed := func(n int) []object {
+				return []object{run(31, "lint"), run(32, "format")}[:n]
+			}
+			suite := atHead(gitHubRepository, pull.sha, checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:12:00Z"))
+			suite["latest_check_runs_count"] = 2
+			st := cistore.State{
+				Checks: map[string]cistore.Check{"lint": {
+					Name: "lint", CheckRunID: 31, URL: "https://github.com/" + gitHubRepository + "/runs/31", Status: "completed", Conclusion: "success",
+					ObservedAt: "2026-11-05T03:11:00Z", AppID: contracts.GithubActionsAppID, SuiteID: "901",
+					StartedAt: "2026-11-05T03:11:00Z", CompletedAt: "2026-11-05T03:11:00Z",
+				}},
+				SuiteFacts: map[string]cistore.SuiteFacts{"901": {Path: ".github/workflows/lint.yaml", Event: "pull_request", RunID: "5002", Attempts: []cistore.Attempt{
+					{Number: 1, StartedAt: "2026-11-05T03:10:00Z", CompletedAt: "2026-11-05T03:12:00Z"},
+				}}},
+				LastEventAt: h.ciClock.Now().UnixMilli(),
+			}
+			h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(st))
+			h.github.setCheckRuns(gitHubRepository, pull.sha, listed(row.first)...)
+			h.github.setCheckSuites(gitHubRepository, pull.sha, suite)
+			settlements := h.subscribeTo(pull.number)
+			h.writeReadRequest(pull)
+
+			h.verifyPass()
+			h.github.setCheckRuns(gitHubRepository, pull.sha, listed(row.later)...)
+			for range 6 {
+				advance(verifyRetryMax)
+				h.verifyPass()
+			}
+
+			if reads := strings.Count(h.logs.String(), "ci verify read a held head from GitHub"); reads != row.reads {
+				t.Fatalf("the verify loop read the head %d times, want %d:\n%s", reads, row.reads, h.logs.String())
+			}
+			if left := h.readRequests(); len(left) != 0 {
+				t.Fatalf("the reads left the read requests %+v, want none:\n%s", left, h.logs.String())
+			}
+			if logged := strings.Contains(h.logs.String(), shortLine); logged == row.settle {
+				t.Fatalf("the verify loop logged the head left short %t, want %t:\n%s", logged, !row.settle, h.logs.String())
+			}
+			if !row.settle {
+				return
+			}
+			settled, _, published := h.rerunSettlement(settlements, 10*time.Minute)
+			if !published || settled.SHA != pull.sha || settled.Passed.Count != 2 {
+				t.Fatalf("the head settled %t as %+v, want its verified settlement with lint and format passed:\n%s", published, settled, h.logs.String())
+			}
+		})
+	}
+}
+
+// sleepMovesClock is a verify pass's clock that the pass's own pace moves: each pause it leaves
+// before a request to GitHub (Reconciler.pace) moves the fake on by that pause, and the pass's and
+// each request's bounds fire once the pauses reach them, with no wall time spent.
+type sleepMovesClock struct {
+	*clocktest.Fake
+}
+
+func (c sleepMovesClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.Advance(d)
+	return ctx.Err()
+}
+
+// The verify loop paces its reads of a backlog of read requests: 286 heads of one installation,
+// each overdue for a read, as a rollout of the listener's asks finds them, cost at most 300
+// requests to GitHub in any minute, and every request but the first comes at least the pace after
+// the one before, the first request of each read included. The pace between requests
+// (Reconciler.Pace, RequestPace in production) moves a fake clock, which is the verify loop's own,
+// so the minute is the pace's and not the test's wall time; the loop's passes are 5 seconds of that
+// clock apart. A count of fewer than two requests for each head fails, since it could not show the
+// pace.
+func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
+	t.Parallel()
+	const backlog = 286
+	h := newHarness(t, verdictAppID)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	fake := clocktest.New(harnessStart)
+	h.reconciler.passClock = sleepMovesClock{fake}
+	h.reconciler.now = fake.Now
+	h.reconciler.Pace = RequestPace
+	var (
+		mu sync.Mutex
+		at []time.Time
+	)
+	h.github.mu.Lock()
+	h.github.beforeAnswer = func(request *http.Request) {
+		if path := request.URL.Path; strings.HasSuffix(path, "/installation") || strings.Contains(path, "/access_tokens") {
+			return
+		}
+		mu.Lock()
+		at = append(at, fake.Now())
+		mu.Unlock()
+	}
+	h.github.mu.Unlock()
+	for _, pull := range heads(backlog) {
+		h.github.setCheckRuns(gitHubRepository, pull.sha,
+			atHead(gitHubRepository, pull.sha, checkRun(1000+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
+		h.writeReadRequest(pull)
+	}
+	for pass := 0; ; pass++ {
+		left := h.readRequests()
+		if len(left) == 0 {
+			break
+		}
+		if pass == 600 {
+			t.Fatalf("%d read requests are left after %d verify passes, want the backlog read:\n%s", len(left), pass, h.logs.String())
+		}
+		h.verifyPass()
+		fake.Advance(VerifyInterval)
+	}
+	mu.Lock()
+	times := slices.Clone(at)
+	mu.Unlock()
+	if len(times) < 2*backlog {
+		t.Fatalf("GitHub answered %d requests of the backlog's reads, want at least %d, two for each head: the test cannot judge the pace", len(times), 2*backlog)
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	for i := 1; i < len(times); i++ {
+		if gap := times[i].Sub(times[i-1]); gap < RequestPace {
+			t.Fatalf("request %d of the backlog's reads came %s after the one before, want every request but the first to wait the pace, %s", i+1, gap, RequestPace)
+		}
+	}
+	busiest, from := 0, 0
+	for last := range times {
+		for times[last].Sub(times[from]) >= time.Minute {
+			from++
+		}
+		busiest = max(busiest, last-from+1)
+	}
+	t.Logf("the backlog's %d reads sent %d requests to GitHub, at most %d in a minute", backlog, len(times), busiest)
+	if busiest > 300 {
+		t.Fatalf("the backlog's reads sent %d requests to GitHub in one minute, want at most 300", busiest)
 	}
 }
