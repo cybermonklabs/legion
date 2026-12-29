@@ -26,6 +26,7 @@ go_test(
         "boardrank_test.go",
         "lock_waits_test.go",
         "plan_test.go",
+        "sequence_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/boardrank/boardrank_test.tsv",
     embed = [":boardrank"],
@@ -33,6 +34,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
