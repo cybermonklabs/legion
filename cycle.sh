@@ -147,5 +147,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev newref shares; do stage $s; done
+for s in equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev shares newref; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
