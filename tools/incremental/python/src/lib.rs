@@ -15,7 +15,7 @@ use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, watched};
+use incremental::plugin::{Event, Plugin, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -128,6 +128,8 @@ struct Inside {
     clock: Times,
     /// Whether the host says which units no other run in this project works on.
     claims: bool,
+    /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
+    hears_ends: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -324,6 +326,27 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        if !self.hears_ends {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let units: Vec<(Told, u64)> = units
+            .into_iter()
+            .map(|one| {
+                let took_ms = one.took.as_millis().try_into().unwrap_or(u64::MAX);
+                (ended(one.unit, one.end, one.restored), took_ms)
+            })
+            .collect();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("ended_without_run", (pythonize(py, &units)?,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -402,6 +425,8 @@ fn whole(
         .hiding(asked.key.clone(), asked.plain.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
+    let hears_ends =
+        Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -458,6 +483,7 @@ fn whole(
         process: None,
         clock,
         claims,
+        hears_ends,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
@@ -881,6 +907,19 @@ fn is(unit: String, now: Now) -> Told {
     }
 }
 
+/// What build this module is of: `watch`, the revision of the package `incremental_watch` that lay beside this crate when
+/// it was built (`build.rs`), and `commit`, the commit that the build said it came from (`INCREMENTAL_COMMIT`), which is
+/// an empty text where no build said. The module and that package decide together, and two builds of them do not fail to
+/// work with each other, they answer differently: a host asks the package for its own revision
+/// (`incremental_watch.revision()`), compares, and starts nothing where the two differ.
+#[pyfunction]
+fn revision<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let of = PyDict::new(py);
+    of.set_item("watch", env!("INCREMENTAL_WATCH_REVISION"))?;
+    of.set_item("commit", env!("INCREMENTAL_COMMIT"))?;
+    Ok(of)
+}
+
 /// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
 /// stage starts are not watched.
 #[pyfunction]
@@ -929,5 +968,6 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(watch_library, module)?)?;
+    module.add_function(wrap_pyfunction!(revision, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }

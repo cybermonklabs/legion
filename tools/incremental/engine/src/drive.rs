@@ -3,6 +3,7 @@
 use crate::engine::{Engine, Foresight, Heard};
 use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::Plan;
+use crate::plugin::WithoutRun;
 use crate::store::Record;
 use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -483,7 +484,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             let said = self.engine.claim(&asks, what)?;
             claims.extend(asks.into_iter().map(str::to_owned).zip(said));
         }
-        let (mut again, mut taken) = ((Vec::new(), Vec::new()), Vec::with_capacity(units.len()));
+        let (mut again, mut taken, mut ended) = ((Vec::new(), Vec::new()), Vec::with_capacity(units.len()), Vec::new());
         for (unit, verdict) in units {
             match (claims.get(&unit.unit), use_of(&verdict)) {
                 (Some(Claim::Busy), Some(what)) => {
@@ -513,6 +514,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made =
                 before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
+            let was_good = before.is_some_and(End::is_good);
             if has_made && !matches!(verdict, Verdict::Keep { .. }) {
                 self.twice.insert(unit.unit.clone());
             }
@@ -524,15 +526,24 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
-            let given =
+            let (given, took) =
                 given.next().ok_or_else(|| Error::new(format!("nobody said whether {} is given out", unit.unit)))?;
-            match given {
-                Ok(None) => self.end(&unit, kept)?,
-                Ok(Some(why)) => self.queue.push((unit, why)),
-                Err(why) => self.end(&unit, End::Unplaced(why))?,
+            let end = match given {
+                Ok(Some(why)) => {
+                    self.queue.push((unit, why));
+                    continue;
+                }
+                Ok(None) => kept,
+                Err(why) => End::Unplaced(why),
+            };
+            self.end(&unit, end.clone())?;
+            if !was_good || !matches!(end, End::Kept(_)) {
+                let restored = self.engine.restored(&unit.unit);
+                ended.push(WithoutRun { unit: unit.unit, end, restored, took });
             }
         }
         self.engine.let_go(&done)?;
+        self.engine.tell_ended(ended)?;
         self.decide_again(again.0, Use::Keep)?;
         self.decide_again(again.1, Use::PutBack)
     }

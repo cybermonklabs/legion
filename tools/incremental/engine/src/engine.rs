@@ -6,11 +6,11 @@ use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
-    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question,
-    Ran, Unit, Unplaced, Use, Verdict, Why,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Part,
+    Question, Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program};
+use crate::plugin::{Event, Plugin, Program, WithoutRun};
 use crate::profile;
 use crate::reads::{Places, Reads};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
@@ -198,7 +198,7 @@ enum Told {
 
 /// A shared list by its name and the files that a unit used only in part: its notes without those files, the questions in it
 /// that the engine answered itself, and the places that it names.
-type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>, BTreeSet<String>)>;
+type SharedLists = HashMap<(String, Vec<InPart>), (Notes, Vec<NoteNo>, BTreeSet<String>)>;
 
 /// Nothing where the outputs of a unit are in their places, why it has to run, or why it can do neither.
 pub type Placed = std::result::Result<Option<Why>, Unplaced>;
@@ -988,6 +988,14 @@ impl<'a> Engine<'a> {
     pub fn let_go(&mut self, units: &[&str]) -> Result<()> {
         match self.plugin.as_deref_mut() {
             Some(plugin) if !units.is_empty() => plugin.let_go(units),
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells the plug-in how these units ended, which nobody had to run ([`Plugin::ended_without_run`]).
+    pub fn tell_ended(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.ended_without_run(units),
             _ => Ok(()),
         }
     }
@@ -1863,7 +1871,7 @@ impl<'a> Engine<'a> {
     /// gives why: the unit can not be kept, and it does not run either. That is found before anything is written, where the
     /// system says so before.
     pub fn give(&mut self, unit: &str) -> Result<std::result::Result<Verdict, Unplaced>> {
-        let given = self.give_all(&[unit])?.pop();
+        let given = self.give_all(&[unit])?.pop().map(|(given, _)| given);
         let kept = self.held.get(unit).and_then(|held| held.kept.clone());
         Ok(match given.zip(kept) {
             Some((Ok(None), (observed_by, outputs))) => Ok(Verdict::Keep { observed_by, outputs }),
@@ -1874,11 +1882,11 @@ impl<'a> Engine<'a> {
     }
 
     /// The same for several units, one after the other: for each nothing where its result is given out, or why it has to
-    /// run, or why it can do neither.
+    /// run, or why it can do neither, and how long the look at its outputs took, with what was put back.
     ///
     /// Whoever calls this starts nothing on one of these results before it has them all. So the withdrawals are looked at
     /// before the first unit and after the last, and one that came in between counts for all: then none of them is given out.
-    pub fn give_all(&mut self, units: &[&str]) -> Result<Vec<Placed>> {
+    pub fn give_all(&mut self, units: &[&str]) -> Result<Vec<(Placed, Duration)>> {
         let _span = profile::Span::new(profile::Class::Give);
         let withdrawn = || Ok(Some(Why::Excluded("something was withdrawn since it was decided".to_owned())));
         let number = self.store.withdrawn()?.number;
@@ -1888,11 +1896,11 @@ impl<'a> Engine<'a> {
             let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
             let (decided, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
             if decided != number {
-                given.push(withdrawn());
+                given.push((withdrawn(), Duration::ZERO));
                 continue;
             }
-            let outputs = outputs.clone();
-            given.push(match self.place(unit, &outputs)? {
+            let (outputs, began) = (outputs.clone(), Instant::now());
+            let placed = match self.place(unit, &outputs)? {
                 Ok(names) => {
                     if !names.is_empty() {
                         back.entry(*unit).or_default().extend(names);
@@ -1902,14 +1910,15 @@ impl<'a> Engine<'a> {
                     Ok(None)
                 }
                 Err(not) => not,
-            });
+            };
+            given.push((placed, began.elapsed()));
         }
         if self.store.withdrawn()?.number != number {
             self.unsettle(before);
-            given.iter_mut().filter(|one| matches!(one, Ok(None))).for_each(|one| *one = withdrawn());
+            given.iter_mut().filter(|(one, _)| matches!(one, Ok(None))).for_each(|(one, _)| *one = withdrawn());
             return Ok(given);
         }
-        for (unit, _) in units.iter().zip(&given).filter(|(_, one)| matches!(one, Ok(None))) {
+        for (unit, _) in units.iter().zip(&given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
             self.out.insert((*unit).to_owned(), number);
             if let Some(names) = back.remove(unit) {
                 self.restored.entry((*unit).to_owned()).or_default().extend(names);
@@ -2117,7 +2126,11 @@ impl<'a> Engine<'a> {
                     ran.unit
                 )));
             }
-            Event::Ran(ran) => return self.hear_end(ran, Vec::new()),
+            Event::Ran(mut ran) => {
+                // Nobody saw how its program used these files.
+                ran.parts.iter_mut().filter(|part| part.start).for_each(|part| part.files.clear());
+                return self.hear_end(ran, Vec::new());
+            }
             Event::Watched(ran, used, moved) => {
                 let unit = ran.unit.clone();
                 let heard = self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }, used)?;
@@ -2429,7 +2442,8 @@ impl<'a> Engine<'a> {
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let decided = held.at;
         let asks_all = held.asks.complete == Complete::Yes;
-        let mut parts: Vec<String> = ran.parts.iter().flat_map(|part| part.files.iter().cloned()).collect();
+        let in_part = |part: &Part| part.files.iter().map(|file| (file.clone(), part.start)).collect::<Vec<InPart>>();
+        let mut parts: Vec<InPart> = ran.parts.iter().flat_map(in_part).collect();
         parts.sort_unstable();
         let (keys, view) = (ran.used, held.sight.view);
         if keys.is_some() && view.is_none() {
@@ -2651,7 +2665,7 @@ impl<'a> Engine<'a> {
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine
     /// answers now.
-    fn notes(&mut self, told: &[Told], parts: &[String]) -> Result<(Vec<NoteNo>, Vec<NoteNo>)> {
+    fn notes(&mut self, told: &[Told], parts: &[InPart]) -> Result<(Vec<NoteNo>, Vec<NoteNo>)> {
         let mut seen = Set::with_capacity_and_hasher(told.len(), Default::default());
         let mut notes = Vec::with_capacity(told.len());
         let mut alone = Vec::new();
@@ -2864,9 +2878,13 @@ fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
 }
 
-/// Whether a question is about the content of one of these paths, or about something below one that is a directory.
-fn is_in_part(question: &Question, parts: &[String]) -> bool {
-    let is_part = |path: &str| parts.binary_search_by(|part| part.as_str().cmp(path)).is_ok();
+/// The path of a file that a unit used only in part, and whether it used that only to start.
+type InPart = (String, bool);
+
+/// Whether a question is about the content of one of these paths, or about something below one that is a directory. What lies
+/// at the path itself, such as a link, is another question. That counts, but not where the path was used only to start.
+fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
+    let is_part = |path: &str| parts.binary_search_by(|(part, _)| part.as_str().cmp(path)).is_ok();
     let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
     match question {
         Question::File(path)
@@ -2874,7 +2892,9 @@ fn is_in_part(question: &Question, parts: &[String]) -> bool {
         | Question::DirWithout(path, _)
         | Question::OthersIn(path, _)
         | Question::Tree(path) => is_part(path) || is_below(path),
-        Question::Link(path) | Question::May(path, _) => is_below(path),
+        Question::Link(path) | Question::May(path, _) => {
+            is_below(path) || parts.iter().any(|(part, start)| *start && part == path)
+        }
         _ => false,
     }
 }
