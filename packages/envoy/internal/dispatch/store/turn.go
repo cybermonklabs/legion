@@ -206,7 +206,7 @@ func (w *turnWriter) keepPlace() bool {
 	if call.ended || call.place != nil {
 		return false
 	}
-	w.queue.standAside(w.turn, w.turn.last)
+	w.queue.standAside(w.turn, turnLock{})
 	call.queue, call.place = w.queue, w.turn
 	return true
 }
