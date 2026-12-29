@@ -287,7 +287,7 @@ func (r *Reconciler) stopAt(err error, scope string) *stop {
 	if !ok {
 		return nil
 	}
-	at := &stop{scope: limited.Scope, until: r.clock().Add(limited.Wait)}
+	at := &stop{scope: limited.Scope, until: limited.RetryAt(r.clock())}
 	if at.scope == "" {
 		at.scope = scope
 	}

@@ -429,7 +429,7 @@ func (call *restCall) view() holdView {
 
 type rememberedHold struct {
 	until, recorded time.Time
-	inLedger        bool
+	ledgerUntil     time.Time
 }
 
 func (c *Client) rememberHold(scope, limitScope string, hold rememberedHold, restOnly bool) {
@@ -451,9 +451,13 @@ func (c *Client) rememberHold(scope, limitScope string, hold rememberedHold, res
 				delete(holds, key)
 			}
 		}
-		if known := holds[limitScope]; known == nil ||
-			known.until.Before(hold.until) ||
-			known.until.Equal(hold.until) && hold.inLedger && !known.inLedger {
+		known := holds[limitScope]
+		if known != nil && !hold.ledgerUntil.IsZero() &&
+			hold.ledgerUntil.Equal(known.ledgerUntil) && hold.recorded.Equal(known.recorded) {
+			continue
+		}
+		if known == nil || known.until.Before(hold.until) ||
+			known.until.Equal(hold.until) && !hold.ledgerUntil.IsZero() && known.ledgerUntil.IsZero() {
 			latest := hold
 			holds[limitScope] = &latest
 		}
@@ -461,7 +465,9 @@ func (c *Client) rememberHold(scope, limitScope string, hold rememberedHold, res
 }
 
 func (c *Client) rememberLedgerHold(scope string, row limitstate.Limit) {
-	c.rememberHold(scope, row.Scope, rememberedHold{until: row.Until, recorded: row.Recorded(), inLedger: true}, row.RESTOnly)
+	c.rememberHold(scope, row.Scope, rememberedHold{
+		until: c.limitNow().Add(row.Wait), recorded: row.Recorded(), ledgerUntil: row.Until,
+	}, row.RESTOnly)
 }
 
 func (c *Client) holdInLedger(view holdView) map[string]*rememberedHold {
@@ -469,7 +475,7 @@ func (c *Client) holdInLedger(view holdView) map[string]*rememberedHold {
 	defer c.mu.Unlock()
 	var known map[string]*rememberedHold
 	for scope, hold := range c.holds[view] {
-		if hold.inLedger {
+		if !hold.ledgerUntil.IsZero() {
 			if known == nil {
 				known = make(map[string]*rememberedHold)
 			}
@@ -489,9 +495,14 @@ func (c *Client) heldSince(view holdView, route string, known map[string]*rememb
 		if hold == known[scope] || !hold.until.After(now) || !c.routeHolds(view.scope, route, scope) {
 			continue
 		}
-		if latest == nil || hold.until.After(latest.Until) {
+		if latest == nil || hold.until.After(latest.retryAt) {
+			until := hold.ledgerUntil
+			if until.IsZero() {
+				until = hold.until
+			}
 			latest = &RateLimitError{
-				Wait: hold.until.Sub(now), Until: hold.until, Scope: scope, Held: true, Recorded: hold.recorded,
+				Wait: hold.until.Sub(now), Until: until, Scope: scope, Held: true, Recorded: hold.recorded,
+				retryAt: hold.until,
 			}
 		}
 	}

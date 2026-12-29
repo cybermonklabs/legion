@@ -201,11 +201,21 @@ type RateLimitError struct {
 	wording  string
 	resource string
 	reset    time.Time
+	retryAt  time.Time
 }
 
 func (e *RateLimitError) useRecordedLimit(row limitstate.Limit) {
 	e.Until = row.Until
 	e.Wait = max(e.Wait, row.Wait)
+}
+
+// RetryAt preserves a deadline already measured on the client's clock.
+// For a ledger read, it applies the ledger's remaining wait to now.
+func (e *RateLimitError) RetryAt(now time.Time) time.Time {
+	if !e.retryAt.IsZero() {
+		return e.retryAt
+	}
+	return now.Add(e.Wait)
 }
 
 func (e *RateLimitError) Error() string {
