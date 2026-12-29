@@ -68,7 +68,8 @@ export function names(identity: Json | undefined, delivery: Json): boolean {
   return (
     identity.source !== "agent" ||
     ((identity.sender === undefined || identity.sender === envelope.source_session) &&
-      (identity.words === undefined || identity.words === envelope.payload_summary))
+      (identity.words === undefined ||
+        JSON.parse(identity.words).includes(envelope.payload_summary)))
   );
 }
 
