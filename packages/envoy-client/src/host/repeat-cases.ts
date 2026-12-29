@@ -203,6 +203,35 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     repeats: false,
   },
   {
+    name: "a corrected text of the same attempt under the same key",
+    held: POST,
+    next: {
+      ...POST,
+      eventId: "post-1-corrected",
+      person: { ...PERSON, edited_at: "2026-12-27T12:01:00Z" },
+    },
+    hours: 1,
+    repeats: false,
+  },
+  {
+    name: "a person's Retry with corrected words under the same key",
+    held: POST,
+    next: { ...RETRY, person: { ...PERSON, attempt: 2, edited_at: "2026-12-27T12:01:00Z" } },
+    hours: 1,
+    repeats: false,
+  },
+  {
+    name: "a second Retry of words that were corrected before the first one",
+    held: { ...RETRY, person: { ...PERSON, attempt: 2, edited_at: "2026-12-27T12:01:00Z" } },
+    next: {
+      ...POST,
+      eventId: "post-3",
+      person: { ...PERSON, attempt: 3, edited_at: "2026-12-27T12:01:00Z" },
+    },
+    hours: 71,
+    repeats: true,
+  },
+  {
     name: "a person's post that also comes as an ordinary event",
     held: POST,
     next: { ...POST, person: undefined, dedupeKey: "dispatch:issue:post-1" },

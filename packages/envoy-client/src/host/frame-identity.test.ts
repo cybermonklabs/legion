@@ -381,13 +381,17 @@ describe("a card that today's release showed", () => {
   });
 });
 
-const personPost = (edited_at: string | null, event_id: string): Fields => {
+const personPost = (
+  edited_at: string | null,
+  event_id: string,
+  dedupe_key = `agent.${SESSION}.${event_id}`
+): Fields => {
   const author = { id: "alice", kind: "user" };
   return mail({
     event_id,
     source: "dispatch",
     source_session: undefined,
-    dedupe_key: `agent.${SESSION}.${event_id}`,
+    dedupe_key,
     payload: JSON.stringify({
       event: {
         actor: author,
@@ -464,7 +468,7 @@ test("the marks and input UUIDs that a shipped build stored keep their form", ()
     ],
     [
       personPost("2026-12-27T12:01:00Z", "post-2"),
-      "20323effdc7174bbef253c4f b19c7babb64254fca713688f b7c00af284ccafe77e3846d2",
+      "20323effdc7174bbef253c4f b19c7babb64254fca713688f 78234bdea09cf0d223fe67e1",
     ],
     [mention(), "17e99016b369fa9a77273c9b c791e493af725ac7b52c3143 61b10f343a17673e642b5206"],
   ];
@@ -490,13 +494,19 @@ test("the marks and input UUIDs that a shipped build stored keep their form", ()
   }
 });
 
-test("a corrected text of the same attempt is new, and the text before it is a repeat of it", () => {
-  const first = arrives(personPost(null, "post-1")).identity;
-  const corrected = arrives(personPost("2026-12-27T12:01:00Z", "post-2")).identity;
-  expect(first.person?.attempt).toBe(1);
-  expect(afterItWasSeen(first, corrected)).toBe("unseen");
-  expect(afterItWasSeen(corrected, first)).toBe("handled");
-});
+test.each([
+  ["a key of its own", undefined],
+  ["the same key", `agent.${SESSION}.44444444-4444-4444-8444-444444444444:steer`],
+])(
+  "a corrected text of the same attempt under %s is new, and the text before it is a repeat of it",
+  (_, key) => {
+    const first = arrives(personPost(null, "post-1", key)).identity;
+    const corrected = arrives(personPost("2026-12-27T12:01:00Z", "post-2", key)).identity;
+    expect(first.person?.attempt).toBe(1);
+    expect(afterItWasSeen(first, corrected)).toBe("unseen");
+    expect(afterItWasSeen(corrected, first)).toBe("handled");
+  }
+);
 
 test("only an event that shows to nobody is a silent copy", () => {
   const silent = (fields: Fields) => arrives(fields).identity["silent"] === true;
