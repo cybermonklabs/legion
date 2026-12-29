@@ -422,13 +422,6 @@ const SCOPED_BODY = [
       [
         under("ops.[].fields", "procedure removes subject surface when"),
         "state or routing tags (a check's enum and true-or-false fields)",
-      ],
-      [
-        under(
-          "ops.[].fields",
-          "base branches ci_check ci_repo job program runner selector time_limit"
-        ),
-        "references to the code, CI job and runner a check runs on, and its time limit",
       ]
     ),
   },
