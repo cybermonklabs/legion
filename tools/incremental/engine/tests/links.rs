@@ -1,0 +1,204 @@
+//! A path that leads to the output of a unit and does not say so: through a link, through several, or through `..`. The rule
+//! (contract): where a run ends well, each unit has what it makes of what its paths lead to now.
+//!
+//! `m` makes `out/m` from `in`. `u` reads it by one of [`WAYS`], in one of three relations ([`Who`]). Each case is run from
+//! nothing until nothing runs, after an edit of `in`, after `in` is set back so that the engine has an older output of `m`,
+//! and after that output is gone. All cases are run, and the test says of each whether it is right.
+#![allow(missing_docs)]
+
+mod common;
+
+use common::*;
+use incremental::drive::{End, drive};
+use incremental::message::{Asked, Question, Ran};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Each path here leads to `out/m`, with the links of [`links`].
+const WAYS: [(&str, &str); 6] = [
+    ("out/m", "its own path"),
+    ("link", "a link to it"),
+    ("dir/m", "a link on the way"),
+    ("one", "two links in a row"),
+    ("into/../m", "`..` after a link"),
+    ("sub/../out/m", "`..` without a link"),
+];
+
+fn links(scratch: &Scratch) {
+    for dir in ["out/deep", "sub"] {
+        fs::create_dir_all(scratch.path(dir)).unwrap();
+    }
+    for (name, to) in [("link", "out/m"), ("dir", "out"), ("one", "two"), ("two", "out/m"), ("into", "out/deep")] {
+        symlink(to, scratch.path(name)).unwrap();
+    }
+}
+
+/// How `u` comes to read what `m` makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Who {
+    /// It needs `m`, and says so.
+    Needs,
+    /// It reads it when it runs. Nobody said that before, and its record does.
+    TurnedOut,
+    /// The load of the host read it, and `u` is made from that.
+    Load,
+}
+
+/// What is asked about the output: the content of a file, or what is in a directory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum What {
+    File,
+    Dir,
+    Tree,
+}
+
+impl What {
+    fn question(self, path: &str) -> Question {
+        match self {
+            Self::File => file(path),
+            Self::Dir => Question::Dir(path.to_owned()),
+            Self::Tree => Question::Tree(path.to_owned()),
+        }
+    }
+
+    fn see(self, scratch: &Scratch, path: &str) -> String {
+        let path = scratch.path(path);
+        match self {
+            Self::File => fs::read_to_string(path).unwrap_or_default(),
+            Self::Dir | Self::Tree => {
+                if path.is_dir() {
+                    names(&path).concat()
+                } else {
+                    String::new()
+                }
+            }
+        }
+    }
+
+    /// Writes the output of `m`: a file with this text, or a directory with a file of this name.
+    fn make(self, scratch: &Scratch, path: &str, text: &str) {
+        if self == Self::File {
+            return fs::write(scratch.path(path), text).unwrap();
+        }
+        let _ = fs::remove_dir_all(scratch.path("out/m"));
+        fs::create_dir(scratch.path("out/m")).unwrap();
+        fs::write(scratch.path(path).join(text), "").unwrap();
+    }
+}
+
+/// One run. Gives what became of each unit, or what was read too early.
+fn run_once(
+    scratch: &Scratch,
+    who: Who,
+    what: What,
+    reads: &str,
+    makes: &str,
+) -> Result<BTreeMap<String, End>, String> {
+    sleep(Duration::from_millis(60));
+    let since = (Instant::now(), SystemTime::now());
+    let loaded = what.see(scratch, reads);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(name) if name == "u" && who == Who::Load => value(json!({"asks": [{"own": ["loaded", ""]}]})),
+        Question::Own(..) => found(&loaded),
+        _ => yes(asked),
+    };
+    let run = |name: &str| -> Ran {
+        if name == "m" {
+            what.make(scratch, makes, &scratch.read("in"));
+            return with_path(done("m", vec![Asked::Alone(file("in"))]), "out", makes);
+        }
+        let (text, asked) = match who {
+            Who::Load => (loaded.clone(), got(own("loaded", ""), &loaded)),
+            _ => (what.see(scratch, reads), Asked::Alone(what.question(reads))),
+        };
+        scratch.write("u.out", &text);
+        with_path(done("u", vec![asked]), "out", "u.out")
+    };
+    let u = if who == Who::Needs { needs("u", &["m"]) } else { unit("u") };
+    let mut plugin = Closures::new(vec![unit("m"), u], answer, run);
+    if who == Who::Load {
+        plugin.loaded = Some((since.0, since.1, vec![what.question(reads)]));
+    }
+    drive(&mut scratch.engine(&mut plugin), &[], 1).map_err(|error| match error.early() {
+        Some(early) => format!("{} made {} anew", early.unit, early.read),
+        None => format!("REFUSED: {error}"),
+    })
+}
+
+/// Runs one case. Gives each fault that it found.
+fn faults(who: Who, what: What, reads: &str, makes: &str) -> Vec<String> {
+    let scratch = Scratch::new();
+    links(&scratch);
+    let mut faults = Vec::new();
+    // Runs until one ends well, and compares what `u` has then.
+    let mut settles = |when: &str| {
+        for _ in 0..4 {
+            match run_once(&scratch, who, what, reads, makes) {
+                Err(why) if why.starts_with("REFUSED") => return faults.push(format!("{when}: {why}")),
+                Err(_) => {}
+                Ok(ends) => {
+                    let (has, now) = (scratch.read("u.out"), what.see(&scratch, reads));
+                    if has != now {
+                        faults.push(format!("{when}: made from {has:?}, and there is {now:?}: {ends:?}"));
+                    }
+                    return;
+                }
+            }
+        }
+        faults.push(format!("{when}: no run ends well"));
+    };
+    scratch.write("in", "1");
+    settles("from nothing");
+    // What nobody knew in the first run is in the records now.
+    settles("a second run");
+    settles("a third run");
+    scratch.write("in", "2");
+    settles("after an edit");
+    settles("the run after that");
+    scratch.write("in", "1");
+    settles("after the edit was undone");
+    settles("the run after that");
+    let _ = fs::remove_file(scratch.path("out/m"));
+    let _ = fs::remove_dir_all(scratch.path("out/m"));
+    settles("after the output was removed");
+    faults
+}
+
+/// Runs these cases at the same time, prints of each whether it is right, and gives how many are not.
+fn wrong(cases: Vec<(Who, What, &'static str, &'static str)>) -> usize {
+    let found: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = cases
+            .iter()
+            .map(|&(who, what, reads, makes)| scope.spawn(move || faults(who, what, reads, makes)))
+            .collect();
+        running.into_iter().map(|one| one.join().unwrap_or_else(|_| vec!["it panicked".to_owned()])).collect()
+    });
+    for ((who, what, reads, makes), faults) in cases.iter().zip(&found) {
+        let is = if faults.is_empty() { "right" } else { "WRONG" };
+        println!("{is} {who:?} {what:?}: `u` reads {reads}, `m` makes {makes} {}", faults.join("; "));
+    }
+    found.iter().filter(|faults| !faults.is_empty()).count()
+}
+
+const WHO: [Who; 3] = [Who::Needs, Who::TurnedOut, Who::Load];
+const WHAT: [What; 3] = [What::File, What::Dir, What::Tree];
+
+#[test]
+fn a_unit_has_what_the_path_leads_to_by_which_it_reads_an_output() {
+    let ways = |(who, what)| WAYS.map(|(reads, _)| (who, what, reads, "out/m"));
+    let cases = WHO.into_iter().flat_map(|who| WHAT.map(|what| (who, what))).flat_map(ways).collect();
+    assert_eq!(wrong(cases), 0);
+}
+
+/// An output that is itself named by a path with a link on its way, and read by its real path or by another link.
+#[test]
+fn a_unit_has_what_is_there_where_the_output_is_named_by_a_path_through_a_link() {
+    let names = [("dir/m", "out/m"), ("into/../m", "out/m"), ("sub/../out/m", "out/m"), ("dir/m", "link")];
+    let ways = |(who, what)| names.map(|(makes, reads)| (who, what, reads, makes));
+    let cases = WHO.into_iter().flat_map(|who| WHAT.map(|what| (who, what))).flat_map(ways).collect();
+    assert_eq!(wrong(cases), 0);
+}
