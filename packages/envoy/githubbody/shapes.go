@@ -114,6 +114,5 @@ type reviewCopyFields struct {
 }
 
 type pushCopyFields struct {
-	Repository   struct{ ID int64 }
 	Installation struct{ ID int64 }
 }
