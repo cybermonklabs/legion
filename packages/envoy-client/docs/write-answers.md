@@ -235,9 +235,10 @@ A session reached through a subscription and another route is counted once.
 An owner's event topic is not itself a recipient.
 
 The audience is a routing snapshot at the time of the answer, not proof of delivery.
-Claims, routes and subscriptions can change before publication.
+A role's holder and the subscriptions can change before publication.
 The published destinations and recorded mention deliveries remain the delivery record.
-A keyed replay reads the stored event identities against the present routing state without recording the write again or replacing its original advice.
+A keyed replay reads the recipients that the write recorded, or the present routing for a write of an older server.
+It reads the role holders, the subscriptions, the people whose Inbox shows the item and the delivery attempts as they stand now, and neither records the write again nor replaces its original advice.
 A replay of a stored answer changes only its `write_recipients` value, so it is the first answer byte for byte while the audience has not moved.
 A status change answered from its recovery point names the audience from the event identities of its stored first answer, and calls the audience unknown when the key kept no answer.
 An audience that a write's first answer called unknown stays unknown in every replay of that answer, whatever the present routing state reads.

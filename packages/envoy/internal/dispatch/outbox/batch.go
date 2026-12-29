@@ -15,14 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
+// nil for every other destination, which is published to subject itself.
 type destination struct {
 	subject string
 	label   string
@@ -43,6 +44,8 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// Owner subjects and relay intents carry no reason.
+	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -53,9 +56,9 @@ const ownerTopicKey = "owner"
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
 // events in order within each family. Each notifications.agent.<session> subject is one family,
 // whichever route reaches it: the issue's session route, an author or follower route, a previous
-// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
-// family too, read before the owner's topic family though it is under notifications.dispatch., so
-// it joins its session's chain and holds back no owner's chain. Every other subject under
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
 // issue's subject and every event type. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
@@ -63,13 +66,14 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
-	}
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
-	return subject
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -93,7 +97,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	item          contracts.Envelope
+	reachesNobody bool
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -170,8 +175,8 @@ const (
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
 	// Nothing was offered to NATS, so the event records the subject in neither
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
-	// owedKeys): that record is what says a session was sent the event (sessionanswers,
-	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// owedKeys): that record is what says a session was sent the event (deliveryaudit,
+	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
 	// waiting: the batch made no send to this destination because a mention of this comment is
@@ -222,6 +227,7 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	published     string
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -428,8 +434,8 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -597,7 +603,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -739,7 +745,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// if it was launched ahead.
 	received := func(index int, err error) {
 		c := inflight[index]
-		c.sends[c.next].launchedAhead = false
+		send := c.sends[c.next]
+		send.launchedAhead = false
+		if err == nil && send.published != "" {
+			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+		}
 		settle(index, err)
 	}
 	for _, c := range chains {
@@ -839,7 +849,7 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     outbox sends the answer to each of them, and a named Legion
 //     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
 //     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
 //     route with each party the text names, not with the answer's text, and eight session routes
@@ -885,4 +895,12 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 // follows_thread, from which the recipient's card says why it got the comment.
 func followerFrame(frame string) string {
 	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }

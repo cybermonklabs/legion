@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,12 +22,21 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
+	// A nil logger means slog.Default at the time of each warning.
+	logger *slog.Logger
 }
 
 const brokerBuffer = 64
 
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Event) error {
@@ -115,9 +125,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	event := &e
 	lockEventOwner(batch, event)
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -144,9 +154,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
+		), marked as (
+			insert into event_recipients_written (event_id) select id from appended
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -204,7 +216,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	return nil
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 const SessionAccessChannel = "dispatch_session_access_changed"
@@ -344,6 +356,23 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 		}
 		return nil
 	})
+}
+
+// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
+// stored as published, so the outbox never takes it up, and the write that made it names no
+// recipient.
+func ReachesNobody(eventType string, payload []byte) bool {
+	switch eventType {
+	case "message.withdrawn":
+		return true
+	case "subscription.removed":
+		var removal struct {
+			Reported bool `json:"reported"`
+		}
+		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+	}
+	return false
 }
 
 func Quiet(e model.Event) bool {

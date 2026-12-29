@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
@@ -183,16 +183,17 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
-	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
+	reached := resolvedRoleWrite(t, deps, role, event, holder, resolvedAt)
 	if _, err := recordBatch(context.Background(), deps, []outcome{{id: event, state: released}}, uuid.New(), reached); err != nil {
 		t.Fatalf("record event %d: %v", event, err)
 	}
 }
 
-func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	resolution := roles.Resolution{State: roles.Unclaimed}
+func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) graphWrite {
+	t.Helper()
+	resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
 	if holder != "" {
-		resolution = roles.Resolution{State: roles.Live, Holder: holder}
+		resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: holder}
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
@@ -201,7 +202,11 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
-	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)
+	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})
+	if err != nil {
+		t.Fatalf("read the graph facts of event %d: %v", event, err)
+	}
+	return deliveredGraph([]*batchEvent{routed}, reads, fixtureTime)
 }
 
 func tuplesUnder(t *testing.T, database *store.Store, event int64) int {

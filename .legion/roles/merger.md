@@ -40,6 +40,7 @@
 - **If you selected the train, send it accepted heads.**
   The train stages each group on a `refs/train/check/*` ref.
   The gate tests that exact commit, and the owner’s proxy squash-merges each member on the passing receipt.
+  Submit the accepted head to the train in place of merging or enqueuing it yourself.
   For the current head, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary `handoff_complete` with the pull request number and full head in the summary.
@@ -51,7 +52,8 @@
   A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
   The train tests the head in its group and removes a member whose head moves.
-  Follow the task’s merge procedure for a conflict and “Diagnosis” for a failed check.
+  For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
+  For a named failed check, follow “Diagnosis” in the merger prompt.
   If you move the head, submit it once the architect accepts the new head.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
@@ -59,6 +61,7 @@
 - **If you selected GitHub’s queue, use its squash-merge route.**
   The pull request's title becomes the commit's subject.
   Enqueue an approved pull request at the back of the queue, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
+  Wait for a pending required check before enqueuing.
   If GitHub refuses to enqueue because a required check failed, follow “Diagnosis”.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
