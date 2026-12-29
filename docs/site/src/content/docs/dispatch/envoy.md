@@ -596,6 +596,7 @@ The session's subscription then ends in the agent's own program, or a person uns
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
