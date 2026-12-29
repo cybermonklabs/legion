@@ -43,7 +43,10 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 		}
 	}
 
-	generation := uuid.NewString()
+	var generation string
+	if kind != jobspec.List {
+		generation = uuid.NewString()
+	}
 	metadataClient := metadata.NewClient(nil)
 	result, err := runIdentity(ctx, metadataClient, os.Getenv)
 	if err != nil {
@@ -106,6 +109,12 @@ func (j *buildJob) saveReceipts(ctx context.Context, generation string, store *c
 	var resultErr error
 	var receipts sync.WaitGroup
 	receipts.Go(func() {
+		if j.kind == jobspec.List {
+			resultErr = j.writePodReceipt(reportCtx, func(ctx context.Context, bucket string) error {
+				return store.WriteListRunResult(ctx, bucket, j.request.Run, j.request.Sources.Revision, *j.result)
+			})
+			return
+		}
 		resultErr = j.saveResult(reportCtx, store.WriteRunResult)
 	})
 	measurementErr := j.saveMeasurements(reportCtx, generation, store, report, stderr)
@@ -300,6 +309,9 @@ func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists m
 		list := <-lists[region]
 		if list.err != nil {
 			return regionOutcome{list: list.phase, err: fmt.Errorf("publish sources: %w", list.err)}
+		}
+		if j.kind == jobspec.List {
+			return regionOutcome{list: list.phase, result: codegraphbases.BucketResult{Result: "ok"}}
 		}
 		var result codegraphbases.BucketResult
 		var bytes int64

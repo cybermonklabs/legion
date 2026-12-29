@@ -4,6 +4,7 @@ package jobspec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -71,11 +72,33 @@ type Options struct {
 	SessionTitle      string
 }
 
+// ValidateListRequestIdentity refuses repository and engine fields in a sealed list request,
+// including an explicit null or zero value.
+func ValidateListRequestIdentity(request json.RawMessage) error {
+	var fields struct {
+		Repo         json.RawMessage `json:"repo"`
+		RepositoryID json.RawMessage `json:"repositoryId"`
+		Engine       json.RawMessage `json:"engine"`
+	}
+	if err := json.Unmarshal(request, &fields); err != nil {
+		return fmt.Errorf("read list request identity: %w", err)
+	}
+	if fields.Repo != nil || fields.RepositoryID != nil || fields.Engine != nil {
+		return errors.New("list requires no repository or engine identity")
+	}
+	return nil
+}
+
 // Render builds a Job for submission to a Kubernetes API. It escapes dollar
 // signs in the request so kubelet passes the original JSON to the builder.
 func Render(opts Options) (*batchv1.Job, error) {
 	if err := validateOptions(opts); err != nil {
 		return nil, err
+	}
+	if opts.Kind == List {
+		if err := ValidateListRequestIdentity(opts.Request); err != nil {
+			return nil, err
+		}
 	}
 	deadline, class, err := placement(opts)
 	if err != nil {
@@ -271,6 +294,12 @@ func placement(opts Options) (int64, string, error) {
 		return 0, "", fmt.Errorf("compute class for %s must be a nonempty Kubernetes label value", opts.Kind)
 	}
 	return deadline, class, nil
+}
+
+// ComputeClassFor returns the class used to select a Job's disk profile.
+func ComputeClassFor(opts Options) (string, error) {
+	_, class, err := placement(opts)
+	return class, err
 }
 
 func podFieldEnv(name, field string) corev1.EnvVar {

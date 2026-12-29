@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
 type phaseReceipt struct {
@@ -20,9 +21,16 @@ type phaseReceipt struct {
 	Counts       map[string]int64  `json:"counts"`
 	Job          string            `json:"job"`
 	PodUID       string            `json:"podUID"`
-	RepositoryID int64             `json:"repositoryId"`
-	Generation   string            `json:"generation"`
+	RepositoryID int64             `json:"repositoryId,omitempty"`
+	Generation   string            `json:"generation,omitempty"`
 	Source       *SourceResolution `json:"source,omitempty"`
+}
+
+type listPhaseReceipt struct {
+	phaseReceipt
+	Run          string `json:"run"`
+	Attempt      int    `json:"attempt"`
+	ListRevision int64  `json:"listRevision"`
 }
 
 type phaseRecorder struct {
@@ -110,12 +118,20 @@ func (j *buildJob) phaseRecorder(store *codegraphbases.Store, disk *diskSampler)
 		if disk != nil {
 			maps.Copy(receipt.Counts, disk.observe(receipt))
 		}
-		key, err := codegraphbases.PhaseReceiptObjectName(j.request.Repo, receipt.RepositoryID, j.request.Engine.Hash, receipt.Job, receipt.PodUID, int(receipt.Sequence))
+		var key string
+		var err error
+		payload := any(receipt)
+		if j.kind == jobspec.List {
+			key, err = codegraphbases.ListPhaseReceiptObjectName(j.request.Run, receipt.Job, receipt.PodUID, int(receipt.Sequence))
+			payload = listPhaseReceipt{phaseReceipt: receipt, Run: j.request.Run, Attempt: j.result.Attempt, ListRevision: j.request.Sources.Revision}
+		} else {
+			key, err = codegraphbases.PhaseReceiptObjectName(j.request.Repo, receipt.RepositoryID, j.request.Engine.Hash, receipt.Job, receipt.PodUID, int(receipt.Sequence))
+		}
 		if err != nil {
 			return err
 		}
 		return j.writePodReceipt(ctx, func(ctx context.Context, bucket string) error {
-			return store.WriteReceipt(ctx, bucket, key, receipt)
+			return store.WriteReceipt(ctx, bucket, key, payload)
 		})
 	}}
 }

@@ -33,6 +33,7 @@ go_test(
         "main_test.go",
     ],
     embed = [":codegraph-bases_lib"],
+    deps = ["//packages/envoy/internal/codegraphbases/jobspec"],
 )
 
 # keep
