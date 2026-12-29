@@ -193,10 +193,10 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 })
 
 var claimsPlumbingFrames = []string{
-	"/daemon.(*claimsTrace).TraceQueryStart",
+	"/daemon.(*claimsTrace).TraceQueryStart", "/daemon.(*claimsTrace).TraceBatchStart",
 	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
 	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
-	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec", "/pg.(*storeTx).SendBatch",
 	"/pg.(*MigrationTx).Exec", "/pg.(*MigrationTx).Query", "/pg.(*MigrationTx).QueryRow",
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",

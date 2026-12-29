@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -332,6 +333,10 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Run("the launches", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
 	})
+	// The close needs a seed of its own: planSeed pauses the project, and a paused project's bundles retire nothing.
+	t.Run("the boot's retirement", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, retireSeed), retireRows())...)
+	})
 	if t.Failed() {
 		return
 	}
@@ -343,6 +348,30 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 }
 
 func outOfWorkflow(status string) bool { return status == "done" }
+
+// retireSeed is a close of LEGION-7 that the boot retires into an issue suspension: its claims' turns are over, its
+// queued hook prompt names a claim that waits for a pod, and an earlier suspension stands beside live claims, so that
+// every read of claims in the statement runs.
+const retireSeed = `update claims set activity_at = now() where issue = 'LEGION-7';
+insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+	('issue_bundle', 'LEGION-7', '{"tree":"LEGION-5","generation":0,"treeGeneration":0,"closeRoles":["architect","implementer"]}', 0, now(), ''),
+	('hook_prompt', 'LEGION-7', '{"role":"implementer"}', 0, now(), ''),
+	('issue_suspend', 'LEGION-7', '{"tree":"LEGION-5","generation":0,"treeGeneration":0}', 0, now(), '');
+analyze claims`
+
+func retireRows() []planRow {
+	return []planRow{
+		one("internal/store Store.RetireObsoleteWorkAtBoot 1", scans(byTokenScan(), byIssueScan(5)), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				queued, err := tx.Exec(ctx, queueSandboxCheckCloses, "legion")
+				if err == nil && queued.RowsAffected() != 1 {
+					err = fmt.Errorf("the close queued %d rows, want its one issue suspension", queued.RowsAffected())
+				}
+				return err
+			})
+		}),
+	}
+}
 
 func fixtureRows() []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
