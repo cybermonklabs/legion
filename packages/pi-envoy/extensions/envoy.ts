@@ -24,6 +24,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  controllerToken,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
@@ -33,12 +34,14 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   legacyTwin,
+  NO_PROJECT,
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
+  roleProject,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
@@ -283,7 +286,6 @@ import {
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   hostAgentRoster,
   type LiveAgentSession,
@@ -308,15 +310,9 @@ import {
   SUBAGENT_PROGRESS,
 } from "../src/agent-stream-work";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-import {
-  CardWake,
-  cardWakeRecord,
-  type EnvoyCardMarker,
-  STARTUP_TURN_CAP_MS,
-  startupTurnCap,
-} from "../src/card-wake";
+import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
 import { declareNoCarry } from "../src/carry-rules";
-import { controllerInbound } from "../src/controller-inbound";
+import { controllerInbound, matchesRetiredControllerNotice } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -399,10 +395,10 @@ import {
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
-  isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
   keptBranchProjection,
+  LEGACY_CONTROLLER_START_TAG,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
@@ -565,6 +561,7 @@ const LATE_BTW_NOTE =
   "answered.";
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
+
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
 function commandReply(
@@ -1005,6 +1002,11 @@ interface EnvoyExtensionSetup {
     message: string,
     level: "info" | "warning"
   ) => void;
+  readonly reportLocalDiagnostic: (
+    context: SessionContext | undefined,
+    text: string,
+    level: "info" | "warning"
+  ) => void;
   readonly publishedInterface: EnvoyPluginInterface | undefined;
   readonly atStart: SessionSettings;
   readonly envoy: SessionSettings["envoy"];
@@ -1051,6 +1053,7 @@ interface EnvoyExtensionLater {
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
   registrationState: RegistrationState;
+  controllerHost: (id: string) => boolean;
   deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
   inboundOutage: InboundUnavailable;
   registrations: RegistrationLane<SubscribeResult>;
@@ -1114,6 +1117,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+  const reportLocalDiagnostic = (
+    context: SessionContext | undefined,
+    text: string,
+    level: "info" | "warning"
+  ): void => {
+    if (level === "info") logger.info(text);
+    else logger.warn(text);
+    notify(context, text, level);
+  };
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1128,6 +1140,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     pi,
     logger,
     notify,
+    reportLocalDiagnostic,
     publishedInterface,
     atStart,
     envoy,
@@ -2013,16 +2026,12 @@ function installCards(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, publishedInterface, serverClock } = scope;
+  const { pi, logger, serverClock } = scope;
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
-  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
-    startupTurn: () => publishedInterface?.startupTurn,
-    isOwnSession: (session) => sessionOpen(session),
-    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
   });
   later.cardWake = cardWake;
@@ -3021,7 +3030,7 @@ function installControllerRequests(
   scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart,
   later: EnvoyExtensionLater
 ) {
-  const { logger, publishedInterface, underWay, postDispatchReply } = scope;
+  const { logger, underWay, postDispatchReply } = scope;
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
@@ -3133,14 +3142,6 @@ function installControllerRequests(
       return refuse(CONTROLLER_UNMATCHED_REQUEST);
     }
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
-    const startup = publishedInterface?.startupTurn;
-    if (
-      delivery.mode !== "btw" &&
-      startup?.session === session &&
-      (startup.sentAt === undefined || Date.now() - startup.sentAt < STARTUP_TURN_CAP_MS)
-    ) {
-      return sendAgain("startup_deferral");
-    }
     const { body, edited_at: editedAt } = stored;
     return editedAt == null ? { body } : { body, editedAt };
   };
@@ -4170,6 +4171,20 @@ function installDelivery(
     });
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
+      const noticeReader = publishedInterface?.controllerNotices.get(session);
+      if (
+        held !== undefined &&
+        claim !== undefined &&
+        !repeat &&
+        noticeReader !== undefined &&
+        (await matchesRetiredControllerNotice(rendered.envelope, noticeReader))
+      ) {
+        owner.waitingHandoffs.delete(held);
+        if (relayOpen(owner) && publishedInterface?.controllerNotices.get(session) === noticeReader)
+          claim.settle();
+        else claim.release();
+        return;
+      }
       const checking = controllerRequestCheck({
         checkControllerRequest,
         publishedInterface,
@@ -4775,8 +4790,13 @@ function installDelivery(
   later.transcriptSessionID = transcriptSessionID;
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
+    const text = gapNoticeText(notice);
+    if (later.controllerHost?.(later.hostSessionID())) {
+      scope.reportLocalDiagnostic(vars.activeSessionContext, text, "warning");
+      return;
+    }
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    sendNotice(text);
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -5487,7 +5507,7 @@ function installAgentStream(
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
     const tag = storedTag(message);
-    if (tag === CONTROLLER_START_TAG) return undefined;
+    if (tag === LEGACY_CONTROLLER_START_TAG) return undefined;
     if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
     return matchInjectedUserTurn(session, message);
   };
@@ -5495,7 +5515,9 @@ function installAgentStream(
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
     const tag = storedTag(message);
-    return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
+    return tag !== undefined && tag !== LEGACY_CONTROLLER_START_TAG && handled.has(tag)
+      ? tag
+      : undefined;
   };
 
   const writeUserTurnOrigin = (
@@ -5748,7 +5770,8 @@ function installAgentStream(
       const dispatchIdOf = (message: unknown) => {
         const live = matchStreamTurn(session, message, daemonRpc);
         const tag = storedTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        if (live !== undefined || tag === undefined || tag === LEGACY_CONTROLLER_START_TAG)
+          return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
       };
@@ -6566,24 +6589,21 @@ function installAgentStream(
       return false;
     }
     const stream = agentStreamOf(host);
-    const controllerStart = userTurn !== undefined && isControllerStartTurn(userTurn);
     const daemonRpc =
       userTurn !== undefined &&
-      !controllerStart &&
       context.mode === "rpc" &&
       managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
       if (dispatch !== undefined) origin = "dispatch";
-      else if (controllerStart) origin = "legion-controller";
       else if (daemonRpc) origin = "legion-daemon";
       else if (context.mode === "tui") origin = "interactive";
       else if (context.mode === "rpc") origin = "rpc";
       agentStreamUserOrigins.get(stream)?.observe(userTurn, origin);
     }
     recordStreamBranchEvents(host, context);
-    if (ordinary && (dispatch !== undefined || (!controllerStart && !daemonRpc))) {
+    if (ordinary && (dispatch !== undefined || !daemonRpc)) {
       stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
     }
     return true;
@@ -6756,6 +6776,8 @@ function installRegistration(
     pi,
     logger,
     notify,
+    reportLocalDiagnostic,
+    publishedInterface,
     active,
     requireEnvoy,
     passDeadlineMs,
@@ -6778,6 +6800,7 @@ function installRegistration(
     takesFollowedBase,
     ledgerFollowedChanged,
     takeDeliveryAnswer,
+    hostSessionID,
     sessionOpen,
   } = scope;
   const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
@@ -6905,6 +6928,17 @@ function installRegistration(
     roleTopics: roleTopicFollows,
   });
   later.registrationState = registrationState;
+  const holdsControllerRole = (id: string): boolean => {
+    if (id === "" || registrationState.holdSessionID() !== id) return false;
+    const role = registrationState.heldRole() ?? "";
+    const project = roleProject(role);
+    return project !== NO_PROJECT && role === controllerToken(project.toLowerCase());
+  };
+  const controllerHost = (id: string): boolean =>
+    id !== "" &&
+    id === hostSessionID() &&
+    (publishedInterface?.roleClaim.controllerProcess === true || holdsControllerRole(id));
+  later.controllerHost = controllerHost;
 
   const deregisterSession = async (
     id: string,
@@ -6927,14 +6961,15 @@ function installRegistration(
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       notify(vars.activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      sendNotice(inboundUnavailableNoticeText(outage, retrying));
+      if (!controllerHost(hostSessionID()))
+        sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {
         const lines = INBOUND_RESTORED_LINES[kind];
         logger.info(lines.log);
         notify(vars.activeSessionContext, lines.pane, "info");
-        sendNotice(inboundRestoredNoticeText(kind));
+        if (!controllerHost(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
         logger.warn(
@@ -7063,12 +7098,13 @@ function installRegistration(
             }
           );
         });
-        notify(
-          vars.activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
-          "warning"
-        );
-        sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+        const text = `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`;
+        if (sessionOpen(registeringFor) && controllerHost(registeringFor)) {
+          reportLocalDiagnostic(vars.activeSessionContext, text, "warning");
+        } else {
+          notify(vars.activeSessionContext, text, "warning");
+          sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+        }
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => vars.shuttingDown || sent.fenced(),
@@ -7101,6 +7137,8 @@ function installRegistration(
     sessionRoleRefusal,
     requireSessionRoleFor,
     registrationState,
+    holdsControllerRole,
+    controllerHost,
     deregisterSession,
     registrations,
     tmuxPlaces,
@@ -7200,6 +7238,7 @@ function installReconcile(
     pi,
     logger,
     notify,
+    reportLocalDiagnostic,
     publishedInterface,
     inbound,
     requireEnvoy,
@@ -7232,6 +7271,8 @@ function installReconcile(
     roleTopicFollows,
     sessionRoleRefusal,
     registrationState,
+    holdsControllerRole,
+    controllerHost,
     registrations,
     sendRegistration,
     registerSession,
@@ -7362,7 +7403,7 @@ function installReconcile(
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(vars.sessionID);
-    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = controllerHost(vars.sessionID);
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -7373,19 +7414,23 @@ function installReconcile(
     }
     const state = newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
-    const own = new Set(remembered);
+    const oldControllerTopic = (topic: string): boolean =>
+      /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic);
+    const own = new Set(remembered.filter((topic) => !controllerRetires || !oldControllerTopic(topic)));
     const agentSubject = legacyAgentSubject(vars.sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
-        : own.has(topic)
-          ? "follow"
-          : roleTopics.names(topic)
-            ? "role"
-            : controllerRetires &&
-                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
-              ? "retired"
-              : "follow";
+        : controllerRetires && oldControllerTopic(topic)
+          ? "retired"
+          : own.has(topic)
+            ? "follow"
+            : roleTopics.names(topic)
+              ? "role"
+              : controllerRetires &&
+                  (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
+                ? "retired"
+                : "follow";
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -7651,6 +7696,10 @@ function installReconcile(
       },
     });
     if (vars.shuttingDown) return;
+    if (controllerHost(current) || holdsControllerRole(previous)) {
+      reportLocalDiagnostic(vars.activeSessionContext, content, "warning");
+      return;
+    }
     void pi.sendMessage(
       {
         customType: "envoy-message",

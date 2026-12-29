@@ -595,9 +595,10 @@ func (s *server) recordResultUnderOwnerLocks(
 }
 
 type issueCheckResults struct {
-	Checks                 []displaymodel.CheckBlock `json:"checks"`
-	Issue                  string                    `json:"issue"`
-	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                      []displaymodel.CheckBlock `json:"checks"`
+	Issue                       string                    `json:"issue"`
+	VerificationArtifactID      string                    `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int                       `json:"approved_verification_version,omitempty"`
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -698,7 +699,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, body.ApprovedVerificationVersion, err = readVerificationChecks(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err

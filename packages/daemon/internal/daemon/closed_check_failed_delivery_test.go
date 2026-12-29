@@ -217,7 +217,7 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 	t.Parallel()
 	closedAt := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
 	recordedAt := closedAt.Add(time.Second)
-	reason := fmt.Sprintf("Dispatch recorded failure %s at commit %s.", lateFailReceipt, lateFailHead)
+	reason := fmt.Sprintf("Dispatch recorded failure %s for check %s at commit %s.", lateFailReceipt, lateFailCheck, lateFailHead)
 
 	t.Run("the fail of a closed child goes to its parent's architect alone", func(t *testing.T) {
 		const root, parent, child, task = "LEGION-1", "LEGION-2", "LEGION-3", "child-task"

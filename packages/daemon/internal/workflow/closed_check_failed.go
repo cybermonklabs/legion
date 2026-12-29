@@ -60,7 +60,7 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
 		return err
 	}
 	defect := record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindCheck,
-		Text:  fmt.Sprintf("Dispatch recorded failure %s at commit %s.", fact.ResultID, fact.Commit),
+		Text:  fmt.Sprintf("Dispatch recorded failure %s for check %s at commit %s.", fact.ResultID, fact.Check, fact.Commit),
 		Check: fact.Check, Result: fact.ResultID, Head: fact.Commit, ReportedAt: fact.RecordedAt}
 	defect.ID, err = e.store.PutDefect(ctx, tx, defect)
 	if err != nil || offer == nil {

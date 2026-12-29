@@ -223,7 +223,8 @@ type sentences struct{ abandoned, ended bool }
 func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
-	if relaunch && c.EndedWork.Tells() {
+	tellEnd := c.EndedWork.Tells() && (c.Role != claim.RoleController || d.Interrupted)
+	if relaunch && tellEnd {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
 	if d.TaskLaunch == nil && c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
@@ -255,13 +256,13 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
-	if c.Abandoned.Tells() {
-		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
+	if c.Abandoned.Tells() && c.Role != claim.RoleController {
+		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !tellEnd && !again), true
 	}
-	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
+	oldTurn := carried.abandoned && !(tellEnd && c.EndedWork.TaskTurn)
 	switch {
 	case relaunch:
-	case c.EndedWork.Tells():
+	case tellEnd:
 		prefix, carried.ended = prefix+relaunchSentence(c.EndedWork.inFrontOf(d), true)+"\n\n", true
 	case d.Interrupted && !oldTurn && !again:
 		prefix += interruptedTask(c.EndedWork.Cause)
@@ -1667,9 +1668,6 @@ func (c Claim) sentAgain(d Delivery) bool {
 }
 
 func abandonedTask(c Claim, d *Delivery, last bool) string {
-	if c.Role == claim.RoleController {
-		return controllerAbandonedTask(c, last)
-	}
 	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
 		d.BranchOf(c.Issue), c.Issue, handoffWords())
@@ -1692,18 +1690,6 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		if last {
 			sentence += " Then continue the task."
 		}
-	}
-	return sentence + "\n\n"
-}
-
-func controllerAbandonedTask(c Claim, last bool) string {
-	sentence := fmt.Sprintf("The session this controller ran before this one, %q, was replaced by this one: %q. "+
-		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-		"gone, and Envoy messages sent to that session may be lost, so read the daemon's state and the Dispatch "+
-		"records your start procedure reads before you act on any of that session's work.",
-		c.Abandoned.Session, c.Abandoned.Why)
-	if last {
-		sentence += " Then continue the task."
 	}
 	return sentence + "\n\n"
 }

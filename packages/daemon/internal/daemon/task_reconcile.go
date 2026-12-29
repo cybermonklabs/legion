@@ -298,9 +298,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyTriageLabel(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := q.applyApprovalHandover(ctx, hint); err != nil {
-		return errors.Join(err, foldErr)
-	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
@@ -2037,6 +2034,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
+	outsideErr = errors.Join(outsideErr, w.tellOverduePostMergeChecks(ctx, snapshot))
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err

@@ -215,7 +215,8 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
 	HookPromptUndeliveredNotice,
-	ClosedCheckFailedNotice,
+	ClosedCheckFailedNotice, PostMergeCheckOverdueNotice,
+	EventGivenUpNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 

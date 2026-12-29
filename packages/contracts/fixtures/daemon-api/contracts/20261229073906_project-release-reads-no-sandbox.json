@@ -1,0 +1,15 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "projectRelease.result.sandboxes.*.commits",
+        "projectRelease.result.sandboxes.*.refusal",
+        "projectRelease.result.sandboxes.*.workingCopyChanged"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

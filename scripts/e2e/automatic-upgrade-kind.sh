@@ -24,7 +24,7 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
+  [replace-unsafe]=part1-the-task-stays-in-its-pod-on-the-first-image
   [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
   [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
 )

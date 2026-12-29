@@ -61,12 +61,10 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 
 - The relabel of the Sandbox for the issue's new tree (`ensureSandbox`).
 
-When a pod goes before its update round is over and Legion finds its kept volume, the report says that unpushed work is still on that volume.
 For an issue admitted under `codex_issues`, an incompatible storage class or size blocks recovery without replacing its Sandbox or deleting its claim.
 Its report names the kept volume and explains why recovery is blocked.
 Recovery stays blocked until the operator restores compatible storage settings.
 For other kept volumes, Legion does not reuse a volume whose Sandbox carries the reset mark `legion.dev/volume-reset` (below) or has a different disk shape.
-Their report says that unpushed work is lost, though the volume stays until one of the ends below deletes it.
 On these volumes, a Codex launch that needs its saved session home can neither replace the Sandbox nor reset the volume: it fails, and a later launch can do either.
 The round's message still tells each role to push its work, because the ends below can delete the volume.
 

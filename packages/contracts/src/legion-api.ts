@@ -968,10 +968,6 @@ const legionReleasedAsk = /* @__PURE__ */ lazySchema("legionReleasedAsk", () =>
 
 export const LEGION_RELEASE_OUTCOMES = [
   "waiting",
-  "deleted_clean",
-  "deleted_unread",
-  "deleted_lost",
-  "deleted_read_refused",
   "deleted",
   "left",
 ] as const;
@@ -999,16 +995,23 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "unrecorded",
 ] as const;
 
+const historicalReleaseOutcomes = new Set([
+  "deleted_clean",
+  "deleted_unread",
+  "deleted_lost",
+  "deleted_read_refused",
+]);
+
 const legionReleasedSandbox = /* @__PURE__ */ lazySchema("legionReleasedSandbox", () =>
   z.object({
     name: nonEmptyString.optional(),
     kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
     issue: issueKey.optional(),
-    outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+    outcome: z.preprocess(
+      (value) => (typeof value === "string" && historicalReleaseOutcomes.has(value) ? "deleted" : value),
+      z.enum(LEGION_RELEASE_OUTCOMES).optional()
+    ),
     reason: nonEmptyString.optional(),
-    commits: z.number().int().nonnegative().optional(),
-    workingCopyChanged: z.boolean().optional(),
-    refusal: nonEmptyString.optional(),
     otherImage: z.boolean().optional(),
     asked: z.array(legionReleasedAsk).optional(),
   })
@@ -2221,31 +2224,6 @@ export const LegionPhaseBackwardRequest = /* @__PURE__ */ lazySchema(
       issue: nonEmptyString.optional(),
       returnTo: z.number().int().positive().optional(),
       task: nonEmptyString.optional(),
-    })
-);
-
-export const LegionEscalateRequest = /* @__PURE__ */ lazySchema("LegionEscalateRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    requestId: z.uuid(),
-    reason: nonEmptyString,
-  })
-);
-
-export const LegionStallStoppedRequest = /* @__PURE__ */ lazySchema(
-  "LegionStallStoppedRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
-      tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
-      stop: z.enum([
-        "evidence-unwritten",
-        "exit-count-unreadable",
-        "exit-count-unwritable",
-        "exit-cap",
-      ]),
-      exits: z.number().int().positive().optional(),
     })
 );
 

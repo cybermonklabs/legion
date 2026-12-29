@@ -1031,17 +1031,24 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		return true
 	}
+	run := consumerRun{spec: c.spec, pool: c.pool, maxAge: c.maxAge, created: c.created, remade: c.remade}
 	complete := func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.returnDispatchMessage(message, metadata)
+			decoded := decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}
+			outcome := nakOutcome("the issue worker could not settle the notification", "nak the issue notification", err)
+			switch hint.Kind {
+			case "issue.pull_request_attribution_changed", "pull_request.finalized":
+				outcome.dropUnowned = projectIssueKey(hint.Issue, c.spec.Project)
+			}
+			if run.failed(ctx, message, metadata, decoded, outcome) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
 			return
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
