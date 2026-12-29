@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -199,6 +201,57 @@ func TestAnInstallBeforeASettlementsStampStoresNothingAndItsNextPassSettles(t *t
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	schema := installedSchema(t)
+	if !t.Run("synchronous stamp boundary", func(t *testing.T) {
+		const markdown = ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n"
+		tree, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree.Children[0].SetID("")
+		doc := crdt.New()
+		fragment := doc.GetXmlFragment(fragmentName)
+		if err := doc.TransactE(func(tx *crdt.Transaction) error {
+			return pmdoc.Update(tx, fragment, tree)
+		}); err != nil {
+			t.Fatalf("seed the synchronous stamp document: %v", err)
+		}
+		var stamped *pmdoc.Node
+		var minted int
+		var mapping []stampedAsk
+		var moved bool
+		var indexPanic runtime.Error
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if bounds, ok := recovered.(runtime.Error); ok && strings.Contains(bounds.Error(), "index out of range") {
+						indexPanic = bounds
+						return
+					}
+					panic(recovered)
+				}
+			}()
+			stamped, minted, mapping, moved, err = stampBlockIDs(doc, nil, nil, func() {
+				if installErr := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); installErr != nil {
+					t.Errorf("install between the synchronous stamp's walks: %v", installErr)
+				}
+			})
+		}()
+		if indexPanic != nil {
+			t.Fatalf("the synchronous stamp indexed mismatched waiting-type walks: %v; want minted ids and no mapping", indexPanic)
+		}
+		if err != nil || !moved || minted == 0 || len(mapping) != 0 || stamped == nil {
+			t.Fatalf("the synchronous stamp returned tree %v, minted %d, mapping %+v, moved %t (%v); want minted ids and no mapping", stamped != nil, minted, mapping, moved, err)
+		}
+		if repairs := pmdoc.BlockIDRepairCount(stamped); repairs != 0 {
+			t.Errorf("the synchronous stamp left %d block ids owed, want none", repairs)
+		}
+	}) {
+		return
+	}
+	if err := pmdoc.Install(schema); err != nil {
+		t.Fatal(err)
+	}
 	service, id := newResidentReadService(t, "Outside paragraph.\n")
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	typeUnstampedBlock(t, peer, ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::")
@@ -285,21 +338,57 @@ func TestASecondInstallDuringASettlementsVersionRenderAfterItsRepairsStoresTheVe
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	service, id := newUnreadableAskService(t)
-	versions, _ := documentRowCounts(t, service, id)
-	checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1, 3: 1, 4: pmdoc.BuiltSchemaVersion() + 1})
-	settleCurrentGeneration(t, service, id)
-	if got := checks.Load(); got < 4 {
-		t.Fatalf("the settlement ran %d write checks after the first install, want both tries checked twice", got)
-	}
-	state := service.room(id)
-	state.mu.Lock()
-	failed := state.failed
-	state.mu.Unlock()
-	if failed == nil {
-		t.Error("after two moves in each try at the version of a settlement that wrote repairs the room is open, want it failed")
-	}
-	if got, _ := documentRowCounts(t, service, id); got != versions {
-		t.Errorf("the settlement left %d versions, want the %d before it", got, versions)
+	for _, stamp := range []bool{false, true} {
+		name := "repair alone"
+		if stamp {
+			name = "stamp and repair"
+		}
+		t.Run(name, func(t *testing.T) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			service, id := newUnreadableAskService(t)
+			if stamp {
+				peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+				typeUnstampedBlock(t, peer, typedOnAPage)
+				waitForLandedAppends(t, service, id)
+				if repairs := storedBlockIDRepairs(t, service, id); repairs == 0 {
+					t.Fatal("the repaired settlement's fixture owes no stamp")
+				}
+			}
+			waitForLandedAppends(t, service, id)
+			versions, updates := documentRowCounts(t, service, id)
+			var eventsBefore int
+			if err := service.store.Pool.QueryRow(t.Context(), `select count(*) from events where payload->>'artifact_id' = $1`, id).Scan(&eventsBefore); err != nil {
+				t.Fatal(err)
+			}
+			checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1, 3: 1, 4: pmdoc.BuiltSchemaVersion() + 1})
+			settleCurrentGeneration(t, service, id)
+			if got := checks.Load(); got < 4 {
+				t.Fatalf("the settlement ran %d write checks after the first install, want both tries checked twice", got)
+			}
+			state := service.room(id)
+			state.mu.Lock()
+			failed := state.failed
+			state.mu.Unlock()
+			if failed == nil {
+				t.Error("after two moves in each try at the version of a settlement that wrote repairs the room is open, want it failed")
+			}
+			if !errors.Is(failed, ErrSchemaChangedDuringWrite) {
+				t.Errorf("the repaired settlement failed with %v, want the repeated schema move's refusal", failed)
+			}
+			if got, storedUpdates := documentRowCounts(t, service, id); got != versions {
+				t.Errorf("the settlement left %d versions, want the %d before it", got, versions)
+			} else if storedUpdates != updates {
+				t.Errorf("the abandoned repaired settlement stored %d updates, want the %d before it", storedUpdates, updates)
+			}
+			var eventsAfter int
+			if err := service.store.Pool.QueryRow(t.Context(), `select count(*) from events where payload->>'artifact_id' = $1`, id).Scan(&eventsAfter); err != nil {
+				t.Fatal(err)
+			}
+			if eventsAfter != eventsBefore {
+				t.Errorf("the abandoned repaired settlement left %d events, want the %d before it", eventsAfter, eventsBefore)
+			}
+		})
 	}
 }
