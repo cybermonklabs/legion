@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises
 import { dirname, join } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import paneArgv from "../../contracts/fixtures/launcher/claude-pane-argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   keepTranscriptSources,
@@ -40,6 +41,8 @@ interface ClaudeRecording {
 
 interface Launch {
   readonly argv?: readonly string[]
+  /** The session that `legion claude-bridge` started in this pane. */
+  readonly pane?: string
   readonly pluginData?: string
   readonly pod?: string
 }
@@ -53,7 +56,7 @@ async function claudeHome(name: string) {
 
   const begin = async (
     start: ClaudeStart,
-    { argv, pluginData = join(home, "data"), pod }: Launch = {},
+    { argv, pane, pluginData = join(home, "data"), pod }: Launch = {},
   ): Promise<void> => {
     const transcript = transcriptOf(start.session_id)
     const rows = transcripts[start.session_id] ?? []
@@ -70,6 +73,7 @@ async function claudeHome(name: string) {
       {
         ...env,
         CLAUDE_PLUGIN_DATA: pluginData,
+        ...(pane === undefined ? {} : { LEGION_CLAUDE_SESSION_ID: pane }),
         ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       },
       argv,
@@ -126,6 +130,20 @@ test.each(["2.1.311", "2.1.358"])(
     await expectStated(await serve(branch.session_id), branch.session_id, chain)
   },
 )
+
+test("the session that a Legion pane started is known, and one that its agent starts there is not", async () => {
+  const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first, other] = starts
+  const statedOf = (session: string) =>
+    statedSources(readKeptSourcesSync(transcriptOf(session)), session)
+  const own = { argv: paneArgv.slice(1), pane: first.session_id }
+
+  await begin(first, own)
+  expect(statedOf(first.session_id)).toEqual(NONE)
+
+  await begin({ ...other, rows: 0, source: "startup" }, own)
+  expect(statedOf(other.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+})
 
 test("a Claude Code fork whose parent nothing names, or whose parent this plugin did not see begin, cannot tell", async () => {
   const { begin, serve, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
@@ -211,6 +229,7 @@ test.each<[string, string | undefined, readonly string[], number, TranscriptSour
     const start = {
       configDir: config,
       launch: () => ({ argv: ["claude", ...argv] }),
+      inPane: false,
       previous: async () => undefined,
       source,
       transcript,
@@ -226,6 +245,7 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
     claudeSources({
       configDir: config,
       launch: () => ({ line }),
+      inPane: false,
       previous: async () => undefined,
       source,
       transcript: transcriptOf(fork.session_id),

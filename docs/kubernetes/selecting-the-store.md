@@ -303,17 +303,17 @@ Under `postgres` the pointer is what keeps the shim from exporting the mounted U
 A relaunch continues the transcript with `--resume <session id>`, the id read from the recorded path.
 
 **Where a Claude Code session lives across pods.**
-The transcript and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-So the pod's launcher keeps both in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
+The transcript, claude-envoy's list of the sessions whose words it holds, and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+So the pod's launcher keeps all three in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
 the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
-the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
+the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, the list beside it, `<id>.envoy-sources.json`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
 The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
 The keeper checks for changes on a two-second ticker.
 Each periodic save pass runs synchronously with a ten-second timeout.
-It saves the transcript only up to its last newline.
+It saves the list before the transcript, and each of the two only up to its last newline.
 Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
 When another writer has moved the row, the launcher stops saving that file and logs it.
 It never overwrites the row.

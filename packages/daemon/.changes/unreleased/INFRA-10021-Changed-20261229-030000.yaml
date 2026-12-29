@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A pod's launcher keeps one more file of a Claude Code session in the session table:
+  `<session-id>.envoy-sources.json`, the list that claude-envoy writes beside the transcript, of the
+  other sessions whose words it holds. A resume in a new pod gets it back with the transcript, so
+  the session still says where its transcript comes from.
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-10021

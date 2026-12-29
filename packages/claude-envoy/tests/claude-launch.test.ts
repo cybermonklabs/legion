@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import pane from "../../contracts/fixtures/launcher/claude-pane-argv.json"
 import { forkedConversation, opensNoConversation } from "../src/claude-launch"
 
 const ID = "af5e1839-1f85-4729-a9bb-0c9c30d83786"
@@ -35,6 +36,13 @@ test.each<[string, readonly string[], boolean, boolean]>([
     expect(opensNoConversation({ line: ["claude", ...words].join(" ") })).toBe(line)
   },
 )
+
+test("a Legion pane's own start opens no conversation, and the same options elsewhere can", () => {
+  expect(opensNoConversation({ argv: pane }, true)).toBe(true)
+  expect(opensNoConversation({ argv: pane })).toBe(false)
+  const resumed = pane.map((word) => (word === "--session-id" ? "--resume" : word))
+  expect(opensNoConversation({ argv: resumed }, true)).toBe(false)
+})
 
 test("arguments that nobody could read, or that could be cut off, prove nothing", () => {
   expect(opensNoConversation(undefined)).toBe(false)

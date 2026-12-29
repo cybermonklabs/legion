@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,6 +201,58 @@ func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	testwait.Receive(t, "the periodic save after the newline", saved)
 	c.wantRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n", "once the line was finished")
 	finish()
+}
+
+// TestAClaudeSessionKeepsItsListOfSources loses the disk between two generations. The child finds the list as it was saved, and
+// where only the transcript was ever saved, as by an earlier launcher, it finds none, which the plugin reads as unknown.
+func TestAClaudeSessionKeepsItsListOfSources(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	list := strings.TrimSuffix(c.transcript, ".jsonl") + SourcesSuffix
+	first, second := `{"session":"a","complete":true,"sources":[]}`+"\n", `{"session":"b","complete":false,"sources":[]}`+"\n"
+	generation := uint64(0)
+	resumed := func(want string) {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(c.configDir, "projects")); err != nil {
+			t.Fatal(err)
+		}
+		generation++
+		told := filepath.Join(t.TempDir(), "seen")
+		c.launch(generation, seeing(list, told), true)
+		if got := seen(t, told); got != want {
+			t.Errorf("generation %d finds the list %q at its start, want %q", generation, got, want)
+		}
+	}
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	resumed("missing")
+	write(t, list, first, time.Now())
+	c.stopSaving(generation)
+	resumed(first)
+	appendTo(t, list, second)
+	c.stopSaving(generation)
+	resumed(first + second)
+	c.stopSaving(generation)
+}
+
+func TestAClaudeSaveKeepsTheListOfSourcesBeforeTheTranscript(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
+	var written []string
+	record := func(write rowWrite) rowWrite {
+		return func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error {
+			written = append(written, path)
+			return write(ctx, conn, path, saved, content, mtime)
+		}
+	}
+	c.k.appendRow, c.k.replaceRow = record(ompsessions.Append), record(ompsessions.Replace)
+	list := strings.TrimSuffix(c.transcript, ".jsonl") + SourcesSuffix
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	write(t, list, "{\"session\":\"a\"}\n", time.Now())
+	c.save()
+	if want := []string{list, c.transcript}; !slices.Equal(written, want) {
+		t.Errorf("one save wrote %q, want %q", written, want)
+	}
 }
 
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {

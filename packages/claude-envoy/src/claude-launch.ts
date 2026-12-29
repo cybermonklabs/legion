@@ -75,6 +75,17 @@ const HARMLESS_OPTIONS: Options = {
   "-w": "optional",
 }
 
+/**
+ * What `legion claude-bridge` starts a pane's session with besides. The bridge writes only turns of
+ * a user into that input, so nothing in it can be another agent's answer.
+ */
+const PANE_OPTIONS: Options = {
+  ...HARMLESS_OPTIONS,
+  "--append-system-prompt-file": "value",
+  "--input-format": "value",
+  "--thinking-display": "value",
+}
+
 const FORK_OPTIONS: Options = {
   ...HARMLESS_OPTIONS,
   "--fork-session": "flag",
@@ -134,18 +145,19 @@ const PS_LINE_MAX_CHARS = 4_095
 /**
  * Whether these arguments open no conversation. A line of `ps` has lost its quotes, so a word of the
  * prompt looks like an option there: the line proves something only where each word that begins with
- * a dash is harmless, whoever wrote it.
+ * a dash is harmless, whoever wrote it. `inPane` says that the bridge of a Legion pane started it.
  */
-export function opensNoConversation(args: ProcessArguments | undefined): boolean {
+export function opensNoConversation(args: ProcessArguments | undefined, inPane = false): boolean {
   if (args === undefined) return false
+  const harmless = inPane ? PANE_OPTIONS : HARMLESS_OPTIONS
   if ("argv" in args) {
-    return Boolean(args.argv[0]) && readOptions(args.argv, HARMLESS_OPTIONS) !== undefined
+    return Boolean(args.argv[0]) && readOptions(args.argv, harmless) !== undefined
   }
   const line = args.line.trim()
   if (line === "" || line.length >= PS_LINE_MAX_CHARS) return false
   return line
     .split(/\s+/)
-    .every((word) => !word.startsWith("-") || readOption(word, HARMLESS_OPTIONS) !== undefined)
+    .every((word) => !word.startsWith("-") || readOption(word, harmless) !== undefined)
 }
 
 /** What `--resume` names where these arguments fork one conversation. A line of `ps` never shows it. */

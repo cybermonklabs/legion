@@ -126,6 +126,8 @@ export interface ClaudeTranscriptStart {
   readonly transcript: string
   readonly source: string | undefined
   readonly launch: () => ProcessArguments | undefined
+  /** Whether a Legion pane's bridge started this session. */
+  readonly inPane: boolean
   /** The session that this process served before this one. */
   readonly previous: () => Promise<string | undefined>
 }
@@ -146,7 +148,8 @@ async function sessionLeft(start: ClaudeTranscriptStart, copy: Copy): Promise<st
 /** What Claude Code shows of a transcript's sources as its SessionStart hook runs. */
 export async function claudeSources(start: ClaudeTranscriptStart): Promise<KeptSources> {
   const copy = await readCopy(start.transcript)
-  if (start.source === "startup" && !copy.rows && opensNoConversation(start.launch())) {
+  const began = start.source === "startup" && !copy.rows
+  if (began && opensNoConversation(start.launch(), start.inPane)) {
     return { complete: true, sessions: [] }
   }
   const left = await sessionLeft(start, copy)

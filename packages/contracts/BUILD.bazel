@@ -192,6 +192,7 @@ filegroup(
         "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/launcher/claude-pane-argv.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -413,6 +414,12 @@ exports_files(
 exports_files(
     ["fixtures/shown-values.json"],
     visibility = ["//packages/envoy/going/eval:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/launcher/claude-pane-argv.json"],
+    visibility = ["//packages/daemon/internal/claudelaunch:__pkg__"],
 )
 
 # keep

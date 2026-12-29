@@ -195,6 +195,8 @@ async function keepSources(input: z.infer<typeof OpenAsksInput>): Promise<void> 
       sources: () =>
         claudeSources({
           configDir: dirname(dirname(dirname(transcript))),
+          // An agent's own `claude` in the pane inherits the variable and has another session.
+          inPane: process.env["LEGION_CLAUDE_SESSION_ID"] === input.session_id,
           launch: () => commandLine(process.ppid),
           previous: async () =>
             pluginData === undefined ? undefined : servedBefore(pluginData, process.ppid),

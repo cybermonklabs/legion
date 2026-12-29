@@ -25,6 +25,10 @@ import (
 
 const SavedMarkerSuffix = ".legion-saved"
 
+// SourcesSuffix ends the name of the list that claude-envoy keeps beside a transcript, of the other sessions whose words it
+// holds (packages/claude-envoy/src/transcript-sources.ts).
+const SourcesSuffix = ".envoy-sources.json"
+
 const saveInterval = 2 * time.Second
 
 const saveTimeout = 10 * time.Second
@@ -121,7 +125,8 @@ type claudeKeeper struct {
 	session               string
 	conn                  *ompsessions.Conn
 	tablesOff             bool
-	transcript, record    *keptFile
+	transcript, sources   *keptFile
+	record                *keptFile
 	appendRow, replaceRow rowWrite
 	ctx                   context.Context
 	interrupt             context.CancelFunc
@@ -181,6 +186,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
+		sources:    &keptFile{lines: true, keptState: keptState{saved: ompsessions.Absent}},
 		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
@@ -190,11 +196,20 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		if id != session {
 			return nil, refuse("the resumed transcript %s is session %s's", resume, id)
 		}
-		k.transcript.path = filepath.Clean(resume)
+		k.nameTranscript(filepath.Clean(resume))
 	}
 	k.ctx, k.interrupt = context.WithCancel(context.Background())
 	return k, nil
 }
+
+func (k *claudeKeeper) nameTranscript(path string) {
+	k.transcript.path = path
+	k.sources.path = strings.TrimSuffix(path, ".jsonl") + SourcesSuffix
+}
+
+// files has the list of sources before the transcript: a pod lost between the two saves must leave no transcript whose list
+// calls itself whole without the session that a later line names.
+func (k *claudeKeeper) files() [3]*keptFile { return [...]*keptFile{k.sources, k.transcript, k.record} }
 
 func (k *claudeKeeper) takeSeams(cfg Config) {
 	if k == nil {
@@ -224,7 +239,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range [...]*keptFile{k.transcript, k.record} {
+	for _, f := range k.files() {
 		if err := k.restore(ctx, f); err != nil {
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
@@ -334,14 +349,14 @@ func (k *claudeKeeper) close() {
 }
 
 func (k *claudeKeeper) save(ctx context.Context) {
-	for _, f := range [...]*keptFile{k.transcript, k.record} {
-		if f.stopped {
-			continue
+	if k.transcript.path == "" {
+		if path := k.find(); path != "" {
+			k.nameTranscript(path)
 		}
-		if f.path == "" {
-			if f.path = k.find(); f.path == "" {
-				continue
-			}
+	}
+	for _, f := range k.files() {
+		if f.stopped || f.path == "" {
+			continue
 		}
 		if err := k.saveFile(ctx, f); err != nil {
 			var moved *ompsessions.MovedError
