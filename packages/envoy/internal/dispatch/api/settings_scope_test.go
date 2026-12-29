@@ -159,7 +159,7 @@ func controllerRuleRoutes(routes []apiRoute) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
