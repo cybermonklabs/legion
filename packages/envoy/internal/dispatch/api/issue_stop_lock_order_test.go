@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -80,7 +81,14 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	putUnderForStopLockTest(t, rig, child, root)
 	newDescendant := rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	holder := holdOwnerForStopLockTest(t, rig, root)
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select 1 from issues where key = $1 for update`, root); err != nil {
+		t.Fatalf("hold the issues row of %s: %v", root, err)
+	}
 	stop := func() *http.Request {
 		request := withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
 			map[string]any{"labels": []string{}}, "", ""), brokerTestPerson).WithContext(ctx)
@@ -94,7 +102,7 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 		t.Fatalf("move %s under %s outside the dependency locks while the stop waits: %v", newDescendant, child, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the first owner: %v", err)
+		t.Fatalf("release the row of %s: %v", root, err)
 	}
 	refused := awaitResponse(t, responses)
 	if refused.Code != http.StatusConflict || refusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() {
@@ -113,6 +121,64 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
 		t.Fatalf("successful retry notified %v, want exactly %v", got, want)
+	}
+}
+
+func TestAStopReadsWhatItStopsAgainAfterItsWait(t *testing.T) {
+	t.Parallel()
+	unlabelled := map[string]any{"labels": []string{}}
+	for _, tc := range []struct {
+		name   string
+		status string
+		label  string
+		fields map[string]any
+		change func(ctx context.Context, pool *store.Pool, root, child, other string) error
+		joined bool
+	}{
+		{"an issue joined its descendants", "in_progress", "legion", unlabelled, func(ctx context.Context, pool *store.Pool, _, child, other string) error {
+			_, err := pool.Exec(ctx, `update issues set parent_key = $1 where key = $2`, child, other)
+			return err
+		}, true},
+		{"it got the legion label", "in_progress", "urgent", unlabelled, func(ctx context.Context, pool *store.Pool, root, _, _ string) error {
+			_, err := pool.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root)
+			return err
+		}, false},
+		{"it left the parked statuses", "backlog", "legion", map[string]any{"status": "icebox"}, func(ctx context.Context, pool *store.Pool, root, _, _ string) error {
+			_, err := pool.Exec(ctx, `update issues set status = 'in_progress' where key = $1`, root)
+			return err
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
+			root := rig.issueIn(t, brokerTestProject, "", tc.status, tc.label)
+			child := rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")
+			other := rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+			holder := holdOwnerForStopLockTest(t, rig, root)
+			stops := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				stops <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
+					tc.fields, "", ""), brokerTestPerson).WithContext(t.Context()))
+			}()
+			waitForStopPatch(t, holder, stops)
+			if err := tc.change(t.Context(), rig.database.Pool, root, child, other); err != nil {
+				t.Fatalf("change what the stop of %s stops while it waits: %v", root, err)
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("release the owner of %s: %v", root, err)
+			}
+			if stopped := awaitResponse(t, stops); stopped.Code != http.StatusOK {
+				t.Fatalf("stop %s: HTTP %d %s", root, stopped.Code, stopped.Body)
+			}
+			want := []string{child}
+			if tc.joined {
+				want = append(want, other)
+			}
+			slices.Sort(want)
+			if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
+				t.Fatalf("the stop of %s notified %v, want exactly %v", root, got, want)
+			}
+		})
 	}
 }
 
@@ -160,23 +226,14 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 		reparents <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+running,
 			map[string]string{"parent": closedChild}, "", ""), brokerTestPerson).WithContext(ctx))
 	}()
-	landedEarly := false
-	testwait.Until(t, "the reparent to queue behind the held stop, or to answer", func() (int, bool) {
-		if len(reparents) > 0 {
-			landedEarly = true
-			return 0, true
-		}
-		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, IssuePatchApplicationName)
-		if err != nil {
-			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
-		}
-		return waiting, waiting == 2
-	})
+	moved, landedEarly := storetest.AwaitWriterInMemory(t, rig.database, "the reparent", reparents)
 	if err := rowHolder.Commit(ctx); err != nil {
 		t.Fatalf("release the row of %s: %v", openChild, err)
 	}
 	stopped := awaitResponse(t, stops)
-	moved := awaitResponse(t, reparents)
+	if !landedEarly {
+		moved = awaitResponse(t, reparents)
+	}
 	notified := reachedBy(stopNotices(t, rig))
 	if landedEarly {
 		t.Fatalf("the reparent of %s under %s answered HTTP %d while the stop of %s was held between its recheck and its commit; "+
@@ -222,27 +279,29 @@ func TestAStopTheWriteDidNotPlanIsRefusedAndItsRetryStops(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
+			const write = "the unplanned stop"
+			trace := newCrossRankTrace(func(s crossRankStatement) bool {
+				return s.Request == write && strings.HasPrefix(s.SQL, "select labels from issues")
+			})
+			defer trace.Release()
+			rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true, tracer: trace, settle: time.Hour})
 			root := rig.issueIn(t, brokerTestProject, "", "in_progress", "urgent")
 			var want []string
 			if tc.openChild {
 				want = []string{rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")}
 			}
 			ctx := t.Context()
-			holder := holdOwnerForStopLockTest(t, rig, root)
 			fields := map[string]any{"labels": []string{"urgent"}}
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				responses <- rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root, fields, "", ""),
-					brokerTestPerson).WithContext(ctx))
+					brokerTestPerson).WithContext(crossRankMark(ctx, write)))
 			}()
-			waitForStopPatch(t, holder, responses)
-			if _, err := holder.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root); err != nil {
-				t.Fatalf("add legion to %s while the write waits: %v", root, err)
+			testwait.Receive(t, "the write to read the labels of its issue", trace.arrived)
+			if _, err := rig.database.Pool.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root); err != nil {
+				t.Fatalf("add legion to %s before the write takes its lock: %v", root, err)
 			}
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatalf("release the owner of %s: %v", root, err)
-			}
+			trace.Release()
 			refused := awaitResponse(t, responses)
 			if refused.Code != http.StatusConflict || refusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
 				!strings.Contains(refused.Body.String(), tc.wantMessage) {
@@ -323,7 +382,7 @@ func putUnderForStopLockTest(t *testing.T, rig *legionStatusRig, child, root str
 func waitForStopPatch(t *testing.T, holder pgx.Tx, responses <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, "the patch backend to block on the held owner lock", "the stop patch", responses, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, IssuePatchApplicationName, holder.Conn().Config().RuntimeParams["application_name"])
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}
