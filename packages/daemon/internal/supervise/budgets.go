@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -410,6 +411,36 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", err
 	}
 	return forgot, nil
+}
+
+// PrepareTaskRetry lifts the stop of a worker a person or the controller stopped while it held the delivery of
+// the task launch it took, so that the task reconcile gives it the next launch. It acts only on the stopped
+// claim the retry read: the same generation, the same binding and the same launch. Any other claim, or a claim
+// whose launch or generation moved on, is refused, so a replayed or stale retry starts nothing.
+func (m *Machine) PrepareTaskRetry(ctx context.Context, launch claim.TaskLaunch, binding string, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "PrepareTaskRetry"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	held := m.claim.Pending
+	if !RunsNothingState(m.claim.State) || held == nil || held.TaskLaunch == nil ||
+		*held.TaskLaunch != launch || held.ID != binding || m.claim.Generation != generation {
+		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
+			Reason: "the claim no longer holds the stopped launch this retry read; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	}
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+	}
+	m.log.Info("supervise: a retry a person or the controller asked lifts the stop of a claim holding its task launch",
+		"launch", launch.Launch, "attempt", launch.Attempt, "task", launch.Task, "issue", launch.Issue,
+		"stoppedStartRow", m.claim.StoppedStartRow)
+	if err := m.liftStop(ctx); err != nil {
+		return err
+	}
+	return m.persist(ctx)
 }
 
 func (m *Machine) launchBudgetSpent() bool {
