@@ -656,6 +656,20 @@ func TestBazelSummaryCoversBothFailedTests(t *testing.T) {
 			}
 		})
 	}
+	t.Run("flaky test appears only in test summaries", func(t *testing.T) {
+		bep := strings.Replace(stream, `"overallStatus":"TIMEOUT"`, `"overallStatus":"FLAKY"`, 1)
+		record := common + strings.Replace(summaries, `"status":"TIMEOUT"`, `"status":"FLAKY"`, 1) +
+			`,"failed_targets":[` + firstFailure + `]}`
+		zipped := stagingZip(t, "bep.json", []byte(bep),
+			stagingZipMember{"ci-failed-targets.json", []byte(record)},
+			stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+		cause := oneJobBEPFailures(t, zipped).StagingCause(nil, nil)
+		if cause.Unknown != "" || cause.Complete || len(cause.Targets) != 2 ||
+			cause.Targets[0].Label != "//pkg:x_test" || cause.Targets[0].Status != "FAILED" ||
+			cause.Targets[1].Label != "//pkg:y_test" || cause.Targets[1].Status != "FLAKY" {
+			t.Fatalf("want the failed and flaky test diagnostics without a contradiction: %+v", cause)
+		}
+	})
 }
 
 func TestBazelDuplicateConfiguredTestSummaries(t *testing.T) {
@@ -696,7 +710,8 @@ func TestBazelDuplicateConfiguredTestSummaries(t *testing.T) {
 }
 
 func TestBazelBuildSummaryMatchesConfiguredFailure(t *testing.T) {
-	const summary = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","termination":"exited","event_file":"complete","command":"build","exit_code":1,"failed_targets":[{"label":"//:required","configuration":"k8","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"build"}]}`
+	const failure = `{"label":"//:required","configuration":"k8","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"build"}`
+	const summary = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","termination":"exited","event_file":"complete","command":"build","exit_code":1,"failed_targets":[` + failure + `]}`
 	stream := stagedBEP(strings.Replace(failedBuildBEP, `"label":"//:required"`, `"label":"@@//:required","configuration":{"id":"k8"}`, 1))
 	for _, tc := range []struct {
 		name, record string
@@ -706,6 +721,8 @@ func TestBazelBuildSummaryMatchesConfiguredFailure(t *testing.T) {
 		{"different target", strings.Replace(summary, "//:required", "//:other", 1), true},
 		{"untyped different target", strings.ReplaceAll(strings.Replace(summary, "//:required", "//:other", 1), `"kind":"build_failure",`, ""), true},
 		{"unknown outcome kind", strings.Replace(summary, `"kind":"build_failure"`, `"kind":"other"`, 1), true},
+		{"matching plus spurious build failure", strings.Replace(summary, failure, failure+`,`+strings.Replace(failure, "//:required", "//:other", 1), 1), true},
+		{"matching plus unknown outcome kind", strings.Replace(summary, failure, failure+`,`+strings.Replace(failure, `"kind":"build_failure"`, `"kind":"other"`, 1), 1), true},
 		{"different configuration", strings.Replace(summary, "k8", "arm64", 1), true},
 		{"different status", strings.Replace(summary, "FAILED_TO_BUILD", "PASSED", 1), true},
 	} {
