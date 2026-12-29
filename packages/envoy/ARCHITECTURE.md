@@ -197,7 +197,8 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
-- The source issue owns task custody, confirmation, release, reports and failure rounds. A write that needs current authority from a different executing issue locks both owners in key order.
+- The source issue owns task custody, confirmation, release, reports and failure rounds.
+  A write that needs current authority from a different executing issue locks both owners in key order.
   A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
@@ -207,14 +208,18 @@ The three share one module, which pins their dependency versions, and one image;
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
 
-- Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process. The database records the confirmation under the dependency lock, which the plan and relationship writers share. The registration floor survives deletion of the last cross-issue need. The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
+- Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process.
+  The database records the confirmation under the dependency lock, which the plan and relationship writers share.
+  The registration floor survives deletion of the last cross-issue need.
+  The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
   An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
   A proven worker session may submit its bound report while its daemon is unavailable.
   A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
-  For a late tester report, Dispatch uses the applicable results at its tested revision once. If they are inconclusive, it tells the architect and does not decide the report later.
+  For a late tester report, Dispatch uses the applicable results at its tested revision once.
+  If they are inconclusive, it tells the architect and does not decide the report later.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 
@@ -328,8 +333,10 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
   The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.
   A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
-  Missing or stale scope holds a merge. An explicitly empty scope adds no check gate.
-  Each of these writes leaves a database mark until a publisher records the new scope: a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
+  Missing or stale scope holds a merge.
+  An explicitly empty scope adds no check gate.
+  Each of these writes leaves a database mark until a publisher records the new scope:
+  a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
   A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
 
 - A check state is published from an answer, never from a failure to get one.
