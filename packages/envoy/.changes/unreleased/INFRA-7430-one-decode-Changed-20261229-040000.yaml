@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A cold agent edit loads before taking the document's lock and normally decodes the stored history once into the document it edits.
+  Under the lock it streams newer rows into that document only while the history generation and bounds still match; a replaced history or an ineligible catch-up reloads the stored history.
+  If the edit crosses the decode-cap bound, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, so separately stored keystrokes do not cause an unnecessary rebuild.
+  LoadBeforeLock now takes the document's edit turn and returns a release function that the API calls immediately after a successful commit, before post-commit checks or response writes; errors release it on return.
+  Conditional edits count toward the shared queue of 32; edits without a precondition wait without a counted place and are never refused as busy.
+  A load failure releases the turn and returns its refusal or cancellation without a silent retry; empty unconditional edits skip the preload.
+  After commit, a cold edit reuses its written document for the loss check only when it was never installed as a room shadow and the stored generation, head and delete count still match, so a refused page flush cannot report committed text as lost even after a later shadow apply fails.
+  The decode-cap check encodes and decodes only when the stored and parked struct bound can exceed the cap, including skip entries around parked updates.
+time: 2026-12-29T04:00:00Z
+custom:
+  Issue: INFRA-7430

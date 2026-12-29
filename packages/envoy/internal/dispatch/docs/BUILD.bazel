@@ -82,6 +82,7 @@ go_library(
         "pending_author_rows.go",
         "pending_authors.go",
         "persistence.go",
+        "preloaded_edit.go",
         "read_cache.go",
         "rebuild.go",
         "reference_excerpts.go",
@@ -199,6 +200,9 @@ _DECODE_CAP_REBUILDS = [
 ]
 
 # keep
+_DECODE_CAP_CHECK = ["TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap"]
+
+# keep
 _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
@@ -221,6 +225,10 @@ _EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
 
 # keep
 _EDIT_REBUILD_REFUSALS = [
+    "TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused",
+    "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
+    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
@@ -311,6 +319,7 @@ go_test(
         "closed_settlement_bound_test.go",
         "closed_settlement_test.go",
         "closed_version_blocks_test.go",
+        "cold_edit_lock_bench_test.go",
         "cold_edit_test.go",
         "commit_classification_hooks_test.go",
         "commit_classification_test.go",
@@ -396,6 +405,7 @@ go_test(
         "graph_previous_release_overwritten_test.go",
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
+        "growth_plain_test.go",
         "growth_test.go",
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
@@ -461,6 +471,8 @@ go_test(
         "plan_task_size_text_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
+        "preloaded_edit_cap_test.go",
+        "preloaded_edit_test.go",
         "process_pair_test.go",
         "prose_fixture_test.go",
         "proven_authors_test.go",
@@ -658,7 +670,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -803,6 +815,21 @@ go_test_part(
         anchored(["TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap"]),
         "-test.v",
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_decode_cap_check_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_DECODE_CAP_CHECK),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 
