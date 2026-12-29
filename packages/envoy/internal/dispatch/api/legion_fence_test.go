@@ -2688,7 +2688,7 @@ func TestARefusedCloseSettlementLeavesItsRoom(t *testing.T) {
 // document's lock the settlement holds; the fence is raised to 3, and released, the settlement is
 // refused at its step and the other process's append commits before the stamp's own transaction
 // takes the document's lock. That transaction finds the stored head past the room's, catches the
-// room up as the settlement's first read does (docs' settlement.catchUpToHead), and stores the stamp
+// room up as the settlement's first read does (docs' settlement.readLocked), and stores the stamp
 // after the append: the close answers 409 STALE_EPOCH, the issue stays open, no room failed, the
 // store holds the append and the stamp and no more versions or asks, and the stored document, the
 // room and the browser read alike, the other process's paragraph and the stamped block ids in each.

@@ -157,8 +157,6 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
-// grantReaderUnread grants dispatch_reader each of names in tx and requires that it could not read
-// them there before, so that a later census of tx finds the other unread columns alone.
 func grantReaderUnread(t *testing.T, tx pgx.Tx, names []string) {
 	t.Helper()
 	unread := unreadColumns(readColumnCensus(t, tx))

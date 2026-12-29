@@ -2063,9 +2063,6 @@ func (e *BeforeCommitError) Unwrap() error { return e.Err }
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: the Legion fence's
-// (WithFenceStep), then its request-write steps, in installation order, then its ordinary steps, in
-// installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)

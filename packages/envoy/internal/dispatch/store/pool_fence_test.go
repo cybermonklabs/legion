@@ -25,7 +25,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 // step's refusal rolls the transaction back before any COMMIT is sent: nothing it wrote is stored,
 // no step after it runs, the caller's hold mark is cleared, and Commit answers a *BeforeCommitError
 // through which errors.Is and errors.As find the step's own error. A transaction that has already
-// failed takes neither step, and Commit answers pgx's rollback.
+// failed takes none of them, and Commit answers pgx's rollback.
 func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
