@@ -150,7 +150,8 @@ test("a command's row says what it runs, that it runs and for how long, and open
   }
 });
 
-test("a command that ended with exit code 0, or with none, names no exit code", () => {
+test("a command that ended with exit code 0, or with none, names no exit code", async () => {
+  const user = userEvent.setup();
   draw([
     callFrame(1, [
       { ...BASH, toolCallId: "zero" },
@@ -165,6 +166,7 @@ test("a command that ended with exit code 0, or with none, names no exit code", 
     }),
     resultFrame(3, { endedAt: 4_000, isError: false, output: "ok", toolCallId: "none" }),
   ]);
+  await user.click(screen.getByTestId("agent-tool-run-header"));
   expect(screen.getAllByTestId("agent-tool-call").map(header)).toEqual([
     ["Run the parser tests", "done", "2s"],
     ["Run the parser tests", "done", "3s"],
