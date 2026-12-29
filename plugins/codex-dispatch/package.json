@@ -18,7 +18,7 @@
     "build": "bun build src/dispatch-server.ts --outfile dist/dispatch-server.js --target bun --format esm && bun build src/dispatch-hook.ts --outfile dist/dispatch-hook.js --target bun --format esm && bash ../../packages/envoy-client/scripts/build-dispatch-cli.sh dist",
     "prepack": "bash ../../scripts/fronted-pack-skills.sh",
     "postpack": "bash ../../scripts/fronted-pack-skills.sh --restore",
-    "typecheck": "bun x --no-install tsgo --noEmit"
+    "typecheck": "bun ../../packages/contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit"
   },
   "repository": {
     "type": "git",

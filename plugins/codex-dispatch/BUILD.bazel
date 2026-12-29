@@ -19,6 +19,7 @@ bun_script_test(
         ["**"],
         exclude = [".cache/**"],
     ) + [
+        "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
