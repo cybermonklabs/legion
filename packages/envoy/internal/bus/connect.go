@@ -330,7 +330,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
-		dial := (&socketRecordingDialer{net.Dialer{Timeout: next.Timeout}}).DialContext
+		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
 		}
@@ -352,6 +352,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			attempt.CloseLast()
 		case <-ctx.Done():
 			attempt.sever()
 			go func() {
