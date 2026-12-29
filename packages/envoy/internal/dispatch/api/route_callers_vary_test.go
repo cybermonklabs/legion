@@ -497,6 +497,8 @@ func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
 	}
 	id := v.mount.pathValue(built.send.target, "{id}")
 	v.exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1::uuid and attempt = 1`, id, session.ID)
+	v.exec(t, `update comments set direct_session_id = case when issue_key is null and artifact_id is null then $2 end where id = $1::uuid`,
+		id, session.ID)
 	if v.mount.acceptsAttempt() {
 		v.exec(t, `update comment_mentions set target = 'session:' || $2::text where comment_id = $1::uuid`, id, session.ID)
 		v.exec(t, `update comment_deliveries set target = 'session:' || $2::text where comment_id = $1::uuid and attempt = 1`, id, session.ID)
