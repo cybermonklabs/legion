@@ -316,10 +316,9 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if owner.phase != OperatorPhaseHeld {
 			return 0
 		}
-		// No other grant can delete dispatch-ci or clickhouse-notifications on the notification stream.
-		// The rollout of the dedicated CI streams retires the first under a hold. The topology service
-		// makes the second again, so the operator keeps no create of it.
-		if name.family == consumerDispatchCI || name.family == consumerClickHouse || name.family == consumerRetention && name.generation < retentionGeneration {
+		// No other grant can delete dispatch-ci on the notification stream, and the rollout of the
+		// dedicated CI streams retires it under a hold.
+		if name.family == consumerDispatchCI || name.family == consumerRetention && name.generation < retentionGeneration {
 			return consumerDelete
 		}
 	case ownerClickHouse:

@@ -184,9 +184,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			if phase == natsgrant.OperatorPhaseHeld {
 				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts")
-				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci")
 				current, err := strconv.Atoi(strings.TrimPrefix(bus.RetentionDurable, "keep-to-max-age-g"))
 				require.NoError(t, err)
 				for generation := 1; generation < current; generation++ {
@@ -212,9 +212,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + bus.RetentionDurable,
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 				}, []string{
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
 				}, false)
 				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), decision.Owner)
@@ -241,11 +241,10 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 }
 
 // clickhouse-notifications across a hold, each call under the grant the auth service issues: the
-// topology service creates it at its row's configuration, the operator is refused its delete while
-// no hold is set or one is being prepared, the held operator deletes it and is refused its create,
-// and the topology service creates it again. The breaks it catches are either call left off the
-// owner list, the operator's create on it, and a delete kept outside the hold.
-func TestTheHeldOperatorDeletesClickHousesConsumerAndTheTopologyServiceMakesItAgain(t *testing.T) {
+// topology service creates it at its row's configuration, and the operator is refused its delete
+// and its create in each phase, the hold among them. The breaks it catches are the topology
+// service's create left off the owner list and either call kept for the operator.
+func TestTheTopologyServiceMakesClickHousesConsumerAndNoOperatorDeletesIt(t *testing.T) {
 	const (
 		create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
 		remove = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
@@ -308,17 +307,12 @@ func TestTheHeldOperatorDeletesClickHousesConsumerAndTheTopologyServiceMakesItAg
 	topologyClient := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, string(config.NATSTopology)), natsgrant.TopologyInbox)
 	requireHeld(false)
 	succeeds(t, topologyClient.Conn, create, body)
-	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
-		operator(phase).refused(t, remove, nil)
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+		client := operator(phase)
+		client.refused(t, remove, nil)
+		client.refused(t, create, body)
 		requireHeld(true)
 	}
-	held := operator(natsgrant.OperatorPhaseHeld)
-	succeeds(t, held.Conn, remove, nil)
-	requireHeld(false)
-	held.refused(t, create, body)
-	requireHeld(false)
-	succeeds(t, topologyClient.Conn, create, body)
-	requireHeld(true)
 }
 
 func TestProtectedConsumerCalloutRefusesToStartWithout(t *testing.T) {
