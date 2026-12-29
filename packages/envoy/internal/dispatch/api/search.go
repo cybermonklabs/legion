@@ -535,6 +535,7 @@ type searchStatements struct {
 	bm25ReadUntil             [searchBM25Paths]string
 	bm25ReadSeveralUntil      [searchBM25Paths]string
 	bm25ReadNames             [searchBM25Paths]bool
+	bm25SharedRead            [searchSeveralProjects + 1]string
 	builtinRead               [searchSeveralProjects + 1][searchUntil + 1]string
 	builtinReadNames          bool
 	bm25Count                 string
@@ -600,6 +601,13 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 			pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
 			pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
 			pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
+			if path == searchBM25Wide && k == 0 && !missing.Has(searchBM25Index) {
+				depths := searchBM25ProductionDepths
+				depths.pass = searchBM25PassRows
+				for projects := range pair.bm25SharedRead {
+					pair.bm25SharedRead[projects], _ = searchBM25ReadSQL(searchProjectScope(projects), searchSince, k, missing, path, depths)
+				}
+			}
 		}
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
@@ -749,6 +757,9 @@ func (s *server) searchSpan(ctx context.Context) time.Duration {
 func (s *server) startSearch(ctx context.Context, parameters searchParameters) (searchParameters, error) {
 	if parameters.clock == nil {
 		parameters.clock = s.clock()
+	}
+	if parameters.bm25PassLimits == (searchBM25PassLimits{}) {
+		parameters.bm25PassLimits = s.bm25PassLimits
 	}
 	if !parameters.deadline.IsZero() {
 		return parameters, nil

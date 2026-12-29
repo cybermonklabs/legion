@@ -36,22 +36,13 @@ type serverSearchState struct {
 	cutStatementBound      time.Duration
 	meaningStatementBound  time.Duration
 	relatedRecordRetrying  atomic.Int32
-	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
-	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
-	// at run time, and a process that ranks with BM25 or that will never rank with it changes no
-	// ranker, so no later search reads the catalog again.
+	bm25PassLimits         searchBM25PassLimits
 	searchReadSettled atomic.Pointer[store.SearchRead]
 }
 
 func registerSearchState(s *server, deps Deps) {
-	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
-	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
-	// Every input of the search pipeline's version is fixed for the process's life, so it is
-	// computed once here; it reads the build's commit, the identities of the embedder and of the
-	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
-	// and nothing else of Deps (searchPipelineInputsOf).
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 }
 
