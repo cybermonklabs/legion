@@ -74,7 +74,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
 			for _, definition := range roles {
 				if definition.Name == string(name) {
-					return record.PlanRole{Role: string(name), Type: definition.Type, Model: definition.Model, Prompt: definition.Prompt}, true, nil
+					return record.PlanRole{Role: string(name), Type: definition.Type, Model: definition.Model}, true, nil
 				}
 			}
 			return record.PlanRole{}, false, nil
