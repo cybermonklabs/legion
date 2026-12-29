@@ -81,7 +81,7 @@ func TestAContendedStatusWriteRunsAgainUnderItsKey(t *testing.T) {
 }
 
 // TestAnIssueChangedRefusalIsStillKeptUnderItsKey is the pair of the retries that run again: only
-// PARENT_CONTENDED is left out of a key's store. A 409 ISSUE_CHANGED under a key is answered again
+// PARENT_CONTENDED and RANK_CONTENDED are left out of a key's store. A 409 ISSUE_CHANGED under a key is answered again
 // from the stored copy and marked replayed.
 func TestAnIssueChangedRefusalIsStillKeptUnderItsKey(t *testing.T) {
 	t.Parallel()

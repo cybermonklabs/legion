@@ -66,7 +66,11 @@ export const issueFieldWrites = ({
           ),
         parent: z
           .string()
-          .describe(`Parent issue key, in any project. ${CREATE_INHERITED_P0_RULE}`)
+          .describe(
+            `Parent issue key, in any project. ${CREATE_INHERITED_P0_RULE} ` +
+              "A child of a parent in its own project goes right after the parent's last open descendant on the board. " +
+              "On RANK_CONTENDED, other issues took that place during each of Dispatch's three tries; retry the create."
+          )
           .optional(),
         blocked_by: z
           .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
@@ -187,8 +191,8 @@ export const issueFieldWrites = ({
         "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
         "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
         "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: in a project the " +
-        "parent-status rule does not list, it can move its child in todo or in flight to backlog; and it can " +
+        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
+        "child in flight to backlog, but not one waiting in todo; and it can " +
         "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",

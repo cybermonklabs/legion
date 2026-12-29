@@ -328,6 +328,7 @@
       "issue": {
         "assignee": "alice",
         "key": "CORE-1",
+        "status": "triage",
         "title": "A tree"
       },
       "issue_key": "CORE-1",

@@ -43,12 +43,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
 			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
-			"NODE_UNDER_ITSELF. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
+			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
+			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
+			"a requirement or a check of the issue, or, for an ask, an ask, a comment or a message of the issue, each one that " +
+			"every reader sees, and no deleted comment or message; any other under is 400 UNDER_INPUT. A comment under an ask or " +
+			"a comment is a reply to it, which a saved comment does not become, so that under is 400 UNDER_INPUT too: write the " +
+			"words again as a reply. A move of a reply, or of an ask or a comment on a document's text, is 400 " +
+			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
+			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
+			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
+			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op. A write that changes a node appends one node.changed " +
 			"event of the issue naming each node it changed, its words, the node it stands under, its state before and after " +
-			"and the act; a write that changes none appends none. A person's write notifies the sessions a person's comment " +
+			"and the act; a write that changes none appends none. The state of a moved ask or comment is live. A person's write notifies the sessions a person's comment " +
 			"on the issue reaches and the author session of each node it changed; an agent's notifies nobody.",
 		Handler:  s.writeNodeOperations,
 		Resource: "node-operations", Kind: kindCollection,
@@ -78,6 +88,11 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
 			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
+			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
+			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
+			{Condition: apicode.NodeMoveMakesReply, Code: apicode.UnderInput},
+			underRefusal,
 		},
 	}
 })
@@ -89,7 +104,7 @@ type nodeOperationsInput struct {
 
 type nodeOperationWritten struct {
 	Address  string `json:"address"`
-	State    string `json:"state" enum:"proposed,settled,gone"`
+	State    string `json:"state" enum:"proposed,settled,gone,live"`
 	Revision string `json:"revision"`
 }
 

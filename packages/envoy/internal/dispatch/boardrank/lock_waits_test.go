@@ -23,5 +23,6 @@ func TestTheBoardRankLocksWaitPastTheRolesDefault(t *testing.T) {
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a project's board rank (Lock)", Hold: project, Wait: project},
 		{Name: "a contended board rank key, waited for alone (WaitKey's lockKey)", Hold: project, Wait: contended},
+		{Name: "the renumber key, shared by a rank write (LockRankWrite)", Hold: TryRenumber, Wait: LockRankWrite},
 	})
 }

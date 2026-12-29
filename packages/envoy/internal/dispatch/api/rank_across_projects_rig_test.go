@@ -29,6 +29,7 @@ type crossRankTrace struct {
 	arrived    chan crossRankStatement
 	released   chan struct{}
 	release    sync.Once
+	each       func(crossRankStatement)
 }
 
 type crossRankStatement struct {
@@ -58,6 +59,9 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, s)
+	if r.each != nil {
+		r.each(s)
+	}
 	if r.pause != nil && !r.paused && r.pause(s) {
 		r.paused = true
 		return context.WithValue(ctx, crossRankPaused{}, s)
@@ -372,13 +376,19 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	return tx
 }
 
-func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
+func (r *crossRankRig) begin() pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	testcleanup.Add(r.t, func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
+	r.t.Helper()
+	tx := r.begin()
 	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
 		owners[i] = store.IssueOwner(key)

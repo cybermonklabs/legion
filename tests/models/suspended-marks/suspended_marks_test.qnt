@@ -6,9 +6,9 @@ module suspended_marks_test {
   import suspended_marks.* from "./suspended_marks"
   import suspended_marks_acts.* from "./suspended_marks_acts"
 
-  run suspendFreezesAfterBothAnswersTest = from(ready).then(marks("P")).then(hearsAll("P")).then(whole(freeze(w, "P"), "P"))
+  run suspendFreezesAfterBothAnswersTest = from(ready).then(marks("P")).then(hearsBoth("P"))
     .expect(w.marks.get("a").st == "stands" and w.records.get("a").st == "suspending")
-    .then(answers("F")).then(hearsAll("P")).then(whole(freeze(w, "P"), "P"))
+    .then(answers("F")).then(hearsBoth("P"))
     .expect(w.records.get("a").st == "suspended" and frozenMissedNothing)
 
   // A message lies in the log before the mark. Fan-out has not copied it yet.
@@ -33,7 +33,7 @@ module suspended_marks_test {
   // A message is copied after F judged that nothing waits, and before F writes it.
   run answerNamesALaterCopyTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a")))
     .then(steps("F", 3)).then(mails).then(steps("F", 1)).then(whole(judge(compareRoles(w), "a"), "judge"))
-    .then(hearsAll("P")).then(whole(freeze(w, "P"), "P")).then(rests)
+    .then(hearsBoth("P")).then(rests)
     .expect(frozenHearsMail)
 
   // The servers lose "waits since" before the owner has heard it.

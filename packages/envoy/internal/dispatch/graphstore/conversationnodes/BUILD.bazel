@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "conversationnodes",
-    srcs = ["operations.go"],
+    srcs = [
+        "move_post.go",
+        "operations.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

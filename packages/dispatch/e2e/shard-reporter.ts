@@ -195,6 +195,13 @@ export default class ShardReporter implements Reporter {
       );
     }
     const { loads, placed } = placeUnits(units, weights, shard.total);
+    const assignmentFile = process.env.DISPATCH_E2E_SHARD_ASSIGNMENT_FILE;
+    if (assignmentFile && process.argv.includes("--list")) {
+      writeFileSync(
+        assignmentFile,
+        JSON.stringify(placed.flatMap(({ rows, shard }) => rows.map((row) => ({ ...row, shard }))))
+      );
+    }
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
