@@ -1027,6 +1027,10 @@ func idleRigWorking(c api.OperatorClaim) bool {
 	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
 }
 
+func idleRigTookItsDelivery(c api.OperatorClaim) bool {
+	return c.Pending == nil || c.Pending.TaskLaunch != nil && idleRigWorking(c)
+}
+
 func idleRigRunningWord(state string) bool { return state == string(api.ClaimRunning) }
 
 func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {

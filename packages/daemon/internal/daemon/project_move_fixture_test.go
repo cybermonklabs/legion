@@ -253,32 +253,41 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 	t.Helper()
 	r := m.rig
 	turn, unstarted := r.token(m.turn), r.token(m.unstarted)
-	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's and the held-back pod's", func() bool {
-		if !m.startsSettled(t, m.unstarted) {
+	unsettled := ""
+	defer func() {
+		if t.Failed() && unsettled != "" {
+			t.Logf("the setup's wakes left %s", unsettled)
+		}
+	}()
+	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's, "+
+		"the held-back pod's and the task launch a working role took", func() bool {
+		if unsettled = m.unsettledStarts(t, m.unstarted); unsettled != "" {
 			return false
 		}
 		for token, c := range r.claimsByToken() {
-			if token != turn && token != unstarted && c.Pending != nil {
-				return false
+			if token == turn || token == unstarted || idleRigTookItsDelivery(c) {
+				continue
 			}
+			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery %s of %q", token, c.State, c.Pending.ID, c.Pending.Task)
+			return false
 		}
 		return true
 	})
 }
 
-func moveEventually(t *testing.T, what string, condition func() bool) {
+func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 	t.Helper()
-	idleRigWaiting(t, what, movePoll, condition)
+	return m.unsettledStarts(t, held...) == ""
 }
 
-func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
+func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string {
 	t.Helper()
 	heldBack := func(key string) bool {
 		return slices.ContainsFunc(held, func(issue idleRigIssue) bool { return issue.key == key })
 	}
 	for _, waiting := range m.rig.api.state().WakesWaiting {
 		if !slices.ContainsFunc(held, func(issue idleRigIssue) bool { return waiting.Claim == m.rig.token(issue) }) {
-			return false
+			return fmt.Sprintf("the wake of %s waiting", waiting.Claim)
 		}
 	}
 	keys := make([]string, 0, len(m.issues()))
@@ -287,37 +296,18 @@ func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 			keys = append(keys, issue.key)
 		}
 	}
-	var pending bool
-	if err := m.rig.pool.QueryRow(t.Context(), `select exists (
-		select 1 from outbox where kind = $1 and issue = any($2::text[])
-	)`, string(record.OutboxKindSupervise), keys).Scan(&pending); err != nil {
+	var row int64
+	var issue, op string
+	err := m.rig.pool.QueryRow(t.Context(), `select id, issue, coalesce(payload->>'op', '')
+		from outbox where kind = $1 and issue = any($2::text[]) order by id limit 1`,
+		string(record.OutboxKindSupervise), keys).Scan(&row, &issue, &op)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
 		t.Fatalf("read the move's queued lifecycle rows: %v", err)
 	}
-	return !pending
-}
-
-func (m *projectMove) issues() []idleRigIssue {
-	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
-}
-
-func (m *projectMove) askCounts() map[string]int {
-	counts := map[string]int{}
-	for _, issue := range m.issues() {
-		for _, role := range issue.roles {
-			counts[idleRigKey(issue.key, string(role))] = len(m.rig.releaseAsks(issue.key, role))
-		}
-	}
-	counts[idleRigControllerPod] = len(m.rig.releaseAsks(idleRigControllerPod, claim.RoleController))
-	return counts
-}
-
-type moveClaim struct {
-	issue, state, session, pod, pending, pendingTask string
-	generation                                       uint64
-	releaseStopped                                   bool
-	launchFailures, deaths                           int
-	registered, prompts                              int
-	registeredAt                                     time.Time
+	return fmt.Sprintf("the outbox row %d, the %s of %s, queued", row, op, issue)
 }
 
 func (m *projectMove) claimsNow() map[claim.Token]moveClaim {

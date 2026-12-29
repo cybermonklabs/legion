@@ -372,9 +372,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 }
 
 // moveStarts is what a release and the boot after it gave one stopped claim: the start a retry held, the start row
-// that stood in the outbox as the daemon stopped, the starts read from the release to the boot, and the task
-// launches of it recorded over that time. A phase worker's work comes by task launch (workflow/catch_up.go
-// claimReady), so the boot's start of one is its launch, not an outbox start row.
+// that stood in the outbox as the daemon stopped, and the starts read from the release to the boot.
 type moveStarts struct {
 	key, resume, entryTask string
 	role                   claim.Role
@@ -386,9 +384,7 @@ type moveStarts struct {
 
 // judge says what is wrong with the starts, and whether the boot relaunches the claim. A claim whose launch the
 // release cut short, with no start held by a retry or waiting at the stop, is relaunched by the boot with at most
-// the one restart of its step. A claim the boot launches again by task has that one launch, and an outbox start
-// only where its raised entry left one waiting. Any other claim has exactly one start, counting the held or
-// waiting one.
+// the one restart of its step. Any other claim has exactly one start, counting the held or waiting one.
 func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 	if s.held == nil && s.waited == nil && s.starting {
 		if len(s.launches) > 1 || len(s.after) > 1 ||
