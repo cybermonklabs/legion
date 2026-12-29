@@ -41,6 +41,16 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 				readSpreads:    make([][]storedSpread, 0, 100),
 			}}}}
 		}, 100 * int(unsafe.Sizeof(misread{})+unsafe.Sizeof("")+unsafe.Sizeof(storedFingerprint{})+unsafe.Sizeof(storedSpread{})+unsafe.Sizeof([]storedSpread(nil)))},
+		{"measured record capacity", func() *Layout {
+			return &Layout{records: heldRecords(measuredBranch(measuredLeaf(make([]measuredBlock, 1, 100)), measuredLeaf(make([]measuredBlock, 1, 100))))}
+		}, int(unsafe.Sizeof(layoutRecords{})) + 3*int(unsafe.Sizeof(measuredRecords{})) + 200*int(unsafe.Sizeof(measuredBlock{}))},
+		{"measured record payload", func() *Layout {
+			return &Layout{records: heldRecords(measuredLeaf([]measuredBlock{{
+				record:      blockRecord{id: strings.Repeat("i", 1000), typ: strings.Repeat("t", 1000)},
+				stored:      blockStored{found: []misread{{id: strings.Repeat("f", 1000), differs: "d", kind: "k", reason: "r"}}, spreads: []string{strings.Repeat("s", 1000)}},
+				uncreatable: []Element{{Name: strings.Repeat("n", 1000)}},
+			}}))}
+		}, 5003 + int(unsafe.Sizeof(layoutRecords{})+unsafe.Sizeof(measuredRecords{})+unsafe.Sizeof(measuredBlock{})+unsafe.Sizeof(misread{})+unsafe.Sizeof("")+unsafe.Sizeof(Element{}))},
 		{"partial stored reading payload", func() *Layout {
 			return &Layout{partial: &partialRecords{totals: DocumentTotals{Stored: []StoredBlockReading{{
 				Misreads: []StoredReadingDifference{{ID: strings.Repeat("i", 1000), Differs: strings.Repeat("d", 1000), Kind: "k"}},
@@ -105,6 +115,27 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 			}
 		})
 	}
+	t.Run("measured blocks", func(t *testing.T) {
+		tree, err := Parse(strings.Repeat("A paragraph of words.\n\n", 100))
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, _, layout, err := RenderWithLayout(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(layout.ends) != 100 {
+			t.Fatalf("the fixture renders %d top-level blocks, want 100", len(layout.ends))
+		}
+		unmeasured := layoutSize(layout)
+		if err := layout.MeasureBlocks(markdown, func(index int) (*Node, error) { return tree.Children[index], nil }); err != nil {
+			t.Fatal(err)
+		}
+		want := int(unsafe.Sizeof(measuredRecords{})) + 100*int(unsafe.Sizeof(measuredBlock{}))
+		if added := layoutSize(layout) - unmeasured; added < want {
+			t.Errorf("measuring 100 blocks adds %d retained bytes, want at least %d", added, want)
+		}
+	})
 	for _, shape := range corpusMarkdown(t) {
 		tree, err := Parse(shape.markdown)
 		if err != nil {
