@@ -115,6 +115,7 @@ tool_harness_test(
     data = [
         ".github/scripts/check-private-names.sh",
         ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:harness.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],
