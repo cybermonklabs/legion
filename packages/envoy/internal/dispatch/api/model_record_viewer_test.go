@@ -311,6 +311,10 @@ func TestADefinitionIsMadeWithTheEarlierWordsOfItsOwnProject(t *testing.T) {
 		{"the other project is private", func(t *testing.T, rig *rewriteRig) {
 			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "VAULT", "alice")
 		}, false},
+		{"the other project is being made private", func(t *testing.T, rig *rewriteRig) {
+			seedExec(t, rig.database, "begin to make the other project private", `insert into project_privacy_preparations
+				(project_key, revision, state, asked_by, asked_at) values ('VAULT', 1, 'preparing', 'alice', now())`)
+		}, false},
 		{"a limited member sees one of the two", func(t *testing.T, rig *rewriteRig) {
 			seedMember(t, rig.database, rig.served.deps, "carol", "restricted", "RWD")
 		}, false},
