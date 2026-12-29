@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 //nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable), so its million structs do not run beside the other tests.
@@ -112,7 +113,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					rendered := renderedTree{tree: current.Node(), markdown: markdown, offsets: offsets, layout: layout}
+					rendered := &pmdoc.RenderedDocument{Tree: current.Node(), Markdown: markdown, Offsets: offsets, Layout: layout, Schema: pmdoc.MarkSchema()}
 					if err := service.recordLiveOperation(joined, &op, preloadedAgent, rendered, false, publishedRendering{}); err != nil {
 						return err
 					}
