@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CARD_ROLES, type Card, cardsOf } from "./cards.ts";
 import { DATABASE_VARIABLE } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
-import { TURN_ROLES } from "./person-turns.ts";
+import { type PersonTurn, personTurnsOf, TURN_ROLES } from "./person-turns.ts";
 import type { StoredSession } from "./rule.ts";
 import type { ConversationRow } from "./turns.ts";
 
@@ -76,7 +76,7 @@ async function* tqLines(statement: string): AsyncGenerator<string> {
   if (rest !== "") throw new Error("tq sql ended inside a row");
 }
 
-const copyWithoutTheRow = (card: Card): Card => structuredClone(card);
+const copyWithoutTheRow = <Part>(part: Part): Part => structuredClone(part);
 
 const quoted = (value: string): string =>
   `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
@@ -152,23 +152,49 @@ export function transcriptStore(): TranscriptSource {
   };
 }
 
-async function readCards(
+async function rowsOfPosts<Part>(
+  rows: AsyncIterable<StoredDelivery>,
+  heads: ReadonlyMap<string, SessionHead>,
+  known: ReadonlyMap<string, ReadonlySet<string>>,
+  partsOf: (format: string, row: StoredDelivery) => readonly Part[],
+  namesOf: (part: Part) => readonly (string | undefined)[]
+): Promise<Map<string, Part[]>> {
+  const kept = new Map<string, Part[]>([...heads.keys()].map((id) => [id, []]));
+  for await (const row of rows) {
+    const own = known.get(row.sessionId);
+    for (const part of partsOf(heads.get(row.sessionId)?.format ?? "", row)) {
+      if (namesOf(part).some((name) => name !== undefined && own?.has(name))) {
+        kept.get(row.sessionId)?.push(copyWithoutTheRow(part));
+      }
+    }
+  }
+  return kept;
+}
+
+const readCards = (
   source: TranscriptSource,
   heads: ReadonlyMap<string, SessionHead>,
   names: ReadonlyMap<string, ReadonlySet<string>>,
   from: string
-): Promise<Map<string, Card[]>> {
-  const cards = new Map<string, Card[]>([...heads.keys()].map((id) => [id, []]));
-  for await (const row of source.deliveries([...heads.keys()], from)) {
-    const known = names.get(row.sessionId);
-    for (const card of cardsOf(heads.get(row.sessionId)?.format ?? "", row)) {
-      const named = [card.commentId, card.eventId, card.askId].some(
-        (name) => name !== undefined && known?.has(name)
-      );
-      if (named) cards.get(row.sessionId)?.push(copyWithoutTheRow(card));
-    }
-  }
-  return cards;
+): Promise<Map<string, Card[]>> =>
+  rowsOfPosts(source.deliveries([...heads.keys()], from), heads, names, cardsOf, (card) => [
+    card.commentId,
+    card.eventId,
+    card.askId,
+  ]);
+
+export function readTurns(
+  source: TranscriptSource,
+  sessions: readonly SessionHead[],
+  idsAndDigests: ReadonlyMap<string, ReadonlySet<string>>,
+  from: string
+): Promise<Map<string, PersonTurn[]>> {
+  const heads = new Map(sessions.map((session) => [session.id, session]));
+  const rows = source.prompts([...heads.keys()], from);
+  return rowsOfPosts(rows, heads, idsAndDigests, personTurnsOf, (turn) => [
+    turn.postId,
+    turn.words,
+  ]);
 }
 
 export async function readSessions(

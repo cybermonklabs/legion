@@ -1,21 +1,24 @@
 import type { Card } from "./cards.ts";
 import { type Attempt, attemptSession, type DirectPost } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
-import { type PersonTurn, personTurnsOf } from "./person-turns.ts";
+import type { PersonTurn } from "./person-turns.ts";
 import { namesBySession } from "./rule.ts";
 import type { PluginAtSend, Program, SessionLists } from "./session-lists.ts";
 import {
   readAgain,
+  readTurns,
   SESSIONS_AT_A_TIME,
   type SecondRead,
-  type SessionHead,
   type TranscriptSource,
 } from "./transcripts.ts";
-import { notReadAfter, turnAfter } from "./turns.ts";
+import { type ConversationRow, notReadAfter, turnAfter } from "./turns.ts";
+import type { TimeWindow } from "./windows.ts";
 
 export const DIRECT_OUTCOMES = [
   "missed",
+  "same_words_later",
   "shown_twice",
+  "same_words_again",
   "shown_once",
   "expired",
   "no_transcript",
@@ -26,14 +29,18 @@ export const DIRECT_OUTCOMES = [
 ] as const;
 export type DirectOutcome = (typeof DIRECT_OUTCOMES)[number];
 
-export interface JudgedPost extends PluginAtSend {
+interface Finding extends PluginAtSend {
+  readonly sentAt: string | null;
+  readonly notCertain: boolean;
+  readonly outcome: DirectOutcome;
+}
+
+export interface JudgedPost extends Finding {
   readonly postId: string;
   readonly sessionId: string;
   readonly broadcast: boolean;
   readonly program: Program;
-  readonly sentAt: string | null;
   readonly shown: number;
-  readonly outcome: DirectOutcome;
 }
 
 export interface DirectCount {
@@ -41,7 +48,8 @@ export interface DirectCount {
     readonly command: number;
     readonly withdrawn: number;
     readonly notSent: number;
-    readonly btw: number;
+    readonly btwAnswered: number;
+    readonly btwNotAnswered: number;
   };
   readonly posts: readonly JudgedPost[];
 }
@@ -52,155 +60,214 @@ export interface DirectInput {
   readonly after: boolean;
 }
 
-interface SentPost extends PluginAtSend {
+interface Send extends PluginAtSend {
+  readonly createdAt: number;
+  readonly sentAt: string | null;
+}
+
+interface SentPost {
   readonly post: DirectPost;
   readonly sessionId: string;
-  readonly sends: readonly Attempt[];
-  readonly firstSentAt: number;
+  readonly sends: readonly [Send, ...Send[]];
+  readonly nextSendAt: number;
 }
 
 const SHOWS_A_POST = ["comment.created", "message.created", "message.answered"];
 const CLOCKS_DIFFER_MS = 5_000;
+const WORST_FIRST: readonly PluginAtSend["readsComments"][] = ["yes", "unknown", "no"];
 
-function sentPosts({ posts, lists, after }: DirectInput): {
+const wasSent = ({ state, withdrawnAt }: Attempt): boolean =>
+  state === "sent" && withdrawnAt === null;
+
+function sentPosts(
+  { posts, lists, after }: DirectInput,
+  { to }: TimeWindow
+): {
   readonly leftOut: DirectCount["leftOut"];
   readonly sent: readonly SentPost[];
 } {
-  const leftOut = { command: 0, withdrawn: 0, notSent: 0, btw: 0 };
+  const leftOut = { command: 0, withdrawn: 0, notSent: 0, btwAnswered: 0, btwNotAnswered: 0 };
   const sent: SentPost[] = [];
   for (const post of posts) {
-    if (post.command) {
+    if (post.command && !post.broadcast) {
       leftOut.command += 1;
       continue;
     }
-    for (const [sessionId, attempts] of grouped(
-      post.attempts,
-      (one) => attemptSession(one) ?? ""
-    )) {
-      const landed = attempts.filter(
-        ({ state, withdrawnAt }) => state === "sent" && withdrawnAt === null
-      );
-      const [first] = landed;
-      const last = landed.at(-1);
-      if (first === undefined || last === undefined) {
-        if (attempts.some(({ withdrawnAt }) => withdrawnAt !== null)) leftOut.withdrawn += 1;
-        else leftOut.notSent += 1;
-        continue;
-      }
-      const plugin = lists.pluginAt(sessionId, last.settledAt ?? last.createdAt);
-      const sends = landed.filter(
-        ({ attempt, delivery, replyId }) =>
-          delivery !== "btw" ||
-          (after && attempt === 1 && replyId === null && plugin.readsComments !== "yes")
-      );
-      if (sends.length === 0) leftOut.btw += 1;
-      else {
-        const firstSentAt = Date.parse(first.createdAt);
-        sent.push({ post, sessionId, sends, firstSentAt, ...plugin });
-      }
+    for (const [sessionId, all] of grouped(post.attempts, (one) => attemptSession(one) ?? "")) {
+      const attempts = all.filter(({ createdAt }) => createdAt < to);
+      if (attempts.length === 0) continue;
+      const landed = attempts
+        .filter(wasSent)
+        .map((one) => ({ ...one, ...lists.pluginAt(sessionId, one.settledAt ?? one.createdAt) }));
+      const [send, ...more] = landed
+        .filter(
+          ({ attempt, delivery, readsComments, replyId }) =>
+            delivery !== "btw" ||
+            (after && attempt === 1 && replyId === null && readsComments !== "yes")
+        )
+        .map(({ createdAt, plugin, readsComments, settledAt }) => ({
+          plugin,
+          readsComments,
+          createdAt: Date.parse(createdAt),
+          sentAt: settledAt,
+        }));
+      if (send !== undefined) {
+        const later = all.filter((one) => one.createdAt >= to && wasSent(one));
+        const nextSendAt = Math.min(...later.map(({ createdAt }) => Date.parse(createdAt)));
+        sent.push({ post, sessionId, sends: [send, ...more], nextSendAt });
+      } else if (landed.some(({ replyId }) => replyId !== null)) leftOut.btwAnswered += 1;
+      else if (landed.length > 0) leftOut.btwNotAnswered += 1;
+      else if (attempts.some(({ withdrawnAt }) => withdrawnAt !== null)) leftOut.withdrawn += 1;
+      else leftOut.notSent += 1;
     }
   }
-  return { leftOut, sent: sent.sort((left, right) => left.firstSentAt - right.firstSentAt) };
+  sent.sort((left, right) => left.sends[0].createdAt - right.sends[0].createdAt);
+  return { leftOut, sent };
+}
+
+function anotherTurnBegan(
+  sends: SentPost["sends"],
+  turnAt: number,
+  conversation: readonly ConversationRow[]
+): boolean {
+  const sentAt = sends
+    .map(({ createdAt, sentAt }) => (sentAt === null ? createdAt : Date.parse(sentAt)))
+    .filter((time) => time <= turnAt + CLOCKS_DIFFER_MS);
+  const earlier = conversation.filter((row) => Date.parse(row.at) < turnAt);
+  return turnAfter(earlier, Math.max(sends[0].createdAt, ...sentAt), null).laterAt !== undefined;
+}
+
+interface TimesShown {
+  readonly shown: number;
+  readonly sameWordsLater: number;
 }
 
 function timesShown(
   sent: readonly SentPost[],
   cards: readonly Card[],
-  turns: readonly PersonTurn[]
-): Map<SentPost, number> {
-  const shown = new Map(
+  turns: readonly PersonTurn[],
+  conversation: readonly ConversationRow[]
+): Map<SentPost, TimesShown> {
+  const times = new Map(
     sent.map((one) => {
       const names = namesBySession([one.post]).get(one.sessionId);
       const own = cards.filter(
-        ({ commentId = "", eventId = "", oneLine, type }) =>
+        ({ at, commentId = "", eventId = "", oneLine, type }) =>
+          at < one.nextSendAt &&
           !oneLine &&
           (type === undefined || SHOWS_A_POST.includes(type)) &&
           (names?.has(commentId) || names?.has(eventId))
       );
-      return [one, own.length];
+      return [one, { shown: own.length, sameWordsLater: 0 }];
     })
   );
   for (const turn of turns) {
-    const named = sent.filter(
-      ({ firstSentAt, post }) =>
-        turn.postId === post.id ||
-        (turn.words === post.words && turn.at >= firstSentAt - CLOCKS_DIFFER_MS)
+    const named = [...times].filter(
+      ([{ nextSendAt, post, sends }]) =>
+        turn.at < nextSendAt &&
+        (turn.postId === post.id ||
+          (!post.broadcast &&
+            turn.words === post.words &&
+            turn.at >= sends[0].createdAt - CLOCKS_DIFFER_MS))
     );
-    const post = named.filter((one) => shown.get(one) === 0).at(-1) ?? named.at(-1);
-    if (post !== undefined) shown.set(post, (shown.get(post) ?? 0) + 1);
+    const found =
+      named.filter(([, { shown, sameWordsLater }]) => shown + sameWordsLater === 0).at(-1) ??
+      named.at(-1);
+    if (found === undefined) continue;
+    const [post, counted] = found;
+    if (turn.postId === undefined && anotherTurnBegan(post.sends, turn.at, conversation)) {
+      counted.sameWordsLater += 1;
+    } else counted.shown += 1;
   }
-  return shown;
+  return times;
 }
 
-function outcomeOf(
-  { sends }: SentPost,
-  shown: number,
-  sentAt: readonly string[],
-  read: SecondRead | undefined
-): DirectOutcome {
-  if (shown > sends.length) return "shown_twice";
-  if (shown > 0) return "shown_once";
-  if (read === undefined) return "no_transcript";
-  const { conversation, session } = read;
-  const turns = sentAt.map((time) => turnAfter(conversation, Date.parse(time), session.openCallAt));
+function notShown({ nextSendAt, sends }: SentPost, read: SecondRead | undefined): Finding {
+  const afterSend = ({ plugin, readsComments, sentAt }: Send): Finding => {
+    const send = { plugin, readsComments, sentAt };
+    if (read === undefined) return { ...send, notCertain: false, outcome: "no_transcript" };
+    if (sentAt === null) return { ...send, notCertain: false, outcome: "no_send_time" };
+    const { conversation, session } = read;
+    const rows = conversation.filter((row) => Date.parse(row.at) < nextSendAt);
+    const turn = turnAfter(rows, Date.parse(sentAt), session.openCallAt);
+    const notRead = notReadAfter([turn], [sentAt], session.format);
+    if (turn.laterAt === undefined) {
+      return { ...send, notCertain: false, outcome: notRead ?? "no_later_turn" };
+    }
+    return { ...send, notCertain: notRead !== undefined, outcome: notRead ?? "missed" };
+  };
+  const findings = sends.map(afterSend);
+  const having = (outcome: DirectOutcome) => findings.filter((one) => one.outcome === outcome);
+  const [missed] = having("missed").sort(
+    (left, right) =>
+      WORST_FIRST.indexOf(left.readsComments) - WORST_FIRST.indexOf(right.readsComments)
+  );
   return (
-    notReadAfter(turns, sentAt, session.format) ??
-    (turns.at(-1)?.laterAt === undefined ? "no_later_turn" : "missed")
+    having("in_claude_turn")[0] ??
+    missed ??
+    having("expired")[0] ??
+    afterSend(sends.at(-1) ?? sends[0])
   );
 }
 
-async function readTurns(
-  source: TranscriptSource,
-  heads: readonly SessionHead[],
-  sent: ReadonlyMap<string, readonly SentPost[]>,
-  from: string
-): Promise<Map<string, PersonTurn[]>> {
-  const formats = new Map(heads.map(({ id, format }) => [id, format]));
-  const turns = new Map<string, PersonTurn[]>(heads.map(({ id }) => [id, []]));
-  for await (const row of source.prompts([...formats.keys()], from)) {
-    const posts = sent.get(row.sessionId) ?? [];
-    const own = personTurnsOf(formats.get(row.sessionId) ?? "", row).filter(({ postId, words }) =>
-      posts.some(({ post }) => postId === post.id || words === post.words)
-    );
-    turns.get(row.sessionId)?.push(...own);
+function findingOf(
+  post: SentPost,
+  { shown, sameWordsLater }: TimesShown,
+  read: SecondRead | undefined
+): Finding {
+  const { sends } = post;
+  if (shown === 0) {
+    const finding = notShown(post, read);
+    return sameWordsLater === 0
+      ? finding
+      : { ...finding, notCertain: true, outcome: "same_words_later" };
   }
-  return turns;
+  const { plugin, readsComments, sentAt } = sends.at(-1) ?? sends[0];
+  const send = { plugin, readsComments, sentAt };
+  if (shown > sends.length) return { ...send, notCertain: false, outcome: "shown_twice" };
+  return shown + sameWordsLater > sends.length
+    ? { ...send, notCertain: true, outcome: "same_words_again" }
+    : { ...send, notCertain: false, outcome: "shown_once" };
 }
 
 export async function countDirectPosts(
   source: TranscriptSource,
-  from: string,
+  window: TimeWindow,
   input: DirectInput
 ): Promise<DirectCount> {
-  const { leftOut, sent } = sentPosts(input);
+  const { leftOut, sent } = sentPosts(input, window);
   const names = namesBySession(input.posts);
   const bySession = grouped(sent, ({ sessionId }) => sessionId);
+  const idsAndDigests = new Map(
+    [...bySession].map(([id, own]) => [
+      id,
+      new Set(own.flatMap(({ post }) => [post.id, post.words])),
+    ])
+  );
   const heads = new Map((await source.heads([...bySession.keys()])).map((head) => [head.id, head]));
   const posts: JudgedPost[] = [];
   const ids = [...bySession.keys()];
   for (let start = 0; start < ids.length; start += SESSIONS_AT_A_TIME) {
     const group = ids.slice(start, start + SESSIONS_AT_A_TIME);
     const stored = group.flatMap((id) => heads.get(id) ?? []);
-    const read = await readAgain(source, stored, names, from);
-    const turns = await readTurns(source, stored, bySession, from);
+    const read = await readAgain(source, stored, names, window.from);
+    const turns = await readTurns(source, stored, idsAndDigests, window.from);
     for (const sessionId of group) {
-      const own = bySession.get(sessionId) ?? [];
       const second = read.get(sessionId);
-      const shown = timesShown(own, second?.session.cards ?? [], turns.get(sessionId) ?? []);
-      for (const one of own) {
-        const settled = one.sends.map(({ settledAt }) => settledAt);
-        const sentAt = settled.includes(null) ? [] : settled.filter((time) => time !== null).sort();
-        const times = shown.get(one) ?? 0;
+      const times = timesShown(
+        bySession.get(sessionId) ?? [],
+        second?.session.cards ?? [],
+        turns.get(sessionId) ?? [],
+        second?.conversation ?? []
+      );
+      for (const [one, counted] of times) {
         posts.push({
           postId: one.post.id,
           sessionId,
           broadcast: one.post.broadcast,
           program: input.lists.find(sessionId, second?.session.format).program,
-          plugin: one.plugin,
-          readsComments: one.readsComments,
-          sentAt: sentAt.at(-1) ?? null,
-          shown: times,
-          outcome: outcomeOf(one, times, sentAt, second),
+          shown: counted.shown,
+          ...findingOf(one, counted, second),
         });
       }
     }

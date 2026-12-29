@@ -15,7 +15,9 @@ export interface DirectPosts {
 
 const LABELS: Readonly<Record<DirectOutcome, string>> = {
   missed: "Missed",
+  same_words_later: "Perhaps missed: only the same words came, after another turn began",
   shown_twice: "Shown twice",
+  same_words_again: "Perhaps shown twice: the same words came again, after another turn began",
   shown_once: "Shown once",
   expired: `Expired: no stored row for more than ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours after the send`,
   no_transcript: "Not seen: no stored transcript",
@@ -33,13 +35,14 @@ const PLUGIN_NAMES: Readonly<Record<JudgedPost["readsComments"], string>> = {
 function postTable(posts: readonly JudgedPost[]): string {
   if (posts.length === 0) return "None.";
   return table(
-    ["Post", "Kind", "Session", "Program", "Plugin", "Sent", "Times shown"],
+    ["Finding", "Post", "Kind", "Session", "Program", "Plugin before the send", "Sent", "Shown"],
     posts.map((post) => [
+      LABELS[post.outcome],
       `\`${post.postId}\``,
       post.broadcast ? "Broadcast copy" : "Direct post",
       `\`${post.sessionId}\``,
       PROGRAM_NAMES[post.program],
-      post.plugin ?? "Not listed before the send",
+      post.plugin === null ? "Not listed before the send" : post.plugin || "Listed with no name",
       post.sentAt ?? "Not recorded",
       post.shown,
     ])
@@ -57,8 +60,9 @@ export function directPostsReport({ after, before }: DirectPosts): string[] {
       ),
     ]);
   const { posts } = after ?? before;
+  const found = (outcome: DirectOutcome) => posts.filter((post) => post.outcome === outcome);
   const missed = (reads: JudgedPost["readsComments"]) =>
-    postTable(posts.filter((post) => post.outcome === "missed" && post.readsComments === reads));
+    postTable(found("missed").filter((post) => post.readsComments === reads));
   return [
     "",
     "## Direct posts and broadcast copies",
@@ -78,7 +82,7 @@ export function directPostsReport({ after, before }: DirectPosts): string[] {
       numbers(READS_COMMENTS.map((reads) => (post: JudgedPost) => post.readsComments === reads))
     ),
     "",
-    `Left out: a typed command ${both(({ leftOut }) => leftOut.command)}, withdrawn by a Stop ${both(({ leftOut }) => leftOut.withdrawn)}, pending, queued or failed ${both(({ leftOut }) => leftOut.notSent)}, a \`btw\` that ran as a side question ${both(({ leftOut }) => leftOut.btw)}.`,
+    `Left out: a typed command ${both(({ leftOut }) => leftOut.command)}, withdrawn by a Stop ${both(({ leftOut }) => leftOut.withdrawn)}, pending, queued or failed ${both(({ leftOut }) => leftOut.notSent)}, a \`btw\` with an answer ${both(({ leftOut }) => leftOut.btwAnswered)}, with none ${both(({ leftOut }) => leftOut.btwNotAnswered)}.`,
     "",
     "### Missed on a plugin that reads comments: each one is a fault",
     "",
@@ -92,8 +96,12 @@ export function directPostsReport({ after, before }: DirectPosts): string[] {
     "",
     missed("unknown"),
     "",
+    "### Not certain: read each by hand",
+    "",
+    postTable(posts.filter((post) => post.notCertain)),
+    "",
     "### Shown twice",
     "",
-    postTable(posts.filter((post) => post.outcome === "shown_twice")),
+    postTable(found("shown_twice")),
   ];
 }

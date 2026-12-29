@@ -2,7 +2,8 @@ import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
 } from "../../../packages/contracts/src/dispatch-api-constants.ts";
-import { type DirectPosts, directPostsReport } from "./direct-posts-report.ts";
+import type { DirectCount } from "./direct-posts.ts";
+import { directPostsReport } from "./direct-posts-report.ts";
 import { grouped } from "./grouped.ts";
 import { CASES, type Judged, type Outcome, UNSEEN, type WindowCount } from "./rule.ts";
 import { LISTS, type List, PROGRAMS, type Program } from "./session-lists.ts";
@@ -19,6 +20,7 @@ export interface WindowReport extends WindowCount {
     readonly pairs: number;
     readonly sessions: number;
   }[];
+  readonly directPosts: DirectCount;
 }
 
 export interface Report {
@@ -27,7 +29,6 @@ export interface Report {
   readonly listsReadAtCount: boolean;
   readonly after: WindowReport | null;
   readonly before: WindowReport;
-  readonly directPosts: DirectPosts;
 }
 
 const LABELS: Readonly<Record<Outcome, string>> = {
@@ -63,7 +64,11 @@ const LIST_NAMES: Readonly<Record<List, string>> = {
 };
 const REPEATS: readonly Outcome[] = [...CASES, "other_repeat"];
 
-export function windowReport(window: TimeWindow, count: WindowCount): WindowReport {
+export function windowReport(
+  window: TimeWindow,
+  count: WindowCount,
+  directPosts: DirectCount
+): WindowReport {
   const groups = grouped(count.pairs, (pair) => [pair.outcome, pair.list, pair.program].join(" "));
   const read = (program: Program): number =>
     new Set(
@@ -88,6 +93,7 @@ export function windowReport(window: TimeWindow, count: WindowCount): WindowRepo
       const sessions = new Set(pairs.map((pair) => pair.sessionId)).size;
       return [{ outcome, list, program, pairs: pairs.length, sessions }];
     }),
+    directPosts,
   };
 }
 
@@ -237,7 +243,10 @@ export function renderReport(report: Report): string {
     }
   }
   lines.push(
-    ...directPostsReport(report.directPosts),
+    ...directPostsReport({
+      after: after === null ? null : after.directPosts,
+      before: before.directPosts,
+    }),
     "",
     "## What this report cannot see",
     "",

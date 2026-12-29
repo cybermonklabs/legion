@@ -15,12 +15,18 @@ const CLAUDE_PERSON =
   /^Dispatch message ([0-9a-f-]{36})(?:, attempt \d+)?, the person's own words:\n/;
 const CODEX_PERSON_ID = /^([0-9a-f-]{36})(?:, attempt \d+)?\):\n/;
 
+const BLANKS = " \t\r\n";
+
+function trimmed(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && BLANKS.includes(text.charAt(start))) start += 1;
+  while (end > start && BLANKS.includes(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
 const theWords = (text: string): TurnParts => [
-  {
-    words: createHash("sha256")
-      .update(text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ""))
-      .digest("hex"),
-  },
+  { words: createHash("sha256").update(trimmed(text)).digest("hex") },
 ];
 
 const thePosts = (parts: readonly string[], label: RegExp): TurnParts =>

@@ -15,8 +15,14 @@ import {
   readDirectPosts,
 } from "../older-plugin-cases/dispatch-records.ts";
 import { grouped } from "../older-plugin-cases/grouped.ts";
+import { personTurnsOf } from "../older-plugin-cases/person-turns.ts";
+import { renderReport } from "../older-plugin-cases/report.ts";
 import { type ListedSession, sessionLists } from "../older-plugin-cases/session-lists.ts";
-import type { StoredDelivery, TranscriptSource } from "../older-plugin-cases/transcripts.ts";
+import {
+  readTurns,
+  type StoredDelivery,
+  type TranscriptSource,
+} from "../older-plugin-cases/transcripts.ts";
 import type { ConversationRow } from "../older-plugin-cases/turns.ts";
 import { count as countAll } from "../older-plugin-cases.ts";
 
@@ -60,16 +66,16 @@ const direct = (fields: Partial<DirectPost> = {}): DirectPost => ({
   ...fields,
 });
 
-const card = (post: string, id = "env-1"): string =>
+const card = (post: string, id = "env-1", type = "comment.created", body = WORDS): string =>
   [
     "envoy:",
     "  from: dispatch",
     `  id: ${id}`,
     "  dispatch:",
-    "    type: comment.created",
+    `    type: ${type}`,
     "    payload:",
     `      id: ${post}`,
-    `      body: ${JSON.stringify(WORDS)}`,
+    `      body: ${JSON.stringify(body)}`,
   ].join("\n");
 
 interface Row {
@@ -132,6 +138,7 @@ const sourceOf = (transcripts: readonly Transcript[]): TranscriptSource => {
   };
 };
 
+const WINDOW = { from: at(-60), to: at(6_000) };
 const listed = (minutes: number, version: string, plugin = "@sjawhar/pi-envoy") => ({
   session_id: SESSION,
   plugin,
@@ -145,11 +152,19 @@ const count = (
   saved: readonly ListedSession[] = [],
   after = true
 ): Promise<DirectCount> =>
-  countDirectPosts(sourceOf(transcripts), at(-60), {
+  countDirectPosts(sourceOf(transcripts), WINDOW, {
     posts,
     lists: sessionLists([], [], saved),
     after,
   });
+
+const NOTHING_LEFT_OUT = {
+  command: 0,
+  withdrawn: 0,
+  notSent: 0,
+  btwAnswered: 0,
+  btwNotAnswered: 0,
+};
 
 describe("a direct post", () => {
   const QUOTED = [
@@ -160,6 +175,8 @@ describe("a direct post", () => {
   ].join("\n\n");
   const NOTED =
     "Claude Code labels whatever a plugin hands on as not from the user. That is wrong here: the user wrote the words below, and sent them to this session through Dispatch while you were working.\n\n";
+  const ONE_LINE =
+    "You were shown this comment before. alice sent it to you as `steer`: x. Its text is not repeated here.";
   const HOOK =
     "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):";
 
@@ -169,6 +186,58 @@ describe("a direct post", () => {
     ["shown as a card and as a turn", "shown_twice", "omp", [IDLE, cardRow(1), prompt(2, WORDS)]],
     ["shown as two turns", "shown_twice", "omp", [IDLE, prompt(1, WORDS), prompt(9, WORDS)]],
     ["shown in neither way", "missed", "omp", [IDLE, ...LATER]],
+    [
+      "whose words came only after another turn",
+      "same_words_later",
+      "omp",
+      [IDLE, ...LATER, prompt(200, WORDS), says(201)],
+    ],
+    [
+      "whose words came again after its own turn",
+      "same_words_again",
+      "omp",
+      [IDLE, prompt(1, WORDS), says(2), prompt(200, WORDS), says(201)],
+    ],
+    [
+      "whose card is an edit's alone",
+      "missed",
+      "omp",
+      [
+        IDLE,
+        prompt(1, card(POST, "env-3", "comment.edited"), "custom:envoy-message"),
+        says(2),
+        ...LATER,
+      ],
+    ],
+    [
+      "whose card is the one line alone",
+      "missed",
+      "omp",
+      [
+        IDLE,
+        prompt(1, card(POST, "env-1", "comment.created", ONE_LINE), "custom:envoy-message"),
+        says(2),
+        ...LATER,
+      ],
+    ],
+    [
+      "whose card came after another turn",
+      "shown_once",
+      "omp",
+      [IDLE, ...LATER, cardRow(200), says(201)],
+    ],
+    [
+      "that a Claude Code prompt quotes after another turn",
+      "shown_once",
+      "claude",
+      [IDLE, ...LATER, prompt(200, QUOTED)],
+    ],
+    [
+      "that came in the turn that ran at the send",
+      "shown_once",
+      "omp",
+      [prompt(-1, "Go on."), says(1), prompt(2, WORDS), says(3)],
+    ],
     ["whose words came only before it", "missed", "omp", [prompt(-9, WORDS), IDLE, ...LATER]],
     [
       "that a Claude Code prompt hands on",
@@ -220,6 +289,21 @@ describe("a direct post", () => {
     expect(posts).toMatchObject([{ postId: POST, sessionId: SESSION, outcome }]);
   });
 
+  test("is not certain where it expired or came in a turn, if a later turn began", async () => {
+    const outcomeOf = async (format: string, rows: readonly Row[]) =>
+      (await count([direct()], [{ format, rows }])).posts.map((post) => [
+        post.outcome,
+        post.notCertain,
+      ]);
+    const inATurn = [prompt(-1, "Go on."), says(1)];
+    const late = DELIVERY_DUPLICATE_WINDOW_MS / 60_000 + 1;
+    const woken = [IDLE, prompt(late, "Something else.")];
+    expect(await outcomeOf("claude", [...inATurn, ...LATER])).toEqual([["in_claude_turn", true]]);
+    expect(await outcomeOf("claude", inATurn)).toEqual([["in_claude_turn", false]]);
+    expect(await outcomeOf("omp", [...woken, says(late + 1)])).toEqual([["expired", true]]);
+    expect(await outcomeOf("omp", woken)).toEqual([["expired", false]]);
+  });
+
   test("is named when its card or its turn is taken out of a copied transcript", async () => {
     const posts = [
       direct(),
@@ -269,13 +353,76 @@ describe("a direct post", () => {
         attempt({ attempt: 2, envelopeId: "env-2", createdAt: at(8), settledAt: at(8) }),
       ],
     });
-    const rows = [IDLE, prompt(1, WORDS), says(2), prompt(9, WORDS), says(10)];
-    expect((await count([retried], [{ rows }])).posts).toMatchObject([
+    const first = [IDLE, prompt(1, WORDS)];
+    const second = [says(5), prompt(9, WORDS), says(10)];
+    const judged = async (rows: readonly Row[]) => (await count([retried], [{ rows }])).posts;
+    expect(await judged([...first, ...second])).toMatchObject([
       { shown: 2, outcome: "shown_once" },
     ]);
-    const thrice = [...rows, prompt(11, WORDS)];
-    expect((await count([retried], [{ rows: thrice }])).posts).toMatchObject([
+    expect(await judged([...first, prompt(2, WORDS), ...second])).toMatchObject([
       { shown: 3, outcome: "shown_twice" },
+    ]);
+    expect(await judged([...first, ...second, prompt(11, WORDS)])).toMatchObject([
+      { shown: 2, outcome: "same_words_again" },
+    ]);
+  });
+
+  test("is missed where a send before a person's Retry had a later turn", async () => {
+    const again = attempt({
+      attempt: 2,
+      envelopeId: "env-2",
+      createdAt: at(30),
+      settledAt: at(30),
+    });
+    const retried = direct({ attempts: [attempt(), again] });
+    const saved = [listed(-9, "33.7.0"), listed(25, "16.12.1")];
+    const [post] = (await count([retried], [{ rows: [IDLE, ...LATER] }], saved)).posts;
+    expect(post).toMatchObject({ outcome: "missed", sentAt: SENT, readsComments: "yes" });
+  });
+
+  test("is not certain where one of its sends came while a turn of Claude Code ran", async () => {
+    const retried = direct({
+      attempts: [attempt(), attempt({ attempt: 2, createdAt: at(30), settledAt: at(30) })],
+    });
+    const rows = [prompt(-1, "Go on."), says(1), prompt(40, "Something else."), says(41)];
+    expect((await count([retried], [{ format: "claude", rows }])).posts).toMatchObject([
+      { outcome: "in_claude_turn", notCertain: true, sentAt: SENT },
+    ]);
+  });
+
+  test("is judged without a person's Retry from after the window", async () => {
+    const retried = direct({
+      attempts: [
+        attempt(),
+        attempt({ attempt: 2, envelopeId: "env-2", createdAt: at(7_000), settledAt: at(7_000) }),
+      ],
+    });
+    const again = [prompt(7_001, WORDS), says(7_002)];
+    const outcome = async (rows: readonly Row[]) =>
+      (await count([retried], [{ rows }])).posts.map((post) => [post.outcome, post.shown]);
+    expect(await outcome([IDLE, ...LATER, ...again])).toEqual([["missed", 0]]);
+    expect(await outcome([IDLE, prompt(1, WORDS), says(2), ...again])).toEqual([["shown_once", 1]]);
+    expect(await outcome([IDLE, ...again])).toEqual([["no_later_row", 0]]);
+  });
+
+  test("keeps its turn where a broadcast's copy with the same words was missed", async () => {
+    const copy = direct({
+      id: OTHER,
+      broadcast: true,
+      createdAt: at(0.5),
+      attempts: [attempt({ envelopeId: "env-2", createdAt: at(0.5), settledAt: at(0.5) })],
+    });
+    const rows = [IDLE, prompt(1, WORDS), says(2), ...LATER];
+    expect((await count([direct(), copy], [{ rows }])).posts).toMatchObject([
+      { postId: POST, outcome: "shown_once" },
+      { postId: OTHER, outcome: "missed" },
+    ]);
+  });
+
+  test("of a broadcast is no typed command, whatever it begins with", async () => {
+    const copy = direct({ broadcast: true, command: true });
+    expect((await count([copy], [{ rows: [IDLE, ...LATER] }])).posts).toMatchObject([
+      { outcome: "missed" },
     ]);
   });
 
@@ -296,7 +443,7 @@ describe("a direct post", () => {
       })
     );
     const { posts } = await count(copies, [
-      { rows: [IDLE, prompt(1, WORDS), ...LATER] },
+      { rows: [IDLE, cardRow(1), ...LATER] },
       { id: "s-two", rows: [IDLE, ...LATER] },
     ]);
     expect(posts).toMatchObject([
@@ -311,11 +458,20 @@ describe("a direct post", () => {
     ["a pending one", "notSent", { attempts: [attempt({ state: "pending" })] }],
     ["a queued one", "notSent", { attempts: [attempt({ state: "queued" })] }],
     ["a failed one", "notSent", { attempts: [attempt({ state: "failed", error: "gone" })] }],
-    ["a btw with an answer", "btw", { attempts: [attempt({ delivery: "btw", replyId: OTHER })] }],
+    [
+      "a btw with an answer",
+      "btwAnswered",
+      { attempts: [attempt({ delivery: "btw", replyId: OTHER })] },
+    ],
+    [
+      "a btw whose Retry has no answer",
+      "btwNotAnswered",
+      { attempts: [attempt({ delivery: "btw", attempt: 2 })] },
+    ],
   ])("is left out as %s", async (_kind, reason, fields) => {
     const { leftOut, posts } = await count([direct(fields)], [{ rows: [IDLE, ...LATER] }]);
     expect(posts).toEqual([]);
-    expect(leftOut).toEqual({ command: 0, withdrawn: 0, notSent: 0, btw: 0, [reason]: 1 });
+    expect(leftOut).toEqual({ ...NOTHING_LEFT_OUT, [reason]: 1 });
   });
 
   test("sent as a btw with no answer counts only where the plugin can have shown it as a card", async () => {
@@ -324,8 +480,9 @@ describe("a direct post", () => {
     expect((await count(btw, transcripts, [listed(-9, "33.5.5")])).posts).toMatchObject([
       { outcome: "missed" },
     ]);
-    expect((await count(btw, transcripts, [listed(-9, "33.6.0")])).leftOut.btw).toBe(1);
-    expect((await count(btw, transcripts, [], false)).leftOut.btw).toBe(1);
+    const leftOut = { ...NOTHING_LEFT_OUT, btwNotAnswered: 1 };
+    expect((await count(btw, transcripts, [listed(-9, "33.6.0")])).leftOut).toEqual(leftOut);
+    expect((await count(btw, transcripts, [], false)).leftOut).toEqual(leftOut);
   });
 });
 
@@ -340,7 +497,10 @@ describe("the plugin of a session at a send", () => {
     ["@sjawhar/claude-envoy", "18.5.7", "18.6.0"],
     ["@sjawhar/codex-envoy", "18.5.9", "18.6.0"],
   ])("%s %s is older, and %s reads a direct post as a comment", async (name, older, reads) => {
-    expect(await pluginOf([listed(-9, older, name)])).toEqual(["no", `${name} ${older}`]);
+    expect(await pluginOf([listed(-9, older, name), listed(9, older, name)])).toEqual([
+      "no",
+      `${name} ${older}`,
+    ]);
     expect(await pluginOf([listed(-9, reads, name)])).toEqual(["yes", `${name} ${reads}`]);
   });
 
@@ -349,24 +509,36 @@ describe("the plugin of a session at a send", () => {
     expect(await pluginOf(saved)).toEqual(["yes", "@sjawhar/pi-envoy 33.7.0"]);
   });
 
-  test("is the one at the last send, where a person's Retry sent the post again", async () => {
+  test("is the one that reads comments, where a post was missed at two sends", async () => {
     const retried = direct({
       attempts: [attempt(), attempt({ attempt: 2, createdAt: at(8), settledAt: at(8) })],
     });
-    const saved = [listed(-9, "33.5.5"), listed(5, "33.7.0")];
+    const saved = [listed(-9, "33.5.5"), listed(4, "33.5.5"), listed(5, "33.7.0")];
     expect((await count([retried], [{ rows: [IDLE, ...LATER] }], saved)).posts).toMatchObject([
-      { outcome: "missed", readsComments: "yes" },
+      { outcome: "missed", readsComments: "yes", sentAt: at(8) },
     ]);
   });
 
-  test("is not known where the hub saw the session only later, or saw it change", async () => {
+  test("gives the program too, where only a saved list holds the session", async () => {
+    const { posts } = await count([direct()], [], [listed(-9, "33.7.0")]);
+    expect(posts).toMatchObject([{ outcome: "no_transcript", program: "omp" }]);
+  });
+
+  test("is told apart where a list holds the session with no plugin's name", async () => {
+    const nameless = { session_id: SESSION, state: "live", last_seen: Date.parse(at(-9)) };
+    expect(await pluginOf([nameless])).toEqual(["unknown", ""]);
+    expect(await pluginOf([])).toEqual(["unknown", null]);
+  });
+
+  test("is not known where the hub saw the session only later, or never again, or saw it change", async () => {
     expect(await pluginOf([])).toEqual(["unknown", null]);
     expect(await pluginOf([listed(9, "33.7.0")])).toEqual(["unknown", null]);
     expect(await pluginOf([listed(-9, "33.5.5"), listed(9, "33.7.0")])).toEqual([
       "unknown",
       "@sjawhar/pi-envoy 33.5.5",
     ]);
-    expect((await pluginOf([listed(-9, "33.5.5"), listed(9, "33.5.5")]))[0]).toBe("no");
+    expect(await pluginOf([listed(-9, "33.5.5")])).toEqual(["unknown", "@sjawhar/pi-envoy 33.5.5"]);
+    expect((await pluginOf([listed(-9, "33.5.5"), listed(9, "16.12.1")]))[0]).toBe("unknown");
   });
 
   test.each([
@@ -374,6 +546,7 @@ describe("the plugin of a session at a send", () => {
     ["@sjawhar/claude-envoy", "1.0.0"],
     ["@sjawhar/codex-envoy", "1.0.0"],
     ["@sjawhar/claude-envoy", "source"],
+    ["@sjawhar/pi-envoy", "33.5.5.1"],
     ["another-client", "40.0.0"],
   ])("is not known by %s %s, which names no release", async (name, version) => {
     expect(await pluginOf([listed(-9, version, name)])).toEqual(["unknown", `${name} ${version}`]);
@@ -390,36 +563,49 @@ describe("the report of direct posts", () => {
     readsComments: "yes",
     sentAt: SENT,
     shown: 0,
+    notCertain: false,
     outcome: "missed",
   };
-  const none = { leftOut: { command: 0, withdrawn: 0, notSent: 0, btw: 0 }, posts: [] };
+  const none = { leftOut: NOTHING_LEFT_OUT, posts: [] };
   const sectionOf = (text: string, title: string): string =>
     text.split(`### ${title}`)[1]?.split("### ")[0] ?? "";
 
   test("tells a miss on a plugin that reads comments from one on an older plugin", () => {
-    const [older, unknown, twice] = ["2", "3", "4"].map((end) => POST.replace(/1$/, end));
+    const ids = ["2", "3", "4", "5", "6", "7", "8", "9"].map((end) => POST.replace(/1$/, end));
+    const [older = "", unknown = "", twice = "", ...notCertain] = ids;
+    const [later = "", again = "", inATurn = "", expired = "", resting = ""] = notCertain;
     const text = directPostsReport({
       after: {
-        leftOut: { ...none.leftOut, command: 6 },
+        leftOut: { ...none.leftOut, command: 6, btwAnswered: 4, btwNotAnswered: 3 },
         posts: [
           post,
-          { ...post, postId: older ?? "", readsComments: "no", plugin: "@sjawhar/pi-envoy 33.5.5" },
-          { ...post, postId: unknown ?? "", readsComments: "unknown", plugin: null },
-          { ...post, postId: twice ?? "", shown: 2, outcome: "shown_twice", broadcast: true },
+          { ...post, postId: older, readsComments: "no", plugin: "@sjawhar/pi-envoy 33.5.5" },
+          { ...post, postId: unknown, readsComments: "unknown", plugin: null },
+          { ...post, postId: twice, shown: 2, outcome: "shown_twice", broadcast: true },
+          { ...post, postId: later, outcome: "same_words_later", notCertain: true },
+          { ...post, postId: again, outcome: "same_words_again", notCertain: true, plugin: "" },
+          { ...post, postId: inATurn, outcome: "in_claude_turn", notCertain: true },
+          { ...post, postId: expired, outcome: "expired", notCertain: true },
+          { ...post, postId: resting, outcome: "in_claude_turn" },
         ],
       },
       before: { ...none, posts: [{ ...post, postId: OTHER, program: "codex" }] },
     }).join("\n");
-    expect(sectionOf(text, "Missed on a plugin that reads comments")).toContain(POST);
-    expect(sectionOf(text, "Missed on an older plugin")).toContain(older ?? "");
-    expect(sectionOf(text, "Missed, plugin not known")).toContain(unknown ?? "");
+    const idsUnder = (title: string) =>
+      [POST, ...ids].filter((id) => sectionOf(text, title).includes(id));
+    expect(idsUnder("Missed on a plugin that reads comments")).toEqual([POST]);
+    expect(idsUnder("Missed on an older plugin")).toEqual([older]);
+    expect(idsUnder("Missed, plugin not known")).toEqual([unknown]);
+    expect(idsUnder("Not certain: read each by hand")).toEqual([later, again, inATurn, expired]);
+    expect(idsUnder("Shown twice")).toEqual([twice]);
     expect(sectionOf(text, "Shown twice")).toMatch(new RegExp(`${twice}.+Broadcast copy.+2`));
-    for (const id of [older, unknown, twice]) {
-      expect(sectionOf(text, "Missed on a plugin that reads comments")).not.toContain(id ?? "");
-    }
+    expect(sectionOf(text, "Not certain")).toMatch(new RegExp(`Perhaps missed.+${later}`));
+    expect(sectionOf(text, "Not certain")).toMatch(new RegExp(`${again}.+Listed with no name`));
+    expect(sectionOf(text, "Missed, plugin")).toContain("Not listed before the send");
     expect(text).toContain("| Missed | 3 / 0 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 3 / 1 |");
     expect(text).toContain("| Missed | 1 / 1 | 1 / 0 | 1 / 0 |");
     expect(text).toContain("a typed command 6 / 0");
+    expect(text).toContain("a `btw` with an answer 4 / 0, with none 3 / 0.");
   });
 
   test("says so where no post was missed on a plugin that reads comments", () => {
@@ -456,9 +642,27 @@ test("the direct posts of a window are those with an attempt in it, without thei
   expect(queries).toHaveLength(1);
   expect(await readDirectPosts(connect, window, false)).toHaveLength(1);
   expect(queries[1]).toContain("from messages");
+  expect(queries[1]).toContain("i.post_kind in ('message', 'broadcast')");
 });
 
-test("the whole database is read before the first transcript", async () => {
+test("the words of a post with many spaces are read at once", () => {
+  const words = `Look${" ".repeat(200_000)}here.`;
+  const [turn] = personTurnsOf("omp", { at: SENT, role: "user", text: ` \t${words}\r\n` });
+  expect(turn?.words).toBe(digest(words));
+});
+
+test("only the turns of a session's own posts are kept", async () => {
+  const rows = [prompt(1, WORDS), prompt(2, "Private words of the terminal.")];
+  const source = sourceOf([{ rows }, { id: "s-two", rows }]);
+  const heads = await source.heads([SESSION, "s-two"]);
+  const known = new Map([[SESSION, new Set([digest(WORDS)])]]);
+  expect([...(await readTurns(source, heads, known, at(-60)))]).toEqual([
+    [SESSION, [{ at: Date.parse(at(1)), words: digest(WORDS) }]],
+    ["s-two", []],
+  ]);
+});
+
+test("the whole count reads the database first, and prints no words and no digest of them", async () => {
   const steps: string[] = [];
   const connect = () => {
     steps.push("database");
@@ -487,6 +691,12 @@ test("the whole database is read before the first transcript", async () => {
     source
   );
   expect(steps.lastIndexOf("database")).toBeLessThan(steps.indexOf("transcripts"));
-  expect(report.directPosts.after?.posts).toMatchObject([{ outcome: "shown_once" }]);
-  expect(report.directPosts.before.posts).toHaveLength(1);
+  expect(report.after?.directPosts.posts).toMatchObject([{ outcome: "shown_once" }]);
+  expect(report.before.directPosts.posts).toEqual([]);
+  for (const printed of [JSON.stringify(report), renderReport(report)]) {
+    expect(printed).not.toContain(WORDS);
+    expect(printed).not.toContain(digest(WORDS));
+  }
+  expect(renderReport(report)).toContain("## Direct posts and broadcast copies");
+  expect(renderReport(report)).toContain("Posts sent to a session: 1 / 0.");
 });

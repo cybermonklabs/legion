@@ -79,7 +79,7 @@ function readsComments({
   if (
     release === undefined ||
     version === release.inTheRepository ||
-    !/^\d+\.\d+\.\d+/.test(version)
+    !/^\d+\.\d+\.\d+$/.test(version)
   ) {
     return "unknown";
   }
@@ -116,7 +116,10 @@ export function sessionLists(
       const list = onAttached ? "attached" : rules ? "with" : listed ? "without" : "none";
       return {
         list,
-        program: programOf(listed?.plugin ?? then?.plugin, format),
+        program: programOf(
+          listed?.plugin ?? then?.plugin ?? seen.get(sessionId)?.at(-1)?.plugin,
+          format
+        ),
         live: listed?.state === "live",
         rules: rules && !onAttached,
         rulesLoadedSince: rules && onAttached,
@@ -128,10 +131,10 @@ export function sessionLists(
       if (last === undefined) return { plugin: null, readsComments: "unknown" };
       const next = sightings.find(({ at }) => at > Date.parse(sentAt));
       const reads = readsComments(last);
-      const changed = reads === "no" && next !== undefined && readsComments(next) !== "no";
+      const stayedOlder = next !== undefined && readsComments(next) === "no";
       return {
-        plugin: [last.plugin, last.plugin_version].filter(Boolean).join(" ") || null,
-        readsComments: changed ? "unknown" : reads,
+        plugin: [last.plugin, last.plugin_version].filter(Boolean).join(" "),
+        readsComments: reads === "no" && !stayedOlder ? "unknown" : reads,
       };
     },
   };

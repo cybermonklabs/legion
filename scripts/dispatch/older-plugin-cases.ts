@@ -146,20 +146,18 @@ export async function count(
   type Read = Awaited<ReturnType<typeof read>>;
   const readAfter = options.after === null ? null : await read(options.after, true);
   const readBefore = await read(options.before, false);
-  const commentsOf = async ({ window, after, comments }: Read) =>
-    windowReport(window, await countWindow(source, window.from, { comments, lists, after }));
-  const directPostsOf = ({ window, after, posts }: Read) =>
-    countDirectPosts(source, window.from, { posts, lists, after });
+  const reportOf = async ({ window, after, comments, posts }: Read) =>
+    windowReport(
+      window,
+      await countWindow(source, window.from, { comments, lists, after }),
+      await countDirectPosts(source, window, { posts, lists, after })
+    );
   return {
     releaseAt: options.releaseAt,
     countedAt: options.countedAt,
     listsReadAtCount: options.now.length > 0,
-    after: readAfter && (await commentsOf(readAfter)),
-    before: await commentsOf(readBefore),
-    directPosts: {
-      after: readAfter && (await directPostsOf(readAfter)),
-      before: await directPostsOf(readBefore),
-    },
+    after: readAfter && (await reportOf(readAfter)),
+    before: await reportOf(readBefore),
   };
 }
 
