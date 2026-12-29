@@ -183,7 +183,7 @@ func TestTheSameRequestAgainGetsTheFirstChange(t *testing.T) {
 		again(t, offered, "legacy")
 	})
 	t.Run("after-the-row-lapsed", func(t *testing.T) {
-		away(t, s, "example-session", "32 days")
+		away(t, s, "example-session", "34 days")
 		again(t, Rules{}, StoredNone)
 	})
 }
@@ -218,7 +218,7 @@ func TestAnUndoIsRefusedForEveryOtherReason(t *testing.T) {
 	exec(t, s, `update session_path_changes set session = 'example-elsewhere'`)
 	refuseChange(t, s, Rules{}, undo, RefusedTransferUsed)
 	exec(t, s, `update session_path_changes set session = 'example-session'`)
-	away(t, s, "example-session", "32 days")
+	away(t, s, "example-session", "34 days")
 	refuseChange(t, s, Rules{}, undo, RefusedNoPath)
 }
 
@@ -249,7 +249,7 @@ func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
 		{"not-operator-over-invalid", nil, offered, senseless, RefusedNotOperator, "", 0},
 		{"not-operator-over-no-path", []func(*testing.T, Store){func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }}, offered, nobody, RefusedNotOperator, "", 0},
 		{"no-path-over-transfer-used", []func(*testing.T, Store){func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }, used}, Rules{}, there, RefusedNoPath, StoredNone, 0},
-		{"no-path-of-a-lapsed-one", []func(*testing.T, Store){func(t *testing.T, s Store) { away(t, s, session, "32 days") }}, Rules{}, there, RefusedNoPath, StoredNone, 0},
+		{"no-path-of-a-lapsed-one", []func(*testing.T, Store){func(t *testing.T, s Store) { away(t, s, session, "34 days") }}, Rules{}, there, RefusedNoPath, StoredNone, 0},
 		{"other-path-over-change-open", []func(*testing.T, Store){func(t *testing.T, s Store) { move(t, s, offered, change(session, 2, Legacy, Native)) }, used}, Rules{}, there, RefusedOtherPath, "native", 1},
 		{"other-path-without-a-change", nil, offered, back, RefusedOtherPath, "legacy", 0},
 		{"change-open-over-transfer-used", []func(*testing.T, Store){func(t *testing.T, s Store) { move(t, s, offered, change(session, 2, Legacy, Native)) }, used, noPrograms}, offered, back, RefusedChangeOpen, "native", 1},
@@ -552,7 +552,7 @@ func TestARestoreTakesNoPathFromAChangeToAnUnknownWord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for stands, spoil := range map[string]string{
 				"stored": `update session_paths set path = 'example-later'`,
-				"lapsed": `update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '32 days'`,
+				"lapsed": `update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '34 days'`,
 			} {
 				s := fixture(t)
 				connect(t, s, session, Legacy)
@@ -609,7 +609,7 @@ func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
 	}{
 		"as-its-from": {`update session_path_changes set from_path = 'example-later' where session = $1`, Native, StoredUnknown, Native},
 		"as-its-to":   {`update session_path_changes set to_path = 'example-later' where session = $1`, Native, Legacy, StoredUnknown},
-		"lapsed": {`with lapsed as (update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '32 days' where session = $1)
+		"lapsed": {`with lapsed as (update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '34 days' where session = $1)
 			update session_path_changes set to_path = 'example-later' where session = $1`, StoredUnknown, Legacy, StoredUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -693,7 +693,7 @@ func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
 		"a-restores-request-of-a-move": {restoring, restore(session, 1, 2, Legacy)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for away, forgotten := range map[string]bool{"32 days": true, "30 days": false} {
+			for away, forgotten := range map[string]bool{"34 days": true, "32 days": false} {
 				s := fixture(t)
 				connect(t, s, session, Legacy)
 				exec(t, s, `update session_paths set actor = true, used_at = clock_timestamp() - $1::text::interval`, away)
@@ -708,7 +708,7 @@ func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
 	}
 	s := fixture(t)
 	connect(t, s, session, Legacy)
-	away(t, s, session, "32 days")
+	away(t, s, session, "34 days")
 	move(t, s, offered, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
 	refuseChange(t, s, offered, change(session, 1, Legacy, Native), RefusedProgramTooOld)
 }
@@ -769,7 +769,7 @@ func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
 		}
 		want = append(want, SessionChange{Session: session, Changed: newest})
 	}
-	away(t, s, "example-d-lapsed", "32 days")
+	away(t, s, "example-d-lapsed", "34 days")
 	want[3].Path = StoredNone
 	exec(t, s, `update session_paths set path = 'example-later' where session = 'example-b'`)
 	want[1].Path = StoredUnknown
