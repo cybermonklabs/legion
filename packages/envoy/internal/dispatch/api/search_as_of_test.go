@@ -717,12 +717,12 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // partition alone, does not find it, as main's statement of one project, whose walk read the
 // windows of B alone, did not (searchAsOfAskWindowProject). A search of every project reads A's
 // partition and finds it. A search of A reads A's partition and drops it, since it is not of A at
-// the cut.
+// the cut. The server has its vector arms on, and each search's record names them.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
-	w := newSearchAtCutWorld(t, home, "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testServerOptions{meaningVectorArms: true}, home, "Rig the schooner", "The rigging plan.")
 	createSuggestionProject(t, w.handler, other)
 	document := createProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
@@ -757,6 +757,9 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		at := w.searchAt(t, query, cut)
 		if at.Degraded != "" {
 			t.Fatalf("%s at the cut is degraded (%s): its meaning arms did not run", search.name, at.Degraded)
+		}
+		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, searchShapeVectors) {
+			t.Errorf("%s at the cut ran as %q, so no arm over meaning_vectors answered it", search.name, shape)
 		}
 		if found := at.hit("ask", ask) != nil; found != search.found {
 			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)
