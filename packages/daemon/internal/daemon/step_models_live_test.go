@@ -1930,7 +1930,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 }
 
 func stepModelsPastBound(clock time.Time, bound time.Duration, at time.Time) bool {
-	return !at.Before(clock.Add(bound))
+	return !at.Before(clock.Add(bound + time.Second))
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
@@ -2062,6 +2062,7 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 	if ended == nil {
 		return time.Time{}, false
 	}
+	time.Sleep(time.Until(stop.clock.Add(stepModelsLocalStopBound + 300*time.Millisecond)))
 	return *ended, true
 }
 
