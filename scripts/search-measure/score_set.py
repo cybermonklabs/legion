@@ -36,8 +36,9 @@ from quality_output import (
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
 from quality_run import (
-    MODES, RunRefused, baseline_label, check_search_query, check_search_url, read_baseline_answers,
-    read_baseline_data, read_saved_run, read_search_token, run_set, write_comparison_run, write_saved_run,
+    MODES, RETRY_WAIT_SECONDS, RunRefused, baseline_label, check_search_query, check_search_url,
+    read_baseline_answers, read_baseline_data, read_saved_run, read_search_token, run_set, write_comparison_run,
+    write_saved_run,
 )
 from quality_score import (MEASURES, ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts,
                            group_failure_counts, keep_items, merge_candidate, paired_differences, prepare_rankings,
@@ -448,7 +449,8 @@ def _run(args):
     if args.settings is not None and not isinstance(settings, dict):
         raise RunRefused("--settings: expected a JSON object")
     run_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out,
-            commit=args.commit, settings=settings, half=args.half, limit=args.limit, set_issue=args.set_issue)
+            commit=args.commit, settings=settings, half=args.half, limit=args.limit, set_issue=args.set_issue,
+            retry_wait_s=args.retry_wait)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -800,6 +802,7 @@ def main(argv=None):
     run.add_argument("--commit")
     run.add_argument("--settings")
     run.add_argument("--worker-diagnostics", action="store_true", help=argparse.SUPPRESS)
+    run.add_argument("--retry-wait", type=float, default=RETRY_WAIT_SECONDS, help=argparse.SUPPRESS)
 
     score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)

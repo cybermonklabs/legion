@@ -427,8 +427,11 @@ def _check_output(path):
         raise RunRefused(f"--out: cannot write to {path.parent}")
 
 
+RETRY_WAIT_SECONDS = 10.0
+
+
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
-            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None):
+            limit=50, retry_wait_s=RETRY_WAIT_SECONDS, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None):
     if commit is not None:
         commit = checked_commit(commit)
     if mode not in MODES:

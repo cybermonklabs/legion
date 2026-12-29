@@ -1390,6 +1390,8 @@ class CopyJob:
             args.append("--worker-diagnostics")
         else:
             args.extend(("--settings", json.dumps(build["rows"])))
+        if "retry_wait_s" in self.test:
+            args.extend(("--retry-wait", str(self.test["retry_wait_s"])))
         status, _ = self.command(args, capture=True, check=False, error_log=error_log, blind_stderr=self.public)
         if status:
             if self.public:

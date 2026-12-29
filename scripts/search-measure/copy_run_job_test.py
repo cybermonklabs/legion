@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
@@ -19,7 +20,9 @@ from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import copy_coverage
 import copy_run_job as job
+import quality_run
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_spec
 from copy_run_test import example_profile
@@ -311,6 +314,18 @@ class JobFixture(unittest.TestCase):
         self.server = self.tool / "envoy-dispatch"
         self.server.write_text(f"#!{sys.executable}\n" + STUB_SERVER, encoding="utf-8")
         self.server.chmod(0o700)
+        boot = job.CopyJob.boot
+
+        def boot_until_counted(run, build, directory, tree, binary, log):
+            url = boot(run, build, directory, tree, binary, log)
+            if binary == self.server and build["rows"].get("STUB_NO_COUNTS_LOG") != "1":
+                counts = Path(f"/proc/self/fd/{log.fileno()}") if run.public else log
+                end = time.monotonic() + 10
+                while run.server.poll() is None and not copy_coverage.counts_ended(counts) and time.monotonic() < end:
+                    time.sleep(0.01)
+            return url
+
+        self.enterContext(patch.object(job.CopyJob, "boot", boot_until_counted))
 
     def write_migrations(self, tree, versions):
         migrations = tree / "packages/envoy/internal/dispatch/store/migrations"
@@ -1011,6 +1026,7 @@ class RunRefusalTest(JobFixture):
         self.addCleanup(server.shutdown)
         self.plan["blind_gate"] = True
         self.plan["set"]["version"] = 3
+        self.plan["test"]["retry_wait_s"] = 0
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
         write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
@@ -1039,6 +1055,56 @@ class RunRefusalTest(JobFixture):
             "kind": "error", "step": "search", "message": f"build 1 full {expected}", "build_index": 1,
             "search_mode": "full", "search_failure": [1, "<held-out>", 403],
         })
+
+    def search_retry_sleeps(self, *flags):
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        server.requests = []
+        server.answers = [(503, {"error": "busy"}), (200, {"results": []})]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        set_path, bearer = self.scratch / "retry-set.jsonl.gz", self.scratch / "retry-bearer"
+        write_rows(set_path, {"meta": {"version": 2}}, {"id": "q1", "text": "blue parcel", "filters": {}})
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
+        sleeps = []
+        with (patch.object(quality_run.time, "sleep", sleeps.append),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            status = score_main(["run", "--set", str(set_path), "--url", f"http://127.0.0.1:{server.server_port}",
+                                 "--bearer-file", str(bearer), "--mode", "full", "--pace", "0", "--label", "retry",
+                                 "--out", str(self.scratch / "retry.jsonl.gz"), *flags])
+        self.assertFalse(status)
+        self.assertEqual(len(server.requests), 2)
+        return sleeps
+
+    def test_the_search_worker_waits_the_production_retry_wait_by_default(self):
+        self.assertEqual(quality_run.RETRY_WAIT_SECONDS, 10.0)
+        [wait] = self.search_retry_sleeps()
+        self.assertTrue(9 < wait <= 10, wait)
+
+    def test_a_retry_wait_setting_reaches_the_search_workers_sleep(self):
+        [wait] = self.search_retry_sleeps("--retry-wait", "0.25")
+        self.assertTrue(0.2 < wait <= 0.25, wait)
+
+    def test_only_a_test_plans_retry_wait_reaches_the_search_command(self):
+        build = self.build("main")
+        commands = []
+
+        def command(args, *, error_log, **_):
+            commands.append(args)
+            error_log.write_bytes(b"")
+            return 1, ""
+
+        for setting in ({}, {"retry_wait_s": 0}):
+            with self.subTest(test=setting):
+                self.plan["test"] = setting
+                run = self.job()
+                directory = run.work / "build-1"
+                directory.mkdir()
+                with patch.object(run, "command", side_effect=command), self.assertRaises(job.JobError):
+                    run.run_mode(build, "http://127.0.0.1:12345", directory, self.scratch / "set.jsonl.gz", "full")
+        self.assertNotIn("--retry-wait", commands[0])
+        self.assertEqual(commands[1][-2:], ["--retry-wait", "0"])
 
     def test_filtered_worker_does_not_wait_for_an_inherited_stderr_descriptor(self):
         run = self.job()
