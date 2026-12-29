@@ -41,6 +41,8 @@ const CREATED = movedMessage(messageCreatedBody as unknown as MessageWithTrees);
 
 const WORDS = "A new thread to the planner.";
 
+const NAMES_WORKER = "Is this yours, [@Worker](dispatch://agent/worker-session)?";
+
 const panel = () => document.querySelector<HTMLElement>("[data-new-thread]") ?? undefined;
 const inPanel = () => within(panel() ?? document.body);
 const messageField = () =>
@@ -51,6 +53,8 @@ const sendButton = () =>
   );
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
+const linesSaid = () =>
+  [...document.querySelectorAll('[data-thread-box="new"] p')].map((line) => line.textContent);
 
 function partiesOffered(): (string | null)[] {
   return inPanel()
@@ -256,6 +260,107 @@ describe("New thread (R10, R11, R15)", () => {
     } finally {
       await act(async () => answered.resolve(CREATED));
       create.mockRestore();
+      at.done();
+    }
+  });
+
+  test.each<{
+    readonly added: string[];
+    readonly chosen: string;
+    readonly name: string;
+    readonly party: string[];
+    readonly said: string[];
+    readonly sent: "aside" | "steer";
+  }>([
+    {
+      added: ["aside"],
+      chosen: PLANNER_SESSION,
+      name: "says before the Send that the agent does not take the chosen one's mode",
+      party: ["aside", "btw", "steer"],
+      said: [
+        "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+      ],
+      sent: "steer",
+    },
+    {
+      added: ["steer"],
+      chosen: PLANNER_SESSION,
+      name: "goes in the mode that the chosen agent takes, whatever the added one takes",
+      party: ["aside"],
+      said: [
+        "Sending as Aside: Planner does not advertise Send.",
+        "Worker does not advertise Aside, so sending it records a failed attempt.",
+      ],
+      sent: "aside",
+    },
+    {
+      added: ["aside"],
+      chosen: PLANNER_SESSION,
+      name: "says it beside the line of a chosen agent that takes no message",
+      party: [],
+      said: [
+        ANSWER_LINES.threads_no_delivery,
+        "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+      ],
+      sent: "steer",
+    },
+    {
+      added: ["aside"],
+      chosen: STOPPED_ROLE,
+      name: "says nothing where the agent takes the Aside that a role nobody holds gets",
+      party: ["steer"],
+      said: [],
+      sent: "aside",
+    },
+  ])("a new thread whose text names a second agent $name", async (row) => {
+    const at = drawWithParties();
+    at.agents.mockResolvedValue([
+      plannerAgent({ capabilities: row.party }),
+      plannerAgent({
+        capabilities: row.added,
+        roles: [],
+        session_id: "worker-session",
+        title: "Worker",
+      }),
+    ]);
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(row.chosen) as HTMLElement);
+      await user.click(messageField());
+      await user.paste(NAMES_WORKER);
+      expect(linesSaid()).toEqual(row.said);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: NAMES_WORKER, delivery: row.sent, mentions: [{ target: row.chosen }] }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("a new thread that names a second agent goes at once while that agent's state is unread, since the chosen agent alone decides the mode", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const states = spyOn(api, "listAgentStates").mockReturnValue(new Promise<never>(() => {}));
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      await user.click(messageField());
+      await user.paste(NAMES_WORKER);
+      expect(linesSaid()).toEqual([]);
+      await user.click(sendButton());
+      expect(create.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      states.mockRestore();
       at.done();
     }
   });

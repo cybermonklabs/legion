@@ -91,13 +91,16 @@ export function plainDelivery(capabilities: readonly (readonly string[])[]): Mes
   return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
 }
 
+/** The attempts that went to a session by its own address or its role's, the newest last. */
 export function attemptsToSession(
   deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): readonly CommentDelivery[] {
-  return (deliveries ?? []).filter(
-    (attempt) => attempt.session_id === sessionId || attempt.target === `session:${sessionId}`
-  );
+  return (deliveries ?? [])
+    .filter(
+      (attempt) => attempt.session_id === sessionId || attempt.target === `session:${sessionId}`
+    )
+    .sort((one, other) => compareTimestamps(one.created_at, other.created_at));
 }
 
 /** A post, as far as its attempts to reach whom it mentions. */

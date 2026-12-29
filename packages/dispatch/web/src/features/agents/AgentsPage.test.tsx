@@ -2995,6 +2995,59 @@ test("a role mention's attempt on the row of the session it reached is retried b
   }
 });
 
+test("a Retry of a post that names a session and its role repeats the newest attempt, whichever of the two it went to", async () => {
+  const user = userEvent.setup();
+  const root = agentRow({ message: message("Can this ship?"), replies: [] });
+  const attempt = (
+    target: string,
+    number: number,
+    delivery: MessageDeliveryMode,
+    createdAt: string
+  ) => ({
+    attempt: number,
+    comment_id: root.id,
+    created_at: createdAt,
+    delivery,
+    duplicate: false,
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} planner-session`,
+    reply_id: null,
+    resolve_error: null,
+    session_id: "planner-session",
+    state: "failed" as const,
+    target,
+  });
+  const page = renderAgents({
+    rows: [
+      {
+        ...root,
+        deliveries: [
+          attempt("role:planner", 1, "aside", "2026-09-14T00:00:01Z"),
+          attempt("role:planner", 2, "btw", "2026-09-14T00:00:01.1235Z"),
+          attempt("session:planner-session", 1, "aside", "2026-09-14T00:00:01.123456Z"),
+        ],
+      },
+    ],
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    await user.click(await within(planner).findByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        root.id,
+        "role:planner",
+        "btw",
+        keyedAttempt
+      )
+    );
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("a reply's role mention attempt on the row of the session it reached offers the retry its modes allow", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {

@@ -1440,6 +1440,128 @@ test.each([
   }
 );
 
+const everyMode = ["aside", "btw", "steer"];
+
+test.each<{
+  readonly added: string[];
+  readonly mode: "btw" | "steer";
+  readonly name: string;
+  readonly notices: string[];
+  readonly party: string[] | undefined;
+  readonly sent: "aside" | "btw" | "steer";
+}>([
+  {
+    added: ["aside"],
+    mode: "btw",
+    name: "says before the Send that the agent does not take the thread's mode",
+    notices: [
+      "Worker does not advertise BTW, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+    ],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: [],
+    mode: "btw",
+    name: "says before the Send that the agent takes no message",
+    notices: [
+      "Worker advertises no delivery mode, so sending it records a failed attempt. A session advertises none while its plugin cannot reach its conversation.",
+    ],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: everyMode,
+    mode: "btw",
+    name: "says nothing where the agent takes the thread's mode",
+    notices: [],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: ["steer"],
+    mode: "steer",
+    name: "goes in the mode that the thread's agent takes, whatever the added one takes",
+    notices: [
+      "Sending as Aside: Planner does not advertise Send.",
+      "Worker does not advertise Aside, so sending it records a failed attempt.",
+    ],
+    party: ["aside"],
+    sent: "aside",
+  },
+  {
+    added: ["aside"],
+    mode: "steer",
+    name: "keeps the thread's mode where only the added agent is listed",
+    notices: [
+      "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+    ],
+    party: undefined,
+    sent: "steer",
+  },
+])("a reply in an agent's thread whose text names a second agent $name", async (row) => {
+  const user = userEvent.setup();
+  const { listAgents, listAgentStates } = answerRegistry([
+    ...(row.party === undefined ? [] : [{ ...planner, capabilities: row.party }]),
+    { ...worker, capabilities: row.added },
+  ]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    replyTo: { ...steerThread, thread: { delivery: row.mode, target: "session:A" } },
+  });
+  const body = `Is this yours, ${workerLink}?`;
+  const notices = () =>
+    screen.queryAllByText(/ advertises? /, { selector: "p" }).map((notice) => notice.textContent);
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste(body);
+    await waitFor(() =>
+      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes("B"))).toBe(true)
+    );
+    await act(settle);
+    await waitFor(() => expect(notices()).toEqual(row.notices));
+    expect(createComment).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body,
+      delivery: row.sent,
+      mentions: [{ target: "session:A" }],
+      reply_to: "message-9",
+    });
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    listAgentStates.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test("a reply that names a second agent goes at once while that agent's state is unread, since the thread's agent alone decides the mode", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const listed = statesOf([{ ...planner, capabilities: everyMode }]);
+  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    sessions.includes("B") ? new Promise<never>(() => {}) : listed(sessions, roles)
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ replyTo: steerThread });
+  try {
+    await tick(500);
+    expect(states.mock.calls.map(([sessions]) => sessions)).toEqual([["A"]]);
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste(`Is this yours, ${workerLink}?`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(createComment.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
+  } finally {
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 test("a command overrides the mode an agent thread's reply inherits", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
