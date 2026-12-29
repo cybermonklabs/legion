@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
@@ -212,8 +214,8 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 }
 
 type listenerFrame struct {
-	id, mode, body string
-	actor          model.Actor
+	id, mode, body, payload string
+	actor                   model.Actor
 }
 
 func (l *rewriteListener) frames() []listenerFrame {
@@ -236,7 +238,7 @@ func (l *rewriteListener) frames() []listenerFrame {
 		}
 		id, _ := frame.Event.Payload["id"].(string)
 		body, _ := frame.Event.Payload["body"].(string)
-		frames = append(frames, listenerFrame{id: id, mode: frame.Delivery.Mode, body: body, actor: frame.Event.Actor})
+		frames = append(frames, listenerFrame{id: id, mode: frame.Delivery.Mode, body: body, payload: payload, actor: frame.Event.Actor})
 	}
 	return frames
 }
@@ -2248,6 +2250,9 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	if len(frames) != 1 || frames[0].id != defined.ID || frames[0].mode != "btw" || frames[0].actor != reviewerActor || !strings.Contains(frames[0].body, "store") {
 		t.Fatalf("the listener's frames = %+v, want one side question carrying the definition's id", frames)
 	}
+	if !contracts.DispatchPayloadIsEvent([]byte(frames[0].payload)) {
+		t.Fatalf("the listener and its clients take no event from the side question's frame %s", frames[0].payload)
+	}
 	if other := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine.",
 	}, "agent-token"); other.Code != http.StatusForbidden {
@@ -2661,8 +2666,57 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	}
 }
 
-// The first refusal is kept under its key. Neither a replay nor a new request
-// can call the model before the database accepts a definition.
+func TestAKeyedDefineWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, nil)
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			counted := func(step string, want int64) {
+				t.Helper()
+				calls := int64(rig.defineCalls())
+				definitions := countRows(t, rig.database, `select count(*) from definitions`)
+				uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+				if calls != want || definitions != want || uses != want {
+					t.Errorf("%s left %d model requests, %d definitions and %d Define uses, want %d of each", step, calls, definitions, uses, want)
+				}
+			}
+			send := func(ctx context.Context) *httptest.ResponseRecorder {
+				request := newDispatchRequest(t, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice").WithContext(ctx)
+				request.Header.Set(contracts.IdempotencyKeyHeader, "define-after-a-failed-commit")
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				return response
+			}
+
+			failed := false
+			broken := send(store.WithBeforeRequestWriteCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := tx.QueryRow(ctx, `select exists (select from definitions)`).Scan(&failed); err != nil {
+					return err
+				}
+				if failed {
+					return errors.New("the test fails the Define's commit")
+				}
+				return nil
+			}))
+			if !failed || broken.Code != http.StatusInternalServerError {
+				t.Fatalf("the Define whose commit fails: %d %s (failed %t), want 500", broken.Code, broken.Body, failed)
+			}
+			counted("the failed Define", 0)
+			again := send(t.Context())
+			if again.Code != http.StatusCreated || replayed(again) {
+				t.Fatalf("the same Define sent again under its key: %d %s (replayed %t), want 201 run", again.Code, again.Body, replayed(again))
+			}
+			if defined := rig.completedDefinition("alice", decodeBody[definitionRead](t, again)); defined.State != definitionDefined {
+				t.Fatalf("the retry's definition = %+v, want it defined", defined)
+			}
+			counted("the failed Define and its retry", 1)
+		})
+	}
+}
+
+// Neither a repeat nor a new request can call the model before the database accepts a definition.
 func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, nil)
@@ -2684,9 +2738,9 @@ func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 		t.Fatalf("a keyed Define whose definition the database refuses: %d %s (replayed %v), want 500 run",
 			failed.Code, failed.Body.String(), replayed(failed))
 	}
-	if again := send("define-failed"); again.Code != http.StatusInternalServerError || !replayed(again) || again.Body.String() != failed.Body.String() {
-		t.Fatalf("the repeat of the failed Define: %d %s (replayed %v), want its failure %s, replayed",
-			again.Code, again.Body.String(), replayed(again), failed.Body.String())
+	if again := send("define-failed"); again.Code != http.StatusInternalServerError || replayed(again) {
+		t.Fatalf("the repeat of the failed Define: %d %s (replayed %v), want 500 run",
+			again.Code, again.Body.String(), replayed(again))
 	}
 	if calls := rig.defineCalls(); calls != 0 {
 		t.Fatalf("the failed Define and its repeat made %d model calls, want none", calls)

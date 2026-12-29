@@ -62,6 +62,15 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			rig.record(t, issue, "k5", "reviewer", "fail", afterMergeC1)
 			return issue
 		}},
+		{name: "code-fail-then-recovery", check: "k5", answer: "yes", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := merged(t, rig)
+			fail := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "fail", afterMergeC1, map[string]any{"run_branch": "main", "failed": 1}))
+			pass := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "pass", afterMergeC1, map[string]any{"run_branch": "main"}))
+			annotateTestResult(t, rig.handler, pass.ID, fail.ID)
+			return issue
+		}},
 		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},
 		{name: "code-no-merge", check: "k5", answer: "no", reason: "no_result", build: func(t *testing.T, rig *afterMergeRig) string {
 			return rig.issue(t, "A change with no merge", codeCheck)
@@ -143,10 +152,10 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		if landed {
 			mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 			rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, branch, "main", m2, mergedAt.Format(time.RFC3339)), 0)
-			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 5, HeadSHA: f5, HeadRef: branch, BaseRef: "main", State: "merged",
 				Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt,
-			}); err != nil {
+			})); err != nil {
 				t.Fatalf("store the merge of #5: %v", err)
 			}
 		}
