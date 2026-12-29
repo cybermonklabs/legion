@@ -29,11 +29,12 @@ import (
 // With DISPATCH_ROUTE_SWEEP_SECONDS set, each part logs each row's seconds (logRowSeconds), so
 // this writes both seconds files again, run from this directory (only the ratios between rows
 // deal them, so a local run serves; the files hold the median of several hosted runs). It drops
-// GOFLAGS and the drive's row filter, so every part drives every row dealt to it; it writes the
+// GOFLAGS and the drive's row filter, so every part drives every row dealt to it; it builds with
+// the testhooks tag, which the sight walk's parts need (sight_walk_hooks_test.go); it writes the
 // new files to a directory of its own and moves them over the old ones only after all 16 parts
 // passed, so no part reads a file while it is written and no partial run replaces one:
 //
-//	log=$(mktemp) && out=$(mktemp -d) && env -u GOFLAGS -u DISPATCH_READ_DRIVE_ROWS DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' > "$log" && test "$(grep -c -E '^--- PASS: Test(EveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+ ' "$log")" = 16 && awk -F'\t' -v out="$out" '/route sweep seconds\t/ { f = out "/" substr($2, index($2, "/") + 1); if (!seen[f]++) print "row\tseconds" > f; print $3 "\t" $4 > f }' "$log" && mv "$out/read_drive_seconds.tsv" "$out/sight_walk_seconds.tsv" testdata/
+//	log=$(mktemp) && out=$(mktemp -d) && env -u GOFLAGS -u DISPATCH_READ_DRIVE_ROWS DISPATCH_ROUTE_SWEEP_SECONDS=1 go test -tags testhooks . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' > "$log" && test "$(grep -c -E '^--- PASS: Test(EveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+ ' "$log")" = 16 && awk -F'\t' -v out="$out" '/route sweep seconds\t/ { f = out "/" substr($2, index($2, "/") + 1); if (!seen[f]++) print "row\tseconds" > f; print $3 "\t" $4 > f }' "$log" && mv "$out/read_drive_seconds.tsv" "$out/sight_walk_seconds.tsv" testdata/
 
 // routeSweepSecondsVariable turns on logRowSeconds.
 const routeSweepSecondsVariable = "DISPATCH_ROUTE_SWEEP_SECONDS"

@@ -6,7 +6,7 @@ tags:
   - release
   - skills
 date: 2026-10-30
-status: active
+status: superseded in part by cybermonklabs/legion#15086 — CONTRIBUTING.md:58-59 asks for a fragment only for a change worth a changelog line, not for every change under a package's --patch-path paths; that such a change still bumps at least the patch version stands, and the path lists are now in .github/release-version-args.json
 module: skills
 related_issues:
   - "sjawhar/legion#2545"

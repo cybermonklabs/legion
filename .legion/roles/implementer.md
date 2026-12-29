@@ -10,7 +10,8 @@
 Test prompt, skill and task-agent behavior, not their wording.
 
 - **Check commands:**
-  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, use `packages/envoy` instead.
+  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
+    A run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
   - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
   - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
   - **Script tests:** `bun test scripts/<file>`.
@@ -26,7 +27,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
-- **Changelog fragment:** For each changed package listed in `.github/changelog-packages`, add a fragment under its `.changes/unreleased/`. Leave `CHANGELOG.md` unedited.
+- **Changelog fragment:** Add the fragments that `CONTRIBUTING.md` asks for. Leave `CHANGELOG.md` unedited.
 
 - When replacing a pull request, put `Replaces #N` in the new body. Put `Superseded by #N` in the old closing comment.
 
