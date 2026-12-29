@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestRouteCostReportsRequiredRoutes(t *testing.T) {
@@ -55,6 +58,26 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got.Routes, want) {
 			t.Fatalf("captured rows = %+v\nwant %+v", got.Routes, want)
+		}
+	})
+
+	t.Run("sequenced tags preserve captured measurements", func(t *testing.T) {
+		tagged := strings.NewReplacer(
+			`user_agent="`+routeCostReferencesTo+`"`, `user_agent="loadgen/1 measured 1 loadgen-route-cost/references-to"`,
+			`user_agent="`+routeCostReferencesFrom+`"`, `user_agent="loadgen/1 measured 2 loadgen-route-cost/references-from"`,
+			"user_agent="+conditionalAgent+" ", `user_agent="loadgen/1 measured 3 dispatch-loadgen-conditional" `,
+			"user_agent="+conditionalUnvalidatedAgent+" ", `user_agent="loadgen/1 measured 4 dispatch-loadgen-conditional-unvalidated" `,
+		).Replace(string(raw))
+		if tagged == string(raw) {
+			t.Fatal("the fixture has no user-agent tags to sequence")
+		}
+		before, err := routeCost(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := routeCost(step(t, meta, []byte(tagged)))
+		if err != nil || !reflect.DeepEqual(got, before) {
+			t.Fatalf("sequenced report %+v, error %v, want captured report %+v", got, err, before)
 		}
 	})
 
@@ -148,6 +171,47 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("the preflight's reads leave the report as it was", func(t *testing.T) {
+		before, err := routeCost(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mix, err := parseRouteMix("test", `1 cli agent GET /api/v1/references?to={key_ref}
+1 browser person GET /api/v1/issues/{key}/events
+1 browser person GET-IF /api/v1/issues/{key}/events
+1 browser person GET-IF /api/v1/issues/{key}/comments`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var logged logtest.Buffer
+		logger := slog.New(slog.NewTextHandler(&logged, nil))
+		mux := http.NewServeMux()
+		for _, pattern := range []string{"/api/v1/references", "/api/v1/issues/{key}/events", "/api/v1/issues/{key}/comments"} {
+			mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{}`)
+			}), nil, logger, nil))
+		}
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		a := newAPI(srv.URL, "fixture-token", 1)
+		defer a.client.CloseIdleConnections()
+		sf := seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{{Key: "LGA-1", Project: "LGA"}}}
+		if err := preflightRoutes(t.Context(), a, mix, sf, []string{"seed-reader"}, "reported", 1, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		if lines := strings.Count(logged.String(), accesslog.Message); lines != len(mix.Routes) {
+			t.Fatalf("the preflight logged %d requests, want %d:\n%s", lines, len(mix.Routes), logged.String())
+		}
+		got, err := routeCost(step(t, meta, appended(logged.String())))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, before) {
+			t.Fatalf("preflight lines changed the report: %+v, want %+v", got, before)
+		}
+	})
+
 	t.Run("command writes the report", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "report.json")
 		if err := runRouteCost([]string{"--step", fixture, "--out", out}); err != nil {
@@ -207,6 +271,11 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		{"unparseable status", strings.Replace(inbox, "status=", "status=bad", 1), "status"},
 		{"broken quoted user agent", strings.Replace(inbox, "user_agent=Go-http-client/1.1 ", `user_agent="unfinished `, 1), "user_agent"},
 		{"untagged references", strings.Replace(references, `"`+routeCostReferencesTo+`"`, "Go-http-client/1.1", 1), "direction"},
+		{"sequenced references without direction", strings.Replace(references, `"`+routeCostReferencesTo+`"`, `"loadgen/1 measured 7"`, 1), "direction"},
+		{"sequenced references unknown tag", strings.Replace(references, `"`+routeCostReferencesTo+`"`, `"loadgen/1 measured 7 unknown-tag"`, 1), "direction"},
+		{"untagged scheduled references outside the window", fmt.Sprintf("time=%s%s", m.WindowStart.Add(-time.Second).Format(time.RFC3339Nano), strings.Replace(references[strings.IndexByte(references, ' '):], `"`+routeCostReferencesTo+`"`, `"loadgen/1 measured 7"`, 1)), "direction"},
+		{"different preflight version", strings.Replace(references, `"`+routeCostReferencesTo+`"`, `"loadgen-preflight/10"`, 1), "direction"},
+		{"preflight with an extra tag", strings.Replace(references, `"`+routeCostReferencesTo+`"`, `"loadgen-preflight/1 extra"`, 1), "direction"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := routeCost(step(t, meta, appended(tc.line)))
@@ -267,4 +336,80 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
+	t.Parallel()
+	const sequence = "18446744073709551615"
+	const maxSequence = ^uint64(0)
+	name := strings.Repeat("s", 184)
+	for _, tc := range []struct {
+		name, mix, pattern, tag, classified string
+		prime                               bool
+	}{
+		{"plain", "1 browser person GET /api/v1/inbox", "/api/v1/inbox", "", "", false},
+		{"references to", "1 cli agent GET /api/v1/references?to={key_ref}", "/api/v1/references", "loadgen-route-cost/references-to", "Go-http-client/1.1 loadgen-route-cost/references-to", false},
+		{"references from", "1 cli agent GET /api/v1/references?from={key_ref}", "/api/v1/references", "loadgen-route-cost/references-from", "Go-http-client/1.1 loadgen-route-cost/references-from", false},
+		{"unvalidated conditional", "1 browser person GET-IF /api/v1/issues/{key}/events", "/api/v1/issues/{key}/events", "dispatch-loadgen-conditional-unvalidated", "dispatch-loadgen-conditional-unvalidated", false},
+		{"validated conditional", "1 browser person GET-IF /api/v1/issues/{key}/events", "/api/v1/issues/{key}/events", "dispatch-loadgen-conditional", "dispatch-loadgen-conditional", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mix, err := parseRouteMix("test", tc.mix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &mix.Routes[0]
+			var logged logtest.Buffer
+			logger := slog.New(slog.NewTextHandler(&logged, nil))
+			srv := httptest.NewServer(accesslog.HandlerOn(tc.pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"boundary"`)
+				if r.Header.Get("If-None-Match") == `"boundary"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}), nil, logger, nil))
+			defer srv.Close()
+			a := newAPI(srv.URL, "fixture-token", 1)
+			defer a.client.CloseIdleConnections()
+			path := strings.NewReplacer("{key}", "LGA-1", "{key_ref}", "dispatch%3A%2F%2FLGA-1").Replace(rt.Template)
+			if tc.prime {
+				if res := rt.call(t.Context(), a, path, who{}, ""); !res.ok() {
+					t.Fatalf("priming: %+v", res)
+				}
+			}
+			if res := rt.call(t.Context(), a, path, who{}, "loadgen/1 "+name+" "+sequence); res.err != nil ||
+				(tc.prime && res.status != http.StatusNotModified) || (!tc.prime && res.status != http.StatusOK) {
+				t.Fatalf("scheduled read: %+v", res)
+			}
+			srv.Close()
+			lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+			agent := openDocsParseLogfmt(lines[len(lines)-1])["user_agent"]
+			step, seq, tag, ok := requestAgentParts(agent)
+			if !ok || step != name || seq != maxSequence || tag != tc.tag || accesslog.Clip(agent) != agent {
+				t.Fatalf("logged user agent = %q; parsed step %q sequence %d tag %q valid %t", agent, step, seq, tag, ok)
+			}
+			if tc.tag != "" && routeCostAgent(agent) != tc.classified {
+				t.Errorf("route-cost classification = %q, want %q", routeCostAgent(agent), tc.classified)
+			}
+			dir := t.TempDir()
+			logPath, windowPath, reportPath := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "window-requests.txt"), filepath.Join(dir, "latency.md")
+			for path, data := range map[string]string{logPath: logged.String(), windowPath: sequence + " " + rt.Name + "\n"} {
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := serverLatency([]string{"--log", logPath, "--window", windowPath, "--out", reportPath}, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			report, err := readLatencyReport(reportPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			window := report.Window[rt.Name]
+			if report.Step != name || report.Routes["GET "+tc.pattern].Count != 1 || window.Sent != 1 || window.Missing != 0 || window.Matched["GET "+tc.pattern] != 1 {
+				t.Fatalf("server-latency lost the request's window join: %+v", report)
+			}
+		})
+	}
 }

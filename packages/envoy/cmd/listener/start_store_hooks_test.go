@@ -36,7 +36,7 @@ func TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne(t *testing
 		replaceConnection(t, client)
 
 		hookOpenedStore(t.Context(), client, logger, "legion agent registry", opened, registry.reconnect)
-		if _, err := registry.store().Get(testwait.Context(t), absent); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := registry.store().Entry(testwait.Context(t), absent); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("a read of an absent agent = %v, want %v from the new connection", err, legionagents.ErrNotFound)
 		}
 	})
