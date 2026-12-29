@@ -21,6 +21,7 @@ Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers 
 Dispatch also accepts calls signed for its port at `127.0.0.2` to `127.0.0.32`, where a schedule can put a [route](host-records-dispatch-gate.md) before it.
 In a pod run NATS, the listener and Dispatch get a forward each on `HOST_RECORDS_ADVERTISE_HOST`, and the services themselves stay on loopback.
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
+Only the owner can read that file, because it also holds the run's agent token.
 The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.
 The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](loopback-dsn.md), and serializes the URL.
 

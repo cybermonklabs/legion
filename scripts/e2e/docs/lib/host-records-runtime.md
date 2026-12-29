@@ -7,6 +7,7 @@ The caller supplies isolated paths, command environments and operation names; th
 It refuses a pod run where that is missing, no IPv4 address or `0.0.0.0`, because whoever reaches the scratch Dispatch can write as a person.
 
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
+Only the owner can read a file that `record` makes, because a launcher's frames hold the run's agent token.
 `hostRecords` reads a record file as the hosts do: a line that repeats a record's `id` is the same record, written again after a save that was not confirmed.
 `jsonlFile` yields the complete rows of a file one at a time, and `writeJsonlFile` streams rows to a file, for evidence that is too large to hold in memory.
 `eligible`, `rowText` and `matching` count Claude conversation rows without accepting sidechains, summaries or tool results as user input.

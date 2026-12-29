@@ -40,7 +40,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   let from = await scenarios.eventCount(host);
   await host.control("before-spawn");
   const second = await send(reserved);
-  await scenarios.boundary(host, "before-spawn", from);
+  await scenarios.boundary(host, "before-spawn", from, JSON.parse(second.delivery.data).event_id);
   const states = (await scenarios.records(host, "command-state"))
     .filter((row) => row.payload.identity.person?.id === second.id)
     .map((row) => row.payload.state);

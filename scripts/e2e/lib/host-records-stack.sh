@@ -215,7 +215,8 @@ PY
 }
 write_database_url "$work/database-url" "$sessions_url"
 write_database_url "$work/dispatch-database-url" "$database_url"
-chmod 600 "$work/database-url" "$work/dispatch-database-url"
+: >"$work/rig.json.tmp"
+chmod 600 "$work/database-url" "$work/dispatch-database-url" "$work/rig.json.tmp"
 jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg claudeVersion "$claude_version" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,claude:$claude,claudeVersion:$claudeVersion,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
 mv "$work/rig.json.tmp" "$work/rig.json"
 while IFS= read -r line; do

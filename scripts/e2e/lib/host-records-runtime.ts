@@ -72,7 +72,7 @@ export function present(path: string): string {
   }
 }
 export function record(path: string, value: unknown): void {
-  appendFileSync(path, `${JSON.stringify(value)}\n`);
+  appendFileSync(path, `${JSON.stringify(value)}\n`, { mode: 0o600 });
 }
 export function text(value: unknown): string {
   if (typeof value === "string") return value;
