@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/pace"
@@ -263,6 +264,7 @@ func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 		return maxAge, nil
 	}
 	state, err := r.bucket.ReadStreamState(ctx)
+	eventline.APIError("Reader.bucketMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}

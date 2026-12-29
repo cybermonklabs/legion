@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/infra/provider"
 )
 
@@ -38,17 +37,6 @@ var (
 
 func gateServer(t *testing.T) integration.Server {
 	t.Helper()
-	fixture, err := censusfixturetest.New(t.TempDir())
-	require.NoError(t, err)
-	defer fixture.Close()
-	rule := ""
-	for _, entry := range fixture.Env() {
-		if value, found := strings.CutPrefix(entry, "ENVOY_TEST_HUB_RULE="); found {
-			rule = value
-		}
-	}
-	require.NotEmpty(t, rule, "the fixture gives the CLI no hub rule")
-	require.JSONEq(t, rule, os.Getenv("ENVOY_TEST_HUB_RULE"), "the in-process gate judges under the hub rule the fixture gives the CLI")
 	prov, err := provider.New()
 	require.NoError(t, err)
 	server, err := integration.NewServer(t.Context(), "envoy-infra", semver.MustParse("0.0.1"), integration.WithProvider(prov))

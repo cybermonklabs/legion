@@ -83,13 +83,21 @@ func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context
 
 type appMergeStates struct{ client *githubapp.Client }
 
-func (g appMergeStates) MergeStates(ctx context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+func (g appMergeStates) MergeStates(ctx context.Context, installation int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	if err := mergestate.CheckPulls(pulls); err != nil {
 		return mergestate.Read{}, err
 	}
-	token, err := g.client.RepositoryToken(ctx, pulls[0].Owner, pulls[0].Repo)
+	owner, repo := pulls[0].Owner, pulls[0].Repo
+	token, err := g.client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return mergestate.Read{}, mergeStateError(err)
+	}
+	covers, err := g.Installation(ctx, owner, repo)
+	if err != nil {
+		return mergestate.Read{}, err
+	}
+	if covers != installation {
+		return mergestate.Read{}, fmt.Errorf("installation %d now covers %s/%s, and no longer installation %d", covers, owner, repo, installation)
 	}
 	query, variables := mergestate.Query(pulls)
 	body, status, _, times, err := g.client.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)

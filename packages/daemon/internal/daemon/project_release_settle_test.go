@@ -116,8 +116,14 @@ func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
 		r.t.Fatalf("the next boot's finish of the standing records: %v", err)
 	}
-	if told := next.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		r.t.Errorf("the next boot told the architect %+v, want no notice: no recorded replacement took the pod the release deleted", told)
+	for _, row := range next.rows(record.OutboxKindNotice) {
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			r.t.Fatal(err)
+		}
+		if notice.Kind == "workspace-taken" {
+			r.t.Errorf("the next boot queued a retired workspace-taken notice: %+v", notice)
+		}
 	}
 	if records := next.replacementRecords(); records != 0 {
 		r.t.Errorf("the store holds %d pod_replacements record(s) after the next boot's walk, want none", records)

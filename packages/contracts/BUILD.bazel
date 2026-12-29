@@ -9,12 +9,15 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
+    "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+    "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
     "//packages/envoy/internal/prtext:reads_contracts",
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
+    "//packages/envoy/rolecaller:reads_contracts",
 ]
 
 _GENERATED = [
@@ -36,7 +39,9 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
+    "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
+    "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
@@ -242,6 +247,7 @@ filegroup(
         "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
+        "fixtures/launcher/lines.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
@@ -491,6 +497,7 @@ exports_files(
         "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/digest.json",
         "fixtures/envoy-native/frames.json",
+        "fixtures/envoy-native/heartbeat.json",
         "fixtures/envoy-native/inherited-read.json",
         "fixtures/envoy-native/lane-message-id.json",
         "fixtures/envoy-native/position.json",
@@ -518,6 +525,12 @@ exports_files(
 exports_files(
     ["fixtures/envoy-native/role-mail-runs.json"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-question.json"],
+    visibility = ["//packages/envoy/rolecaller:__pkg__"],
 )
 
 # keep

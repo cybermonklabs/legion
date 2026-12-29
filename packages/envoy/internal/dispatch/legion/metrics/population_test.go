@@ -14,7 +14,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate))
+	os.Exit(storetest.MainEager(m, readBoundsBaselineTemplate))
 }
 
 var day = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
