@@ -752,8 +752,8 @@ tested again in a later group, before which no success stands on its head.
 
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
 lost the lease before it recorded the stop, the next step stops the landing from that row and does
-not ask GitHub for that merge again. A refused unit whose heads merged in another way in the
-meantime stops nothing.
+not ask GitHub for that merge again. If the bot sees that a refused unit's heads merged in another
+way before it posts the failure, the landing goes on.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
