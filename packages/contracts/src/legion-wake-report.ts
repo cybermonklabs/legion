@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import { nestsPastGoDepth } from "./envoy-native-text";
+import { checkGoDepth } from "./envoy-native-text";
 import { lazySchema } from "./lazy-schema";
 
 export const DELIVERY_READY_KIND = "delivery_ready";
@@ -38,7 +38,9 @@ export class DeliveryReadyRefusal extends Error {
 }
 
 export function parseDeliveryReadyReport(payload: string): DeliveryReadyReport {
-  if (nestsPastGoDepth(payload)) {
+  try {
+    checkGoDepth(payload);
+  } catch {
     throw new DeliveryReadyRefusal("payload", "nested deeper than encoding/json reads");
   }
   let value: unknown;
