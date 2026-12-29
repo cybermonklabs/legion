@@ -61,6 +61,10 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 
 type volumeLifecycle struct{ ordinary, rebind map[string]int }
 
+// A term that must settle writes this line at its first read of the durable or a poll later, so a
+// window that holds such a term waits for it.
+const volumeSettleEnded = "settle hold ended; delivering the held messages in stream order"
+
 type volumeWindow struct {
 	listeners []*listenertest.Listener
 	starts    []int
@@ -246,6 +250,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	}
 	awaitRelaying(t, a, []bool{true, false, true})
 	awaitVolumeLines(t, a, "durable receiving", nil, 2)
+	awaitVolumeLines(t, a, volumeSettleEnded, nil, 1)
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
 	registerAsTheClientDoes(t, a.Port, consumerRegistration(after, "epoch-1"))
@@ -321,6 +326,7 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the next term began")
 		awaitVolumeSettled(t, publisher, sessionID)
 	}
+	awaitVolumeLines(t, l, volumeSettleEnded, nil, 1)
 	output := l.Output.String()[window.starts[0]:]
 	if bad := linesIn(output, failed, nil); len(bad) != 0 {
 		t.Errorf("empty-pull retirement wrote failed rather than whole hand-over lines: %v", bad)
