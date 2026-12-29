@@ -440,7 +440,12 @@ case $program in
         cp -- "$7" "$EVENTS.$tag.md"
         shift 7
         for asset in "$@"; do [ -f "$asset" ]; done
+        if [ "${FIXTURE_CAPTURE_RELEASE_ASSETS:-false}" = true ]; then
+          mkdir -- "$EVENTS.$tag.assets"
+          cp -- "$@" "$EVENTS.$tag.assets/"
+        fi
         : > "$RELEASES/$tag"
+        event gh-release-create "$tag"
         event assets "$tag" "$@"
         event release "$tag" ;;
       'attestation verify') exit 1 ;;
@@ -710,14 +715,18 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=()):
+                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=(),
+                 caller_workflow=None, inputs=None, real_notes_jobs=()):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
         self.plant = plant or {}
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
+        self.real_notes_jobs = set(real_notes_jobs)
         self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
+        if inputs is not None:
+            self.inputs = inputs
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
@@ -745,7 +754,7 @@ class WorkflowRun:
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_RUN_ID": "100",
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
-            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
+            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{caller_workflow or workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
@@ -856,16 +865,21 @@ class WorkflowRun:
 
     def output_files(self, safe):
         paths = [*self.root.glob("events.*.md"), self.root / f"{safe}.summary"]
-        return {path.name: path.read_bytes() for path in paths if path.is_file()}
+        if self.base.get("FIXTURE_CAPTURE_RELEASE_ASSETS") == "true":
+            paths.extend(self.root.glob("events.*.assets/*"))
+        return {str(path.relative_to(self.root)): path.read_bytes() for path in paths if path.is_file()}
 
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
+        base = self.base
+        if scoped in self.real_notes_jobs:
+            base = base | {"FIXTURE_REAL_NOTES": "true"}
         job_text = json.dumps(job)
         readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
-        fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
+        fixture_values = {key: value for key, value in base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
         visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
         read = expression_values({key: value for key, value in job.items() if key not in ("if", "env", "outputs")}, ctx)
@@ -895,7 +909,10 @@ class WorkflowRun:
             with self.planned.open("ab") as stream:
                 stream.write(self.restore(planned).encode())
             for name, value in outputs.items():
-                (self.root / name).write_bytes(value)
+                path = self.root / name
+                if path.parent != self.root:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
             self.world.replay_state(changed, removed)
             return outcome
         previous_artifacts = self.artifacts.copy()
@@ -915,7 +932,7 @@ class WorkflowRun:
             if self.met(step, ctx, not failed):
                 done = f"{scoped}:{key}" not in self.failures and f"{job_id}:{key}" not in self.failures
                 if done:
-                    done, outputs = self.run_step(scoped, job_id, key, step, job, ctx, kind, repo, temp)
+                    done, outputs = self.run_step(scoped, job_id, key, step, job, ctx, kind, repo, temp, base)
                 outcome = "success" if done else "failure"
                 failed |= not done and not truthy(rendered(step.get("continue-on-error", False), ctx))
             ctx["steps"][key] = {"outcome": outcome, "outputs": outputs}
@@ -961,7 +978,7 @@ class WorkflowRun:
         if kind != "build" and options.get("fetch-depth", 1) == 1:
             (target / ".git/shallow").write_text(revision + "\n")
 
-    def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp):
+    def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp, base):
         options = {name: rendered(value, ctx) for name, value in (step.get("with") or {}).items()}
         if job_id == "dist_build" and key == "archive":
             cwd = repo / job["defaults"]["run"]["working-directory"]
@@ -1058,9 +1075,9 @@ class WorkflowRun:
             directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
-                                  env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
-                                                   "GITHUB_ENV": str(environment),
-                                                   "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
+                                  env=base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                                              "GITHUB_ENV": str(environment),
+                                              "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))
             ctx["env"].update(line.split("=", 1) for line in environment.read_text().splitlines() if "=" in line)
@@ -1827,7 +1844,7 @@ families=$reversed
         run = WorkflowRun("all-reserved", world, plant={
             name: lambda files: files | {".github/scripts/release-create.sh": replaced}
             for name in ("nats-hub-oci", "postgres-fixture-oci")
-        })
+        }, real_notes_jobs=("publish/publish", "publish/publish_worker", "envoy_publish/publish", "infra_publish/publish"))
         calls = planned_calls(run.planned)
         self.assert_plan_trace(calls, inventory)
         outputs = run.results["plan_and_reserve"]["outputs"]
@@ -1844,6 +1861,8 @@ families=$reversed
             self.assertEqual(run.artifacts[notes_artifacts[family]]["release-notes.md"], planned[family], family)
         self.assertEqual(len(set(planned.values())), len(in_plan_order))
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assertCountEqual(run.ledger("gh-release-create"),
+                              [("gh-release-create", frozen[family]["tag"]) for family in in_plan_order])
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
@@ -1941,9 +1960,7 @@ families=$reversed
                     workflow if source == "worker-image.yaml" else original(source)
                 )):
                     run = WorkflowRun(name, self.world(name), skipped=set(FAMILIES) - {"pi_envoy", "pi_legion"},
-                                      on_before_job={
-                                          "publish/publish": lambda run: run.base.update(FIXTURE_REAL_NOTES="true"),
-                                      })
+                                      real_notes_jobs=("publish/publish",))
                 published = run.root / f"events.{tag}.md"
                 planned = run.artifacts["pi-envoy-notes"]["release-notes.md"]
                 substituted = run.artifacts["pi-legion-notes"]["release-notes.md"]

@@ -1,8 +1,6 @@
-import fnmatch
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tarfile
 
@@ -24,6 +22,7 @@ from release_workflows_test import (
     check_worker_notice_recipes,
     expected_effects,
     load_workflow,
+    oci_bytes,
     planned_calls,
     rendered,
     string,
@@ -261,10 +260,6 @@ esac
         [build] = [step for step in job["steps"] if "./cmd/merge-bot-check" in step.get("run", "")]
         [upload] = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")
                     and "merge-bot-check" in step["with"]["path"]]
-        listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
-        [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
-                      and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
-        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
         root = self.work / "writer"
         envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
@@ -304,8 +299,10 @@ esac
 ''')
         go.chmod(0o755)
         calls, smoke = root / "go-calls", root / "smoke-calls"
-        sha = "0123456789abcdef" * 2 + "01234567"
-        archives, names = {}, set()
+        world = self.world("listener-archives")
+        sha = world.source_sha
+        artifacts = {}
+        expected_assets = {}
         for row in matrix:
             arch = row["arch"]
             ctx = {"env": {"RELEASE_SHA": sha}, "matrix": {"arch": arch}}
@@ -314,8 +311,6 @@ esac
             }
             subprocess.run(["bash", "-e", "-o", "pipefail", "-c", build["run"]], cwd=envoy, env=env, check=True)
             name = rendered(upload["with"]["name"], ctx)
-            self.assertTrue(fnmatch.fnmatchcase(name, download["with"]["pattern"]))
-            names.add(name)
             archive = root / rendered(upload["with"]["path"], ctx)
             self.assertEqual(archive.name, f"merge-bot-check-{arch}.tar.gz")
             with tarfile.open(archive) as tar:
@@ -324,43 +319,55 @@ esac
                 self.assertTrue(members["merge-bot-check"].mode & 0o111)
                 self.assertIn(f"'%s %s\\n' {arch} ", tar.extractfile("merge-bot-check").read().decode())
                 self.assertEqual(tar.extractfile("THIRD_PARTY_NOTICES").read(), b"notices of ./cmd/merge-bot-check\n")
-            archives[arch] = archive
-        self.assertEqual(len(names), 2)
+            content = archive.read_bytes()
+            artifacts[name] = {archive.name: content}
+            expected_assets[archive.name] = content
+        self.assertEqual(len(artifacts), 2)
         for row, line in zip(matrix, calls.read_text().splitlines()):
             self.assertTrue(line.startswith(f"linux {row['arch']} 0 build "))
             self.assertIn(f"buildversion.commit={sha}", line)
         self.assertEqual(len(calls.read_text().splitlines()), 2)
         self.assertEqual(smoke.read_text().splitlines(), [f"{row['arch']} {command} --help" for row in matrix
                                                         for command in ("failed-targets", "executed-inputs")])
-        published = root / "publish"
-        assets = published / "assets"
-        assets.mkdir(parents=True)
-        for arch, archive in archives.items():
-            destination = assets if download["with"].get("merge-multiple") else assets / arch
-            destination.mkdir(exist_ok=True)
-            shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
-            (assets / name).write_text(name)
-        create = published / ".github/scripts/release-create.sh"
-        create.parent.mkdir(parents=True)
-        create.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CREATE_CALLS"\n')
-        create.chmod(0o755)
-        created = root / "create-calls"
-        env = os.environ | {"GITHUB_WORKSPACE": str(published), "VERSION": "1.2.3", "CREATE_CALLS": str(created)}
-        [record_notes] = [step["run"] for step in listener if step.get("id") == "notes_digest"]
-        notes_output = root / "notes-output"
-        subprocess.run(["bash", "-e", "-o", "pipefail", "-c", record_notes], cwd=published,
-                       env=env | {"GITHUB_OUTPUT": str(notes_output), "HAS_NOTES": "false"}, check=True)
-        notes = dict(line.split("=", 1) for line in notes_output.read_text().splitlines())
-        self.assertEqual(notes, {"family": "legion_envoy", "sha256": hashlib.sha256(b"").hexdigest()})
-        env |= {"RELEASE_NOTES_FAMILY": notes["family"], "RELEASE_NOTES_SHA256": notes["sha256"]}
-        subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=published, env=env, check=True)
-        args = created.read_text().splitlines()
-        self.assertEqual(args[:5], ["--notes-digest", "legion_envoy", notes["sha256"],
-                                    "legion-envoy-v1.2.3", f"{published}/notes/release-notes.md"])
-        for asset in ("SHA256SUMS", *(archive.name for archive in archives.values())):
-            self.assertIn(f"assets/{asset}", args[5:])
-        sums = {name: digest for digest, name in (line.split(maxsplit=1) for line in (assets / "SHA256SUMS").read_text().splitlines())}
-        for archive in archives.values():
-            self.assertEqual(sums[archive.name], hashlib.sha256(archive.read_bytes()).hexdigest())
+        companion_artifacts = {
+            "legion-envoy-amd64": {"legion-envoy-amd64.tar.gz": b"Listener archive fixture\n"},
+            "legion-envoy-dispatch-grant": {"dispatch-grant.json": b"{}\n"},
+            "agent-secrets-assets": {"agent-secrets-amd64.tar.gz": b"Agent secrets archive fixture\n"},
+        }
+        artifacts.update(companion_artifacts)
+        expected_assets.update({name: content for files in companion_artifacts.values() for name, content in files.items()})
+        notes = b"## Listener fixture\n\nPublish the checked archives.\n\n"
+        artifacts["envoy-release-notes"] = {"release-notes.md": notes}
+        oci = oci_bytes(IMAGE_DIGEST)
+        for label, archive in (("envoy", "envoy"), ("merge-window", "envoy-merge-window"),
+                               ("intake-receiver", "envoy-intake-receiver")):
+            for row in matrix:
+                arch = row["arch"]
+                artifacts[f"{label}-image-oci-{arch}"] = {f"{archive}-{arch}.oci.tar": oci}
+
+        version = "1.2.3"
+        tag = f"legion-envoy-v{version}"
+        world.tag(tag, world.source_sha)
+        run = WorkflowRun(
+            "archive-publication", world, "release-envoy-listener.yaml", caller_workflow="release.yaml",
+            inputs={"version": version, "notes": True}, real_notes_jobs=("publish",),
+            on_before_job={
+                "publish_indexes": lambda run: run.artifacts.update(artifacts),
+                "publish": lambda run: run.base.update(FIXTURE_CAPTURE_RELEASE_ASSETS="true"),
+            },
+        )
+        receipt = run.root / f"events.{tag}.md"
+        self.assertEqual((run.ledger("gh-release-create"), receipt.is_file()),
+                         ([("gh-release-create", tag)], True), run.ledger("failure"))
+        self.assertEqual(receipt.read_bytes(), notes)
+        self.assertEqual(run.results["publish"]["result"], "success", run.ledger("failure"))
+        [uploaded] = [row[2:] for row in run.ledger("assets") if row[1] == tag]
+        self.assertCountEqual(uploaded, [f"assets/{name}" for name in (*expected_assets, "SHA256SUMS")])
+        assets = run.root / f"events.{tag}.assets"
+        for name, content in expected_assets.items():
+            self.assertEqual((assets / name).read_bytes(), content, name)
+        sums = {name: digest for digest, name in (
+            line.split(maxsplit=1) for line in (assets / "SHA256SUMS").read_text().splitlines()
+        )}
+        self.assertEqual(sums, {name: hashlib.sha256(content).hexdigest() for name, content in expected_assets.items()})
         subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
