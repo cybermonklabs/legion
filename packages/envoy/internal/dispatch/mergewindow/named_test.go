@@ -15,11 +15,12 @@ var numberInLine = regexp.MustCompile(`#([0-9]+)`)
 func requireNamed(t *testing.T, v mergewindow.PullRequestVerdict) {
 	t.Helper()
 	if v.Named == nil {
-		if v.Kind != mergewindow.NotJudged && v.Kind != mergewindow.GivesWay && !v.Wait.CountsUnnamedEntry() && !strings.Contains(v.Line, " not read") {
+		if v.Kind != mergewindow.NotJudged && v.Kind != mergewindow.GivesWay && v.Kind != mergewindow.WaitsForCap && !strings.Contains(v.Line, " not read") {
 			t.Errorf("#%d's line %q has no known names", v.Number, v.Line)
 		}
 		return
 	}
+	// The line counts v twice where the queue's record still holds it: as an entry and as a place that its head needs.
 	if counted := v.Wait.Length + len(v.Wait.Taken) + v.Wait.Given + v.Wait.Needed + v.Wait.Above - 2; len(v.Named) < counted {
 		t.Errorf("#%d's line %q counts at least %d other pull requests, and the verdict names %v", v.Number, v.Line, counted, v.Named)
 	}

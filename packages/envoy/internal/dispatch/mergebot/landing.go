@@ -695,8 +695,7 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, LeftNotReady, run, reason)
-	left.Named = named
+	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	if left.IssueKey == "" {
 		left.IssueKey = l.b.issueKeyOf(l.s.Repo, member.Number)
 	}
