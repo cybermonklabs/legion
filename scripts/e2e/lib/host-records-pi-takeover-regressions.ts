@@ -298,7 +298,9 @@ async function personAbsent(
 
 function noUncontrolledCopies(scenarios: PiScenarios, host: PiHost, floor: number): void {
   const unexpected = scenarios.relay.deliveries.slice(floor).filter((delivery) =>
-    delivery.session === host.id && !String(delivery.reply).startsWith(`_INBOX.hostrecords.${host.id}.`)
+    delivery.session === host.id &&
+    !(delivery.data === "" && [delivery.headers["Envoy-Probe"]].flat().includes("1")) &&
+    !String(delivery.reply).startsWith(`_INBOX.hostrecords.${host.id}.`)
   );
   note(host, { stage: "uncontrolled-relay-copies", copies: unexpected });
   if (unexpected.length !== 0)

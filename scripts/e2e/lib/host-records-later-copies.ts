@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { DispatchGate, DispatchState } from "./host-records-dispatch-gate";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, record, until } from "./host-records-runtime";
+import { type Json, Refusal, record, until } from "./host-records-runtime";
 
 const STREAM = "ENVOY_NOTIFICATIONS";
 const QUIET_MS = 5_000;
@@ -802,59 +802,189 @@ export async function retryWithItsOwnKey(session: CopySession): Promise<void> {
   const { relay, id: target, tag } = session;
   const issue = await relay.ensureIssue("OWNK", "Retries with a key of their own");
   const kinds = {
-    message: async (words: string): Promise<{ first: Json; again: () => Promise<number> }> => {
+    message: async (words: string) => {
       const { id, delivery } = await send(session, words, "steer");
-      return {
-        first: delivery,
-        again: async () => (await relay.retryPerson(id, "steer")).attempt,
-      };
+      return { id, first: delivery, again: () => relay.retryPerson(id, "steer") };
     },
-    comment: async (words: string): Promise<{ first: Json; again: () => Promise<number> }> => {
+    comment: async (words: string) => {
       const floor = relay.deliveries.length;
       const { id } = await relay.commentIssue(issue, `dispatch://agent/${target} ${words}`);
       return {
+        id,
         first: await relay.delivery(target, words, floor),
-        again: async () =>
-          (
-            await relay.post(
-              relay.rig.dispatch,
-              `/api/v1/comments/${id}/deliveries`,
-              { delivery: "steer" },
-              true
-            )
-          ).attempt,
+        again: () =>
+          relay.post(
+            relay.rig.dispatch,
+            `/api/v1/comments/${id}/deliveries`,
+            { delivery: "steer" },
+            true
+          ),
       };
     },
   };
+  const { streams } = await jetstreamManager(relay.connection);
   const all: { words: string; frames: Json[] }[] = [];
+  const payloadOf = (envelope: Json): Json =>
+    typeof envelope.payload === "string" ? JSON.parse(envelope.payload) : envelope.payload;
+  const headerOf = (frame: Json, name: string): string | undefined =>
+    [frame.headers[name]].flat()[0];
+  const isProbe = (frame: Json): boolean =>
+    frame.data === "" && headerOf(frame, "Envoy-Probe") === "1";
   for (const [kind, sendFirst] of Object.entries(kinds)) {
     const words = tag(`own-key-${kind}`);
-    const { first, again } = await sendFirst(words);
+    const { id, first, again } = await sendFirst(words);
     await relay.done(first);
     await Bun.sleep(QUIET_MS);
     const counts = [(await session.rows(words)).length];
-    const attempt = await again();
-    const envelope = JSON.parse(relay.laterAttempt(first.data, attempt)) as Json;
-    const own = await relay.deliverDirectly(
-      target,
-      JSON.stringify({ ...envelope, dedupe_key: `${envelope.dedupe_key}:${attempt}` })
-    );
-    await relay.done(own);
+    const firstKey = (JSON.parse(first.data) as Json).dedupe_key;
+    if (attemptOf(first) !== 1 || typeof firstKey !== "string" || firstKey === "")
+      throw new Refusal(`The first delivery of ${kind} ${id} is no attempt 1 with a key`);
+    const floor = relay.deliveries.length;
+    const controlled: Json[] = [];
+    const native: { attempt: number; sequence: number; data: string }[] = [];
+    const frames: Json[] = [first];
+    const note = (step: string, facts: Json): void =>
+      record(join(session.dir, "retry-with-its-own-key.jsonl"), { kind, step, id, ...facts });
+    const targetFrames = (): Json[] =>
+      relay.deliveries.slice(floor).filter((frame) => {
+        if (frame.session !== target || isProbe(frame) || !frame.data.includes(id)) return false;
+        const envelope = JSON.parse(frame.data) as Json;
+        return envelope.source === "dispatch" && payloadOf(envelope)?.event?.payload?.id === id;
+      });
+    const describe = (frame: Json): Json => {
+      const envelope = JSON.parse(frame.data) as Json;
+      return {
+        at: frame.at,
+        reply: frame.reply,
+        event: envelope.event_id,
+        key: envelope.dedupe_key,
+        attempt: payloadOf(envelope).delivery?.attempt,
+        stream: headerOf(frame, "Envoy-Stream-Id"),
+        sequence: headerOf(frame, "Envoy-Stream-Seq"),
+      };
+    };
+    const inventory = (step: string, expected: readonly Json[]): void => {
+      const actual = targetFrames();
+      note(step, {
+        actual: actual.map(describe),
+        expected: expected.map(describe),
+        probes: relay.deliveries
+          .slice(floor)
+          .filter((frame) => frame.session === target && isProbe(frame)).length,
+      });
+      if (
+        actual.length !== expected.length ||
+        actual.some((frame, index) => frame.reply !== expected[index]!.reply)
+      )
+        throw new Refusal(`Uncontrolled delivery of ${kind} ${id} during ${step}`);
+    };
+    const requestAttempt = async (wanted: number): Promise<Json> => {
+      const before = (await streams.info(STREAM)).state.last_seq;
+      const answer = await again();
+      note("authorized-retry", { wanted, answer, afterSequence: before });
+      if (
+        answer.attempt !== wanted ||
+        answer[`${kind}_id`] !== id ||
+        answer.session_id !== target ||
+        answer.state !== "sent" ||
+        typeof answer.duplicate !== "boolean"
+      )
+        throw new Refusal(
+          `Dispatch did not send attempt ${wanted} of ${kind} ${id}: ${JSON.stringify(answer)}`
+        );
+      inventory(`attempt-${wanted}-held`, controlled);
+      if (answer.duplicate) return JSON.parse(relay.laterAttempt(first.data, wanted)) as Json;
+      let sequence = before + 1;
+      const stored = await until(`Envoy to store attempt ${wanted} of ${id}`, async () => {
+        const last = (await streams.info(STREAM)).state.last_seq;
+        for (; sequence <= last; sequence++) {
+          const message = await streams.getMessage(STREAM, { seq: sequence });
+          if (message?.subject !== `notifications.agent.${target}`) continue;
+          const data = message.string();
+          if (!data.includes(id)) continue;
+          const envelope = JSON.parse(data) as Json;
+          const payload = payloadOf(envelope);
+          if (
+            envelope.source === "dispatch" && payload?.event?.payload?.id === id &&
+            payload.delivery?.attempt === wanted
+          )
+            return { envelope, sequence, data };
+        }
+        return undefined;
+      });
+      const { envelope } = stored;
+      note("publisher-envelope-held", { attempt: wanted, sequence: stored.sequence, envelope });
+      if (
+        envelope.event_id !== answer.envelope_id ||
+        envelope.dedupe_key !== `${firstKey}:${wanted}`
+      )
+        throw new Refusal(
+          `Envoy's attempt ${wanted} of ${kind} ${id} is not the one that Dispatch named, with a key of its own`
+        );
+      native.push({ attempt: wanted, sequence: stored.sequence, data: stored.data });
+      inventory(`attempt-${wanted}-captured`, controlled);
+      return envelope;
+    };
+    const settle = async (step: string, delivery: Json): Promise<readonly string[]> => {
+      frames.push(delivery);
+      const { at, data } = await relay.done(delivery);
+      await Bun.sleep(QUIET_MS);
+      const rows = await session.rows(words);
+      note(step, {
+        delivery: describe(delivery),
+        settlement: { at, data },
+        rows: rows.length,
+        cards: cardsOf(rows),
+      });
+      return rows;
+    };
+    const inject = async (step: string, envelope: Json): Promise<readonly string[]> => {
+      const delivery = await relay.deliverDirectly(target, JSON.stringify(envelope));
+      controlled.push(delivery);
+      const rows = await settle(step, delivery);
+      inventory(`${step}-settled`, controlled);
+      return rows;
+    };
+    const releaseMail = await relay.holdMail(target);
+    try {
+      inventory("before-retry", controlled);
+      const second = await requestAttempt(2);
+      const ownRows = await inject("own-key-attempt-2", {
+        ...second,
+        dedupe_key: `${firstKey}:2`,
+      });
+      counts.push(ownRows.length);
+      const third = await requestAttempt(3);
+      const oldRows = await inject("first-key-attempt-3", {
+        ...third,
+        event_id: randomUUID(),
+        source_event_id: randomUUID(),
+        dedupe_key: firstKey,
+      });
+      counts.push(oldRows.length);
+      note("counts", { counts });
+      assert.deepEqual(
+        counts,
+        [1, 2, 2],
+        `A ${kind} that was seen, its Retry with a key of its own, and one with the first key`
+      );
+      assert(CARD.test(ownRows[1]!), `The Retry of a ${kind} with a key of its own is no card`);
+    } finally {
+      await releaseMail();
+    }
+    const released: Json[] = [];
+    for (const { attempt, sequence, data } of native) {
+      const delivery = await relay.copyAt(target, sequence, floor);
+      if (delivery.data !== data)
+        throw new Refusal(`The held attempt ${attempt} of ${kind} ${id} left Envoy changed`);
+      released.push(delivery);
+      const rows = await settle(`native-attempt-${attempt}-released`, delivery);
+      assert.equal(rows.length, 2, `Envoy's own copy of attempt ${attempt} of a ${kind} showed again`);
+    }
     await Bun.sleep(QUIET_MS);
-    const rows = await session.rows(words);
-    counts.push(rows.length);
-    const same = await relay.deliverDirectly(target, relay.laterAttempt(first.data, await again()));
-    await relay.done(same);
-    await Bun.sleep(QUIET_MS);
-    counts.push((await session.rows(words)).length);
-    record(join(session.dir, "retry-with-its-own-key.jsonl"), { kind, counts });
-    assert.deepEqual(
-      counts,
-      [1, 2, 2],
-      `A ${kind} that was seen, its Retry with a key of its own, and one with the first key`
-    );
-    assert(CARD.test(rows[1]!), `The Retry of a ${kind} with a key of its own is no card`);
-    all.push({ words, frames: [first, own, same] });
+    inventory("released", [...controlled, ...released]);
+    assert.equal((await session.rows(words)).length, 2, "Released native mail changed the row count");
+    all.push({ words, frames });
   }
   await session.capture("retried");
   await session.restart();
