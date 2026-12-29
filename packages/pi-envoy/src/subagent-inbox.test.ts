@@ -22,13 +22,19 @@ function fixture(save?: () => Promise<void>) {
   const logs: string[] = [];
   let inbox: SubagentInbox;
   const context = {
+    cwd: "/tmp",
+    hasUI: false,
+    setInterval: () => undefined,
+    setTimeout: () => undefined,
+    ui: { notify: () => undefined },
     sessionManager: {
       getSessionId: () => "ses_child",
+      getSessionFile: () => undefined,
       ensureOnDisk: async () => undefined,
       getEntries: () => entries,
       ...(save === undefined ? {} : { flushSyncThenConfirm: save }),
     },
-  } as SessionContext;
+  } satisfies SessionContext;
   inbox = new SubagentInbox({
     context: () => context,
     open: () => true,

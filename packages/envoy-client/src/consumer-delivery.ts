@@ -201,6 +201,7 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
+  readonly persistAfterDone: boolean;
   firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
@@ -373,6 +374,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (body === "done" && entry.frame.streamID === streamID) {
       held.delete(entry.frame.streamSeq);
       written = Math.max(written ?? 0, entry.frame.streamSeq);
+      if (entry.persistAfterDone) safely("gap notice save", () => persist());
     }
     release(entry);
   };
@@ -629,6 +631,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       late,
       replies: [frame.reply],
       key,
+      persistAfterDone: noticesStored === true,
       firstPending,
       stopProgress: () => undefined,
       settled: false,

@@ -3,7 +3,6 @@ import {
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
-  namesOf,
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
@@ -12,13 +11,8 @@ import { recordsOutage, type RecordsOutage } from "@legion/envoy-client/host/rec
 import type { ContentBlock, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
+import { CHILD_SAVE_NOT_CONFIRMED, subagentMailKey } from "./ended-subagent-mail";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
-
-export const CHILD_SAVE_NOT_CONFIRMED =
-  "the task subagent may have shown the message without saving it";
-
-export const subagentMailKey = (identity: HandledIdentity): string =>
-  JSON.stringify(namesOf(identity).map(({ text }) => text));
 
 function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry

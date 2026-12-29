@@ -493,6 +493,15 @@ async function startParent(
       await child.handlers.get("session_start")?.({}, childContext);
       return {
         got,
+        written: async () => {
+          const entry = childRows.findLast(
+            (entry): entry is { readonly customType: string; readonly details?: unknown } =>
+              typeof entry === "object" && entry !== null &&
+              "customType" in entry && entry.customType === "envoy-message"
+          );
+          if (entry === undefined) throw new Error("the child has no written message");
+          await child.handlers.get("message_end")?.({ message: entry }, childContext);
+        },
         address: async () => {
           const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
           const answer = await clock.stepping(
@@ -596,6 +605,8 @@ describe("subagent repeat notes name the message, not its stream place", () => {
         await clock.steps(35_000, 500);
         expect(back.got).toHaveLength(1);
         expect(back.got[0]).toContain(MAY_BE_A_REPEAT);
+        await back.written();
+        await clock.steps(1_000, 100);
         expect(second.cards).toEqual([]);
         expect(settledSeqs(listener)).toEqual([1]);
         await back.end("finished");
@@ -619,7 +630,7 @@ describe("subagent repeat notes name the message, not its stream place", () => {
       listener.send("ses_peer", "send the mail once");
       await clock.steps(1_000, 500);
       session.push(reply("toolUse"));
-      let back: { readonly got: string[]; end(how: ChildEnd): Promise<void> } | undefined;
+      let back: Awaited<ReturnType<typeof parent.startChild>> | undefined;
       parent.state.wake = async () => {
         back ??= await parent.startChild({ session: [] });
       };
@@ -627,6 +638,8 @@ describe("subagent repeat notes name the message, not its stream place", () => {
       await clock.steps(35_000, 500);
       expect(back?.got).toHaveLength(1);
       expect(back?.got[0]).toContain(MAY_BE_A_REPEAT);
+      await back?.written();
+      await clock.steps(1_000, 100);
       expect(parent.cards).toEqual([]);
       expect(settledSeqs(listener)).toEqual([1]);
       await back?.end("finished");

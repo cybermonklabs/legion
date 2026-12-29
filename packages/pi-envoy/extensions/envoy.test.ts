@@ -4931,7 +4931,7 @@ describe("envoy OMP extension", () => {
     const inbox = "_INBOX.accept-before-first-post";
     let host = "ses_delivery";
     try {
-      const { accepts, agent, context, fixture, inputs, replies, sends } = await bootDirectSession(
+      const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(
         "accept-before-first-post",
         {
           dispatchCredential: "broker",
@@ -4970,7 +4970,7 @@ describe("envoy OMP extension", () => {
       await until("the returned Send to reach the host as a user turn", () => inputs.length > 0);
       expect(accepts).toHaveLength(1);
       expect(inputs).toEqual([{ text: DIRECT_MESSAGE_BODY, options: { tag: DIRECT_MESSAGE_ID } }]);
-      expect(sends.filter(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))).toEqual([]);
+      expect(fixture.deliveries.filter(({ content }) => content.includes(DIRECT_MESSAGE_BODY))).toEqual([]);
       expect(replies).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     } finally {
@@ -4991,9 +4991,10 @@ describe("envoy OMP extension", () => {
       const cwd = makeCommandDirectory();
       let host = "ses_delivery";
       try {
-        const { accepts, agent, context, fixture, inputs, replies, sends } =
+        const { accepts, agent, context, fixture, inputs, replies } =
           await bootDirectSession(slug, {
             cwd,
+            accept: () => ({ accepted: true, body }),
             dispatchCredential: "broker",
             storedBefore: { body, isTaken: false },
             dispatch: async (url, init) => {
@@ -5052,7 +5053,7 @@ describe("envoy OMP extension", () => {
             expect(existsSync(join(cwd, "ran"))).toBe(false);
           }
           expect(fixture.userMessages).toEqual([]);
-          expect(sends.filter(({ content }) => String(content).includes(body))).toEqual([]);
+          expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual([]);
         } finally {
           releaseTrade.resolve();
           await fixture.handlers.get("session_shutdown")?.({}, context);

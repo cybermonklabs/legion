@@ -367,6 +367,7 @@ import {
   EndedSubagentMail,
   type SubagentMessage,
   subagentMessage,
+  subagentMailKey,
 } from "../src/ended-subagent-mail";
 import {
   createWorkerDirectReplyLink,
@@ -426,7 +427,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
-import { SubagentInbox, subagentMailKey } from "../src/subagent-inbox";
+import { SubagentInbox } from "../src/subagent-inbox";
 import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {

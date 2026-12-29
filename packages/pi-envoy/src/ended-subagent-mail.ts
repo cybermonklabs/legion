@@ -1,9 +1,14 @@
 import { type InboundEnvelope, senderLabel } from "@legion/envoy-client/delivery";
-import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { type HandledIdentity, MAY_BE_A_REPEAT, namesOf } from "@legion/envoy-client/host/identity";
 import { encode } from "@toon-format/toon";
-import { CHILD_SAVE_NOT_CONFIRMED, subagentMailKey } from "./subagent-inbox";
 
 export const ENDED_SUBAGENT_MAIL_ENTRY = "envoy-ended-subagent-mail";
+
+export const CHILD_SAVE_NOT_CONFIRMED =
+  "the task subagent may have shown the message without saving it";
+
+export const subagentMailKey = (identity: HandledIdentity): string =>
+  JSON.stringify(namesOf(identity).map(({ text }) => text));
 
 const SUBAGENT_LIMIT_MS = 30_000;
 
