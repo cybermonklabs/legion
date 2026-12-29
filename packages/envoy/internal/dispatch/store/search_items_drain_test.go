@@ -71,6 +71,12 @@ func queuedSearchItems(t *testing.T, store *Store) (texts []string) {
 
 // The queue is almost empty most of the time, so a backlog can follow statistics that say one row.
 // A batch then still reads each waiting row a few times at most, and not again for each row it takes.
+// The queue holds and loses an earlier backlog before its statistics are taken, so that they say one
+// row in the pages of many: with one page PostgreSQL hashes a list of the batch's ids and reads the
+// queue twice, whichever way the batch takes its rows.
+//
+// Negative control: a batch that deletes the ids in (select id ... order by id limit n) reads the
+// backlog again for each row it takes, far past the bound.
 func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -93,19 +99,12 @@ func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T)
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	rowsRead := func() (read int64) {
-		t.Helper()
-		if err := tx.QueryRow(ctx, `select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) from pg_stat_xact_user_tables where relname = 'search_items_queue'`).Scan(&read); err != nil {
-			t.Fatalf("read how many rows of the queue the connection has read: %v", err)
-		}
-		return read
-	}
-	before := rowsRead()
+	before := rowsReadOf(t, ctx, tx, "search_items_queue")
 	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
 	if err != nil || batch.Taken != SearchItemsQueueBatch {
 		t.Fatalf("a batch took %d rows (%v), want %d", batch.Taken, err, SearchItemsQueueBatch)
 	}
-	read := rowsRead() - before
+	read := rowsReadOf(t, ctx, tx, "search_items_queue") - before
 	if read < SearchItemsQueueBatch || read > readsOfEachRow*backlog {
 		t.Errorf("a batch of %d read %d rows of a queue of %d, want at least the batch and at most %d", SearchItemsQueueBatch, read, backlog+1, readsOfEachRow*backlog)
 	}

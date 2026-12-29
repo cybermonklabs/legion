@@ -265,8 +265,41 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	sums := make([][]byte, 0, len(keys))
-	modes := make([]int16, 0, len(keys))
+	sums, modes := readKeyArguments(keys)
+	var batch pgx.Batch
+	var stored map[Key]json.RawMessage
+	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, len(sums))
+		return err
+	})
+	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
+}
+
+// ReadKeysOn is ReadKeys read on q, such as a search's reads under its deadline.
+func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.RawMessage, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	sums, modes := readKeyArguments(keys)
+	rows, err := q.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	defer rows.Close()
+	stored, err := scanReadKeys(rows, len(sums))
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
+}
+
+func readKeyArguments(keys []Key) (sums [][]byte, modes []int16) {
+	sums = make([][]byte, 0, len(keys))
+	modes = make([]int16, 0, len(keys))
 	seen := make(map[Key]struct{}, len(keys))
 	for index := range keys {
 		key := &keys[index]
@@ -282,17 +315,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	var batch pgx.Batch
-	var stored map[Key]json.RawMessage
-	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
-		var err error
-		stored, err = scanReadKeys(rows, len(seen))
-		return err
-	})
-	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return sums, modes
 }
 
 func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
