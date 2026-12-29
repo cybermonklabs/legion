@@ -85,7 +85,6 @@ function JobSummary({
   );
 }
 
-/** The jobs and provenance label, then the disclosure chevron. */
 export function BackgroundResult({
   body,
   jobs,
