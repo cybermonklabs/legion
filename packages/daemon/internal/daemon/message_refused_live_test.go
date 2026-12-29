@@ -38,6 +38,7 @@ const (
 	listenerBodyLimit   = 4 << 20
 	natsRefusal         = "too large to publish whole"
 	refusedWithin       = 5 * time.Minute
+	refusedRowCount     = 7
 	refusedSettle       = 2*outboxLease + 10*time.Second
 	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
 )
@@ -121,9 +122,9 @@ func (p *refusalProof) rolesHeld() {
 		var held api.OperatorClaim
 		if !testwait.Holds(paneReady, time.Second, func() bool {
 			held = p.claim(token)
-			return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+			return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 		}) {
-			p.fails("ready", "%s is %s after %s, want ready or idle; its workers' output is under %s", token, held.State, paneReady, p.rt.paneLogs)
+			p.fails("ready", "%s is %s (inTurn %t) after %s, want ready or idle; its workers' output is under %s", token, held.State, held.InTurn, paneReady, p.rt.paneLogs)
 		}
 		p.note("%s is %s in session %s", token, held.State, held.Session)
 	}
@@ -161,15 +162,8 @@ func (p *refusalProof) setUp() {
 	}
 	p.note("%s records the update round %s", p.merger, round)
 
-	forward, conflict := "rig-forward-"+pad, "rig-conflict-"+pad
+	conflict := "rig-conflict-" + pad
 	now := time.Now()
-	removed := record.PullRequest{
-		Issue: p.key, Repo: liveRepo, Number: 86, Branch: claim.IssueBranch(p.key), Base: "main",
-		HeadSHA: forward, HeadUpdatedAt: now, State: record.PullRequestOpen, Failing: []string{}, CheckRuns: []record.AttemptRun{},
-		ConflictingHead: forward, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		MergeForward: &record.MergeForward{Head: forward, Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-			Why: record.ConflictMergeNext, AskedAt: now},
-	}
 	conflicting := record.PullRequest{
 		Issue: p.key, Repo: liveRepo, Number: 87, Branch: "rig-refusal-conflict", Base: "main",
 		HeadSHA: conflict, HeadUpdatedAt: now, State: record.PullRequestOpen, Failing: []string{}, CheckRuns: []record.AttemptRun{},
@@ -178,15 +172,11 @@ func (p *refusalProof) setUp() {
 	}
 	ctx := context.Background()
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := p.records.PutPullRequest(ctx, tx, removed); err != nil {
-			return err
-		}
 		return p.records.PutPullRequest(ctx, tx, conflicting)
 	}); err != nil {
-		p.fails("pull-requests", "record pull requests 86 and 87 of %s: %v", p.key, err)
+		p.fails("pull-request", "record pull request 87 of %s: %v", p.key, err)
 	}
-	p.note("recorded %s#86 on %s, conflicting at a head of %d bytes with the merger's merge forward asked there, and %s#87, conflicting at a head of %d bytes with its conflict notice assigned to %s",
-		liveRepo, removed.Branch, len(forward), liveRepo, len(conflict), p.merger)
+	p.note("recorded %s#87 for the conflict notice assigned to %s", liveRepo, p.merger)
 
 	mergerTopic := notify.RoleTopicPrefix + string(p.merger)
 	large := []struct {
@@ -198,9 +188,6 @@ func (p *refusalProof) setUp() {
 			notify.RoleTopicPrefix + string(p.architect), len(pad)},
 		{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.controller), len(pad)},
-		{record.MergeQueueRemoval{Number: 86, Head: forward}, mergerTopic, len(forward)},
-		{record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: forward, Base: "main",
-			Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, mergerTopic, len(forward)},
 		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
 			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
 		{record.PhaseEnded{Role: claim.RoleMerger, From: phase.Merging, To: phase.AwaitingChildren, Reason: pad}, mergerTopic, len(pad)},
@@ -232,7 +219,7 @@ func (p *refusalProof) setUp() {
 		}
 		return nil
 	}); err != nil {
-		p.fails("enqueue", "put the nine rows of %s on the outbox: %v", p.key, err)
+		p.fails("enqueue", "put the %d rows of %s on the outbox: %v", len(rows), p.key, err)
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
@@ -246,8 +233,8 @@ func (p *refusalProof) setUp() {
 }
 
 func (p *refusalProof) refusedOnce() {
-	if len(p.rows) != 9 {
-		p.fails("publish", "the proof put %d large rows on the outbox, want nine", len(p.rows))
+	if len(p.rows) != refusedRowCount {
+		p.fails("publish", "the proof put %d large rows on the outbox, want %d", len(p.rows), refusedRowCount)
 	}
 	testwait.Holds(refusedWithin, time.Second, func() bool {
 		for _, row := range p.rows {
@@ -265,7 +252,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	if len(missing) > 0 {
 		p.keepPublishes()
-		p.fails("publish", "no publish of %d of the nine rows reached the front within %s: %s", len(missing), refusedWithin, strings.Join(missing, "; "))
+		p.fails("publish", "no publish of %d of the %d rows reached the front within %s: %s", len(missing), len(p.rows), refusedWithin, strings.Join(missing, "; "))
 	}
 	var last time.Time
 	for _, row := range p.rows {
@@ -287,24 +274,27 @@ func (p *refusalProof) refusedOnce() {
 		p.note("row %d (%s): a request of %d bytes to %s, answered %d at %s: %s",
 			row.id, row.kind, first.size, first.topic, first.status, clockAt(first.at), strings.TrimSpace(first.answer))
 	}
-	time.Sleep(time.Until(last.Add(refusedSettle)))
-	p.keepPublishes()
 	var again []string
-	for _, row := range p.rows {
-		seen := p.publishes.of(row.key)
-		if len(seen) == 1 {
-			continue
+	repeated := testwait.Holds(time.Until(last.Add(refusedSettle)), time.Second, func() bool {
+		again = nil
+		for _, row := range p.rows {
+			seen := p.publishes.of(row.key)
+			if len(seen) == 1 {
+				continue
+			}
+			statuses := make([]string, 0, len(seen))
+			for _, each := range seen {
+				statuses = append(statuses, fmt.Sprintf("%d at %s", each.status, clockAt(each.at)))
+			}
+			again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
 		}
-		statuses := make([]string, 0, len(seen))
-		for _, each := range seen {
-			statuses = append(statuses, fmt.Sprintf("%d at %s", each.status, clockAt(each.at)))
-		}
-		again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
+		return len(again) > 0
+	})
+	p.keepPublishes()
+	if repeated {
+		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", time.Since(last).Round(time.Second), clockAt(last), strings.Join(again, "; "))
 	}
-	if len(again) > 0 {
-		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
-	}
-	p.note("%s after the last first refusal at %s, each of the nine rows had been published once", refusedSettle, clockAt(last))
+	p.note("%s after the last first refusal at %s, each of the %d rows had been published once", refusedSettle, clockAt(last), len(p.rows))
 }
 
 func (p *refusalProof) rowsLeft() {
@@ -319,9 +309,9 @@ func (p *refusalProof) rowsLeft() {
 		}
 	}
 	if len(still) > 0 {
-		p.fails("row-left", "%d of the nine rows are still on the outbox after the listener refused them: %s", len(still), strings.Join(still, "; "))
+		p.fails("row-left", "%d of the %d rows are still on the outbox after the listener refused them: %s", len(still), len(p.rows), strings.Join(still, "; "))
 	}
-	p.note("none of the nine rows is on the outbox")
+	p.note("none of the %d rows is on the outbox", len(p.rows))
 }
 
 func (p *refusalProof) loggedOnce() {
@@ -351,7 +341,7 @@ func (p *refusalProof) loggedOnce() {
 		}
 		p.note("row %d (%s): %q at %v, attempts %v, error %q", row.id, row.kind, messageRefusedLine, line["level"], line["attempts"], reason)
 	}
-	p.note("no line %q names any of the nine rows", "outbox row failed")
+	p.note("no line %q names any of the %d rows", "outbox row failed", len(p.rows))
 }
 
 func (p *refusalProof) smallDelivered() {

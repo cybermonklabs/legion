@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,7 +10,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,13 +116,4 @@ func armedBeyond(before, armed []time.Time) []time.Time {
 		gained = append(gained, at)
 	}
 	return gained
-}
-
-func appendWaiters(service *Service, room string) int {
-	state := service.lockExistingState(room)
-	if state == nil {
-		return 0
-	}
-	defer service.unlockState(room, state)
-	return state.appendWaiters
 }

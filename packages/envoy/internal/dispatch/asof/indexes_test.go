@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
@@ -292,6 +293,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_message_state"},
 				},
 				{
+					name:      "a comment's delivery attempts",
+					statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
+					arguments: []any{post},
+					indexes:   []string{"events_comment_receipts", "events_comment_state"},
+				},
+				{
+					name:      "a message's delivery attempts",
+					statement: `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
+					arguments: []any{post},
+					indexes:   []string{"events_message_copy"},
+				},
+				{
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
@@ -497,6 +510,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_project_setting", asof.ProjectSettingTypes()},
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
+		{"events_comment_receipts", asof.CommentReceiptTypes()},
 		{"events_ask_follower", asof.AskFollowerTypes()},
 		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
@@ -623,7 +637,9 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`); err != nil {
+		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements): %v", err)
+	}
 }
 
 func seedLongHistory(t *testing.T, w world) {

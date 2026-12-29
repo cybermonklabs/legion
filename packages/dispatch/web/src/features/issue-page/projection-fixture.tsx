@@ -93,6 +93,7 @@ export function lineNamesOf(
     issues: knownIssueKeys(names),
     lines,
     names,
+    unread: new Set(),
   };
 }
 

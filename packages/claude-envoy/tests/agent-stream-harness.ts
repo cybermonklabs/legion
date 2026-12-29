@@ -41,7 +41,19 @@ interface LinkHarness {
   readonly setConnected: (next: boolean) => void
 }
 
-function fakeLink(): LinkHarness {
+/** What the mod answers each of its calls with. */
+export type ModAnswers = { readonly [N in ModCallName]?: ModCallResults[N] }
+
+const ANSWERS: ModAnswers = {
+  "command.list": [
+    { description: "Compact the conversation", name: "compact", source: "builtin" },
+    { description: "What Envoy knows", name: "claude-envoy:envoy", source: "plugin" },
+  ],
+  "config.list": [MODEL_ROW],
+  "session.model": "claude-sonnet-5",
+}
+
+function fakeLink(answers: ModAnswers): LinkHarness {
   const queued: ModEvent[] = []
   const listeners: ((sessionId: string) => void)[] = []
   const connectedListeners: (() => void)[] = []
@@ -63,15 +75,6 @@ function fakeLink(): LinkHarness {
       await waiter.promise
     }
   })()
-
-  const answers: { [N in ModCallName]?: ModCallResults[N] } = {
-    "command.list": [
-      { description: "Compact the conversation", name: "compact", source: "builtin" },
-      { description: "What Envoy knows", name: "claude-envoy:envoy", source: "plugin" },
-    ],
-    "config.list": [MODEL_ROW],
-    "session.model": "claude-sonnet-5",
-  }
 
   const link: ModLink = {
     close: async () => {
@@ -148,9 +151,10 @@ export function running(
       | "turnStop"
     >
   >,
+  answers: ModAnswers = ANSWERS,
 ): Running {
   const nats = new FakeNats()
-  const mod = fakeLink()
+  const mod = fakeLink(answers)
   const warnings: string[] = []
   const observed: ModEvent[] = []
   const runner = startAgentStream({

@@ -23,9 +23,10 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
@@ -66,6 +67,7 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -140,9 +142,12 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["issue", issue.key, "full"], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
   queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
 }
@@ -375,7 +380,9 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const artifact = { ...specArtifact, issue_key: null, primary: false };
       const item = phone ? { ...comment, issue_key: null } : comment;
       const read = Promise.withResolvers<Comment[]>();
-      const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+      const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+        commentThreadPage(await read.promise)
+      );
       const listArtifactComments = spyOn(api, "listArtifactComments").mockImplementation(
         () => read.promise
       );
@@ -532,7 +539,9 @@ for (const { linked, site, title } of lateLandings) {
     const phone = site === "phone";
     const user = userEvent.setup();
     const read = Promise.withResolvers<Comment[]>();
-    const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+    const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(await read.promise)
+    );
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -816,7 +825,9 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(
+    commentThreadPage([comment])
+  );
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -1293,6 +1304,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    pressLeaves = "outside",
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    pressLeaves?: "outside" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1302,10 +1321,12 @@ async function closeFixture(
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
+    const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
     client.setQueryData(
-      ["comments", issue.key],
-      [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }]
+      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+      blockComments
     );
+    client.setQueryData(["comments", issue.key], blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1317,8 +1338,11 @@ async function closeFixture(
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
+  client.setQueryData(["issue", "CORE-2", "full"], { ...issue, key: "CORE-2" });
+  client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
@@ -1344,6 +1368,9 @@ async function closeFixture(
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
       persistentOpener.focus();
+      if (pressLeaves === "card") toggle.focus();
+      else if (pressLeaves === "nothing") persistentOpener.blur();
+      else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
       toggle.click();
     });
   }
@@ -1484,8 +1511,17 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
     const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
     try {
       act(() => {
-        if (cause === "comments read") fixture.client.setQueryData(["comments", issue.key], []);
-        else if (cause === "visible document") {
+        if (cause === "comments read") {
+          fixture.client.setQueryData(
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+            []
+          );
+        } else if (cause === "visible document") {
+          fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
+          fixture.client.setQueryData(
+            issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
+            []
+          );
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],
@@ -1493,7 +1529,7 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
           });
         } else {
           fixture.client.setQueryData(
-            ["comments", issue.key],
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
             [{ ...comment, anchor: { ...comment.anchor, block_id: "other-block" } }]
           );
         }
@@ -1583,6 +1619,113 @@ for (const close of ["Back", "Escape", "Cancel reply"] as const) {
     }
   });
 }
+
+function cardButton(): HTMLElement {
+  return within(screen.getByTestId(`margin-comment-${comment.id}`)).getByRole("button", {
+    expanded: false,
+  });
+}
+
+for (const close of ["Back", "Escape", "Cancel reply"] as const) {
+  test(`${close} in a Thread opened from its card gives the focus back to that card`, async () => {
+    const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+    try {
+      if (close === "Escape") await fixture.user.keyboard("{Escape}");
+      else {
+        await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+      }
+      expect(cardButton(), `${close} lost the card`).toHaveFocus();
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
+for (const pressLeaves of ["nothing", "Details"] as const) {
+  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: pressLeaves === "Details",
+      pressLeaves,
+    });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(cardButton(), "Back lost the card").toHaveFocus();
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
+test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        {
+          ...comment,
+          resolved: true,
+          resolved_at: "2026-09-10T00:00:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+        },
+      ])
+    );
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByTestId(`margin-comment-${comment.id}`),
+      "the resolved card stayed in the list"
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Comments" })).toHaveFocus();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    const other = { ...comment, id: "comment-other" };
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        comment,
+        other,
+      ])
+    );
+    await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    const cards: (string | undefined)[] = [];
+    const listening = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        const card = target instanceof Element ? target.closest<HTMLElement>("article") : null;
+        cards.push(card?.dataset.marginItem);
+      },
+      { signal: listening.signal }
+    );
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    listening.abort();
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "Back left the Thread open"
+    ).toBeNull();
+    expect(cards, "no card took the focus").toContain(other.id);
+    expect(cards, "Back went to the card pressed earlier").not.toContain(comment.id);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
+    expect(document.activeElement).toBe(fixture.opener);
+  } finally {
+    fixture.restore();
+  }
+});
 
 for (const site of ["Review panel", "Thread"] as const) {
   test(`a project document owner read closes ${site} without returning focus`, async () => {

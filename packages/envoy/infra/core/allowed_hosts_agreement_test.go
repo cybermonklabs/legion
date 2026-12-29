@@ -21,7 +21,7 @@ var (
 )
 
 func TestCoreAndTheListenerAgreeOnAnAllowedHost(t *testing.T) {
-	// Not parallel: t.Setenv, since config.Load reads ENVOY_MACHINE_ID, NATS_URLS and ENVOY_ALLOWED_HOSTS from the process environment
+	t.Parallel()
 	type agreement struct {
 		entry           string
 		listenerRefuses bool
@@ -39,10 +39,16 @@ func TestCoreAndTheListenerAgreeOnAnAllowedHost(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.entry, func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv("ENVOY_ALLOWED_HOSTS", row.entry)
-			_, loadErr := config.Load(core.DefaultListenerPort)
+			t.Parallel()
+			env := map[string]string{
+				"ENVOY_MACHINE_ID":    "test-machine",
+				"NATS_URLS":           "nats://127.0.0.1:4222",
+				"ENVOY_ALLOWED_HOSTS": row.entry,
+			}
+			_, loadErr := config.LoadFrom(core.DefaultListenerPort, func(key string) (string, bool) {
+				value, ok := env[key]
+				return value, ok
+			})
 
 			checkErr := core.ListenerConfig{
 				MachineID:    "test-machine",
@@ -50,7 +56,7 @@ func TestCoreAndTheListenerAgreeOnAnAllowedHost(t *testing.T) {
 				AllowedHosts: []string{row.entry},
 			}.Check()
 
-			require.Equal(t, row.listenerRefuses, loadErr != nil, "the listener's config.Load answered %v", loadErr)
+			require.Equal(t, row.listenerRefuses, loadErr != nil, "the listener's config loader answered %v", loadErr)
 			require.Equal(t, row.coreRefuses, checkErr != nil, "core's Check answered %v", checkErr)
 			if loadErr != nil {
 				require.Error(t, checkErr,

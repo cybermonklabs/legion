@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
@@ -44,24 +47,23 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		artifactFilter = document.ID
 	}
 
-	indexJoin := "join"
 	latest := "0"
 	if pin != 0 {
-		indexJoin = "left join"
 		latest = resultLatestStoredSQL
 	}
 	rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
-		       i.project_key, p.visibility = 'private', `+latest+`
+		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private', `+latest+`
 		from artifacts a
-		`+indexJoin+` `+resultCheckIndexJoinSQL+`
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
+		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
+		left join `+resultCheckIndexJoinSQL+`
 		where `+inboxsql.AliasedVerificationRole+`
-		  and a.issue_key = any($1)
-		  and ($3 = '' or a.id = $3::uuid)
+		  and a.issue_key = any($1) and (approved.version is not null or d.block_id is not null or $4)
+		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
-	`, scope, blockID, artifactFilter)
+	`, scope, blockID, artifactFilter, pin != 0)
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
@@ -74,7 +76,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
 		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.project, &match.private, &match.latest)
+			&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
 		return match, err
 	})
 	if err != nil {
@@ -89,6 +91,37 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			return !seesAnswerProject(readCtx, caller, match.project, match.private)
 		})
 	}
+	if pin != 0 {
+		if len(found) == 0 {
+			return resolvedCheck{}, unknownCheck(value)
+		}
+		match := found[0]
+		check := match.check
+		check.pin = pin
+		check.checkResolution, err = s.resolveCheckPin(ctx, q, check.checkBlockRef, check.indexedCheck, match.latest, pin, value)
+		return check, err
+	}
+	matches := found[:0]
+	for _, match := range found {
+		if version := match.check.approvalCandidate; version != 0 {
+			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
+			if err != nil {
+				var unreadable *unreadableCheckVersion
+				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
+					continue
+				}
+				return resolvedCheck{}, err
+			}
+			if held {
+				match.check.checkResolution = approved
+			}
+		}
+		if match.check.Version == 0 {
+			continue
+		}
+		matches = append(matches, match)
+	}
+	found = matches
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}
@@ -108,13 +141,10 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
 	check := found[0].check
-	if pin != 0 {
-		check.pin = pin
-		check.checkResolution, err = s.resolveCheckPin(ctx, q, check.checkBlockRef, check.indexedCheck, found[0].latest, pin, value)
-		return check, err
-	}
-	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
-		return resolvedCheck{}, err
+	if check.approvedDocumentVersion == 0 {
+		if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+			return resolvedCheck{}, err
+		}
 	}
 	return check, nil
 }
@@ -154,22 +184,40 @@ func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBloc
 	if pin > latest {
 		return checkResolution{}, unknownResultPin(value, latest)
 	}
+	currentVersion := latest
+	var approved checkResolution
+	if indexed.approvalCandidate != 0 {
+		resolution, held, err := approvedCheckResolution(ctx, q, check, indexed.approvalCandidate)
+		if err != nil {
+			return checkResolution{}, err
+		}
+		if held {
+			approved = resolution
+			currentVersion = approved.approvedDocumentVersion
+			if pin == currentVersion {
+				return approved, nil
+			}
+		}
+	}
 	pinned, held, err := s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, pin, check.BlockID)
 	if err != nil {
 		return checkResolution{}, err
 	}
 	if !held {
-		return checkResolution{}, unknownResultPin(value, latest)
+		return checkResolution{}, unknownResultPin(value, currentVersion)
 	}
 	current := pinned
-	if pin != latest {
-		current, held, err = s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, latest, check.BlockID)
+	if pin != currentVersion {
+		current, held, err = s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, currentVersion, check.BlockID)
 		if err != nil {
 			return checkResolution{}, err
 		}
 		if !held || (pinned != current && !equalCheckWords(pinned, current)) {
-			return checkResolution{}, unknownResultPin(value, latest)
+			return checkResolution{}, unknownResultPin(value, currentVersion)
 		}
+	}
+	if approved.approvedDocumentVersion != 0 {
+		return approved, nil
 	}
 	opening, _, _ := strings.Cut(current, "\n")
 	kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opening)
@@ -196,38 +244,233 @@ func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBloc
 	}, nil
 }
 
-func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	checks, err := s.checkBlocksIn(ctx, artifact.ID, trees)
+func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, version int) (checkResolution, bool, error) {
+	checks, err := approvedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
+	if err != nil || len(checks) == 0 {
+		return checkResolution{}, false, err
+	}
+	check := checks[0]
+	return checkResolution{
+		indexedCheck: indexedCheck{Version: check.Version, SHA256: check.SHA256,
+			approvalCandidate: version, approvedDocumentVersion: version},
+		Attributes: docs.CheckAttributesOfBlock(check),
+	}, true, nil
+}
+
+var approvedCheckCandidateSQL = `
+	select approved.version from (` + inboxsql.VerificationApprovalSQL + `) approved
+	where not exists (
+		select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = approved.version
+	) or coalesce((
+		select t.present from document_block_history t
+		where t.artifact_id = a.id and t.block_id = $2 and t.version <= approved.version
+		order by t.version desc limit 1
+	), false)`
+
+func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
+	version, _, err := readVerificationApproval(ctx, q, artifactID)
+	return version, err
+}
+
+func readVerificationApproval(ctx context.Context, q queryer, artifactID string) (version int, required bool, err error) {
+	err = q.QueryRow(ctx, `
+		select coalesce(approved.version, 0), `+inboxsql.VerificationApprovalApplies+`
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
+		where a.id = $1
+	`, artifactID).Scan(&version, &required)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the Verification approval of %s: %w", artifactID, err)
+	}
+	return version, required, nil
+}
+
+const approvedCheckHistorySQL = `
+	select ids.block_id, held.changed_version as version, held.text_sha256
+	from unnest($3::text[]) as ids(block_id)
+	cross join lateral (
+		select version as changed_version, present, text_sha256 from document_block_history
+		where artifact_id = $1 and block_id = ids.block_id and version <= $2
+		order by version desc limit 1
+	) held
+	where held.present`
+
+const approvedCheckIndexSQL = approvedCheckHistorySQL + `
+	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`
+
+type unreadableCheckVersion struct{ cause error }
+
+func (e *unreadableCheckVersion) Error() string { return e.cause.Error() }
+func (e *unreadableCheckVersion) Unwrap() error { return e.cause }
+
+func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
+	var markdown *string
+	stored := versions.Stored{Number: version}
+	var indexed bool
+	err := q.QueryRow(ctx, `
+		select case when not $3 or not i.indexed then `+versions.TextOf("v")+` end,
+		       coalesce(`+versions.SchemaVersionOf("v")+`, 0), i.indexed
+		from artifact_versions v cross join lateral (select exists (
+			select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
+		) as indexed) i
+		where v.artifact_id = $1 and v.number = $2
+	`, artifactID, version, onlyUnindexed).Scan(&markdown, &stored.SchemaVersion, &indexed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, &unreadableCheckVersion{fmt.Errorf("Verification %s has no stored version %d", artifactID, version)}
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
+	}
+	if onlyUnindexed && indexed {
+		return nil, true, nil
+	}
+	if markdown == nil {
+		return nil, indexed, &unreadableCheckVersion{fmt.Errorf("Verification %s version %d has no stored Markdown", artifactID, version)}
+	}
+	stored.Text = *markdown
+	if !indexed {
+		stored.Text = lineending.ToLF(stored.Text)
+	}
+	tree, err := docs.ReadStoredVersion(stored)
+	if err != nil {
+		return nil, indexed, &unreadableCheckVersion{fmt.Errorf("read the check blocks of document %s: %w", artifactID, err)}
+	}
+	return tree, indexed, nil
+}
+
+func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, version int, blockID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	tree, indexed, err := storedCheckVersionTree(ctx, q, artifactID, version, false)
+	if err != nil {
+		return nil, err
+	}
+	checks := checkBlocksOfTree(artifactID, tree, nil, trees)
+	if blockID != "" {
+		i := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == blockID })
+		if i < 0 {
+			return nil, nil
+		}
+		checks = checks[i : i+1]
+	}
+	if len(checks) == 0 {
+		return []displaymodel.CheckBlock{}, nil
+	}
+	if !indexed {
+		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
+			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
+		}
+	}
+	ids := make([]string, len(checks))
+	for i := range checks {
+		ids[i] = checks[i].BlockID
+	}
+	rows, err := q.Query(ctx, approvedCheckHistorySQL, artifactID, version, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the indexed checks of approved Verification %s version %d: %w", artifactID, version, err)
+	}
+	if err := completeCheckIndex(rows, checks, true); err != nil {
+		return nil, fmt.Errorf("read the indexed checks of approved Verification %s version %d: %w", artifactID, version, err)
+	}
+	return checks, nil
+}
+
+func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) error {
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]*displaymodel.CheckBlock, len(checks))
+	for i := range checks {
+		byID[checks[i].BlockID] = &checks[i]
+	}
+	for _, offset := range offsets {
+		if check := byID[offset.ID]; offset.Type == "check" && check != nil {
+			check.Version, check.SHA256 = version, refs.BlockTextSum(markdown[offset.From:offset.To])
+			delete(byID, offset.ID)
+			if len(byID) == 0 {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
+}
+
+func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
+}
+
+func readVerificationChecks(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
+	version, required, err := readVerificationApproval(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if requireApproval && required && version == 0 {
+		return nil, nil
+	}
+	var checks []displaymodel.CheckBlock
+	if version == 0 {
+		checks, err = liveCheckBlocks(ctx, q, documents, artifact.ID, trees)
+	} else {
+		checks, err = approvedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
+	}
+	if err != nil {
+		return nil, err
+	}
+	addressChecks(checks, artifact)
+	return checks, nil
+}
+
+func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
+	if err != nil {
+		return nil, err
+	}
+	checks, err := checkBlocksOfRendering(artifactID, markdown, texts, trees)
 	if err != nil {
 		return nil, err
 	}
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
-	indexed := make(map[string]displaymodel.CheckBlock, len(checks))
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, text_sha256
 		from document_blocks where artifact_id = $1 and type = 'check'
-	`, artifact.ID)
+	`, artifactID)
 	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var block displaymodel.CheckBlock
-		if err := rows.Scan(&block.BlockID, &block.Version, &block.SHA256); err != nil {
-			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-		}
-		indexed[block.BlockID] = block
+	if err := completeCheckIndex(rows, checks, false); err != nil {
+		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-	}
-	for index := range checks {
-		if block, ok := indexed[checks[index].BlockID]; ok {
-			checks[index].Version, checks[index].SHA256 = block.Version, block.SHA256
-		}
-	}
-	addressChecks(checks, artifact)
 	return checks, nil
+}
+
+func completeCheckIndex(rows pgx.Rows, checks []displaymodel.CheckBlock, approved bool) error {
+	byID := make(map[string]int, len(checks))
+	for i := range checks {
+		byID[checks[i].BlockID] = i
+	}
+	var id, digest string
+	var version int
+	_, err := pgx.ForEachRow(rows, []any{&id, &version, &digest}, func() error {
+		if i, ok := byID[id]; ok && (checks[i].SHA256 == "" || checks[i].SHA256 == digest) {
+			checks[i].Version, checks[i].SHA256 = version, digest
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if approved {
+		for _, check := range checks {
+			if check.Version == 0 {
+				return fmt.Errorf("no indexed text for approved check %s", check.BlockID)
+			}
+		}
+	}
+	return nil
 }

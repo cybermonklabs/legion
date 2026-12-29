@@ -13,7 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/hopheader"
 )
 
 const (
@@ -359,18 +360,32 @@ func githubStorable(header http.Header, credentials []string) (int, bool) {
 	return githubVarySize(header)
 }
 
+// githubConditionalTransport is one GET's way through the conditional cache. An entry's key is the
+// hash of grant, the grant the call is handled for, beside the digest of the Authorization header
+// after the credential swap, the escaped path and the raw query. So two grants that hold the same
+// token bytes share no entry: neither sends the other's validator, and a 304 replays a stored body
+// only to a request of the grant and the token it was stored under.
 type githubConditionalTransport struct {
 	base       http.RoundTripper
 	cache      *githubConditionalCache
 	clock      clock.Clock
 	result     *boundResult
 	credential string
+	grant      string
+}
+
+// underGitHubGraphQL is whether path is GitHub's GraphQL endpoint, /graphql, or a path under it. A
+// call there is no REST call: the conditional cache stores none of its answers and sends none of
+// its validators (githubConditionalTransport), and none of its calls is a repeat
+// (githubCalls.count).
+func underGitHubGraphQL(path string) bool {
+	return path == "/graphql" || strings.HasPrefix(path, "/graphql/")
 }
 
 func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	_, ownETag := r.Header["If-None-Match"]
 	_, ownModified := r.Header["If-Modified-Since"]
-	if ownETag || ownModified || r.URL.Path == "/rate_limit" {
+	if ownETag || ownModified || r.URL.Path == "/rate_limit" || underGitHubGraphQL(r.URL.Path) {
 		return t.base.RoundTrip(r)
 	}
 	credentials := githubCredentials(r.Header)
@@ -380,7 +395,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	noStore := githubNoStore(r.Header)
 	request := githubHeaders(r.Header)
 	authorization := request[githubHeaderName("Authorization")]
-	key := githubHash(string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
+	key := githubHash(t.grant, string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
 	entry := t.cache.get(key, request, t.clock.Now())
 	sent := r
 	if entry != nil {
@@ -407,7 +422,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	if noStore || answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
 		return answer, nil
 	}
-	removeConnectionHeaders(answer.Header)
+	hopheader.Remove(answer.Header)
 	held, _ := t.cache.prepare(key, request, answer.Header, credentials)
 	if held == nil {
 		return answer, nil
@@ -431,7 +446,7 @@ func (t *githubConditionalTransport) replay(answer *http.Response, entry *github
 	t.result.cache = "revalidated"
 	answer.Body.Close()
 	header := entry.header.Clone()
-	removeConnectionHeaders(answer.Header)
+	hopheader.Remove(answer.Header)
 	update := answer.Header
 	update.Del("Content-Length")
 	if entry.uncompressed {

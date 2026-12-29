@@ -1,4 +1,3 @@
-// Package lintbaseline compares a linter's report with its checked-in list.
 package lintbaseline
 
 import (
@@ -26,7 +25,6 @@ type report struct {
 	perFile bool
 }
 
-// Run implements lint-baseline's command line and returns its exit status.
 func Run(args []string, in io.Reader, out io.Writer) int {
 	fail := func(err error) int { fmt.Fprintf(out, "could not finish: %v\n", err); return 2 }
 	if len(args) == 0 || (args[0] != "check" && args[0] != "update") {

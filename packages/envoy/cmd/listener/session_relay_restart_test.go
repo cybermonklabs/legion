@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -43,7 +43,26 @@ func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan st
 		return errCreateFault
 	})
 	t.Cleanup(func() { consumers.SetCreateFault(nil) })
+	leavePullRequest(t, rig, sessionID)
 	return failed
+}
+
+func leavePullRequest(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	before, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before a pull request is left on it: %v", sessionID, err)
+	}
+	leavePullWaiting(t, conn, sessionID)
+	testwait.Until(t, fmt.Sprintf("the pull request left at the server to wait beside the %d before it", before.NumWaiting), func() (string, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d waiting", info.NumWaiting), info.NumWaiting > before.NumWaiting
+	})
 }
 
 func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
@@ -72,7 +91,7 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	var holdNext atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
 		if holdNext.CompareAndSwap(true, false) {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -183,7 +202,7 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 		if err != nil {
 			t.Errorf("a frame on %s carries stream sequence %q: %v", msg.Subject, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
-		for _, reply := range []string{relayReplyReceived, relayReplyDone} {
+		for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 			if err := conn.Publish(msg.Reply, []byte(reply)); err != nil && !(standIn.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)) {
 				t.Errorf("reply %s to a frame on %s: %v", reply, msg.Subject, err)
 			}
@@ -280,7 +299,7 @@ func retriedRefusal(body []byte) bool {
 	if json.Unmarshal(body, &refusal) != nil {
 		return false
 	}
-	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == deliveryReasonConsumerError
+	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
 }
 
 func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
@@ -290,8 +309,8 @@ func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
 		retry bool
 	}{
 		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + deliveryReasonConsumerError + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + deliveryReasonConsumerLimit + `"}`, false},
+		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
 		{`not json`, false},
 	} {
 		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {

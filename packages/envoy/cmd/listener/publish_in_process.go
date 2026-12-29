@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const inProcessPause = 50 * time.Millisecond
@@ -52,4 +52,8 @@ func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (
 
 func earlierAttemptInProcess(err error) bool {
 	return errors.Is(err, errEarlierAttemptInProcess)
+}
+
+func leavesStoreUnsettled(err error) bool {
+	return mayHaveStored(err) || earlierAttemptInProcess(err)
 }

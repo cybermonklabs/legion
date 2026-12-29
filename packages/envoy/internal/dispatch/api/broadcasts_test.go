@@ -14,7 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,6 +33,13 @@ func newBroadcastListener(
 	t *testing.T, sessionsJSON string, intercepts ...func(http.ResponseWriter, *http.Request) bool,
 ) (*httptest.Server, *broadcastListener) {
 	t.Helper()
+	return newBroadcastListenerOn(t, sessionsJSON, time.Now, intercepts...)
+}
+
+func newBroadcastListenerOn(
+	t *testing.T, sessionsJSON string, now func() time.Time, intercepts ...func(http.ResponseWriter, *http.Request) bool,
+) (*httptest.Server, *broadcastListener) {
+	t.Helper()
 	state := &broadcastListener{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, intercept := range intercepts {
@@ -41,7 +49,7 @@ func newBroadcastListener(
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessionsJSON))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -521,7 +529,9 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	refused := send(http.HandlerFunc(expired.createBroadcast))
+	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expired.createBroadcast(w, withAdmittedCaller(t, expired, r))
+	}))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a send whose budget ended before every session was read: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",
@@ -835,7 +845,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, clock: clock.Real(), relay: true,
 	})
 
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
@@ -912,6 +922,15 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 			created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
 				"body": "Keep this recipient order.", "delivery": "btw", "session_ids": requested,
 			}, "alice"))
+			var createdAtCount int
+			if err := database.Pool.QueryRow(context.Background(),
+				`select count(distinct created_at) from messages where broadcast_id = $1`, created.ID).Scan(&createdAtCount); err != nil {
+				t.Fatalf("count broadcast message timestamps: %v", err)
+			}
+			if createdAtCount != 1 {
+				t.Fatalf("broadcast message timestamps = %d, want one transaction timestamp", createdAtCount)
+			}
+
 			stored := awaitBroadcastDeliveries(t, handler, created.ID)
 			if got := broadcastRecipientSessionIDs(stored); !equalStrings(got, want) {
 				t.Fatalf("recipient order = %v, want request order %v", got, want)

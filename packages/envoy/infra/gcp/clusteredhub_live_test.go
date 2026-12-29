@@ -91,14 +91,14 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	root := filepath.Join(pkg, "..", "..", "..", "..")
 	path := filepath.Join(dir, tool.binary)
 	if tool.fetch != "" {
-		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
+		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
 		}
 		m := fetchedVersion.FindSubmatch(out)
 		if m == nil || "v"+string(m[1]) != tool.version {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
 		}
 		return path, nil
 	}
@@ -140,9 +140,10 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.DiskSizeGb = pulumi.IntRef(12)
 	args.MaxFileStoreGb = pulumi.IntRef(8)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
-			Publish:   nats.RulesArgs{Allow: []string{">"}},
+			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
@@ -361,11 +362,19 @@ func TestClusteredNatsHubChart(t *testing.T) {
 
 	annotations := dig(t, pod, "metadata", "annotations").(map[string]any)
 	require.NotContains(t, annotations, "checksum/config")
+	denyRender, err := core.DenyRenderDigestOf([]byte(s.AuthConf))
+	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/no-auth-user":   r.keys.sessionKey,
 		"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", s.MaxFileStoreGb),
-	}, annotations, "the two values nats-server cannot reload roll the pods")
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
+	require.Equal(t, map[string]any{"cloud.google.com/compute-class": "example-class"}, dig(t, pod, "spec", "nodeSelector"))
+	require.Equal(t, map[string]any{
+		"httpGet":             map[string]any{"path": "/healthz", "port": "monitor"},
+		"initialDelaySeconds": 10, "timeoutSeconds": 5, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 540,
+	}, r.container(t, "nats")["startupProbe"])
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
 	require.Regexp(t, `(?m)^\s*include auth\.conf;$`, r.natsConf)
@@ -377,6 +386,16 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
+
+	values := chartValues(t, runClusteredHub(t, liveHubArgs(r.keys)))
+	values["config"].(map[string]any)["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
+	var domainConf string
+	for _, manifest := range helmTemplate(t, r.archive, r.release, r.namespace, values) {
+		if manifest["kind"] == "ConfigMap" && dig(t, manifest, "metadata", "name") == r.release+"-config" {
+			domainConf = dig(t, manifest, "data", "nats.conf").(string)
+		}
+	}
+	require.Contains(t, strings.Join(strings.Fields(domainConf), ""), `"domain":"hub"`, "the fixture's domain reaches nats.conf:\n%s", domainConf)
 
 	budget := r.one(t, "PodDisruptionBudget", s.Name)
 	require.EqualValues(t, 1, dig(t, budget, "spec", "maxUnavailable"))
@@ -653,8 +672,16 @@ var monitorClient = &http.Client{
 	Timeout:   2 * time.Second,
 }
 
-func getJSON(url string, into any) error {
-	resp, err := monitorClient.Get(url)
+func getJSON(url string, into any) error { return getJSONFrom(monitorClient, url, into) }
+
+func requireJSON(t *testing.T, url string, into any) {
+	t.Helper()
+	client := &http.Client{Transport: monitorClient.Transport, Timeout: testwait.UntilGiveUp(t)}
+	require.NoError(t, getJSONFrom(client, url, into))
+}
+
+func getJSONFrom(client *http.Client, url string, into any) error {
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
@@ -782,11 +809,28 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
+// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
+// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
+// again after an attempt that ran out of time, its own second or the server's authentication
+// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
+// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
+// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
+// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
+// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	conn, err := natsgo.Connect(strings.Join(urls, ","), append([]natsgo.Option{
+	servers := strings.Join(urls, ",")
+	options := append([]natsgo.Option{
 		seedOption(t, seed), natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100 * time.Millisecond),
-	}, opts...)...)
+	}, opts...)
+	var conn *natsgo.Conn
+	err := testwait.Until(t, "a connection to "+servers, func() (error, bool) {
+		var err error
+		conn, err = natsgo.Connect(servers, options...)
+		var netErr net.Error
+		late := (errors.As(err, &netErr) && netErr.Timeout()) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "authentication timeout"))
+		return err, !late
+	})
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -975,7 +1019,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		clusterName[1], formed.Round(time.Millisecond), metaLeader)
 
 	for _, s := range servers {
-		conn, err := testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
@@ -991,7 +1035,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	relay := bus.DeliverSubject("live")
 	for _, s := range servers {
 		errs := make(chan error, 16)
-		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "a client with no credential is the session user")
 		_, err = conn.SubscribeSync(relay)
@@ -1011,14 +1055,16 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	operator := connectHub(t, urls, r.keys.operatorSeed)
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
+	checks, err := operator.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	within(t, "the R3 stream is created", func() error {
 		_, err := js.AddStream(&natsgo.StreamConfig{Name: r3, Subjects: []string{"live.r3"}, Replicas: 3, Storage: natsgo.FileStorage})
 		return err
 	})
 	poll, err := operator.JetStream(natsgo.MaxWait(500 * time.Millisecond))
 	require.NoError(t, err)
-	streamLeader := func() (string, error) {
-		info, err := poll.StreamInfo(r3)
+	streamLeaderOn := func(on natsgo.JetStreamContext) (string, error) {
+		info, err := on.StreamInfo(r3)
 		if err != nil {
 			return "", err
 		}
@@ -1062,7 +1108,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			stream, err := streamLeader()
+			stream, err := streamLeaderOn(poll)
 			if err != nil {
 				return err
 			}
@@ -1091,7 +1137,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	forceCoLocated("the JetStream meta leader leads " + r3 + " before the publisher starts")
 
-	r3Info, err := js.StreamInfo(r3)
+	r3Info, err := checks.StreamInfo(r3)
 	require.NoError(t, err)
 	require.NotNil(t, r3Info.Cluster, "%s reports its cluster", r3)
 	require.NotEmpty(t, r3Info.Cluster.RaftGroup, "%s names its Raft group", r3)
@@ -1185,7 +1231,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Fatalf("message %d was not outstanding before this binary's waits gave up; %d acknowledged", pauseAt+1, acked.Load())
 	}
 	meta := forceCoLocated("the JetStream meta leader still leads " + r3 + " at the kill")
-	leader, err := streamLeader()
+	leader, err := streamLeaderOn(checks)
 	require.NoError(t, err)
 	require.Equal(t, meta, leader, "the server about to be killed leads both %s and the JetStream meta group", r3)
 	killed := byName[leader]
@@ -1219,7 +1265,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	var newLeader string
 	within(t, "a new stream leader after the SIGKILL", func() error {
-		l, err := streamLeader()
+		l, err := streamLeaderOn(poll)
 		if err != nil {
 			return err
 		}
@@ -1254,12 +1300,12 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		newMeta.name, metaElected.Round(time.Millisecond))
 	require.NoError(t, testwait.Receive(t, "the publisher to finish its run", published))
 	require.EqualValues(t, messages, acked.Load(), "the publisher acknowledged every message")
-	info, err := js.StreamInfo(r3)
+	info, err := checks.StreamInfo(r3)
 	require.NoError(t, err)
 	require.EqualValues(t, messages, info.State.Msgs)
 	ids := map[string]int{}
 	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(r3, seq)
+		msg, err := checks.GetMsg(r3, seq)
 		require.NoError(t, err)
 		ids[msg.Header.Get(natsgo.MsgIdHdr)]++
 	}
@@ -1298,7 +1344,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(c) the exporters' series of %s: %s", r3, strings.Join(seriesNames(series), ", "))
 	t.Logf("(c) %s at rest: %d %s series, equal: %v", r3, len(atRest), lastSeqMetric, atRest)
 
-	leader, err = streamLeader()
+	leader, err = streamLeaderOn(checks)
 	require.NoError(t, err)
 	var down *hubServer
 	for _, s := range servers {
@@ -1321,7 +1367,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		return err
 	})
 	for i := range 5 {
-		_, err := js.Publish("live.r1", []byte(strconv.Itoa(i)))
+		_, err := checks.Publish("live.r1", []byte(strconv.Itoa(i)))
 		require.NoError(t, err)
 	}
 	single := awaitLastSeqs(t, exporterPorts, r1, 1, 5)
@@ -1469,11 +1515,11 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		require.Equal(t, before[i], s.count(reloaded), "%s applied nothing", s.name)
 		t.Logf("(e) %s refused the reload; its log: %s", s.name, strings.TrimSpace(line))
 
-		conn, err := testnats.ConnectSeed(t, s.url(), "")
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "")
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "the previous session user stays in force")
 		conn.Close()
-		conn, err = testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err = testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		conn.Close()
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
@@ -1521,7 +1567,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return nil
 	})
-	conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
+	conn, err := testnats.AwaitConnectSeed(t, restarted.url(), addedSeed)
 	if err == nil {
 		conn.Close()
 	}

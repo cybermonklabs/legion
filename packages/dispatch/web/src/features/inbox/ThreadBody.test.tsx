@@ -27,6 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   MarginReadTogether,
+  OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
@@ -650,13 +651,15 @@ for (const kind of ["snippet", "pull request"] as const) {
 test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
-  const href = "https://github.com/acme/focus/blob/main/guide.ts#L1";
+  const href = "https://github.com/acme/focus/blob/main/guide.txt#L1";
   const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
     metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      path: "guide.ts",
+      // The answer's path picks the colouring: a file the highlighter draws plain, so no
+      // worker's colours replace the code the row reads.
+      path: "guide.txt",
     },
   });
   restores.push(snippet);
@@ -724,7 +727,11 @@ for (const paused of [false, true]) {
     const batched = answerEarlierReads(() => undefined);
     spy("getIssue", { closed_at: null });
     const data = cachedThread("comment-1", "Earlier says #rollout.");
-    serveCommentThread([data.comment, ...data.replies]);
+    const document = "00000000-0000-4000-8000-000000000001";
+    serveCommentThread([
+      data.comment,
+      ...data.replies.map((reply) => ({ ...reply, question_document: document })),
+    ]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const draw = (margin: boolean) => (
@@ -742,21 +749,40 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    const view = render(draw(false));
+    const realTimeout = window.setTimeout.bind(window);
+    let held = 0;
+    const timer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
+      held += 1;
+      return -held;
+    }) as typeof window.setTimeout);
+    const view = (() => {
+      try {
+        return render(draw(false));
+      } finally {
+        timer.mockRestore();
+      }
+    })();
+    expect(held).toBe(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
     const text = await screen.findByText("Earlier says #rollout.");
     const card = viewport.observed().find((element) => element.contains(text));
     if (card === undefined) throw new Error("the earlier reply is not watched");
-    await act(async () => {
+    act(() => {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
-    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
-    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    const reply = `/api/v1/references/questions?id=${document}&kind=artifact`;
+    await waitFor(() => {
+      const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+      expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    });
   });
 }
 
@@ -1060,24 +1086,22 @@ test("the same ask card drawn without what its thread is on names no issue in it
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
-  spy("listIssueMessages", [
-    {
-      message: message("message-1", "Have a look at the build", {
+  spy("getMessage", {
+    message: message("message-1", "Have a look at the build", {
+      ...onIssue,
+      edited_at: "2026-10-12T00:30:00Z",
+    }),
+    replies: [
+      message("reply-1", "", {
         ...onIssue,
-        edited_at: "2026-10-12T00:30:00Z",
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        deleted_at: "2026-10-12T01:05:00Z",
+        deleted_by: { id: "bob", kind: "user" },
+        in_reply_to: "message-1",
       }),
-      replies: [
-        message("reply-1", "", {
-          ...onIssue,
-          author: { id: "bob", kind: "user" },
-          created_at: "2026-10-12T01:00:00Z",
-          deleted_at: "2026-10-12T01:05:00Z",
-          deleted_by: { id: "bob", kind: "user" },
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+    ],
+  } satisfies MessageRead);
   renderCard(
     commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: "message-1" })
   );
@@ -1442,6 +1466,31 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(await screen.findByText(reply.body)).toBeTruthy();
   expect(wide).not.toHaveBeenCalled();
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
+});
+
+test("an Inbox message item reads its own conversation, not the issue's messages", async () => {
+  const onIssue = { issue_key: "CORE-1", target: null };
+  const root = message("message-1", "Only this conversation.", onIssue);
+  const reply = message("message-2", "A reply in this conversation.", {
+    ...onIssue,
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listIssueMessages").mockResolvedValue([
+    { message: root, replies: [reply] },
+  ]);
+  const conversation = spyOn(api, "getMessage").mockResolvedValue({
+    message: root,
+    replies: [reply],
+  });
+  restores.push(wide, conversation);
+  renderCard(
+    commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+  );
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(conversation.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", root.id]);
 });
 
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {

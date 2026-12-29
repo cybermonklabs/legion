@@ -8,10 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rebuildArtifactInput struct {
-	Markdown *string `json:"markdown"`
+	Markdown    *string `json:"markdown"`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
 }
 
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
@@ -37,8 +39,12 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	s.pauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -46,9 +52,19 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.Markdown != nil && artifact.IssueKey != nil {
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(*artifact.IssueKey)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
+	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
 		writeError(w, r, apicode.DocumentLive, err.Error())
 		return
@@ -56,6 +72,11 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	if errors.Is(err, docs.ErrDocumentLoads) {
 		writeError(w, r, apicode.DocumentLoads, err.Error())
 		return
+	}
+	if errors.Is(err, docs.ErrDocumentDeleted) {
+		if refusal := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+			err = refusal
+		}
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -91,9 +112,6 @@ func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

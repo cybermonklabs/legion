@@ -145,7 +145,6 @@ function addLayoutSheet({ faces, files, id, sheet }: LayoutSheetInit): void {
 }
 
 export async function expectPinnedFaces(page: Page): Promise<void> {
-  // This read waits inside the document until its font set is ready.
   const { diagnostics, problems } = await page.evaluate(
     async ({ faces, sheetId }) => {
       await document.fonts.ready;
@@ -338,8 +337,6 @@ async function loadRetryingNetworkChange(
 }
 
 async function parkPointer(page: Page): Promise<void> {
-  // One read of the document as drawn now is enough: the load before it has settled, and nothing
-  // moves a link under a corner or an edge until the next load or the state's own action.
   const point = await page.evaluate(() => {
     const width = document.documentElement.clientWidth;
     const height = document.documentElement.clientHeight;
@@ -421,8 +418,6 @@ export async function expectColumnFills(page: Page): Promise<void> {
     ]) {
       await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
       await resizeDrawn(page, width);
-      // One reading after `resizeDrawn` is what this check reads: the page has drawn this width,
-      // and the state it reads was settled by the row before it called the check.
       const reading = await page.evaluate(measureLayout, { column: true });
       if (comparedNoColumn(reading)) found.push(`at ${width}: the column rule compared no column`);
       found.push(

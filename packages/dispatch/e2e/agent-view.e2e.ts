@@ -521,6 +521,49 @@ test("a turn that only writes prose is marked while it streams, and the mark goe
   }
 });
 
+test("a message that holds a part of a type the view does not know shows its words, replayed and live", async ({
+  browser,
+}) => {
+  const withUnknownPart = (seq: number, at: number, text: string) => ({
+    kind: "message",
+    message: {
+      at,
+      id: `a${at}`,
+      parts: [
+        { type: "part-of-a-later-release", url: "https://example.com/map" },
+        { text, type: "text" },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  });
+  await publishAgentStreamFrame(
+    planner.session_id,
+    { ...replay, frames: [...replay.frames, withUnknownPart(4, 3_000, "The map is above.")] },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const assistant = page.getByTestId("agent-message-assistant");
+    await expect(assistant.first()).toContainText("Checking the notes.");
+    await expect(assistant).toHaveCount(2);
+    await expect(assistant.last()).toContainText("The map is above.");
+
+    await publishAgentStreamFrame(
+      planner.session_id,
+      withUnknownPart(5, 4_000, "A second map is above.")
+    );
+    await expect(assistant).toHaveCount(3);
+    await expect(assistant.last()).toContainText("A second map is above.");
+  } finally {
+    await context.close();
+  }
+});
+
 test("Send stays pressable while the session is mid-turn: a click sends as Send at once, and the turn streams on with no empty extra turn", async ({
   browser,
 }) => {
@@ -1323,7 +1366,10 @@ test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside
     await page.goto(`/agents/${thinker.session_id}/live`);
     const turn = page.getByTestId("agent-message-assistant");
     const reasoning = turn.getByTestId("agent-reasoning");
-    await reasoning.getByTestId("agent-reasoning-toggle").click();
+    await expect(reasoning.getByTestId("agent-reasoning-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
     await expect(reasoning.locator(".dispatch-markdown")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
     await expect(turn).toContainText("The release notes name two changes.");
   } finally {
@@ -1840,7 +1886,6 @@ test("on a phone the live view keeps a reasoning link's padded box off the line 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/agents/${reasoning.session_id}/live`);
     const body = page.getByTestId("agent-reasoning");
-    await body.getByTestId("agent-reasoning-toggle").click();
     await expect(body.getByRole("link", { name: "Lower reasoning" })).toBeVisible();
     await expectConsecutiveLinksClear(body, "Upper reasoning", "Lower reasoning", {
       fontSize: 12,

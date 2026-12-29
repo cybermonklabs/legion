@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -19,29 +18,6 @@ import (
 )
 
 func hexOf(digit string) string { return strings.Repeat(digit, 40) }
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
-
-func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := tour.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the attestation of HIDDEN's issue: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + sightHidden, Proven: true}
-	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
-		Issue: f.hidden.issue, Project: sightHidden, Generation: 1, Task: "a", Attester: "c", Place: 1,
-		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: hexOf("a"), ReadHead: hexOf("c"),
-		Verdict: workflowstore.VerdictPass,
-	}, daemon, time.Now()); err != nil {
-		t.Fatalf("record an attestation of HIDDEN's issue %s: %v", f.hidden.issue, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the attestation of HIDDEN's issue: %v", err)
-	}
-}
 
 func attestationBody(actor map[string]any, step, verdict string) map[string]any {
 	return map[string]any{
@@ -182,6 +158,22 @@ func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	}
 	write(firstC, "pass", oldStep, 4)
 	visible(newStep)
+
+	namedStep := uuid.NewString()
+	body := attestationBody(actor, namedStep, "pass")
+	body["task_block_id"], body["attester_block_id"] = a, secondC
+	named := requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "AcMe/WidGets/12", body))
+	if named.TaskBlockID != a || named.AttesterBlockID != secondC || named.Repo == nil || *named.Repo != "acme/widgets" ||
+		named.PullRequest == nil || *named.PullRequest != 12 || named.Step != namedStep || named.Verdict != "pass" {
+		t.Fatalf("named write did not retain both identities: %s", asJSON(t, named))
+	}
+	stale := attestationBody(actor, uuid.NewString(), "fail")
+	stale["task_block_id"], stale["attester_block_id"], stale["attempt"] = a, firstC, 9
+	requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "acme/widgets/13", stale))
+	rows := listedAttestations(t, handler, "/api/v2", issue)
+	if len(rows) != 2 || rows[0].Step != newStep || rows[0].PullRequest != nil || rows[1].Step != namedStep || rows[1].Verdict != "pass" {
+		t.Fatalf("a stale block's fail changed the visible records: %s", asJSON(t, rows))
+	}
 }
 
 func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {

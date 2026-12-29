@@ -1,16 +1,3 @@
-// post_history.go is what a write of a comment's or an issue message's body does to the body it
-// replaces: the one write that keeps it (postBodyHistoryStep), the clear both deletes make of it
-// and of the sends still carrying it (clearDeletedPostBody, queueDeletedPostSettlement), and the
-// reads that serve the kept bodies, GET /api/v1/comments/{id}/history and GET
-// /api/v1/messages/{id}/history, and their /api/v2 successors GET /api/v2/comments/{id}/corrections
-// and GET /api/v2/messages/{id}/corrections (postHistory, one statement). One table
-// holds the kept bodies of both kinds, keyed by the one of comment_id and message_id its row
-// carries (post_body_history, migration 20261110224508).
-//
-// Every write here is planned in the route's read phase and returned as a step of its write
-// phase (docs.WriteStep), which the route queues where it makes the write: on its ledger for a
-// comment, whose route joins a document ledger (Docs.Join), and on the one batch of a message's,
-// which runs its write phase itself as the message create does (createStoredMessage).
 package api
 
 import (
@@ -26,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -53,7 +40,7 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	return kind.ItemTable()
 }
 
-func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (docs.WriteStep, error) {
+func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (writequeue.Step, error) {
 	_, column, err := postHistoryOwner(kind)
 	if err != nil {
 		return nil, err
@@ -70,12 +57,12 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}, nil
 }
 
-func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
+func queuePostBodyHistory(queue writeQueue, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
 	step, err := postBodyHistoryStep(kind, itemID, body, actor)
 	if err != nil {
 		return err
 	}
-	return ledger.Queue(step)
+	return queue.Queue(step)
 }
 
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
@@ -95,7 +82,7 @@ func (s *server) clearDeletedPostBody(
 	quoteIsBody bool,
 	author, actor model.Actor,
 	deletedAt time.Time,
-) (model.ReferenceChanges, docs.WriteStep, error) {
+) (model.ReferenceChanges, writequeue.Step, error) {
 	statement := `update messages set body = '', deleted_at = $3, deleted_by = $2 where id = $1`
 	if kind == refs.ItemComment {
 		statement = `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
@@ -206,7 +193,7 @@ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pending
 }
 
 func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writePostHistory(w, r, refs.ItemComment)

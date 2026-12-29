@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -22,7 +23,7 @@ import (
 )
 
 func seedStage3(s *seeding) composition {
-	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "minimalSettingsFile"))
+	cfg := apifixture.LoadSettings(s.t, apifixture.MinimalSettingsFile)
 	reviewing := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "LEGION-208", Phase: phase.Reviewing,
 		Status: "needs_review", DispatchStatus: "needs_review", Generation: 4, LastDispatchSeq: 9,
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
@@ -65,7 +66,7 @@ func seedStage3(s *seeding) composition {
 
 func seedOperatorClaim(s *seeding) composition {
 	const project = "AC91849371"
-	minimal := apiSettings(s.t, "minimalSettingsFile")
+	minimal := apifixture.MinimalSettingsFile
 	body, found := strings.CutPrefix(minimal, "project: LEGION\n")
 	if !found {
 		s.t.Fatalf("the smallest settings file %q does not begin with its project", minimal)
@@ -84,7 +85,7 @@ func seedOperatorClaim(s *seeding) composition {
 }
 
 func seedLastPause(s *seeding) composition {
-	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
+	cfg := apifixture.LoadSettings(s.t, apifixture.SettingsFile)
 	paused, ended := apifixture.Pause(false), apifixture.Pause(true)
 	startedAt := time.Date(2026, 11, 15, 8, 30, 0, 0, time.UTC)
 	for _, booted := range []time.Time{time.Date(2026, 11, 2, 14, 3, 27, 0, time.UTC), startedAt} {
@@ -107,7 +108,7 @@ func seedLastPause(s *seeding) composition {
 }
 
 func seedDaemonController(s *seeding) composition {
-	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
+	cfg := apifixture.LoadSettings(s.t, apifixture.SettingsFile)
 	admitted := time.Date(2126, 10, 6, 18, 2, 11, 0, time.UTC)
 	issue := func(key, tree string, ph phase.Phase, status string, generation uint64, seq int64) record.Issue {
 		return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: ph, Status: status, DispatchStatus: status,
@@ -199,7 +200,7 @@ func seedTaskState(s *seeding) composition {
 	const key, single, repo = "LEGION-208", "LEGION-209", "acme/widgets"
 	const generation = 1
 	now := time.Date(2126, 11, 22, 9, 0, 0, 0, time.UTC)
-	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "minimalSettingsFile"))
+	cfg := apifixture.LoadSettings(s.t, apifixture.MinimalSettingsFile)
 	issue := func(key string, at phase.Phase, status string, seq int64) recorded {
 		return recorded{
 			issue: record.Issue{Key: key, Tree: key, Project: cfg.Project, Title: key, Phase: at,
@@ -298,7 +299,7 @@ func seedTaskState(s *seeding) composition {
 		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
 			return err
 		}
-		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+		if err := recordtest.SeedHeldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
@@ -307,7 +308,7 @@ func seedTaskState(s *seeding) composition {
 		const reviewHead = "head-b"
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1251,
 			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
-			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
+			MergeState: record.MergeStateDraft, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
 			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
 		}); err != nil {
 			return err
@@ -315,7 +316,7 @@ func seedTaskState(s *seeding) composition {
 		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
 			StepTask: "b", StepPlace: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead,
-				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}}); err != nil {
+				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateDraft}}); err != nil {
 			return err
 		}
 		recorded, err := s.records.Issue(ctx, tx, key)

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
-
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor); !ok {
 		return
@@ -30,11 +28,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeHandlerError(w, r, restoreRefusal(artifact))
+}
+
+func restoreRefusal(artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return refusal
 	}
-	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
+	return restoreNotAvailable(artifact)
 }
 
 func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
@@ -105,6 +106,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	bounded, cancel := boundedTransaction(r.Context())
+	defer cancel()
+	r = r.WithContext(bounded)
 	ctx := r.Context()
 	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
 	if !ok {
@@ -121,10 +125,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
@@ -216,7 +216,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID); err != nil {
+	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -227,11 +228,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitUnderBound(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(ctx, event)
+	s.deps.Docs.CountRoomSyncSends(sent)
 	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}

@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = [
+        "compose.go",
+        "modules.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/api"],
+)
+
+go_test(
+    name = "app_test",
+    size = "small",
+    srcs = [
+        "absent_fields_test.go",
+        "modules_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
+    ],
+    deps = [
+        ":app",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/apptest",
+    ],
+)

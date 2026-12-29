@@ -17,11 +17,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,8 +242,8 @@ func framesNoReadCanTellTheRoleOf(t testing.TB) []markedFrame {
 		{shape: "a role mark that is a number, under a topic that names no role", mark: marks[3], data: numberMark},
 	}
 	for _, frame := range frames {
-		if _, err := readRoleFrame(frame.data); !errors.Is(err, errRoleFrameUnreadable) {
-			t.Fatalf("readRoleFrame answers %v for %s; want errRoleFrameUnreadable", err, frame.shape)
+		if _, err := roleframe.Read(frame.data); !errors.Is(err, roleframe.ErrUnreadable) {
+			t.Fatalf("roleframe.Read answers %v for %s; want roleframe.ErrUnreadable", err, frame.shape)
 		}
 	}
 	return frames
@@ -474,9 +475,9 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 		if silent.Load() {
 			return
 		}
-		replies := []string{relayReplyReceived, relayReplyDone}
+		replies := []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			replies = []string{relayReplyDone}
+			replies = []string{bus.RelayReplyDone}
 		} else {
 			heard.add(heardFrame{eventID: eventIDOf(msg.Data), text: string(msg.Data), issuedAt: issuedAtOf(msg.Data)})
 		}
@@ -598,7 +599,7 @@ func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *
 	held := holdDeliveryBounds(&harness.config)
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)
-	harness.coreHandler = coreNATSDeliveryHandler(harness.config)
+	harness.coreHandler = coreTestHandler(t, harness.config)
 	return held
 }
 

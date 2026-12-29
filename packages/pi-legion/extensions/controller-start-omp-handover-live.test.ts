@@ -8,11 +8,11 @@ import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import {
-  createRecordsFixture,
+  createDispatchFixture,
   forwardToStack,
   RELAY_FAILURES_BEFORE_NOTICE,
   useControllerDispatchServer,
-} from "../test/controller-start-omp-records-support";
+} from "../test/controller-start-omp-dispatch-support";
 import {
   answerTurnsUntil,
   answerUntilWordsReachTheModel,
@@ -23,13 +23,27 @@ import {
 
 const { skip } = ompNatsGuard();
 const { cleanup } = createControllerFixture();
-const { startRecordsController } = createRecordsFixture({
+const { startDispatchController } = createDispatchFixture({
   cleanup,
   person: "alice",
   server: () => dispatchServer(),
 });
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
@@ -53,7 +67,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
         )
       );
     let first: string | undefined;
-    const { session, live, listener, controller, taken } = await startRecordsController(
+    const { session, live, listener, controller, taken } = await startDispatchController(
       handoverDirectories,
       {
         register: (body) => {
@@ -110,7 +124,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     let unavailable = true;
     let threadPath: string | undefined;
     let refusedCalls = 0;
-    const { session, live, listener, controller, taken } = await startRecordsController(
+    const { session, live, listener, controller, taken } = await startDispatchController(
       outageDirectories,
       {
         dispatchURL: async (upstream) => {

@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -70,6 +72,38 @@ func orderedSettings(groups []settingGroup) []setting {
 	return rows
 }
 
+func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		value, set := env.lookup(pool.Setting)
+		if !set {
+			continue
+		}
+		raw := strings.TrimSpace(value)
+		n, err := strconv.Atoi(raw)
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
+			continue
+		}
+		*pool.Size = new(n)
+	}
+	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
+}
+
 var removedSettings = []removedSetting{
 	{"DISPATCH_ALLOWED_LOGINS", "people sign in; DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN names who may"},
 	{"DISPATCH_APP_CLIENT_SECRET", "nobody signs in through the GitHub App; its JWT needs only DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64"},
@@ -95,6 +129,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
@@ -261,6 +296,20 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
+	gated, err := mergewindow.ParseCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return gated, nil
+}
+
+func mergeWindowCIGateWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return nil
+}
 func mergeBotModesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)

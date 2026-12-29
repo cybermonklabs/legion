@@ -13,7 +13,6 @@ proxy_pid=
 proxy_port=
 second_port=
 ok=
-container=
 database=
 database_created=
 scratch=${TMPDIR:-/tmp}
@@ -35,9 +34,6 @@ cleanup() {
   if [ -n "$database_created" ]; then
     database_sql "drop database if exists \"$database\" with (force)" ||
       echo "could not drop Stage 1 database $database" >&2
-  fi
-  if [ -n "$container" ]; then
-    docker rm -f -v "$container" >/dev/null 2>&1 || true
   fi
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
@@ -131,7 +127,8 @@ host_legion() {
   fi
   command -v tmux >/dev/null || fail "tmux is required for a direct stage 1 run"
   go build -o "$work/legion" ./cmd/legion
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
+  go build -o "$work/legiond" ./cmd/legiond
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" | sed 's/^/   /'
 }
 
 if [ -n "${TEST_SRCDIR:-}" ]; then
@@ -139,16 +136,23 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   LEGION_E2E_PG_DSN=$LEGION_TEST_PG_DSN
   dsn_name=LEGION_TEST_PG_DSN
   binary="$TEST_SRCDIR/${LEGION_STAGE1_BIN:?the stage 1 target must declare the legion binary}"
+  daemon="$TEST_SRCDIR/${LEGION_STAGE1_DAEMON_BIN:?the stage 1 target must declare the legiond binary}"
   [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
-  ln -s "$binary" "$work/legion"
+  [ -x "$daemon" ] || fail "the declared legiond binary is not executable: $daemon"
+  cp -L -- "$binary" "$work/legion"
+  cp -L -- "$daemon" "$work/legiond"
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
     fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
   export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
   contracts=$("$work/legion" version --contracts)
+  [ "$("$work/legiond" version --contracts)" = "$contracts" ] ||
+    fail "the declared legion and legiond binaries report different contracts"
   read -r field contract <<<"$contracts"
   [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
     fail "legion version --contracts did not report a positive contract number"
 else
+  [ -n "${LEGION_E2E_PG_DSN:-}" ] ||
+    fail "LEGION_E2E_PG_DSN is unset, so there is no Postgres to run stage 1 against: run bazel test //scripts:stage1_skeleton_test, whose postgres service (services = [\"postgres\"]) starts one, or set LEGION_E2E_PG_DSN to a loopback server that checks passwords, with a user and password in the URL. In a Legion pod the route is the Bazel test too: legion-testpg's server checks no password, and stage 1 holds a wrong one refused."
   host_legion
   dsn_name=LEGION_E2E_PG_DSN
   contract=$(bash "$root/scripts/daemon-contract.sh")
@@ -157,24 +161,6 @@ command -v psql >/dev/null || fail "psql is required to create and drop the Stag
 export XDG_STATE_HOME="$work/xdg"
 project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 keep_port daemon_keeper port
-
-if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
-  container=legion-e2e-pg-$$
-  docker ps >/dev/null
-  docker run -d --name "$container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
-    -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
-    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
-  for i in $(seq 1 40); do
-    docker exec "$container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d legion >/dev/null && break
-    [ "$i" = 40 ] && {
-      echo "postgres never became ready"
-      exit 1
-    }
-    sleep 0.5
-  done
-  pgport=$(docker port "$container" 5432/tcp | head -1 | sed 's/.*://')
-  LEGION_E2E_PG_DSN="postgres://legion:legion@127.0.0.1:$pgport/legion"
-fi
 
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 database=legion_e2e_stage1_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
@@ -224,36 +210,10 @@ unset pg database_url
 database_sql "create database \"$database\"" || fail "could not create Stage 1 database $database"
 database_created=1
 
-(umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
-cat >"$work/omp" <<'EOF'
-#!/bin/sh
-# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
-if [ "$1" = --help ]; then
-  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
-  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
-  exit 0
-fi
-if [ "$1" = models ]; then
-  echo LEGION_PLUGIN_LOADED=yes >&2
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
-  echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2
-  echo LEGION_ENVOY_INTERFACE=1 >&2
-  echo "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && echo LEGION_PROMPT_AGENTS=resolved >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ] && echo LEGION_AGENT_MODELS=resolved >&2
-  [ -n "${LEGION_PROMPT_SKILLS:-}" ] && echo LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-echo "stage 1 launches no agent" >&2
-exit 1
-EOF
-chmod 0755 "$work/omp"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$root/scripts/e2e/lib/daemon-rig.sh"
+daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
-mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
-  "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
-jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
@@ -440,6 +400,9 @@ grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bo
 }
 kill -TERM "$pid"
 stop_daemon SIGTERM
+jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/daemon.log" >/dev/null ||
+  fail "the signal control did not record the SIGTERM stop"
 
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/legion.yaml"
 pid=$daemon_pid
@@ -506,6 +469,16 @@ jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/s
   fail "the second daemon's state is not project $project's third boot, one more than the restart's"
 XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" legions --json |
+  jq -e --arg p "$project" 'map(select(.team == $p)) | length == 0' >/dev/null ||
+  fail "the stopped daemon's registry entry remains"
+jq -Rne '[inputs | fromjson? | objects | select(.msg == "control stop requested")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null ||
+  fail "the daemon did not log its control stop"
+if jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null; then
+  fail "the daemon logged a SIGTERM during its control stop"
+fi
 kill -TERM "$second_keeper_pid"
 wait "$second_keeper_pid"
 second_keeper_pid=

@@ -22,7 +22,7 @@ import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
-import { useCatchUp } from "../steps/StepsTab";
+import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
@@ -116,7 +116,7 @@ export function IssueHistory({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, open);
+  useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
   const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);

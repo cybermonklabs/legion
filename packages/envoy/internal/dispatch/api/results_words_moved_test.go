@@ -41,7 +41,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			if row.missing {
 				rig.upload(t, rig.issue, block(row.before))
 			}
-			route, _ := newRouteServer(t, rig)
+			route := newRouteServer(t, rig)
 			writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 			pass := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 			assertWordsMoved(t, "before edit", checkOf(t, readResults(t, route, rig.issue), id), pass, false)
@@ -171,7 +171,7 @@ func TestEachResultOfACheckIsJudgedAgainstItsOwnVersion(t *testing.T) {
 		return checkStatesBlock(id, `surface="cli" run="`+run+`"`+branches, "The server builds.")
 	}
 	rig := newCheckStatesRig(t, block("go test ./...", ""))
-	route, _ := newRouteServer(t, rig)
+	route := newRouteServer(t, rig)
 	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 	older := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 	rig.upload(t, rig.issue, block("go test ./api", ""))
@@ -202,7 +202,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 		return checkStatesBlock(id, `surface="cli" run="go test ./..."`+branches, "The server builds.")
 	}
 	rig := newCheckStatesRig(t, block(""))
-	route, _ := newRouteServer(t, rig)
+	route := newRouteServer(t, rig)
 	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 	pass := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 	settleOwed(t, rig)
@@ -216,7 +216,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 		t.Fatalf("the edit left no due mark: %v (%v)", marks, err)
 	}
 
-	rig.exec(t, `alter table document_block_texts rename to unavailable_block_texts`)
+	rig.exec(t, `alter view document_block_history rename to unavailable_block_history`)
 	response := dispatchRequest(t, route, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results", nil, "alice")
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("results status = %d, want %d: %s", response.Code, http.StatusInternalServerError, response.Body)
@@ -225,7 +225,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	if !ran || !failed || owed {
 		t.Errorf("settle = (%t, %t, %t), want it to fail and retry", ran, failed, owed)
 	}
-	rig.exec(t, `alter table unavailable_block_texts rename to document_block_texts`)
+	rig.exec(t, `alter view unavailable_block_history rename to document_block_history`)
 	left, _, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
 	if err != nil || !slices.Equal(left, marks) {
 		t.Errorf("failed settle left marks %v (%v), want %v", left, err, marks)

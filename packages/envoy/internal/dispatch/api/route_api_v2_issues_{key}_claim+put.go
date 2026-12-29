@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Claim the issue for the calling session or person, a bearer naming its session in actor: " +
 			"records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping " +

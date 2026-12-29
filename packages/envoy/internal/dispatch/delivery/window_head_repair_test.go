@@ -32,7 +32,7 @@ func windowTestPullAt(number int, base, head string) map[string]any {
 func windowRESTPullAt(number int, title, base, head string) map[string]any {
 	pull := linkTestPull(number, title)
 	pull["head"] = map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}}
-	pull["base"] = map[string]any{"ref": base}
+	pull["base"] = windowRESTBase(base)
 	return pull
 }
 
@@ -44,13 +44,13 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 		State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 		Title: issue + ": the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), CheckedAt: &read,
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(row)); err != nil {
 		t.Fatalf("seed the head row of #%d: %v", number, err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordGreenSettlement(t, ctx, pool, number, head)
+	recordGreenChecks(t, ctx, pool, number, head)
 }
 
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
@@ -102,7 +102,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 		defer fake.mu.Unlock()
 		commitReads++
 		if commitsReadable {
-			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "LINK-1: the work"}}})
+			mustEncode(t, w, []any{map[string]any{"sha": "head-40", "commit": map[string]any{"message": "LINK-1: the work"}}})
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)

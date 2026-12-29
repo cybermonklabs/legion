@@ -17,11 +17,15 @@ func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, 
 	if tests == nil {
 		tests = []string{}
 	}
+	base := c.BaseRuns
+	if base == nil {
+		base = []mergebot.BaseRun{}
+	}
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_run_causes
-  (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+  (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled, base_runs)
+  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
   on conflict (repo, run, attempt) do nothing`,
-		c.Repo, c.Run, c.Attempt, c.GroupSHA, c.At, c.Verdict, named, tests, c.Cancelled)
+		c.Repo, c.Run, c.Attempt, c.GroupSHA, c.At, c.Verdict, named, tests, c.Cancelled, base)
 	if err != nil {
 		return false, err
 	}
@@ -29,14 +33,14 @@ func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, 
 }
 
 func (s *Store) RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error) {
-	rows, err := s.pool.Query(ctx, `select repo, run, attempt, group_sha, at, verdict, named, tests, cancelled
+	rows, err := s.pool.Query(ctx, `select repo, run, attempt, group_sha, at, verdict, named, tests, cancelled, nullif(base_runs,'[]'::jsonb)
   from merge_bot_run_causes where repo = $1 and at >= $2 and at < $3 order by at, run, attempt`, repo, from, to)
 	if err != nil {
 		return nil, err
 	}
 	causes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.RunCause, error) {
 		var c mergebot.RunCause
-		err := row.Scan(&c.Repo, &c.Run, &c.Attempt, &c.GroupSHA, &c.At, &c.Verdict, &c.Named, &c.Tests, &c.Cancelled)
+		err := row.Scan(&c.Repo, &c.Run, &c.Attempt, &c.GroupSHA, &c.At, &c.Verdict, &c.Named, &c.Tests, &c.Cancelled, &c.BaseRuns)
 		c.At = c.At.UTC()
 		return c, err
 	})

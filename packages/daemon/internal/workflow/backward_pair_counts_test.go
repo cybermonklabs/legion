@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,22 +49,6 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		HandoffCommit: "review-" + round})
-	reviewAppRequestsChanges(t, pool, engine, round, head)
-}
-
-func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
-}
-
 func architectMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {
 	t.Helper()
 	standsIn(t, pool, phase.Accepting, "needs_review")
@@ -78,100 +61,6 @@ func mergerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208",
 		Requester: claim.RoleMerger, To: phase.Reviewing,
 		Reason: "the head GitHub shows is not the head this merger read"})
-}
-
-func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head string) {
-	t.Helper()
-	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
-		Mergeable: record.MergeabilityConflicting, Rules: &record.BaseRules{}}
-	applyRefusingNothing(t, pool, engine, read)
-	read.ReadAt = engine.now().Add(conflictConfirmWait)
-	applyRefusingNothing(t, pool, engine, read)
-}
-
-func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	if held := recordedPR(t, pool, "LEGION-208").ConflictingHead; held != head {
-		t.Fatalf("the record holds %q conflicting, want %q: the merge request is asked of a confirmed conflict", held, head)
-	}
-	standsIn(t, pool, phase.Reviewing, "needs_review")
-	reviewer := wakeTokenOf(t, "LEGION-208", claim.RoleReviewer)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
-	var reads []PullRequestKey
-	reading := engine.cfg
-	reading.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log, testCore), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Claim: reviewer, Summary: "technical review finished; the required ci cannot run on the conflicting head",
-		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
-	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
-		t.Fatalf("the technical review at %s asked for reads of %v, want one read of sjawhar/legion#42", head, reads)
-	}
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,
-		Rules: &record.BaseRules{Required: []string{"ci"}}})
-	asked, open := record.OpenMergeForward(recordedPR(t, pool, "LEGION-208"))
-	if !open || asked.Withdrawn || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Reviewing || asked.Why != record.ConflictCheckNotGreen {
-		t.Fatalf("after the technical review at %s and the read, the merge request = %+v (open %t), want the implementer's open request of that head, asked in reviewing for %s",
-			head, asked, open, record.ConflictCheckNotGreen)
-	}
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("the merge request left the issue in %s, want reviewing: a merge request moves no issue", got)
-	}
-}
-
-func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := workBackEngine()
-	seedWorkBackIssue(t, pool, headOne)
-
-	testerFails(t, pool, engine, "1")
-	reviewerRequestsChanges(t, pool, engine, "1", headOne)
-	architectMovesBack(t, pool, engine, phase.Planning)
-	architectMovesBack(t, pool, engine, phase.Implementing)
-
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the four moves back the issue is in %s, want implementing: each of them hands the work to the implementer or the planner", got)
-	}
-	moves := backwardMoves(t, pool)
-	for _, want := range []struct {
-		pair  string
-		count int
-		by    string
-	}{
-		{pair: "testing-implementing", count: 1, by: "the tester's fail"},
-		{pair: "reviewing-implementing", count: 1, by: "the review App's request for changes"},
-		{pair: "accepting-implementing", count: 1, by: "the architect's move back to the implementer"},
-		{pair: "accepting-planning", count: 1, by: "the architect's move back to the plan"},
-	} {
-		if moves[want.pair] != want.count {
-			t.Fatalf("the moves back counted under %s = %d, want %d, from %s; the whole count is %v",
-				want.pair, moves[want.pair], want.count, want.by, moves)
-		}
-	}
-	if pass := implementerPass(t, pool); pass != 4 {
-		t.Fatalf("after the four moves back the implementer's row counts %d passes, want 4: every move back raises the pass, whatever kind it is", pass)
-	}
-
-	marksConflicting(t, pool, engine, headOne)
-	asksMergeAfterTechnicalReview(t, pool, engine, "2", headOne)
-	reviewAppRequestsChanges(t, pool, engine, "2", headOne)
-
-	if pass := implementerPass(t, pool); pass != 5 {
-		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d passes, want 5: the pass rises on a move no pair counts, since the completion key is built from it", pass)
-	}
-	conflicted := backwardMoves(t, pool)
-	if conflicted["reviewing-implementing"] != 1 {
-		t.Fatalf("the moves back counted under reviewing-implementing = %d, want the 1 the first review left: a move made while the merge request is open raises no pair; the whole count is %v",
-			conflicted["reviewing-implementing"], conflicted)
-	}
-	counted := 0
-	for _, count := range conflicted {
-		counted += count
-	}
-	if counted != 4 {
-		t.Fatalf("the pairs add up to %d moves back, want the 4 moves made with no merge request open, of the 5 passes the implementer's row counts; the whole count is %v", counted, conflicted)
-	}
 }
 
 func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {

@@ -7,8 +7,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,7 +40,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	if named {
 		putLegionAgent(t, agents, legionAgentEntry(sessionID, "INFRA-204", "implementer"))
 	}
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 	harness.config.handoff = &legionHandoff{
 		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),

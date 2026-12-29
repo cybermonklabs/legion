@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const DefaultGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
-
 func gitCacheRepository(base string, repo ghrepo.Repository) string {
 	return strings.TrimSuffix(base, "/") + "/" + repo.String()
 }
@@ -50,5 +48,14 @@ func gitCacheOf(spec corev1.PodSpec) string {
 			}
 		}
 	}
-	return ""
+	if !poolGuestSpec(spec) {
+		return ""
+	}
+	base, named := sidecarFlag(spec, "--git-cache")
+	written, _ := sidecarFlag(spec, "--repo")
+	repo, err := ghrepo.Parse("--repo", written)
+	if !named || err != nil {
+		return ""
+	}
+	return gitCacheRepository(base, repo)
 }

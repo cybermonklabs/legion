@@ -60,6 +60,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", row.number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", row.number, "")
 	}
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
@@ -90,6 +91,7 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed the stored pull request %s#%d: %v", repo, number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, repo, number, "")
 	}
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
@@ -118,6 +120,7 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 221, "")
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)
@@ -146,9 +149,6 @@ func TestTheAttributionBackfillStaysWithinItsCallBudget(t *testing.T) {
 	var callsBeforeRuns atomic.Int32
 	callsBeforeRuns.Store(-1)
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		number, _ := strconv.Atoi(r.PathValue("number"))

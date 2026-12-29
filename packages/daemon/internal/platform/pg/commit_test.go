@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -475,7 +475,7 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		var err error
 		var unsure int32
 		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
-			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin))
+			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin()))
 			defer stop()
 			probeID++
 			var attemptUnsure atomic.Int32

@@ -106,12 +106,21 @@ type Enrollment struct {
 	launcher     *string
 	owner        *string
 	issuer       *string
-	bound        bool
+	personPod    personPodNaming
 }
+
+type personPodNaming int
+
+const (
+	notPersonPod personPodNaming = iota
+	personPodForUID
+	personPodForSession
+)
 
 type SessionBinder interface {
 	BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error)
 	PairedWith(principal string) []string
+	DeclaresHandover(session, from, to string) bool
 }
 
 type PendingEnder interface {
@@ -153,6 +162,10 @@ type Service struct {
 	ServiceEnrollers  map[string][]string
 	Subjects          identity.Subjects
 	Policy            *exchange.Set
+
+	// PodEnrollmentRegistrars restricts selected pod accounts to one launcher subject and
+	// the single issuer in their exchange entry, instead of any launcher of the same service.
+	PodEnrollmentRegistrars map[string]string
 
 	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
@@ -412,14 +425,19 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 		if s.podPersonLogin(cred) {
-			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot); err != nil {
+			sandbox, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
+			if err != nil {
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
 			if !exchange.ValidPersonPodSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
 			}
-			in.SessionID, in.bound = &name, true
+			if recorded := sandbox.Recorded(); exchange.ValidSession(recorded) {
+				in.SessionID, in.personPod = &recorded, personPodForSession
+			} else {
+				in.SessionID, in.personPod = &name, personPodForUID
+			}
 		}
 	}
 	in.Projects = slices.Sorted(slices.Values(in.Projects))
@@ -549,7 +567,14 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err := tx.Commit(ctx); err != nil {
 		return Enrollment{}, false, err
 	}
-	if taken != "" {
+	switch {
+	case taken != "" && s.Sessions.DeclaresHandover(*in.SessionID, taken, *in.name):
+		slog.Info("broker: an enrollment took a session name as BROKER_SESSION_HANDOVERS declares",
+			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
+	case taken != "" && oauthstore.SignInOfPerson(taken, *in.name):
+		slog.Warn("broker: an enrollment took a session name from a Dispatch sign-in of its own person",
+			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
+	case taken != "":
 		slog.Warn("broker: an enrollment took a session name from the account paired with its own",
 			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
 	}
@@ -561,8 +586,9 @@ func (s *Service) bindSessionName(ctx context.Context, tx pgx.Tx, in Enrollment)
 		return "", nil
 	}
 	taken, err := s.Sessions.BindSession(oauthstore.WithTx(ctx, tx), *in.SessionID, *in.name, false, in.LeaseExpires)
-	if errors.Is(err, oauthstore.ErrSessionHeld) {
-		return "", fmt.Errorf("%w: %s. Enrol under a name of your own.", ErrSessionHeld, *in.SessionID)
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		return "", &sessionHeldError{held: held, text: fmt.Sprintf("%s: %s, held by %s. Enrol under a name of your own.", ErrSessionHeld, *in.SessionID, held.HolderKind(*in.name))}
 	}
 	if err != nil {
 		return "", fmt.Errorf("bind the enrollment's session name: %w", err)
@@ -570,15 +596,24 @@ func (s *Service) bindSessionName(ctx context.Context, tx pgx.Tx, in Enrollment)
 	return taken, nil
 }
 
+type sessionHeldError struct {
+	held *oauthstore.SessionHeldError
+	text string
+}
+
+func (e *sessionHeldError) Error() string { return e.text }
+
+func (e *sessionHeldError) Unwrap() []error { return []error{ErrSessionHeld, e.held} }
+
 func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
 	}
-	if in.Kind == "pod" && in.Subject != nil {
+	if in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession {
 		switch {
 		case cred.Subject == nil:
 			return nil
-		case in.bound:
+		case in.personPod == personPodForUID:
 			return nullable(exchange.BoundToPod(s.Subjects.PodPrincipal(*in.Subject), in.RuntimeID, record.CanonicalLogin(loginOperator(cred.Operator))))
 		}
 		return nullable(exchange.LaunchedBy(s.Subjects.PodPrincipal(*in.Subject), s.Subjects.PodPrincipal(*cred.Subject)))
@@ -591,7 +626,7 @@ func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 		return nil
 	}
 	switch {
-	case in.Kind == "pod" && in.Subject != nil:
+	case in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession:
 		return nullable(s.Subjects.PodPrincipal(*in.Subject))
 	case cred.Operator != nil:
 		return nullable(exchange.PersonPrincipal(*cred.Operator))
@@ -645,7 +680,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	var launcher *string
 	if in.carry != nil {
 		carries = []string{*in.carry}
-		if in.Kind == "pod" && in.launcher != nil && !in.bound {
+		if in.Kind == "pod" && in.launcher != nil && in.personPod == notPersonPod {
 			legacy, launcher = slices.Concat([]string{*in.name}, paired), in.launcher
 			for _, account := range paired {
 				carries = append(carries, exchange.LaunchedBy(account, s.Subjects.PodPrincipal(*in.launcher)))
@@ -661,11 +696,12 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		from enrollments e
 		where e.id <> $3
 			and ((`+ofThisSession+`
+					and ($7::text = 'pod' or e.kind <> 'pod' or e.revoked_at is not null)
 					and (`+carriesForItsSession+`
 						or exists (select 1 from withheld_secrets w where w.enrollment_id=e.id)))
 				or (e.owner=$4 and e.owner like '`+claimOwnerPrefix+`%' and e.dormant_since is not null
 					and (`+holdsForItsSession+`)))
-		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher)
+		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher, in.Kind)
 	if err != nil {
 		return err
 	}
@@ -1115,18 +1151,15 @@ func (s *Service) podPersonLogin(cred Credential) bool {
 	return s.PersonPodLogin(cred) && cred.Service != nil && *cred.Service == podperson.LoginService
 }
 
-func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) error {
-	person, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
-	if errors.Is(err, podperson.ErrOwnerChanged) {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) (identity.SandboxAssignment, error) {
+	person, sandbox, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
+	switch {
+	case errors.Is(err, podperson.ErrOwnerChanged), err == nil && person != operator:
+		return identity.SandboxAssignment{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+	case err != nil:
+		return identity.SandboxAssignment{}, err
 	}
-	if err != nil {
-		return err
-	}
-	if person != operator {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
-	}
-	return nil
+	return sandbox, nil
 }
 
 func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.RosterSnapshot) bool {
@@ -1198,6 +1231,15 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 	if in.Claim != "" && cred.Subject == nil {
 		return fmt.Errorf("%w: only a launcher whose own token proved its login states a claim", ErrInvalidClaim)
 	}
+	if _, restricted := s.PodEnrollmentRegistrars[claims.Subject]; restricted {
+		registrar := ""
+		if cred.Subject != nil && cred.Operator == nil {
+			registrar = *cred.Subject
+		}
+		if err := s.AuthorizeRestrictedPod(registrar, claims.Subject, claims.Issuer); err != nil {
+			return fmt.Errorf("%w: %v", ErrPodNotLaunched, err)
+		}
+	}
 	person := s.PersonPodLogin(cred)
 	if cred.Subject == nil || (cred.Operator != nil && !person) {
 		return nil
@@ -1224,6 +1266,26 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 			service = *cred.Service
 		}
 		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as, nor to a service BROKER_SERVICE_ENROLLERS lists for it", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
+	}
+	return nil
+}
+
+// AuthorizeRestrictedPod holds the enrollment and registration routes to the same exact pair
+// and issuer. The caller supplies claims from the verified pod token, never the request body.
+func (s *Service) AuthorizeRestrictedPod(registrar, subject, issuer string) error {
+	expected, restricted := s.PodEnrollmentRegistrars[subject]
+	if !restricted {
+		return nil
+	}
+	if registrar == "" || registrar != expected {
+		return fmt.Errorf("%w: %s is not the registrar for %s", ErrPodNotLaunched, registrar, subject)
+	}
+	entry, listed := s.Policy.Listed(s.Subjects.PodPrincipal(subject))
+	if !listed || len(entry.Issuers) != 1 || entry.Issuers[0] != issuer {
+		return fmt.Errorf("%w: the restricted pod account %s does not name %q as its sole issuer", exchange.ErrIssuerNotNamed, subject, issuer)
+	}
+	if _, ok := s.IssuerURL(issuer); !ok {
+		return fmt.Errorf("%w: the verified issuer %q has no configured URL", exchange.ErrIssuerNotNamed, issuer)
 	}
 	return nil
 }
@@ -1256,6 +1318,9 @@ func (s *Service) sameLauncher(cred Credential, enrolledLoginSubject, enrolledLo
 		return false
 	}
 	if cred.Service == nil || enrolledLoginService == nil || *enrolledLoginService != *cred.Service {
+		return false
+	}
+	if registrar, restricted := s.PodEnrollmentRegistrars[*enrolledPodAccount]; restricted && registrar != *cred.Subject {
 		return false
 	}
 	return s.launches(cred.Service, *enrolledPodAccount)
@@ -1632,42 +1697,41 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
-func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
+func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
-	var thumbprint string
+	var row proof.Enrollment
 	var live bool
-	var service, subject, operator, issuer *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-			c.service, e.subject, e.operator, e.issuer
-		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1`, id).Scan(&thumbprint, &live, &service, &subject, &operator, &issuer)
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return proof.Enrollment{}, false, err
 	}
-	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
-		return thumbprint, true, nil
+	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
+		return row, true, nil
 	}
-	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
-		issuerName := s.issuerName(issuer)
-		person := record.CanonicalLogin(*operator)
-		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
-		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
+	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
+		issuerName := s.issuerName(row.Issuer)
+		person := record.CanonicalLogin(*row.Operator)
+		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
+		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
-			return thumbprint, false, refusal
+			return row, false, refusal
 		}
-		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
-			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
+		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
-				return thumbprint, false, refusal
+				return row, false, refusal
 			}
 		}
 	}
-	return thumbprint, live, nil
+	return row, live, nil
 }
 
 type RosterRefusal struct {

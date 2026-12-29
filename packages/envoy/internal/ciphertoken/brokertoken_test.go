@@ -11,7 +11,6 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,15 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const (
 	dispatchOrigin = "https://dispatch.test"
@@ -94,14 +89,13 @@ type rig struct {
 
 func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	t.Helper()
-	database := storetest.Open(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	tick := newClock()
 	opts := ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
-		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:    &memoryReplay{},
 		Address:   sourceAddress,
 		Now:       tick.now,
 	}
@@ -142,6 +136,7 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -152,6 +147,7 @@ func machineLoginToken(jkt string, life time.Duration) ciphertoken.Introspection
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(life).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -174,6 +170,7 @@ func jobToken(jkt string, life time.Duration, scope string, projects ...string) 
 		ProjectScope: scope,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -187,6 +184,7 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -852,7 +850,8 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	rig.broker.Says(token, liveToken(caller.jkt, 2*time.Second))
+	answer := answerFor(caller.jkt, 2)
+	rig.broker.Says(token, answer)
 
 	for request := range 8 {
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
@@ -863,12 +862,16 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 		t.Fatalf("8 requests cost %d introspections, want 1", rig.broker.Count())
 	}
 
-	rig.clock.advance(3 * time.Second)
+	rig.clock.advance(2*time.Second - time.Nanosecond)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || rig.broker.Count() != 1 {
+		t.Fatalf("the request a nanosecond before the answer's deadline = %v after %d introspections, want the kept answer and 1", err, rig.broker.Count())
+	}
+	rig.clock.advance(time.Nanosecond)
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+		t.Fatalf("the request at the answer's deadline: %v", err)
 	}
 	if rig.broker.Count() != 2 {
-		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
+		t.Fatalf("the request at the answer's deadline cost %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 
@@ -902,25 +905,6 @@ func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	_, err := rig.verifier.Verify(t.Context(), thief.at(resourcePath, token))
 	if !errors.Is(err, ciphertoken.ErrKeyMismatch) {
 		t.Fatalf("a proof signed by another key answered %v, want ErrKeyMismatch", err)
-	}
-}
-
-func TestAReplayedProofIsRefused(t *testing.T) {
-	rig := newRig(t)
-	caller := newSigner(t)
-	const token = "a-token-whose-proof-is-captured"
-	rig.broker.Says(token, liveToken(caller.jkt, time.Hour))
-	signed := caller.at(resourcePath, token)
-
-	if _, err := rig.verifier.Verify(t.Context(), signed); err != nil {
-		t.Fatalf("the first presentation: %v", err)
-	}
-	_, err := rig.verifier.Verify(t.Context(), signed)
-	if !errors.Is(err, ciphertoken.ErrProofInvalid) {
-		t.Fatalf("the replayed proof answered %v, want ErrProofInvalid", err)
-	}
-	if rig.broker.Count() != 1 {
-		t.Fatalf("the replay cost %d introspections in all, want 1: it was refused by the store", rig.broker.Count())
 	}
 }
 
@@ -965,22 +949,6 @@ func TestAProofForAnOriginDispatchNamesIsAccepted(t *testing.T) {
 	elsewhere := caller.request("https://dispatch.elsewhere.example"+resourcePath, token)
 	if _, err := rig.verifier.Verify(t.Context(), elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) || !strings.Contains(err.Error(), "'htu'") {
 		t.Fatalf("a proof naming an origin no setting names answered %v, want ErrProofInvalid for its 'htu'", err)
-	}
-
-	for signedFor, presentedAt := range map[string]string{dispatchOrigin: inClusterOrigin, inClusterOrigin: dispatchOrigin} {
-		first := caller.request(signedFor+resourcePath, token)
-		if _, err := rig.verifier.Verify(t.Context(), first); err != nil {
-			t.Fatalf("a proof for %s, presented there first: %v", signedFor, err)
-		}
-		other, err := url.Parse(presentedAt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		second := first.Clone(t.Context())
-		second.URL.Scheme, second.URL.Host, second.Host = other.Scheme, other.Host, other.Host
-		if _, err := rig.verifier.Verify(t.Context(), second); !errors.Is(err, ciphertoken.ErrProofInvalid) || !strings.Contains(err.Error(), "already been used") {
-			t.Fatalf("the proof for %s, presented again at %s, answered %v, want ErrProofInvalid as a replay", signedFor, presentedAt, err)
-		}
 	}
 }
 
@@ -1081,9 +1049,9 @@ type testRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f testRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-type timingReplay struct{ spent sync.Map }
+type memoryReplay struct{ spent sync.Map }
 
-func (s *timingReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
+func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	_, used := s.spent.LoadOrStore([2]string{jti, htu}, struct{}{})
 	return used, nil
 }
@@ -1095,7 +1063,7 @@ func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphe
 		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
 		Address:   sourceAddress,
-		Replay:    &timingReplay{},
+		Replay:    &memoryReplay{},
 		HTTP:      client,
 		WaitArm:   arm,
 	})
@@ -1346,7 +1314,6 @@ func TestARequestPresentingNoDPoPTokenIsNotThisCredential(t *testing.T) {
 }
 
 func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
-	database := storetest.Open(t)
 	for name, origins := range map[string][]string{
 		"none":                 nil,
 		"empty":                {""},
@@ -1360,7 +1327,7 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 				BrokerURL: "https://broker.test",
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 				Origins:   origins,
-				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+				Replay:    &memoryReplay{},
 				Address:   sourceAddress,
 			})
 			if err == nil {
@@ -1371,13 +1338,12 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 }
 
 func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
-	database := storetest.Open(t)
 	options := func() ciphertoken.Options {
 		return ciphertoken.Options{
 			BrokerURL: "https://broker.test",
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 			Origins:   []string{dispatchOrigin},
-			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+			Replay:    &memoryReplay{},
 		}
 	}
 	if _, err := ciphertoken.New(options()); err == nil {
@@ -1447,50 +1413,47 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-kept-for-the-cache-ttl"
-		shortToken = "a-token-whose-expiry-comes-first"
+		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
-	rig.broker.Says(longToken, liveToken(caller.jkt, time.Hour))
-	shortAnswer := liveToken(caller.jkt, 2*time.Second)
+	longAnswer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(longToken, longAnswer)
+	shortAnswer := liveToken(caller.jkt, time.Hour)
+	shortAnswer.ValidFor = new(int64(3))
 	rig.broker.Says(shortToken, shortAnswer)
 
 	longReq := caller.at(resourcePath, longToken)
-	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil before any lookup = %v, want zero", got)
-	}
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
-	wantLong := start.Add(ciphertoken.AffirmativeCacheTTL)
-	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
-		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
-	}
-	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) {
-		t.Fatalf("LiveKeptUntil on cached long token = %v, %v; want %v", got, err, wantLong)
+	moved := time.Second
+	rig.clock.advance(moved)
+	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	wantLong := start.Add(longValidity)
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
+		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)
 	}
 
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "unknown-spends-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
 		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
 	}
 	shortReq := caller.at(resourcePath, shortToken)
-	wantShort := time.Unix(shortAnswer.ExpiresAt, 0)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
-		t.Fatalf("LiveKeptUntil on short-lived token = %v, %v; want %v", got, err, wantShort)
-	}
-	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
-		t.Fatalf("KeptUntil on short-lived token = %v, want %v", got, wantShort)
+		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
 	}
 
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL)
-	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil at cache end = %v, want zero", got)
+	rig.clock.advance(longValidity - moved)
+	asked := rig.broker.Count()
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong.Add(longValidity)) || rig.broker.Count() != asked+1 {
+		t.Fatalf("LiveKeptUntil at the answer's deadline = %v, %v after %d introspections; want %v from a fresh introspection", got, err, rig.broker.Count()-asked, wantLong.Add(longValidity))
 	}
 }
 

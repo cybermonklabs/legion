@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -8,11 +8,12 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { dispatchEntry } from "../../test/dispatch-entry";
 import { routeAnswer } from "../../test/route-answers";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const ENTRY = dispatchEntry();
 const ROUTE = "/api/v1/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
@@ -243,7 +244,7 @@ describe("dispatch next-issue through the real CLI", () => {
   });
 
   test.each([false, true])(
-    "an unread answer exits 1 with its code and reason, json=%s",
+    "an unread answer exits 1 with its code and reason, json=%j",
     async (json) => {
       answer = {
         unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
@@ -259,7 +260,7 @@ describe("dispatch next-issue through the real CLI", () => {
     }
   );
 
-  test.each([false, true])("no candidates exit 0 without a rank request, json=%s", async (json) => {
+  test.each([false, true])("no candidates exit 0 without a rank request, json=%j", async (json) => {
     asks = [openAsk("CORE-1")];
     const result = await run(["--project", "CORE", ...(json ? ["--json"] : [])]);
     expect(result.code).toBe(0);

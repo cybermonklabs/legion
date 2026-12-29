@@ -3,11 +3,12 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext } from "@playwright/test";
 
-import type { HarnessListener } from "./harness-listeners";
+import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { type HarnessListener, listeningPort, printedPort } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
 import { withDatabase } from "./pg-url";
-import { dropDatabase, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase } from "./psql";
 
 export const iapAudience = "/projects/123456789012/global/backendServices/9876543210";
 
@@ -56,7 +57,7 @@ export async function startIapPair(
   }
   const server = withDatabase(stackDatabase, "postgres");
   const name = shared ? "" : `dispatch_iap_${process.pid}_${randomBytes(3).toString("hex")}`;
-  if (!shared) await sqlAt(server, [`create database ${name}`]);
+  if (!shared) await createServerDatabase(server, name);
   const database = shared ? stackDatabase : withDatabase(stackDatabase, name);
   const dropOwn = async () => {
     if (!shared) await dropDatabase(server, name);
@@ -89,22 +90,20 @@ export async function startIapPair(
   };
   const pairServer = {
     argv: ["bash", script("run-server.sh")],
-    bootMs: 600_000,
     deployed: false,
     health: "/healthz",
     heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_SERVER_PORT" },
-    report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+    report: (line: string) => listeningPort(jsonLogFields(line)),
   } as const;
   const listeners: HarnessListener[] = [
     {
       argv: ["bun", script("iap-fixture-proxy.ts")],
-      bootMs: 30_000,
       deployed: false,
       env: { IAP_E2E_AUDIENCE: iapAudience },
       id: "iap-fixture-proxy",
       key: "dispatch",
       name: "the IAP fixture proxy",
-      report: /^iap fixture proxy on http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/^iap fixture proxy on http:\/\/127\.0\.0\.1:(\d+)$/),
     },
     {
       ...pairServer,

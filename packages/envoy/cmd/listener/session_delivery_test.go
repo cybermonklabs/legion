@@ -16,8 +16,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -261,7 +261,11 @@ func TestSessionConsumerRegistrationAnswersConsumerModeAndFiltersOnStoredFollowe
 	if answer.Delivery.Gap == nil || *answer.Delivery.Gap {
 		t.Fatalf("answer %s, want gap false", answer.raw)
 	}
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.issue.A.>", "notifications.team.deploy"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.agent.*." + sessionID,
+		"notifications.dispatch.issue.A.>", "notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>", "notifications.team.deploy",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v (the stream stores a team topic, so the session's consumer carries it)", got, want)
 	}
@@ -300,7 +304,7 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 		"topics":["notifications.legion.ACME.controller"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, registration)
 
-	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), lane}
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), []string{lane})
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the lane the controller registered must be in them", got, want)
 	}
@@ -336,7 +340,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 	if !slices.Contains(stored.Topics, lane) {
 		t.Fatalf("stored topics %v, want the lane %s the holder registered", stored.Topics, lane)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter and the stored row must name one set after a heartbeat that omits the lane", got, want)
 	}
@@ -347,6 +351,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	other := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_cas_refilter"
 		followed  = "notifications.dispatch.issue.CAS-1.>"
@@ -357,7 +362,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	subscribe := `{"session_id":"` + sessionID + `","self_subscribed":true,
 		"topics":["` + followed + `","` + added + `"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, heartbeat)
-	freezeRegistrationBudgets(rig.deps)
+	freezeRegistrationBudgets(rig.deps, other.deps)
 
 	fired := false
 	rig.deps.consumers.beforeRegister = func() {
@@ -365,7 +370,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 			return
 		}
 		fired = true
-		rig.subscribe(t, subscribe)
+		other.subscribe(t, subscribe)
 	}
 	rig.subscribe(t, heartbeat)
 	rig.deps.consumers.beforeRegister = nil
@@ -377,7 +382,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	if !slices.Contains(stored.Topics, added) {
 		t.Fatalf("stored topics %v, want the topic %s the second registration was answered 200 for", stored.Topics, added)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: a registration that re-plans after a lost compare-and-swap must filter on the plan it stores", got, want)
 	}
@@ -430,7 +435,7 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 	if slices.Contains(stored.Topics, dropped) {
 		t.Fatalf("stored topics %v; the unsubscribe removed %s, so the registration must not write it back", stored.Topics, dropped)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter is the plan that was stored", got, want)
 	}
@@ -482,7 +487,10 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
 	}
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>",
+		"notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID, "notifications.github._._.merge_state." + sessionID + ".>",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v", got, want)
 	}
@@ -759,7 +767,11 @@ func TestSessionConsumerUnsubscribeShrinksTheFilter(t *testing.T) {
 
 	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"ses_shrink","topics":["notifications.dispatch.issue.B.>"]}`)
 
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.issue.A.>"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.agent.*." + sessionID,
+		"notifications.dispatch.issue.A.>", "notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters after the unsubscribe %v, want %v", got, want)
 	}
@@ -798,7 +810,7 @@ func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 		answer = func(frame relayedFrame) []string {
 			if first {
 				first = false
-				return []string{relayReplyReceived}
+				return []string{bus.RelayReplyReceived}
 			}
 			return answerDone(frame)
 		}
@@ -862,7 +874,7 @@ type recordingRelay struct {
 	calls []string
 }
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
+func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	call := sessionID + " same epoch"
@@ -947,7 +959,7 @@ func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic s
 
 func requireFilters(t *testing.T, rig *sessionConsumerRig, sessionID string, topics ...string) {
 	t.Helper()
-	want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), topics)
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("the consumer of %s filters on %v, want %v: the stored topics as they stood when its filter was last written", sessionID, got, want)
 	}

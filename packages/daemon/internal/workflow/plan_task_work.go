@@ -66,6 +66,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		}
 	}
 	var retained *record.StoredPlan
+	var keptWork []uint64
 	pass := choice.passed[:0]
 	for _, version := range choice.passed {
 		stored := choice.current
@@ -93,8 +94,11 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, choice.kept = stored, omitted
@@ -107,7 +111,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			choice.plan = choice.current
 		}
 		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
-			return version.Generation == choice.plan.Version.Generation
+			return version.Generation == choice.plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return choice, nil

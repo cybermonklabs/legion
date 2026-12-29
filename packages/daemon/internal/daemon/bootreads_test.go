@@ -53,7 +53,7 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 					cfg.Runtime.Tmux.PaneEnv = map[string]string{"PATH": tc.path}
 				}
 
-				_, err := readTmux(cfg, environ, func(string) string { return "" }, false, thisHost(), quietLogger())
+				_, err := readTmux(cfg, environ, func(string) string { return "" }, false, thisHost(), "", quietLogger())
 
 				if len(tc.says) == 0 {
 					if err != nil {
@@ -74,6 +74,41 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 						t.Errorf("%s %s: readTmux = %q, want nothing of %q", where, tc.path, err, absent)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestTmuxStartupRefusesAColonInTheStateDirectory(t *testing.T) {
+	t.Parallel()
+	root, tools := t.TempDir(), t.TempDir()
+	for _, name := range []string{"git", "gh", "tmux"} {
+		executable(t, tools, name)
+	}
+	for _, tc := range []struct {
+		name string
+		bad  bool
+	}{
+		{"state", false},
+		{"state:partition", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := filepath.Join(root, tc.name)
+			if err := os.Mkdir(stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			launcher := workerbin.LauncherDir(stateDir)
+			cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{}}}
+			env := []string{"PATH=" + launcher + string(filepath.ListSeparator) + tools}
+			reads, err := readTmux(cfg, env, func(string) string { return "" }, false, thisHost(), "", quietLogger())
+			if !tc.bad {
+				if err != nil || reads.tmuxPath != filepath.Join(tools, "tmux") {
+					t.Fatalf("startup with a plain state directory resolved tmux to %q (%v)", reads.tmuxPath, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), launcher) {
+				t.Fatalf("startup with %q returned %v, want a refusal naming %q", stateDir, err, launcher)
 			}
 		})
 	}
@@ -143,7 +178,7 @@ func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 			t.Parallel()
 			cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: tc.paneUser}}}
 
-			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false, thisHost(), quietLogger())
+			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false, thisHost(), "", quietLogger())
 
 			if err == nil {
 				t.Fatalf("readTmux refused nothing for the pane user %s", tc.paneUser)

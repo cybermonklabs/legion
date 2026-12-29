@@ -88,7 +88,7 @@ func TestARestartKeepsAConsumerWhoseNextSequenceIsPastOnlyATrailingRead(t *testi
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
+func TestARestartStartsAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
 	const session = "ses_trailing_awaiting"
@@ -98,7 +98,7 @@ func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t 
 	setTrailingReads(consumers, trailingFor)
 	start := restartAtFloor(t, consumers, session)
 	if start.StartSeq != stored[2] || start.Clamped {
-		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it created again at %d, not clamped", stored[2], start, stored[2])
+		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it at %d, not clamped", stored[2], start, stored[2])
 	}
 	pull := pullSession(t, consumers, session)
 	requireNext(t, pull, stored[2],
@@ -164,15 +164,15 @@ func TestADeleteRecordsAFloorPastOnlyATrailingRead(t *testing.T) {
 	takeAndAck(t, owner, consumers, session, stored, 3)
 
 	setTrailingReads(consumers, trailingFor)
-	var floor uint64
+	var deleted SessionConsumerDelete
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, nil)
+		deleted, err = consumers.Delete(ctx, session, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if floor != stored[2] {
-		t.Errorf("Delete of a consumer that acked through the stream's last sequence %d recorded the floor %d; want %d", stored[2], floor, stored[2])
+	if deleted.Floor != stored[2] {
+		t.Errorf("Delete of a consumer that acked through the stream's last sequence %d recorded the floor %d; want %d", stored[2], deleted.Floor, stored[2])
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)

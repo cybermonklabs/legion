@@ -230,10 +230,10 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 		m, enr, key, _ := newAppFixture(t, "APP_KEY")
 		capture := captureRecords(m)
 		retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-		m.Minters = map[string]Minter{
-			policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: `{"installations":{"ada":{"installation_id":7,"token":"` + mintedToken + `","permissions":{"contents":"write"}}}}`}, nil
-			},
+			}},
 		}
 		_, grantID := grantOf(t, m, enr, key, "open a pull request", "APP_KEY")
 		command := []string{"gh", "api", "-H", "Authorization: token " + mintedToken, "-f", "permission=write", "repos/ada/widgets"}

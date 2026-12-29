@@ -65,6 +65,35 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 }
 
+// The window's fork fact reaches the snapshot the merge bot judges (mergebot.Ready): a pull
+// request whose head branch is in a fork is CrossRepository, one from a branch of the repository
+// is not.
+func TestWindowSnapshotCarriesTheForkFact(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 1, "A")
+	base := h.Origin.SHA("main")
+	own := h.Commit(base, "own branch", map[string]string{"o.txt": "own\n"})
+	forked := h.Commit(base, "fork branch", map[string]string{"f.txt": "fork\n"})
+	h.OpenFrom(1, "ACME-1", own, "own", "main", mergewindowtest.Repo)
+	h.OpenFrom(2, "", forked, "fork-branch", "main", "fork/r")
+	h.Approve(1, own)
+	h.Settle(1, own)
+	h.Approve(2, forked)
+	h.Settle(2, forked)
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := map[int]bool{}
+	for _, pr := range snapshot.PullRequests {
+		cross[pr.Number] = pr.CrossRepository
+	}
+	if want := map[int]bool{1: false, 2: true}; !maps.Equal(cross, want) {
+		t.Fatalf("CrossRepository by number = %v, want %v", cross, want)
+	}
+}
+
 func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -312,7 +341,12 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts := mergewindow.Evaluate(snapshot, nil).Heads
+		answers := mergewindow.Answers{}
+		for _, q := range mergewindow.Needed(snapshot) {
+			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
+				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
+		}
+		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 {
 			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)

@@ -19,7 +19,9 @@ import (
 )
 
 const (
-	batchEntries   = 256
+	// The registry stores a batch one entry after the other, with up to three synced writes each,
+	// and answers when all are stored. The whole batch has to fit registrywrite's request timeout.
+	batchEntries   = 64
 	batchBytes     = 1 << 20
 	heartbeatEvery = time.Minute
 	notFoundRetry  = time.Minute
@@ -39,8 +41,10 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
 		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
 	}
-	if row.Harness != runtime.BackendOmp && row.Harness != runtime.BackendClaude {
-		return Entry{}, fmt.Sprintf("its harness %q is neither omp nor claude", row.Harness)
+	switch row.Harness {
+	case runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex:
+	default:
+		return Entry{}, fmt.Sprintf("its harness %q is unsupported", row.Harness)
 	}
 	return Entry{
 		SessionID: row.Session, LegionProject: row.Project, Issue: row.Issue, Role: string(row.Role), RoleToken: string(row.Token),
@@ -49,6 +53,9 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 }
 
 func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
+	if role == claim.RoleController {
+		return issue == "" && token == claim.ControllerToken(project)
+	}
 	_, agent, ok := token.Cut()
 	if !ok || !claim.IsRole(role) {
 		return false
@@ -79,7 +86,7 @@ type MirrorConfig struct {
 	Store          Store
 	Clock          Clock
 	Log            *slog.Logger
-	Client         *http.Client
+	Transport      http.RoundTripper
 }
 
 type Mirror struct {
@@ -102,7 +109,7 @@ type lane struct {
 }
 
 func NewMirror(cfg MirrorConfig) *Mirror {
-	return &Mirror{cfg: cfg, wake: make(chan struct{}, 1), writer: registrywrite.New(cfg.BaseURL, cfg.Token, cfg.Client, cfg.Log)}
+	return &Mirror{cfg: cfg, wake: make(chan struct{}, 1), writer: registrywrite.New(cfg.BaseURL, cfg.Token, cfg.Transport, cfg.Log)}
 }
 
 func (m *Mirror) Put(row store.AgentConversation) {
@@ -184,7 +191,9 @@ func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {
 	if !m.booted {
 		rows, err := m.cfg.Store.AgentConversations(ctx, m.cfg.Project)
 		if err != nil {
-			m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
+			if ctx.Err() == nil {
+				m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
+			}
 			return registrywrite.Failed
 		}
 		batches := m.batchesOf(rows)
@@ -304,7 +313,7 @@ func (l *lane) schedule(now time.Time, result registrywrite.Outcome, every time.
 		if every == 0 {
 			l.next = time.Time{}
 		}
-	case registrywrite.NotFound:
+	case registrywrite.NotFound, registrywrite.CredentialRefused:
 		l.failures, l.next = 0, now.Add(notFoundRetry)
 	default:
 		l.failures++

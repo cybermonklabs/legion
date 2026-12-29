@@ -34,12 +34,6 @@ func wrImplementer() State {
 	return s
 }
 
-func wrDump(s State, effects []Effect) []string {
-	return mergedStandsDump(s, slices.DeleteFunc(slices.Clone(effects), func(e Effect) bool {
-		return e.Kind == EffectReadInputs && e.Inputs.Task == "a"
-	}))
-}
-
 func TestWaitingAttesterOnMainTable(t *testing.T) {
 	t.Parallel()
 	const aPassed = "task a: at=1 state=passed wait= pass=1 pull=open joinAttempt=0"
@@ -57,20 +51,20 @@ func TestWaitingAttesterOnMainTable(t *testing.T) {
 				start := wrWaiting(pull, c.verdict, c.joinedA)
 				got, effects := Step(start, NewSettle(300))
 				was, m := start.Tasks[1], got.Tasks[1]
-				if m.State != TaskRunning || m.At != firstAttesting(was) || m.Wait != WaitJoin || m.Pass != was.Pass+1 ||
+				if m.State != TaskRunning || m.At != firstAttesting(was) || m.Wait != "" || m.Pass != was.Pass+1 ||
 					m.JoinAttempt != was.JoinAttempt+1 || m.PassedHead != was.PassedHead || m.PullState != pull {
 					t.Errorf("m, its own pull request %s, after the settle: state %s, at %d, wait %q, pass %d (was %d), join attempt %d (was %d), "+
-						"passed head %q (was %q), pull %s; want it joined again: running at its first attesting place %d, waiting for its join "+
+						"passed head %q (was %q), pull %s; want it restarted at its first attesting place %d "+
 						"at the next attempt, one pass counted, its passed head unchanged, its pull request %s still",
 						pull, m.State, m.At, m.Wait, m.Pass, was.Pass, m.JoinAttempt, was.JoinAttempt, m.PassedHead, was.PassedHead,
 						m.PullState, firstAttesting(was), pull)
 				}
-				want := []string{aPassed, "task m: at=1 state=running wait=join pass=1 pull=" + pull + " joinAttempt=2"}
+				want := []string{aPassed, "task m: at=1 state=running wait= pass=1 pull=" + pull + " joinAttempt=2"}
 				if c.verdict == VerdictFail {
 					want = append(want, "evidence a<-m fail")
 				}
-				want = append(want, "effect join task=m attempt=2")
-				if dump := wrDump(got, effects); !slices.Equal(dump, want) {
+				want = append(want, "effect start_carried_task task=m")
+				if dump := mergedStandsDump(got, effects); !slices.Equal(dump, want) {
 					t.Errorf("the settle answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(want, "\n  "))
 				}
 			})
@@ -81,7 +75,7 @@ func TestWaitingAttesterOnMainTable(t *testing.T) {
 		got, effects := Step(wrImplementer(), NewSettle(300))
 		want := []string{"task x: at=1 state=passed wait= pass=0 pull=merged joinAttempt=1",
 			"effect notice", "effect end_step task=x result=passed returnedTo=0"}
-		dump := slices.DeleteFunc(wrDump(got, effects), func(line string) bool { return strings.HasPrefix(line, "task a:") })
+		dump := slices.DeleteFunc(mergedStandsDump(got, effects), func(line string) bool { return strings.HasPrefix(line, "task a:") })
 		if !slices.Equal(dump, want) {
 			t.Errorf("the settle answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(want, "\n  "))
 		}

@@ -17,14 +17,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -43,7 +45,8 @@ var identityStatements = []struct {
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
 	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
-	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*insert\s+into\s+people\s*\(\s*email\s*\)\s*values\s*\(\s*\$1\s*\)\s*on\s+conflict\b`)},
+	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+.*?\s+returning\s+1\s*\)\s*` +
+		`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
 
@@ -103,6 +106,31 @@ func (c *statementCounter) take(t *testing.T) counted {
 	}
 	c.from = len(statements)
 	return got
+}
+
+func TestIdentityStatementCounterDistinguishesRecordFromOtherPeopleWrites(t *testing.T) {
+	t.Parallel()
+	process := newAPIProcess(t, false, storetest.Open(t), func(p *cacheProcess) identity.Identity {
+		return identity.HeaderIdentity{People: p.people, Cache: p.cache}
+	})
+	const login = "statement-counter@example.test"
+	ctx := t.Context()
+	process.counter.take(t)
+	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := process.people.RecordRequest(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	if got := process.counter.take(t); got.total() != 0 {
+		t.Fatalf("SignIn and RecordRequest ran %s, want no identity statements", got)
+	}
+	if err := process.people.Record(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	if got := process.counter.take(t); got.total() != 1 || got.statements["PgPeopleStore.Record"] != 1 {
+		t.Fatalf("Record ran %s, want PgPeopleStore.Record ×1", got)
+	}
 }
 
 type cacheProcess struct {
@@ -260,7 +288,7 @@ func cacheRows() []cacheRow {
 			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
 				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
 					return identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: p.sessions, Cache: p.cache, Membership: &identity.Membership{
-						People: p.people, Sessions: p.sessions, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
+						People: p.people, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
 					}}
 				})
 				ctx := t.Context()
@@ -536,7 +564,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
 	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: &identity.Membership{
-		People: process.people, Sessions: process.sessions, SignIn: flow, Rule: rule, Cache: process.cache,
+		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}}
 	broker := events.NewBroker()
@@ -548,7 +576,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	testcleanup.Add(t, background.Wait)
 	process.handler = handler
 	return &revocationProcess{cacheProcess: process, issuer: issuer}
@@ -624,7 +652,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 // that entry allows.
 //
 //   - A sign-out (POST /auth/logout: PgSessionStore.RevokeSessions, PgPeopleStore.End).
-//   - A sign-in that Membership ends (DomainRule.End: PgPeopleStore.EndSubject). Another process
+//   - A sign-in that Membership ends (Membership.end: PgPeopleStore.EndJudged). Another process
 //     signed the person out and in again, and their new sign-in's confirmation has lapsed; the new
 //     cookie, of a newer generation than the old cookie's entry, reads through, and the issuer
 //     refuses its refresh, which ends the sign-in. The old cookie is then refused here, where its

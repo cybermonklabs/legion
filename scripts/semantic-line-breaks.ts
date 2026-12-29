@@ -902,7 +902,7 @@ function check(text: string, blocks: Blocks): Finding[] {
     const read = info.verbatim !== true;
     const r1 = paragraphBreaks(lines, info, index);
     if (paragraph === undefined) {
-      const prose = read && (info.kind === "heading" || info.kind === "table");
+      const prose = read && info.kind === "heading";
       for (const space of prose ? sentenceBreaks(line) : []) {
         findings.push({ line: index, column: space - 1, rule: 1, message: excerpt(line, space) });
       }
@@ -1033,12 +1033,18 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
 }
 
 if (import.meta.main) {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    });
+  }
   const args = process.argv.slice(2);
   const write = args[0] === "--write";
   const paths = write ? args.slice(1) : args;
   if (paths.length === 0 || paths.some((path) => path.startsWith("-"))) {
     process.stderr.write(USAGE);
-    process.exit(2);
+    process.exitCode = 2;
+  } else {
+    process.exitCode = write ? await writeFiles(paths) : await checkFiles(paths);
   }
-  process.exit(write ? await writeFiles(paths) : await checkFiles(paths));
 }

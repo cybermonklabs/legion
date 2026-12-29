@@ -1,0 +1,26 @@
+# nats-verify-alias-cover-stream-imports-only: jsapi-alias looks for a cover of an alias among the account's stream imports alone, so an alias that another service import of the account covers passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-covered-by-service-import
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -965,7 +965,7 @@
+ 		if a.JetStream == nil {
+ 			continue
+ 		}
+-		for k, i := range a.ServiceImports {
++		for _, i := range a.ServiceImports {
+ 			if i.From == a.Name || !natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") ||
+ 				subjectUnder(i.Subject, jsAPI+"DIRECT.GET.>") || subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
+ 				continue
+@@ -993,11 +993,6 @@
+ 			if !literal(alias) {
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s is no literal subject", alias)
+ 			}
+-			for m, other := range a.ServiceImports {
+-				if m != k && subjectUnder(alias, other.LocalSubject()) {
+-					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under the import %s", alias, other.LocalSubject())
+-				}
+-			}
+ 			for _, x := range j.arrivals {
+ 				if x.Stream != nil && x.Account == a.Name && subjectUnder(alias, x.Subject) {
+ 					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under the stream import %s", alias, x.Subject)

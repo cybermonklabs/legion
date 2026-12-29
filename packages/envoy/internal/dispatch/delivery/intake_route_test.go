@@ -12,12 +12,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
@@ -99,19 +100,11 @@ func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
-	checks, err := json.Marshal(cistore.Summary{
-		Kind: "checks", Repo: "acme/widgets", Number: "7", SHA: "abc123",
-		CheckRuns:  []cistore.CheckRunRef{{Name: "test", ID: 11}},
-		Generation: 3, Snapshot: "snapshot",
-		Passed: cistore.StatusGroup{Count: 1, Checks: []string{"test"}},
-		Failed: cistore.StatusGroup{Checks: []string{}}, Running: cistore.StatusGroup{Checks: []string{}},
-		Queued: cistore.StatusGroup{Checks: []string{}}, Cancelled: cistore.StatusGroup{Checks: []string{}},
-		Skipped: cistore.StatusGroup{Checks: []string{}}, FailingChecks: []cistore.FailingCheck{},
-	})
-	if err != nil {
-		t.Fatalf("encode the checks settlement: %v", err)
-	}
-	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.checks"), string(checks))
+	const checks = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"abc123","check_runs":[{"name":"test","id":11}],` +
+		`"generation":3,"snapshot":"snapshot","failed":{"count":0,"checks":[]},"running":{"count":0,"checks":[]},` +
+		`"passed":{"count":1,"checks":["test"]},"queued":{"count":0,"checks":[]},"cancelled":{"count":0,"checks":[]},` +
+		`"skipped":{"count":0,"checks":[]},"failing_checks":[]}`
+	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.checks"), checks)
 	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.comment"),
 		`{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`)
 	awaitAcknowledged(t, natsClient)
@@ -328,11 +321,11 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	var info *natsgo.ConsumerInfo
 	var lastSeq uint64
 	waitFor(t, func() bool {
-		stream, err := natsClient.JS().StreamInfo(bus.Stream)
+		stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read stream info: %v", err)
 		}
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			t.Fatalf("read consumer info: %v", err)
 		}
@@ -436,6 +429,83 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}
 }
 
+func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testing.T) {
+	t.Parallel()
+	const repo, number, reviewID, author = "acme/widgets", 7, 1099511627777, "alice"
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	const delivery = "review-intake-same-head"
+	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+		Event: "pull_request_review", Delivery: delivery, EventID: delivery, TraceID: delivery,
+		Body: windowReviewBody(number, reviewID, author, "approved", head, head, "2026-09-03T12:03:00Z"),
+	})
+	for _, arm := range []struct {
+		name         string
+		repositories []string
+		want         int
+	}{
+		{name: "omitted"},
+		{name: "enrolled", repositories: []string{repo}, want: 1},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			client := intakeTestClient(t)
+			intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.windowRepos = arm.repositories
+			startIntake(t, intake)
+			awaitBoundDurable(t, client)
+
+			ack, err := client.PublishAckWithin(testwait.Context(t), envelope)
+			if err != nil || ack.Sequence == 0 || ack.Duplicate {
+				t.Fatalf("the fresh stream did not store the review: %+v, %v", ack, err)
+			}
+			stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var observed contracts.Envelope
+			if err := json.Unmarshal(stored.Data, &observed); err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(observed.Payload), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Subject != "notifications.github.acme.widgets.pr.7.review" ||
+				observed.SourceEventID != delivery || observed.Payload != envelope.Payload ||
+				fields["repo"] != repo || fields["number"] != strconv.Itoa(number) ||
+				fields["review_id"] != strconv.FormatInt(reviewID, 10) ||
+				fields["commit_id"] != head || fields["head_sha"] != head {
+				t.Fatalf("stream sequence %d stored a different review: %s %+v", ack.Sequence, stored.Subject, fields)
+			}
+
+			awaitAcknowledged(t, client)
+			var total, exact int
+			if err := pool.QueryRow(ctx, `
+				select count(*), count(*) filter (
+					where repo = $1 and number = $2 and reviewer = $3
+						and review_id = $4 and commit_sha = $5 and state = 'APPROVED'
+				)
+				from pull_request_reviews`,
+				repo, number, author, reviewID, head).Scan(&total, &exact); err != nil {
+				t.Fatal(err)
+			}
+			if total != arm.want || exact != arm.want {
+				t.Fatalf("%s after acknowledging stream sequence %d: %d total receipts, %d exact, want %d each",
+					delivery, ack.Sequence, total, exact, arm.want)
+			}
+			t.Logf("%s on %s#%d review %d at %s: published sequence %d, exact receipts %d",
+				delivery, repo, number, reviewID, head, ack.Sequence, exact)
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
@@ -446,34 +516,32 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	steps := []struct {
 		name    string
 		payload map[string]any
+		wrote   bool
 		want    string
 	}{
 		{"a review approved at h1",
-			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"},
+			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"}, true,
 			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"a settlement at h1",
-			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}},
+			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}}, true,
 			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"an enqueue",
-			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
 			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a dequeue",
-			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
 			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a push to h2 that read the stack",
-			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"},
+			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"}, true,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"the settlement of h2",
-			map[string]any{"kind": "checks", "sha": "h2"},
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
-		{"a late settlement of h1",
-			map[string]any{"kind": "checks", "sha": "h1", "generation": 2, "failed": map[string]any{"checks": []string{"older-head-check"}}},
+			map[string]any{"kind": "checks", "sha": "h2"}, true,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a merge group asked checks of",
-			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"},
+			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"}, true,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
 		{"the merge group destroyed",
-			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"},
+			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"}, true,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
 	}
 	for _, step := range steps {
@@ -482,8 +550,8 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || !wrote {
-			t.Fatalf("%s: wrote %t, %v; want a write", step.name, wrote, err)
+		if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || wrote != step.wrote {
+			t.Fatalf("%s: wrote %t, %v; want wrote %t and no error", step.name, wrote, err, step.wrote)
 		}
 		if got := windowRows(t, ctx, pool); got != step.want {
 			t.Fatalf("the window's rows after %s:\n%s\nwant\n%s", step.name, got, step.want)
@@ -503,7 +571,7 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	for _, repos := range [][]string{nil, {"acme/widgets"}} {
-		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos}
+		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		for _, payload := range []string{
 			`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"h1","author":"alice","review_id":"12","state":"approved","commit_id":"h1","submitted_at":"2026-01-01T00:00:00Z"}`,
 			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
@@ -524,21 +592,34 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
+func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}); err != nil || handled {
-		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
+	for range 2 {
+		if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+		}
+	}
+	var gaps int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&gaps); err != nil {
+		t.Fatal(err)
+	}
+	if gaps != 1 {
+		t.Fatalf("%d gaps of acme/widgets after the malformed review came twice, want one", gaps)
+	}
+	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 1 {
+		t.Fatalf("the malformed review's delivery claimed %v, want the window's effect once", effects)
 	}
 	var logged []map[string]any
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: record the merge window's facts; the window's reconcile repairs them" {
+		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
 			logged = append(logged, record)
 		}
 	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the window's failed write, want one error naming the review and its missing review id", logged)
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
 	}
 }

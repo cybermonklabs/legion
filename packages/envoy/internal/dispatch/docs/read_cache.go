@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -140,7 +141,7 @@ func (read *documentRead) measure() int64 {
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
-		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
+		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(blockwire.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
 			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind) + len(attribute.Minutes))
@@ -322,6 +323,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		}
 		return coldFold{}, err
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	fold, _ = foldLoaded(artifactID, loaded)
 	if fold.read != nil {
 		s.reads.put(fold.read)

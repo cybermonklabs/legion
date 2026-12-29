@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -20,10 +21,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -589,6 +590,7 @@ type scanCase struct {
 	clock     *clocktest.Fake
 	seamClock clock.Clock
 	probe     *scanProbe
+	log       *slog.Logger
 	done      chan struct{}
 	outcome   openResult
 }
@@ -602,9 +604,12 @@ func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue
 	t.Helper()
 	seams := c.probe.seams(c.seamClock, watch)
 	ctx := testwait.Context(t)
-	wait := untilGiveUp(t)
+	options := []OpenOption{WithReplicas(1), WithRequestWait(untilGiveUp(t)), withRoleScanSeams(seams)}
+	if c.log != nil {
+		options = append(options, WithLogger(c.log))
+	}
 	go func() {
-		registry, err := Open(ctx, conn, WithReplicas(1), WithRequestWait(wait), withRoleScanSeams(seams))
+		registry, err := Open(ctx, conn, options...)
 		c.outcome = openResult{registry: registry, err: err, at: c.clock.Now()}
 		close(c.done)
 	}()

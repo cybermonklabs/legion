@@ -94,18 +94,12 @@ func (d *gatePublishDispatch) SetStatusAtKeyed(ctx context.Context, issue dispat
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
-}
-func (d *gatePublishDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
-func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
-func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *gatePublishDispatch) PostComment(context.Context, string, string, string) error { return nil }
+func (d *gatePublishDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *gatePublishDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {

@@ -1,0 +1,16 @@
+# nats-role-lease-barrier-deny-wildcard: the role-lease rule writes the hold-barrier deny as every bucket's barrier key, $KV.*.hold.barrier, in place of the lease bucket's literal key, so it refuses another bucket's barrier key too.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/every-key
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/hold-barrier
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -50,6 +50,9 @@
+ 			continue
+ 		}
+ 		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, selects) {
++			if key == bus.RoleLeaseHoldBarrierKey {
++				key = "$KV.*.hold.barrier"
++			}
+ 			missing = append(missing, key)
+ 		}
+ 	}

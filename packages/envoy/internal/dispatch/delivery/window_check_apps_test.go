@@ -7,12 +7,32 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cistore.State {
+func windowAppsRecord(actions, other cievidence.Conclusion) cievents.Head {
+	return cievents.Head{Known: true, Generation: 2, Runs: []cievidence.CheckRun{
+		{ID: 100, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: actions, StartedAt: windowRunStart},
+		{ID: 200, Name: "ci-ok", AppID: 5341240, CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: other, StartedAt: windowRunStart},
+	}}
+}
+
+func recordWindowApps(t *testing.T, ctx context.Context, pool *store.Pool, head string, record cievents.Head) {
+	t.Helper()
+	cieventstest.ServeForTest(t, pool)
+	ci := &windowTestCI{}
+	ci.set(record, true, nil)
+	if err := (CIWindow{Repos: []string{"acme/widgets"}}).RecordHead(ctx, pool, ci, "acme/widgets", head); err != nil {
+		t.Fatalf("record the window's view of #7 at %s: %v", head, err)
+	}
+}
+
+func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cirecord.State {
 	t.Helper()
 	wire := map[string]any{
 		"owner": "acme", "repo": "widgets", "number": "7", "sha": sha, "generation": 2,
@@ -28,7 +48,7 @@ func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cisto
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("decode the record %s: %v", raw, err)
 	}
@@ -63,7 +83,7 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 	}
 	judge := func(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 		t.Helper()
-		runs := windowAppsCheckRuns(t, ctx, pool, head)
+		runs := windowAppsFacts(t, ctx, pool, head).CheckRuns
 		if !reflect.DeepEqual(runs, want) {
 			t.Fatalf("the window's facts of #7 hold the check runs %+v, want %+v", runs, want)
 		}
@@ -71,33 +91,40 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 			t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
 		}
 	}
-	t.Run("a settlement", func(t *testing.T) {
+	t.Run("the CI intake's record of the head", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", nil)))
+		recordWindowApps(t, ctx, pool, "h1", windowAppsRecord(cievidence.ConclusionSuccess, cievidence.ConclusionFailure))
 		judge(t, ctx, pool, "h1")
 	})
 	t.Run("the reconcile's read of the record", func(t *testing.T) {
 		t.Parallel()
 		ci := &windowTestCI{}
-		ci.set(windowAppsRecord(t, "head-7", nil), true, nil)
+		ci.set(windowAppsRecord(cievidence.ConclusionSuccess, cievidence.ConclusionFailure), true, nil)
 		r, _ := newWindowTestReconcile(t, ci)
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("the reconcile's pass: %v", err)
 		}
 		judge(t, t.Context(), r.pool, "head-7")
 	})
-	actions := windowAppsRecord(t, "h1", func(wire map[string]any) {
+	t.Run("a legacy settlement", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", nil)))
+		judge(t, ctx, pool, "h1")
+	})
+	actions := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 		delete(wire, "checks_by_app")
 		wire["generation"] = 1
 		wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 100, "url": "", "status": "completed",
 			"conclusion": "success", "observed_at": "2026-12-20T09:04:00Z", "app_id": "15368"}}
 	})
-	other := windowAppsRecord(t, "h1", func(wire map[string]any) { delete(wire, "checks_by_app") })
+	other := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) { delete(wire, "checks_by_app") })
 	for _, order := range []struct {
 		name          string
-		first, second cistore.State
+		first, second cirecord.State
 	}{
 		{"two settlements, the named App's run first", actions, other},
 		{"two settlements, the other App's newer run first", other, actions},
@@ -106,8 +133,8 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(order.first))
-			recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(order.second))
+			recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(order.first))
+			recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(order.second))
 			judge(t, ctx, pool, "h1")
 		})
 	}
@@ -115,27 +142,40 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 
 func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedApprovedSeven(t, ctx, pool, "h1")
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
-		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
-		wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
-	})))
-	facts := windowAppsFacts(t, ctx, pool, "h1")
-	if !slices.Contains(facts.FailedChecks, "ci-ok") || slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.SuccessfulChecks, "ci-ok") {
-		t.Fatalf("the window reads ci-ok failed %v, passed %v and strictly successful %v; want it failed alone",
-			facts.FailedChecks, facts.PassedChecks, facts.SuccessfulChecks)
-	}
-	pr := mergewindow.PullRequest{FailedChecks: facts.FailedChecks, PassedChecks: facts.PassedChecks, SuccessfulChecks: facts.SuccessfulChecks, CheckRuns: facts.CheckRuns}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, []string{"ci-ok"}, nil); !failed || name != "ci-ok" {
-		t.Fatalf("with no rule pinning ci-ok, the bot's rule reads the first unsuccessful check as %q (%v), want ci-ok", name, failed)
+	for _, legacy := range []bool{false, true} {
+		name := "event record"
+		if legacy {
+			name = "legacy settlement"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			if legacy {
+				recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+					wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
+					wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
+				})))
+			} else {
+				recordWindowApps(t, ctx, pool, "h1", windowAppsRecord(cievidence.ConclusionFailure, cievidence.ConclusionSuccess))
+			}
+			facts := windowAppsFacts(t, ctx, pool, "h1")
+			if !slices.Contains(facts.FailedChecks, "ci-ok") || slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.SuccessfulChecks, "ci-ok") {
+				t.Fatalf("the window reads ci-ok failed %v, passed %v and strictly successful %v; want it failed alone",
+					facts.FailedChecks, facts.PassedChecks, facts.SuccessfulChecks)
+			}
+			pr := mergewindow.PullRequest{FailedChecks: facts.FailedChecks, PassedChecks: facts.PassedChecks, SuccessfulChecks: facts.SuccessfulChecks, CheckRuns: facts.CheckRuns}
+			if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, []string{"ci-ok"}, nil); !failed || name != "ci-ok" {
+				t.Fatalf("with no rule pinning ci-ok, the bot's rule reads the first unsuccessful check as %q (%v), want ci-ok", name, failed)
+			}
+		})
 	}
 }
 
 func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	t.Parallel()
-	run := func(generation, id int, app, conclusion string) cistore.State {
-		return windowAppsRecord(t, "h1", func(wire map[string]any) {
+	run := func(generation, id int, app, conclusion string) cirecord.State {
+		return legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 			delete(wire, "checks_by_app")
 			wire["generation"] = generation
 			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": id, "url": "", "status": "completed",
@@ -145,18 +185,18 @@ func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	actions150, actions100, unknown100 := run(3, 150, "15368", "success"), run(2, 100, "15368", "failure"), run(1, 100, "", "failure")
 	for _, order := range []struct {
 		name         string
-		observations []cistore.State
+		observations []cirecord.State
 	}{
-		{"run 100 with no App, then with its App, then run 150", []cistore.State{unknown100, actions100, actions150}},
-		{"run 150, then run 100 with its App, then with no App", []cistore.State{actions150, actions100, unknown100}},
-		{"run 100 with its App, then run 150, then run 100 with no App", []cistore.State{actions100, actions150, unknown100}},
+		{"run 100 with no App, then with its App, then run 150", []cirecord.State{unknown100, actions100, actions150}},
+		{"run 150, then run 100 with its App, then with no App", []cirecord.State{actions150, actions100, unknown100}},
+		{"run 100 with its App, then run 150, then run 100 with no App", []cirecord.State{actions100, actions150, unknown100}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedApprovedSeven(t, ctx, pool, "h1")
 			for _, observation := range order.observations {
-				recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(observation))
+				recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(observation))
 			}
 			facts := windowAppsFacts(t, ctx, pool, "h1")
 			if want := []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(facts.CheckRuns, want) || slices.Contains(facts.FailedChecks, "ci-ok") {
@@ -174,7 +214,7 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 		generation              int
 		app, status, conclusion string
 	}{{1, "15368", "in_progress", ""}, {2, "", "completed", "success"}} {
-		recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
+		recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 			delete(wire, "checks_by_app")
 			wire["generation"] = report.generation
 			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 100, "url": "", "status": report.status,
@@ -194,12 +234,12 @@ func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
+	recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
 		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["app_id"] = ""
 		wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
 	})))
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
+	recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 		delete(wire, "checks_by_app")
 		wire["generation"] = 1
 		wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 200, "url": "", "status": "in_progress",

@@ -15,10 +15,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -121,6 +121,7 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 }
 
 func TestEndToEndCheckRunToChecks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 
@@ -198,6 +199,7 @@ func TestEndToEndCheckRunToChecks(t *testing.T) {
 }
 
 func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 
@@ -244,12 +246,20 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": 126934155799, "name": "ci-ok", "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "refs/pull/42/head"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, sha), "d1")
+	postEvent("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "refs/pull/42/head", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), "d1-suite")
 
 	c.settle(t, store, client.Conn, cistore.Key("example-org", "example-repo", "42", sha))
 	msg := nextMsg(t, sub, "the settlement of the pull request the head branch names")
@@ -281,6 +291,7 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 }
 
 func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -406,24 +417,40 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "success",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "feature/x"},
 			"pull_requests": [{"number": %s}]},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha, number), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "success", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": [{"number": %s}]},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha, number), delivery+"-suite")
 }
 
 func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q,
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 901, "head_branch": "feature/x"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 901, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:02:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), delivery+"-suite")
 }
 
 func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary) {
@@ -441,6 +468,7 @@ func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary
 }
 
 func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t *testing.T) {
+	t.Parallel()
 	r := startHeldE2E(t)
 	const (
 		sha     = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
@@ -469,6 +497,7 @@ func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t 
 }
 
 func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *testing.T) {
+	t.Parallel()
 	r := startHeldE2E(t)
 	const (
 		held   = "abcdef1234567890abcdef1234567890abcdef12"
@@ -491,8 +520,13 @@ func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *t
 		}
 	}
 	r.c.runTo(t, posted.Add(2*loopDebounce))
-	if msg, err := r.checks.NextMsg(10 * time.Millisecond); err == nil {
-		t.Fatalf("the loop published %s after a delivery at a commit no record names, want no settlement", msg.Subject)
+	// The loop publishes on this connection too, so a settlement of its ended passes comes before the marker.
+	const marker = "marker: published once the loop's passes ended"
+	if err := r.conn.Publish("notifications.github.example-org.example-repo.pr.42.checks", []byte(marker)); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	if msg := nextMsg(t, r.checks, "the marker published once the loop's passes ended"); string(msg.Data) != marker {
+		t.Fatalf("the loop published %s on %s after a delivery at a commit no record names, want no settlement", msg.Data, msg.Subject)
 	}
 }
 

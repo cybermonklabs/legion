@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func pgTextArrayLiteral(values []string) string {
@@ -157,7 +158,11 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			false,
 			$1::timestamptz + ((20 + s) * interval '1 minute')
 		from generate_series(1, 10) as s`, readBoundsBaseAt)
-	exec("analyze baseline", `analyze events, issue_sessions`)
+	if fillErr == nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
+			fillErr = fmt.Errorf("analyze baseline: %w", err)
+		}
+	}
 	return fillErr
 }
 
@@ -233,6 +238,17 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 		t.Fatalf("acquire connection for generic plans: %v", err)
 	}
 	defer conn.Release()
+	indexKeys := explaintest.NewIndexKeys(database.Pool)
+	requireRolePlan := func(tb testing.TB, plan json.RawMessage, subject string) {
+		tb.Helper()
+		indexKeys.RequireIndexKeyed(tb, plan, explaintest.AnyIndex, subject, explaintest.CondRequired)
+		if !slices.ContainsFunc(explaintest.ScanReads(tb, plan), func(read explaintest.ScanRead) bool {
+			return read.Relation == "issue_sessions" && read.Node.IndexCond != "" &&
+				explaintest.CondNamesFirstKey(read.Node.IndexCond, "issue_key")
+		}) {
+			tb.Errorf("%s has no issue-key condition on issue_sessions:\n%s", subject, explaintest.Outline(tb, plan))
+		}
+	}
 
 	explainHead := func(spec readSpec, runTag string) (custom, generic json.RawMessage) {
 		t.Helper()
@@ -244,6 +260,14 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 			[]string{"text[]"},
 			[]string{pgTextArrayLiteral(spec.keys)},
 		)
+		if spec.forbidEvents {
+			for _, mode := range []struct {
+				name string
+				plan json.RawMessage
+			}{{"custom", custom}, {"generic", generic}} {
+				requireRolePlan(t, mode.plan, spec.name+" ("+runTag+", "+mode.name+")")
+			}
+		}
 		return custom, generic
 	}
 
@@ -290,6 +314,42 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 		_, mgTables := rowsReadByTable(t, mainGeneric)
 		mainRun1Events[spec.name] = [2]int64{mcTables["events"], mgTables["events"]}
 	}
+	roleRead := specs[1]
+	roleBefore := firstSessionRows(t, ctx, database.Pool, roleRead.keys)
+	if len(roleBefore) == 0 {
+		t.Fatal("FirstSessionEvents answered no row before growth")
+	}
+	for _, mode := range []struct {
+		name   string
+		tables map[string]int64
+	}{{"custom", headRun1[roleRead.name].custom}, {"generic", headRun1[roleRead.name].generic}} {
+		if want := map[string]int64{"issue_sessions": int64(len(roleBefore))}; !maps.Equal(mode.tables, want) {
+			t.Errorf("role-event %s plan reads %v, want actual answer rows %v", mode.name, mode.tables, want)
+		}
+	}
+	func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `alter table issue_sessions drop constraint issue_sessions_pkey`); err != nil {
+			t.Fatalf("remove the issue-leading index in the isolated control: %v", err)
+		}
+		for _, mode := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"custom", explaintest.AnalyzedPlanUnder(t, ctx, tx, roleRead.traced.sql, nil, roleRead.traced.args...)},
+			{"generic", explaintest.AnalyzedGenericPlan(t, ctx, tx, "role_without_issue_index",
+				roleRead.traced.sql, []string{"text[]"}, []string{pgTextArrayLiteral(roleRead.keys)})},
+		} {
+			explaintest.RequireControlFails(t, "role-event "+mode.name+" without its issue-leading index",
+				"remove issue_sessions_pkey in a rolled-back transaction",
+				"an issue-keyed read from a scan without its issue-leading index", mode.plan,
+				func(tb testing.TB) { requireRolePlan(tb, mode.plan, "role-event "+mode.name+" control") })
+		}
+	}()
 
 	exec("add 10,000 non-answer events on sibling MEAS-3", `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
@@ -306,7 +366,16 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 			$1::timestamptz + interval '30 minutes' + (g * interval '1 second')
 		from generate_series(1, 10000) as g`, readBoundsBaseAt)
 	exec("advance MEAS-3 last_seq", `update issues set last_seq = 10010 where key = 'MEAS-3'`)
-	exec("analyze after sibling growth", `analyze events, issue_sessions`)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
+		t.Fatalf("analyze after sibling growth: %v", err)
+	}
+	roleAfter := firstSessionRows(t, ctx, database.Pool, roleRead.keys)
+	if diff := diffMultiset(roleAfter, roleBefore, compareRoleEventRow); diff != "" {
+		t.Errorf("10,000 irrelevant events changed the role-event answers: %s", diff)
+	}
+	if diff := diffMultiset(roleAfter, scanRoleEvents(t, ctx, database.Pool, roleRead.mainSQL, roleRead.keys), compareRoleEventRow); diff != "" {
+		t.Errorf("the role-event answers after growth differ from the frozen query: %s", diff)
+	}
 
 	mainRun2 := explainMain("run2")
 	for _, spec := range specs {

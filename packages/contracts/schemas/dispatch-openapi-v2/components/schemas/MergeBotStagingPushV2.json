@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "base_runs": {
+      "items": {
+        "$ref": "#/components/schemas/BaseRun"
+      },
+      "type": "array"
+    },
     "intended_at": {
       "format": "date-time",
       "type": "string"
@@ -49,7 +55,8 @@
     "sent_at",
     "run",
     "run_url",
-    "retry"
+    "retry",
+    "base_runs"
   ],
   "type": "object"
 }

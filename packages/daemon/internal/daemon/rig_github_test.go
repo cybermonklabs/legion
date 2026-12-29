@@ -5,14 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
 type rigGitHubCore struct {
@@ -52,6 +48,7 @@ func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
 	routes.HandleFunc("PATCH "+repo+"/git/refs/heads/{branch...}", g.updateRef)
 	routes.HandleFunc("POST "+repo+"/git/refs", g.createRef)
 	routes.HandleFunc("GET "+repo+"/collaborators/{user}/permission", g.permission)
+	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", g.workflow)
 	routes.HandleFunc("/", g.noRoute)
 }
 
@@ -80,6 +77,21 @@ func (g *rigGitHubCore) write(w http.ResponseWriter, status int, body any) {
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
+}
+
+// rigWorkflows are the workflow files of the rig's repository: the ones the rigs' delivery
+// settings name, which Dispatch reads from GitHub before it saves them.
+var rigWorkflows = []string{".github/workflows/ci.yaml", ".github/workflows/deploy.yaml"}
+
+func (g *rigGitHubCore) workflow(w http.ResponseWriter, r *http.Request) {
+	path := r.PathValue("workflow")
+	for i, held := range rigWorkflows {
+		if path == held {
+			g.write(w, http.StatusOK, map[string]any{"id": i + 1, "path": held, "state": "active"})
+			return
+		}
+	}
+	g.noRoute(w, r)
 }
 
 func (g *rigGitHubCore) noRoute(w http.ResponseWriter, r *http.Request) {
@@ -309,32 +321,4 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 		g.refs[pull.base] = push.Main
 	}
 	g.parents[push.Head] = push.Parents
-}
-
-func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
-	p.t.Helper()
-	subject, payload := rigPullEvent(p.t, pull, title, body, action)
-	return p.publish(subject, "github", event, payload)
-}
-
-func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {
-	t.Helper()
-	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
-		"url": pull.url(), "body": body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-	}
-	if action == "synchronize" && pull.before != "" {
-		fields["before"] = pull.before
-	}
-	if pull.merged {
-		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
-		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number), string(payload)
 }

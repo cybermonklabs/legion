@@ -8,12 +8,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 const pubReason = "PUB-3: rotate the wiki key"
@@ -84,6 +84,10 @@ func (heldReadsOnFake) WithTimeoutCause(ctx context.Context, d time.Duration, ca
 
 func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
 	return clock.Real().WithDeadline(ctx, at)
+}
+
+func (heldReadsOnFake) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return clock.Real().WithDeadlineCause(ctx, at, cause)
 }
 
 type sessionHiddenRig struct {

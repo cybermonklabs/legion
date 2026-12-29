@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -86,8 +86,9 @@ type issuers struct {
 }
 
 type gitHubReads struct {
-	runs       map[githubreads.Read]bool
-	recordCopy *githubreads.Copy
+	runs              map[githubreads.Read]bool
+	ciReconcileActive func() bool
+	recordCopy        *githubreads.Copy
 }
 
 type gitHubReadState string
@@ -138,7 +139,11 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 	rows, loaded := g.recordCopy.Rows()
 	entry := func(read githubreads.Read) gitHubReadEntry {
-		return gitHubReadEntryOf(read, g.runs[read], loaded, rows)
+		runs := g.runs[read]
+		if read == githubreads.CIReconcile && g.ciReconcileActive != nil {
+			runs = g.ciReconcileActive()
+		}
+		return gitHubReadEntryOf(read, runs, loaded, rows)
 	}
 	return &gitHubReadsMember{
 		WebhookRedelivery:  entry(githubreads.WebhookRedelivery),

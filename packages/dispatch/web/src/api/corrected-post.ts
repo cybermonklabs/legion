@@ -168,6 +168,7 @@ const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
 
 const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
+  "agent-pods": "the pods sessions run in: states, use against limits, last model calls and spend",
   "agent-states":
     "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
@@ -188,9 +189,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
-  delivery: "the delivery dashboard's prefix: runs, jobs and measures",
-  "delivery run": "one deploy run with its jobs",
-  "delivery timeline": "the delivery timeline's pull requests and runs",
   "delivery-settings": "the delivery timeline's configuration",
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
@@ -238,7 +236,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "priorities summary": "the two counts of work under no priority and parked under one",
   project: "a project's documents by name, as `artifacts` lists an issue's",
   "project-default-assignees": "each project's default assignee",
-  "project-flow": "a project's Delivery and Pipeline numbers, read from telemetry views",
   projects: "the projects",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",

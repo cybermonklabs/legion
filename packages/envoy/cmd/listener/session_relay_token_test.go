@@ -62,7 +62,7 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 			StoredAt:     time.Now(),
 			SessionAcker: acker,
 		}
-		if err := relays.publishFrame(ctx, runs[i], msg, "stream", false, bus.RelayGapRetention, ""); err != nil {
+		if err := relays.publishFrame(ctx, runs[i], msg, "stream", false, bus.RelayGapRetention, "", nil); err != nil {
 			t.Fatalf("publish frame %d: %v", seq, err)
 		}
 		frame, err := sent.NextMsgWithContext(ctx)
@@ -120,7 +120,7 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	victimReply := func(token string) string { return relays.replyPrefix + sessions[1] + "." + token }
 	done := func(subject string) {
 		t.Helper()
-		if err := forger.Publish(subject, []byte(relayReplyDone)); err != nil {
+		if err := forger.Publish(subject, []byte(bus.RelayReplyDone)); err != nil {
 			t.Fatalf("publish done on %s: %v", subject, err)
 		}
 		if err := forger.Flush(); err != nil {

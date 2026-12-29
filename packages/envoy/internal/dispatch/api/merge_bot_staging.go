@@ -44,6 +44,7 @@ type mergeBotStagingPushV2 struct {
 	Run        int64                 `json:"run"`
 	RunURL     string                `json:"run_url"`
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
+	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -79,9 +80,6 @@ type mergeBotStagingQuery struct {
 }
 
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -90,13 +88,13 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 	if !ok {
 		return
 	}
-	ok = false
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	if _, err := s.readyPool(); err != nil {
+	ok = false
+	var err error
+	if _, err = s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -111,7 +109,11 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 
 func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[mergeBotStagingQuery](r)
-	if legionPublisherRequest(r) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	if legionPublisher(caller) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
 		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
 		return
 	}
@@ -164,6 +166,10 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
+			p.BaseRuns = push.BaseRuns
+			if p.BaseRuns == nil {
+				p.BaseRuns = []mergebot.BaseRun{}
+			}
 			if push.Run != 0 {
 				p.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, push.Run)
 			}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-const statusChangeRoute = "POST /api/v1/issues/{key}/status-change"
 
 const (
 	optionIncludeChildren = "include_children"
@@ -33,13 +31,16 @@ const statusChangeRuleSentence = "Dispatch keeps a parent's status in line with 
 	"issue below it."
 
 type statusChangeInput struct {
-	Status          string       `json:"status" required:"true"`
-	IncludeChildren bool         `json:"include_children,omitempty"`
-	UnlinkChildren  bool         `json:"unlink_children,omitempty"`
-	IncludeParent   bool         `json:"include_parent,omitempty"`
-	DryRun          bool         `json:"dry_run,omitempty"`
-	ExpectedSeq     *int64       `json:"expected_sequence"`
-	Actor           *model.Actor `json:"actor"`
+	Status          string                `json:"status" required:"true"`
+	IncludeChildren bool                  `json:"include_children,omitempty"`
+	UnlinkChildren  bool                  `json:"unlink_children,omitempty"`
+	IncludeParent   bool                  `json:"include_parent,omitempty"`
+	DryRun          bool                  `json:"dry_run,omitempty"`
+	ExternalLinks   *[]model.ExternalLink `json:"external_links,omitempty"`
+	Repo            json.RawMessage       `json:"repo,omitempty"`
+	Parent          json.RawMessage       `json:"parent,omitempty"`
+	ExpectedSeq     *int64                `json:"expected_sequence"`
+	Actor           *model.Actor          `json:"actor"`
 }
 
 type statusChangeAnswer struct {
@@ -78,6 +79,7 @@ type statusChange struct {
 	statusChangeOptions
 	dryRun      bool
 	expectedSeq *int64
+	closeEdit   *closeBasisEdit
 }
 
 func parseStatusChange(input statusChangeInput) (statusChange, error) {
@@ -92,6 +94,10 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
+	edit, err := input.proposedCloseBasis(status)
+	if err != nil {
+		return statusChange{}, err
+	}
 	return statusChange{
 		status: status,
 		statusChangeOptions: statusChangeOptions{
@@ -100,6 +106,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		},
 		dryRun:      input.DryRun,
 		expectedSeq: input.ExpectedSeq,
+		closeEdit:   edit,
 	}, nil
 }
 
@@ -139,11 +146,17 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	if err == nil && change.status == "done" {
+		err = run.readClosingChecks(ctx, plan.steps)
+	}
 	if err == nil && plan.conflict != nil {
 		err = plan.conflict
 	}
+	if err == nil && !change.dryRun && len(run.closeReads) != 0 {
+		err = run.settleClosingChecks(ctx, plan.steps)
+	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -372,7 +385,7 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+		if _, err := s.authorizeManagementWrite(ctx, tx, writer, write, rows[write.key].provenSessions, nil, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}
@@ -417,6 +430,7 @@ type statusChangeRun struct {
 	named       issueWriteResult
 	namedRan    bool
 	moved       []statusChangeMove
+	closeReads  map[string]*closeCheckRead
 }
 
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
@@ -480,7 +494,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 func (run *statusChangeRun) namedIssue() (model.Issue, error) {
@@ -591,12 +605,11 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		}
 		return tx.Commit(ctx)
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}
-	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, run.key, parentStatusRuleActor, body)
+	commented, stored, err := s.queueIssueComment(ctx, tx, writes, issueOwner(run.key), parentStatusRuleActor, body)
 	if err != nil {
 		return err
 	}
@@ -605,7 +618,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 			return err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		return err
 	}
 	s.publish(ctx, appendedEvents(commented)...)
@@ -617,6 +630,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	call := issueWriteCall{
 		writer:      run.writer,
 		key:         step.key,
+		closeRead:   run.closeReads[step.key],
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
@@ -687,39 +701,4 @@ func claimedSessionName(id string) string {
 		return "a session"
 	}
 	return "`" + quoted + "`"
-}
-
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
-	if changed == nil {
-		changed = []statusChangeEntry{}
-	}
-	var conflict *parentStatusConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
-		return
-	}
-	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
-	s.writeAuthenticationError(refused, r, err)
-	var body errorBody
-	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
-		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
-		return
-	}
-	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
-}
-
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
-	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

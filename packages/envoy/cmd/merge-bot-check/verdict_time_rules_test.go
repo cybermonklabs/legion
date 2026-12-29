@@ -36,8 +36,9 @@ func contexts(required requiredSet) []string {
 }
 
 // TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
-// journal records a required run unless mergewindow.IsMergeOutputCheck names it, so a name added
-// to that set leaves the check's facts of a verdict too.
+// journal records a required run unless mergewindow.IsMergeOutputRun names it, which under rules
+// that pin no App is mergewindow.IsMergeOutputCheck, so a name added to that set leaves the
+// check's facts of a verdict too.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
 		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
@@ -56,6 +57,25 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	}
 	if held == 0 || left == 0 {
 		t.Fatalf("held %d and left out %d of %d required names; the cases must hold some and leave out some", held, left, len(names))
+	}
+}
+
+// The journal takes merge-bot only from an App other than the bot's own that the rules take it
+// from (mergewindow.IsMergeOutputRun), and holds asks the same: under rules that take merge-bot
+// from App 15368 and from the bot's App, a run of App 15368 is a fact of a verdict, and a run of
+// the bot's App or of an App the rules do not name is not.
+func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
+	actions, bot := int64(15368), mergewindow.MergeBotApp
+	required := requiredSet{{Context: checknames.MergeBotCheck, IntegrationID: &actions}, {Context: checknames.MergeBotCheck, IntegrationID: &bot}}
+	for _, tc := range []struct {
+		app  int64
+		want bool
+	}{{actions, true}, {bot, false}, {3, false}} {
+		run := verdictCheckRun{Name: checknames.MergeBotCheck}
+		run.App.ID = tc.app
+		if got := required.holds(run); got != tc.want {
+			t.Errorf("holds(merge-bot of App %d) = %v, want %v", tc.app, got, tc.want)
+		}
 	}
 }
 

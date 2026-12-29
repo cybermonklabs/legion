@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +27,6 @@ const (
 )
 
 var leftPullRequestMoment = time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)
-
-const correctionSentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z. " +
-	"Your issue's branch and your issue's pull request are on acme/widgets. " +
-	"Your work on this issue is on zeta/tools now."
-
-const leftPullRequestSentences = "The pull request acme/widgets#1251 is open on acme/widgets. " +
-	"The daemon does not apply GitHub events of that pull request to this issue."
 
 type leftPullRequestRig struct {
 	t       *testing.T
@@ -61,7 +55,7 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
 		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
@@ -152,12 +146,11 @@ func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(
 	r.corrects(workedRepo, "release/v7.1")
 
 	task := r.task()
-	if !strings.HasSuffix(task, correctionSentences+" "+leftPullRequestSentences) {
-		t.Fatalf("the task of a corrected issue whose pull request is open on the repository it left = %q, want it to end with %q",
-			task, correctionSentences+" "+leftPullRequestSentences)
-	}
-	if !strings.Contains(task, "Your issue's repository is zeta/tools (default branch release/v7.1);") {
-		t.Fatalf("the task = %q, want the repository the issue works now named before the correction", task)
+	wantPR := fmt.Sprintf("%s#%d", leftRepo, leftPullRequestNumber)
+	at := strings.Index(task, leftPullRequestMoment.Format(time.RFC3339))
+	if at < 0 || !strings.Contains(task[:at], workedRepo) || !strings.Contains(task[:at], "release/v7.1") ||
+		!strings.Contains(task[at:], wantPR) {
+		t.Fatalf("the corrected addressing = %q, want the current repository and branch before the correction time, and %q after it", task, wantPR)
 	}
 	if again := r.task(); again != task {
 		t.Fatalf("the second launch's task = %q, want the first's %q", again, task)
@@ -206,11 +199,10 @@ func TestRepositoryCorrectionNamesNoPullRequestWhereNoneIsOpenOnARepositoryTheIs
 			}
 			r.corrects(workedRepo, "release/v7.1")
 			task := r.task()
-			if !strings.HasSuffix(task, correctionSentences) {
-				t.Fatalf("the task = %q, want it to end with the correction's own sentences %q", task, correctionSentences)
-			}
-			if strings.Contains(task, "The pull request") {
-				t.Fatalf("the task = %q, want no sentence about a pull request left behind", task)
+			if !strings.Contains(task, leftPullRequestMoment.Format(time.RFC3339)) ||
+				strings.Contains(task, fmt.Sprintf("%s#%d", leftRepo, leftPullRequestNumber)) ||
+				strings.Contains(task, workedRepo+"#17") {
+				t.Fatalf("the corrected addressing = %q, want the correction time and no pull request reference", task)
 			}
 		})
 	}
@@ -221,8 +213,8 @@ func TestRepositoryCorrectionNamesNoPullRequestForAnIssueNoCorrectionHasReached(
 	r := newLeftPullRequestRig(t)
 	r.opens(leftRepo, leftPullRequestNumber, record.PullRequestOpen)
 	task := r.task()
-	if strings.Contains(task, "The pull request") || strings.Contains(task, "changed your issue's repository") {
-		t.Fatalf("the task of an issue no correction has reached = %q, want neither the correction's sentences nor the pull request's", task)
+	if strings.Contains(task, fmt.Sprintf("%s#%d", leftRepo, leftPullRequestNumber)) || strings.Contains(task, leftPullRequestMoment.Format(time.RFC3339)) {
+		t.Fatalf("the addressing of an uncorrected issue = %q, want neither a correction time nor a pull request reference", task)
 	}
 	if !strings.HasSuffix(task, RepositoriesClause([]string{"acme", "zeta"})) {
 		t.Fatalf("the task = %q, want it to end with the reach clause", task)

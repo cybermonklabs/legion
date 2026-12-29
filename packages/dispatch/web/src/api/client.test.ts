@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
+import {
+  beginNamedPress,
+  identifyBrowserUser,
+  type NamedPress,
+  startBrowserVisit,
+} from "../lib/browser-timings";
 import {
   ApiError,
   createApiClient,
@@ -10,6 +17,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -140,6 +148,22 @@ test("a POST answered with no route is sent again with the same body", async () 
     title: "Ship the widgets",
   });
   expect(second?.init?.body).toBe(first?.init?.body);
+});
+
+test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {
+  const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  await api.rebuildArtifact(
+    "artifact-1",
+    { deleteCount: 2, markdown: "# Notes\n" },
+    { key: "rebuild-1" }
+  );
+  await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
+  expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
+    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+  ]);
 });
 
 test("a 404 NOT_FOUND for a resource the server does not know is not sent again", async () => {
@@ -347,7 +371,9 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
   await expect(reader.read()).rejects.toBe(reason);
 });
 
-test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
+
+test("every request names the page build and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -372,24 +398,85 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
       { key: "upload-1" }
     );
     expect(
-      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
-        new Headers(init?.headers).get("Dispatch-Web-Build")
-      )
+      [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
+        const headers = new Headers(init?.headers);
+        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+      })
     ).toEqual([
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
+      ["/assets/index-current.js", CAPABILITIES],
+      ["/assets/index-current.js", CAPABILITIES],
+      ["/assets/index-current.js", CAPABILITIES],
+      ["/assets/index-current.js", CAPABILITIES],
     ]);
   } finally {
     script.remove();
   }
 });
 
-test("a page with no build names none", async () => {
+test("a page with no build names none, and still names its capabilities", async () => {
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
   ]);
   await createApiClient(stub.fetch).whoAmI();
-  expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
+  const headers = new Headers(stub.requests[0]?.init?.headers);
+  expect(headers.get("Dispatch-Web-Build")).toBeNull();
+  expect(headers.get("Dispatch-Web-Capabilities")).toBe(CAPABILITIES);
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`the Inbox's ${kind} thread read times only an Inbox press and preserves its answer`, async () => {
+    const rumSpies = spyOnRum("changed");
+    const originalURL = location.href;
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const answer: CommentRead | MessageRead =
+      kind === "comment"
+        ? ({ comment: { id: "root" }, replies: [] } as unknown as CommentRead)
+        : ({ message: { id: "root" }, replies: [] } as unknown as MessageRead);
+    const stub = scriptedFetch([
+      () => Response.json(answer),
+      () =>
+        Response.json(answer, {
+          headers: { "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17" },
+        }),
+      () => Response.json(answer),
+    ]);
+    const client = createApiClient(stub.fetch);
+    try {
+      history.replaceState(null, "", "/");
+      startBrowserVisit("/", "/", "inbox", undefined);
+      const read = (press?: NamedPress): Promise<unknown> =>
+        kind === "comment"
+          ? client.getComment("root", press)
+          : client.getMessage("CORE-1", "root", press);
+      expect(await read()).toEqual(answer);
+      const press = beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: null,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      });
+      expect(press).toBeDefined();
+      expect(await read(press)).toEqual(answer);
+      expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
+      const params: Readonly<Record<string, string>> =
+        kind === "comment" ? { id: "root" } : { id: "root", key: "CORE-1" };
+      const route = press?.request?.fields.request_route ?? "";
+      const filled = route.replace(/\{(\w+)\}/g, (_, name: string) => params[name] ?? "");
+      expect(filled).toBe(stub.requests[1]?.path);
+      expect(await read()).toEqual(answer);
+      expect(
+        stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
+      ).toEqual([null, "1", null]);
+      const path =
+        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root";
+      expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
+    } finally {
+      identifyBrowserUser(undefined);
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      rumSpies.mockRestore();
+    }
+  });
+}

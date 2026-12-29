@@ -24,6 +24,7 @@ go_test(
         "plan_test.go",
         "solve_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/cleangroups/cleangroups_test.tsv",
     embed = [":cleangroups"],
     tools = ["git"],
 )

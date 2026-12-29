@@ -1,7 +1,7 @@
 ---
 title: Dispatch search
 parent: dispatch-server
-depends_on: [dispatch-documents, dispatch-posts, dispatch-asks, dispatch-issues, dispatch-projects, dispatch-versions]
+depends_on: {dispatch-documents: build, dispatch-posts: build, dispatch-asks: build, dispatch-issues: build, dispatch-projects: build, dispatch-versions: build}
 paths:
   - packages/envoy/internal/dispatch/store/searchtest
   - packages/envoy/internal/dispatch/searchorigin
@@ -11,4 +11,12 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/search_conditions.go
   - packages/envoy/dispatchwire/search
   - packages/envoy/dispatchwire/events/search.go
+  - packages/envoy/cmd/dispatch/settings_search.go
+  - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
+  - packages/envoy/cmd/dispatch/settings_search_test.go
+  - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
+  - packages/envoy/internal/dispatch/api/search.go
+  - packages/envoy/internal/dispatch/api/deps_search.go
+  - packages/envoy/internal/dispatch/api/server_search_state.go
+  - packages/envoy/internal/dispatch/api/testserver_search_test.go
 ---

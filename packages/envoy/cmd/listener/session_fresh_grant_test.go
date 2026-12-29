@@ -38,14 +38,14 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
-		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
+		delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}
 		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 		unlock()
 		return refusal, outcome
 	}
@@ -62,8 +62,8 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
 		refusal, _ := register(t, "ses_refused_read")
-		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, deliveryReasonNoGrant)
+		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, refusedNoGrant)
 		}
 	})
 }

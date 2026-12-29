@@ -7,7 +7,7 @@ import {
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
+  type ToolCallMessagePartProps,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -25,11 +25,14 @@ import {
   type CompositionEvent,
   createContext,
   type ReactNode,
+  type Ref,
   type RefObject,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -41,6 +44,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -96,15 +100,19 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
+import { ActivityPills } from "./ActivityPills";
+import type { Activity } from "./activity";
+import { BackgroundResult } from "./BackgroundResult";
+import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
+import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -116,7 +124,13 @@ export const TOOL_TEXT_NAMES = {
   result: "Tool call result",
 } as const;
 
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
+const ToolCall = ({
+  toolName,
+  argsText,
+  result,
+  isError,
+  title,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const previewAsk = useAuiState(
     (state) =>
@@ -151,14 +165,27 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
+        <TruncatedText
+          className={
+            title === undefined ? "min-w-0 font-semibold" : "max-w-1/2 shrink-0 font-semibold"
+          }
+          title={toolName}
+        >
+          {toolName}
+        </TruncatedText>
+        {title === undefined ? null : (
+          <TruncatedText className="min-w-0" title={title}>
+            {title}
+          </TruncatedText>
         )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
+        {failed ? (
+          <span className={`shrink-0 ${dangerText}`}>failed</span>
+        ) : result === undefined ? (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>running…</span>
+        ) : (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>done</span>
+        )}
+        <span className={`ml-auto shrink-0 ${disclosureButtonText}`}>
           <ChevronIcon expanded={expanded} />
         </span>
       </button>
@@ -210,41 +237,22 @@ function useThoughtSeconds(thinking: boolean): number | undefined {
 }
 
 const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
   const thinking = status.type === "running";
   const seconds = useThoughtSeconds(thinking);
-  const [pressed, setPressed] = useState<boolean>();
-  const expanded = pressed ?? thinking;
+  const [expanded, setExpanded] = useState(true);
   const wordsId = useId();
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
   return (
-    <div className="my-1" data-testid="agent-reasoning">
+    <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <DisclosureToggle
         controls={wordsId}
         expanded={expanded}
         label={
           thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
         }
-        onToggle={() => setPressed(!expanded)}
+        onToggle={() => setExpanded((open) => !open)}
         testId="agent-reasoning-toggle"
       />
-      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
-        {expanded ? (
-          <MarkdownBody
-            taskComments={WHOLE_TEXT}
-            elementTiming={
-              rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
-            }
-            markdown={markdown}
-            preservePaintedNodes
-            resolveReferences={!running}
-            softBreaks="line"
-            surface="agent-turn-reasoning"
-            wholeText
-          />
-        ) : null}
-      </div>
+      {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
     </div>
   );
 };
@@ -282,7 +290,19 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
+  data.backgroundJobs === undefined ? (
+    <GenericEventPart data={data} />
+  ) : (
+    <BackgroundResult
+      body={data.body}
+      jobsTruncated={data.backgroundJobsTruncated}
+      jobs={data.backgroundJobs}
+      source={data.source}
+    />
+  );
+
+function GenericEventPart({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const previewEnd = eventPreviewEnd(body);
@@ -330,7 +350,7 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, cod
       ) : null}
     </>
   );
-};
+}
 
 const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
 
@@ -448,6 +468,10 @@ function AssistantMessage(): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  const newest = useAuiState(
+    (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
+  );
+  const reasoningTurn = useMemo(() => ({ newest, running, turn }), [newest, running, turn]);
   if (fromDispatch) {
     return (
       <div
@@ -484,12 +508,16 @@ function AssistantMessage(): ReactNode {
           writing…
         </p>
       ) : null}
-      <MessagePrimitive.Parts
-        components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-      />
+      <ReasoningTurn.Provider value={reasoningTurn}>
+        <MessagePrimitive.Parts
+          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+        />
+      </ReasoningTurn.Provider>
     </div>
   );
 }
+
+const TURNS_RELEASE = "400% 0px";
 
 const SHOWN_COMMANDS = 50;
 
@@ -885,6 +913,8 @@ export interface StopPresentation {
 }
 
 export function AgentThread({
+  activity,
+  activityShown = false,
   commands,
   composer,
   contentIds,
@@ -897,6 +927,7 @@ export function AgentThread({
   held,
   historyPages,
   initialPlace,
+  lineHold,
   modes,
   notice,
   onPickMode,
@@ -908,10 +939,13 @@ export function AgentThread({
   sendAgain,
   sends,
   sessionId,
+  showRest,
   stop,
   storedPending,
   submittedAt,
 }: {
+  activity?: Activity | undefined;
+  activityShown?: boolean;
   commands: readonly AgentStreamCommand[] | undefined;
   composer: ThreadComposerRuntime;
   contentIds: readonly string[];
@@ -924,6 +958,7 @@ export function AgentThread({
   held: boolean;
   historyPages?: number | undefined;
   initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -935,11 +970,13 @@ export function AgentThread({
   sendAgain?: SendAgainControl;
   sends: SessionSends;
   sessionId: string;
+  showRest?: (() => void) | undefined;
   stop?: StopPresentation;
   storedPending?: boolean;
   submittedAt?: RefObject<Event | undefined>;
 }): ReactNode {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const floorSpacer = useRef<HTMLDivElement>(null);
   const follow = useLiveFollow({
     contentIds,
     earlierIds,
@@ -950,9 +987,25 @@ export function AgentThread({
     onPlace,
     ownSendCount,
     replayCount,
+    spacer: floorSpacer,
     storedPending,
     viewport,
   });
+  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
+  useEffect(() => {
+    if (showRest !== undefined) startTransition(showRest);
+  }, [showRest]);
+  const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
+  const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
+    attribute: "data-message-id",
+    release: TURNS_RELEASE,
+    root: viewport,
+  });
+  const columnWidth = useColumnWidth(turnList);
+  const reasoningThread = useMemo(
+    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
+    [columnWidth, follow.holdLine, nearTurns]
+  );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
       if (message.role !== "user" && message.role !== "assistant") return null;
@@ -1020,7 +1073,7 @@ export function AgentThread({
           <ThreadPrimitive.Viewport
             aria-label="Transcript"
             autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
+            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
             data-live-thread=""
             data-testid="agent-thread"
             onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
@@ -1031,7 +1084,7 @@ export function AgentThread({
             scrollToBottomOnThreadSwitch={false}
           >
             {}
-            <div className="flow-root">
+            <div className="flow-root" ref={setTurnList}>
               {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                 <EarlierTurnsControl
                   control={earlierTurns}
@@ -1059,10 +1112,17 @@ export function AgentThread({
                 <SendAgainContext.Provider
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
-                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  <ReasoningThread.Provider value={reasoningThread}>
+                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  </ReasoningThread.Provider>
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+              ref={floorSpacer}
+            />
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
             <button
@@ -1077,6 +1137,16 @@ export function AgentThread({
           )}
         </div>
       </ErrorBoundary>
+      {activity === undefined ? null : (
+        <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+          <ActivityPills
+            key={sessionId}
+            paneShown={activityShown}
+            plan={activity.plan}
+            subagents={activity.subagents}
+          />
+        </ErrorBoundary>
+      )}
       {}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root

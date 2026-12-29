@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 )
 
-// The package's broker serves a tmux pane's own identity as the secrets broker does: the tmux
-// runtime's client registers the pane's session and key under the box's machine identity, as a
-// daemon on dispatch_token_broker reaches the broker (withDaemonIdentity), and the pane then trades
-// under the pane-session subject token type, naming the machine the registration answered, its
-// session and a DPoP proof of its key. Only that key's trade is admitted, for a token of the
-// session alone, never of legion-status, and the release ends the registration.
 func TestTheScratchBrokerServesATmuxPanesRegistrationAndItsTrade(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -332,7 +332,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, graphTestOptions: graphTestOptions{referencesBound: referencesClosureBound}})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -507,7 +507,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, graphTestOptions: graphTestOptions{referencesBound: referencesClosureBound}})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -1045,24 +1045,6 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
-func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
-	handler, issueKey, _ := issueReferencesNameFixture(t)
-	target := "/api/v1/issues/" + issueKey + "/references"
-	before := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target)
-
-	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
-	defer restore()
-	answered := listRead(t, handler, target, listReadOptions{trees: true, etag: before})
-	what := fmt.Sprintf("GET %s at display parser version %d", target, pmdoc.DisplayTreeVersionNow())
-	if got := listETagOf(t, answered, what); got == before {
-		t.Errorf("%s answers the ETag %s the version before it gave", what, before)
-	}
-}
-
 func graphRequest(t *testing.T, handler http.Handler, query url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+query.Encode(), nil, "alice")
@@ -1075,6 +1057,43 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 		t.Fatalf("GET /api/v1/references?%s: status=%d body=%s", query.Encode(), response.Code, response.Body.String())
 	}
 	return decodeBody[model.GraphReferences](t, response)
+}
+
+func TestReferenceNameReadKeepsTheNodeWithoutEdges(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "NAMES")
+	mentioned := createReferenceAPIIssue(t, handler, "NAMES")
+	createReferenceAPIProject(t, handler, "CITES")
+	source := createReferenceAPIIssue(t, handler, "CITES")
+	ref := "dispatch://" + mentioned.Key + "/spec"
+	posted := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages",
+		map[string]any{"body": "Use the requirements in " + ref, "actor": sessionActor()})
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("make backlink: %d %s", posted.Code, posted.Body)
+	}
+	target := "/api/v1/references?to=" + url.QueryEscape(ref)
+	read := func(path string) (json.RawMessage, []json.RawMessage, int) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read reference: %d %s", response.Code, response.Body)
+		}
+		body := decodeBody[struct {
+			Node  json.RawMessage   `json:"node"`
+			Edges []json.RawMessage `json:"edges"`
+		}](t, response)
+		return body.Node, body.Edges, response.Body.Len()
+	}
+	fullNode, fullEdges, fullBytes := read(target)
+	if len(fullEdges) != 1 || !strings.Contains(string(fullNode), mentioned.Key) {
+		t.Fatalf("control did not read the intended document and its backlink: node=%s edges=%v", fullNode, fullEdges)
+	}
+	node, edges, size := read(target + "&view=node")
+	if !bytes.Equal(node, fullNode) || len(edges) != 0 || size >= fullBytes {
+		t.Fatalf("name read got %d edges and %d bytes; want the same node, zero edges and fewer than %d bytes", len(edges), size, fullBytes)
+	}
+	t.Logf("reference response bytes: full=%d node-only=%d", fullBytes, size)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1112,8 +1131,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	if want := (model.GraphNode{
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,
-		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key},
+		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})},
 		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: legion.PrimaryArtifactID}),
 	}); !reflect.DeepEqual(incoming.Node, want) {
 		t.Fatalf("queried node = %#v; want %#v", incoming.Node, want)
 	}
@@ -1126,8 +1146,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	wantNode := model.GraphNode{
 		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
 		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
-		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: acme.PrimaryArtifactID})},
+		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
@@ -119,6 +120,10 @@ func (p threadPage) args(key string) []any {
 	return []any{key, p.author, at, id, p.limit}
 }
 
+func (p threadPage) commentArgs(key, artifact string) []any {
+	return append(p.args(key), artifact, p.person)
+}
+
 type selectedThreads struct {
 	positions []threadPosition
 	before    *string
@@ -176,7 +181,7 @@ type commentThreadPage struct {
 	Remaining int                `json:"remaining"`
 }
 
-var commentThreadPageQuery = `
+var commentThreadsWith = `
  with threads as (
   select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
   from comments
@@ -187,11 +192,25 @@ var commentThreadPageQuery = `
    and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
    and ($7 = '' or bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
- )` + selectThreadPage
+ )`
 
-func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+// Historical replies can point to other replies. Walk only the descendants
+// of this artifact page's selected roots, without changing unscoped pages.
+const scopedCommentThreadRows = `
+ with recursive thread_ids as (
+  select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
+  union all
+  select c.id from comments c join thread_ids parent on c.reply_to = parent.id
+  where c.issue_key = $2 and c.ask_id is null
+ )
+ select ` + inboxsql.CommentColumns + `
+ from comments where id in (select id from thread_ids) order by created_at, id`
+
+var commentThreadPageQuery = commentThreadsWith + selectThreadPage
+
+func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -199,10 +218,14 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	rows, err := pool.Query(ctx, `select `+inboxsql.CommentColumns+`
+	statement := `select ` + inboxsql.CommentColumns + `
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
-  order by created_at, id`, selected.ids(), key)
+  order by created_at, id`
+	if artifact != "" {
+		statement = scopedCommentThreadRows
+	}
+	rows, err := pool.Query(ctx, statement, selected.ids(), key)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -210,7 +233,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if err != nil {
 		return commentThreadPage{}, err
 	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	comments, err = s.hydrateCommentReads(ctx, pool, everyReader, who, comments)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -219,6 +242,14 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 		indexes[pos.id] = i
 		result.Threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity()}
 	}
+	parents := make(map[string]string)
+	if artifact != "" {
+		for _, comment := range comments {
+			if comment.ReplyTo != nil {
+				parents[comment.ID] = *comment.ReplyTo
+			}
+		}
+	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
@@ -226,7 +257,19 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 		if read.ReplyTo == nil {
 			result.Threads[indexes[read.ID]].Comment = read
 		} else {
-			thread := &result.Threads[indexes[*read.ReplyTo]]
+			index, ok := indexes[*read.ReplyTo]
+			if !ok {
+				ancestor := *read.ReplyTo
+				for ancestor != "" && !ok {
+					ancestor = parents[ancestor]
+					index, ok = indexes[ancestor]
+				}
+				if !ok {
+					continue
+				}
+			}
+			indexes[read.ID] = index
+			thread := &result.Threads[index]
 			thread.Replies = append(thread.Replies, read)
 		}
 	}
@@ -311,9 +354,9 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-  join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
-  order by picked.pos`
+	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + askReadFromByKey + `
+		where a.id = any($1::uuid[])
+		order by array_position($1::uuid[], a.id)`
 )
 
 func askThreadPageStatement(stateFilter string) string {
@@ -353,21 +396,35 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
-	if err != nil {
+	ids := selected.ids()
+	var stage pgx.Batch
+	var asks []model.Ask
+	var lastReplies map[string]model.AskLastReply
+	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids, refs.VisibilityArg(who))
+	var threads *listedAskThreadRows
+	if withThread {
+		threads = &listedAskThreadRows{includeAnswers: true}
+	}
+	apply := queueAskListDetails(ctx, &stage, who, ids, threads, trees)
+	if err := pool.SendBatchInOneTrip(ctx, &stage).Close(); err != nil {
 		return askThreadPage{}, err
 	}
-	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees)
-	if err != nil {
+	if err := apply(askReadPointers(asks)); err != nil {
 		return askThreadPage{}, err
 	}
+	if threads != nil {
+		if err := s.completeListedAskThreads(ctx, nil, who, ids, threads, trees); err != nil {
+			return askThreadPage{}, err
+		}
+	}
+	reads := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
 	for i, read := range reads {
 		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
 	}
 	return result, nil
 }
 
-func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool) ([]issueAskRow, error) {
+func (s *server) shapeIssueAskRows(ctx context.Context, asks []model.Ask, lastReplies map[string]model.AskLastReply, threads *listedAskThreadRows, trees bool) []issueAskRow {
 	reader := s.readDisplayTrees(ctx, trees)
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
@@ -376,12 +433,11 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if reply, ok := lastReplies[ask.ID]; ok {
 			rows[i].LastReply = &reply
 		}
-	}
-	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
-			return nil, err
+		if threads != nil {
+			thread := threads.shape(ask.ID, reader)
+			rows[i].Thread = &thread
 		}
 	}
 	reader.resolve()
-	return rows, nil
+	return rows
 }

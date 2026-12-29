@@ -13,10 +13,12 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
@@ -63,8 +65,9 @@ function renderPage(
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
-  meErrorStatus: () => number | undefined = () => undefined
+  beforeMe?: () => void | Promise<void>
 ) {
+  const { list: boardIssues } = answerBoardReads([]);
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
@@ -76,10 +79,7 @@ function renderPage(
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
   const getMe = spyOn(api, "getMe").mockImplementation(async () => {
-    const status = meErrorStatus();
-    if (status !== undefined) {
-      throw new ApiError(status, { code: "UNAVAILABLE", error: "Unavailable" });
-    }
+    if (beforeMe !== undefined) await beforeMe();
     return {
       admin: login === "admin@example.com",
       kind: "user",
@@ -96,9 +96,14 @@ function renderPage(
   });
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -139,7 +144,7 @@ function renderPage(
     listProjectArchitectureSources,
     getProjectAsksWaitingCount,
     getMyState,
-    listIssues,
+    boardIssues,
     listProjectArtifacts,
     listProjects,
     queryClient,
@@ -282,17 +287,20 @@ test.each([403, 500])("Access retries an identity read returning %i", async (sta
     0,
     [],
     "full",
-    () => (available ? undefined : status)
+    () => {
+      if (!available) throw new ApiError(status, { code: "UNAVAILABLE", error: "Unavailable" });
+    }
   );
   try {
-    expect(await screen.findByText("operators")).toBeInTheDocument();
-    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
     const error = await screen.findByRole("alert");
+    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
     expect(error).toHaveTextContent("Could not check project access permissions.");
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     available = true;
     await userEvent.setup().click(within(error).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("switch")).toBeInTheDocument();
+    expect(await screen.findByText("operators")).toBeInTheDocument();
   } finally {
     page.restore();
   }
@@ -324,10 +332,95 @@ test("a restricted owner does not see project edit controls", async () => {
     "restricted"
   );
   try {
-    await screen.findByText("guest@example.com");
+    await screen.findByText(coreAccess.owner);
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(people.queryByText("No people on the access list.")).not.toBeInTheDocument();
   } finally {
+    page.restore();
+  }
+});
+
+test("a limited member's Access page lists only themself and the owner", async () => {
+  const guest = "guest@example.com";
+  const other = "other@example.com";
+  const record = {
+    ...coreAccess,
+    owner: coreAccess.owner.toUpperCase(),
+    people: [coreAccess.owner, guest, other],
+    groups: ["operators"],
+    not_signed_in: [other, guest],
+  };
+  let memberReads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.get("/api/v2/members", () => {
+      memberReads += 1;
+      return Response.json(
+        { code: "ADMIN_REQUIRED", error: "Administrator required" },
+        { status: 403 }
+      );
+    })
+  );
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    guest,
+    0,
+    [],
+    "restricted",
+    () => identity.promise
+  );
+  try {
+    await screen.findByRole("region", { name: "People on the access list" });
+    expect(screen.queryByText(other)).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    identity.resolve();
+    await screen.findByText(guest);
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    expect(memberReads).toBe(0);
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByText(other)).not.toBeInTheDocument();
+    expect(people.getByText(coreAccess.owner)).toBeInTheDocument();
+    expect(people.getByText(guest)).toBeInTheDocument();
+    expect(people.queryByText("Not signed in yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Groups on the access list" })
+    ).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  { status: 403, error: new ApiError(403, { code: "FORBIDDEN", error: "Forbidden" }) },
+  { status: 404, error: notOfferedYetError() },
+])("Access explains why the list is hidden when identity returns $status", async ({ error }) => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    coreAccess.owner,
+    0,
+    [],
+    "full",
+    () => identity.promise
+  );
+  try {
+    const people = within(await screen.findByRole("region", { name: "People on the access list" }));
+    identity.reject(error);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check project access permissions.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
     page.restore();
   }
 });
@@ -347,6 +440,42 @@ test("removing a person gives focus to the access list heading", async () => {
     await screen.findByText("No people on the access list.");
     expect(screen.getByRole("heading", { name: "People on the access list" })).toHaveFocus();
   } finally {
+    page.restore();
+  }
+});
+
+test("while an access change is out, the Remove that sent it keeps the focus and no button of the panel sends another", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  const change = async ({ request }: { request: Request }) => {
+    sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    await saved.promise;
+    return Response.json({ ...coreAccess, people: [] });
+  };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", change),
+    http.put("/api/v2/projects/CORE/access/persons/:email", change)
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
+    await user.type(screen.getByLabelText("Email to add"), "new@example.com");
+    await user.type(screen.getByLabelText("New owner's email"), "new@example.com");
+    await pressHeld(user, remove, { name: "Remove", sent: () => sent.length });
+    expect(remove).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Add person", "Transfer ownership"]) {
+      const submit = screen.getByRole<HTMLButtonElement>("button", { name });
+      expect(heldNotDisabled(submit, name), `${name} is held`).toBe(true);
+      await user.click(submit);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toHaveLength(1);
+    saved.resolve();
+    await screen.findByText("No people on the access list.");
+  } finally {
+    saved.resolve();
     page.restore();
   }
 });
@@ -470,6 +599,32 @@ test("the bare project path opens on Issues with the filter parameters forwarded
     expect(await screen.findByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
   } finally {
     page.restore();
+  }
+});
+
+test("an old Delivery or Pipeline tab address opens on Issues, even with an architecture source, and neither tab is offered", async () => {
+  for (const tab of ["delivery", "pipeline"]) {
+    const page = renderPage(
+      `/projects/CORE/${tab}?from=2026-12-01T00%3A00%3A00Z`,
+      undefined,
+      "alice",
+      0,
+      [coreSource]
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/issues")
+      );
+      expect(await screen.findByRole("tab", { name: "Issues" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Delivery" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Pipeline" })).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+    }
   }
 });
 
@@ -859,6 +1014,7 @@ function todo(key: string, title: string): IssueSummary {
 
 test("a move refused on one project's board leaves no refusal above the board the reader goes back to", async () => {
   const user = userEvent.setup();
+  const restoreViewport = installBoardViewport().restore;
   const viewKey = "dispatch.project.issue-view:alice";
   window.localStorage.setItem(viewKey, "board");
   const page = renderPage(
@@ -882,8 +1038,8 @@ test("a move refused on one project's board leaves no refusal above the board th
       },
     ]
   );
-  page.listIssues.mockImplementation(async (options = {}) =>
-    options.project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
+  page.boardIssues.mockImplementation(async ({ project } = {}) =>
+    project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
   );
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(409, { code: "CONFLICT", error: "CORE-1 is blocked by CORE-2" })
@@ -901,6 +1057,7 @@ test("a move refused on one project's board leaves no refusal above the board th
   } finally {
     patchIssue.mockRestore();
     page.restore();
+    restoreViewport();
     window.localStorage.removeItem(viewKey);
   }
 });

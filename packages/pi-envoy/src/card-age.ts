@@ -236,6 +236,11 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
   return times;
 }
 
+export async function readCardTimesAhead(entries: readonly unknown[]): Promise<void> {
+  await recordedDeliveries.advance(entries);
+  await foldBranchTimes.advance(entries);
+}
+
 function cardText(message: unknown): CardText | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (!("role" in message) || message.role !== "custom") return undefined;

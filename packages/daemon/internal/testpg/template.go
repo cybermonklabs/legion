@@ -25,9 +25,31 @@ func Clone(t testing.TB, prefix string) string {
 	return shared.Clone(t, prefix)
 }
 
+// PreparedName prepares this run's immutable template without making a spare clone.
+func PreparedName(t testing.TB) string {
+	t.Helper()
+	return shared.PreparedName(t)
+}
+
+// ClonePrepared clones a prepared daemon database and loads this process's SQL checks from it.
+func ClonePrepared(t testing.TB, prefix, name string) string {
+	t.Helper()
+	dsn := shared.ClonePrepared(t, prefix, name)
+	ctx := t.Context()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the cloned template: %v", err)
+	}
+	defer st.Close()
+	if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	return dsn
+}
+
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
+	st, err := store.OpenGated(context.Background(), Clone(t, prefix), pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -77,7 +99,7 @@ func ForProject(pool store.TxPool) store.TxPool {
 var projectPools sync.Map
 
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}

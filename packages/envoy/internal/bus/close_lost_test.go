@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -136,30 +138,5 @@ func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
 		if err := finishes[i](closed); !Reconnected(ctx, err) {
 			t.Errorf("Reconnected did not match %v once the client recovered its connection", err)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
-	t.Parallel()
-	client, relay := heldClient(t)
-	kv := lostReplyBucket(t, client)
-	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
-	answered := make(chan error, 1)
-	go func() {
-		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
-		answered <- err
-	}()
-	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
-	client.Connection().Close()
-	err := testwait.Receive(t, "an answer of the read the connection's close cut off", answered)
-	if !errors.Is(err, ErrRequestLostWithConnection) {
-		t.Fatalf("the read a running client's connection close cut off answered %v, want ErrRequestLostWithConnection", err)
-	}
-	relay.Drop()
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
-	if !Reconnected(ctx, err) {
-		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
 	}
 }

@@ -34,7 +34,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig, fixture.project, method, fixture.path(pattern))
+		response := call.sendAs(t, rig, fixture, method, pattern)
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -57,14 +57,19 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 
 type v2CreateCall struct {
 	postCall
-	id     func(everyKindFixture) string
-	daemon bool
+	id           func(everyKindFixture) string
+	daemon       bool
+	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, project, method, path string) *httptest.ResponseRecorder {
+func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
+	if c.sendPrepared != nil {
+		return c.sendPrepared(t, rig, fixture, method, pattern)
+	}
+	path := fixture.path(pattern)
 	if c.daemon {
-		return rig.asProjectDaemon(t, method, path, project, c.body)
+		return rig.asProjectDaemon(t, method, path, fixture.project, c.body)
 	}
 	if method == http.MethodPost {
 		return c.send(t, rig.handler, path)
@@ -104,6 +109,13 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
 	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
 	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/issues/{key}/notice-comments": {
+		postCall: postCall{succeeds: true, body: map[string]any{
+			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
+			"actor": map[string]string{"kind": "session", "id": "legion-daemon:LOCK"},
+		}},
+		daemon: true,
+	},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
 		id:       func(f everyKindFixture) string { return f.unloadable },
@@ -111,6 +123,18 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
+	},
+	"POST /api/v2/issues/{key}/parent-approvals": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			request, _ := parentApprovalCreateRequest(t, rig.handler, fixture.issue, rig.broker.Says)
+			path := strings.Replace(pattern, "{key}", request.Path["key"], 1)
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request.As.Broker.presenting(t, method, path, request.As.Token, request.Body))
+			requireTaken(t, "record a new parent approval", response, http.StatusCreated)
+			return response
+		},
 	},
 	"POST /api/v2/artifacts/{id}/restores":         {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":  {postCall: noObject},

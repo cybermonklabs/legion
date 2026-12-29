@@ -26,13 +26,13 @@ const (
 
 func laterEntry() contractEntry {
 	return contractEntry{id: laterTestContract, slug: "later", bands: []stateNarrowing{
-		{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "claimsToRefresh, the later test entry's key"},
+		{contract: laterTestContract, state: withoutIntakeGiveUps, dropped: "intakeGiveUps, the later test entry's key"},
 	}}
 }
 
 func earlierEntry() contractEntry {
 	return contractEntry{id: earlierTestContract, slug: "earlier", bands: []stateNarrowing{
-		{contract: earlierTestContract, state: withoutWakesWaiting, dropped: "wakesWaiting, the earlier test entry's key"},
+		{contract: earlierTestContract, state: withoutDispatchCredential, dropped: "dispatchCredential, the earlier test entry's key"},
 	}}
 }
 
@@ -51,6 +51,24 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 		t.Fatalf("build a registry of %d test entries under the stamp %q: %v", len(entries), stamp, err)
 	}
 	return built
+}
+
+//nolint:paralleltest // Replaces the package's contract registry.
+func TestContractNumberNamesOnlyRegisteredEntries(t *testing.T) {
+	built := testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry())
+	installContractRegistry(t, built)
+	for _, tc := range []struct {
+		id, want int
+		found    bool
+	}{
+		{laterTestContract, LastNumberedContract + 1, true},
+		{earlierTestContract, LastNumberedContract + 2, true},
+		{strayTestContract, 0, false},
+	} {
+		if got, ok := ContractNumber(tc.id); got != tc.want || ok != tc.found {
+			t.Errorf("ContractNumber(%d) = %d, %t; want %d, %t", tc.id, got, ok, tc.want, tc.found)
+		}
+	}
 }
 
 func installContractRegistry(t *testing.T, built *contractRegistry) {
@@ -182,10 +200,10 @@ func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 		{LastNumberedContract + 2, true, true},
 	} {
 		body := stateStating(t, handler, "127.0.0.1:40000", tc.contract)
-		_, carriesA := claimsToRefreshServed(t, body)
-		_, carriesB := wakesServed(t, body)
+		_, carriesA := keysOf(t, body)["intakeGiveUps"]
+		_, carriesB := keysOf(t, body)["dispatchCredential"]
 		if carriesA != tc.carriesA || carriesB != tc.carriesB {
-			t.Errorf("a caller at %d is served A's claimsToRefresh: %t and B's wakesWaiting: %t, want %t and %t",
+			t.Errorf("a caller at %d is served A's intakeGiveUps: %t and B's dispatchCredential: %t, want %t and %t",
 				tc.contract, carriesA, carriesB, tc.carriesA, tc.carriesB)
 		}
 		var marked struct {
@@ -206,9 +224,9 @@ func everyTableEntry() contractEntry {
 	return contractEntry{
 		id: laterTestContract, slug: "every-table",
 		bands: []stateNarrowing{
-			{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "the every-table entry's band"}},
+			{contract: laterTestContract, state: withoutIntakeGiveUps, dropped: "the every-table entry's band"}},
 		valueStrips:     []valueStrip{{state: withoutUnadmittedHeldWords, dropped: "the every-table entry's strip"}},
-		standIns:        []standIn{{contract: laterTestContract, state: withMaxFixAttempts}},
+		standIns:        []standIn{{contract: laterTestContract, state: withReviewRoundCap}},
 		answers:         []Answer{{ID: everyTableAnswer, Routes: []string{"POST /legion/v1/every-table"}, Since: laterTestContract}},
 		answerRoutes:    []answerRoutes{{answer: AnswerEmptyObject, routes: []string{"POST /legion/v1/every-table/empty"}}},
 		identityAnswers: []AnswerID{everyTableAnswer},
@@ -266,9 +284,9 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 			len(strips), strips[len(strips)-1].dropped, frozen)
 	}
 	standing := standIns()
-	if len(standing) != len(frozenStandIns)+1 || standing[len(standing)-1].contract != number {
-		t.Errorf("standIns() holds %d rows, the last at %d, want the %d frozen and then the entry's at %d",
-			len(standing), standing[len(standing)-1].contract, len(frozenStandIns), number)
+	if len(standing) != 1 || standing[0].contract != number {
+		t.Errorf("standIns() holds %d rows, the last at %d, want the entry's alone at %d",
+			len(standing), standing[len(standing)-1].contract, number)
 	}
 
 	answers := Answers()
@@ -352,8 +370,8 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 		t.Errorf("RemovedRoutes() = %v, want the frozen route at %d and the entry's at %d", removed, childRouteRemovedContract, number)
 	}
 	accepted := AcceptedByName()
-	if len(accepted) != len(frozenAcceptedByName)+1 || accepted[len(accepted)-1].Field != "everyTable" || accepted[len(accepted)-1].LeftAt != number {
-		t.Errorf("AcceptedByName() = %+v, want the frozen rows and then the entry's, left at %d", accepted, number)
+	if len(accepted) != 1 || accepted[0].Field != "everyTable" || accepted[0].LeftAt != number {
+		t.Errorf("AcceptedByName() = %+v, want the entry's row alone, left at %d", accepted, number)
 	}
 
 	if empty, _ := answerAt(frozenAnswers, AnswerEmptyObject); len(empty.Routes) != frozenEmptyRoutes {

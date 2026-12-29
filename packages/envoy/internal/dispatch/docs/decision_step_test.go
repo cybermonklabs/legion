@@ -270,10 +270,8 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) on an empty database, want nothing owed", owed, err)
 	}
-	bootCtx, cancelBoot := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelBoot()
 	started := time.Now()
-	if err := NewDecisionStep(database, catchUpCommit, nil).Boot(bootCtx); err != nil {
+	if err := NewDecisionStep(database, catchUpCommit, nil).Boot(testwait.Context(t)); err != nil {
 		t.Fatalf("a boot with nothing owed answered %v after %s while another session held the step's lock, want nil: it waits for no lock", err, time.Since(started))
 	}
 	t.Logf("the boot with nothing owed answered in %s while another session held the step's lock", time.Since(started))
@@ -282,22 +280,22 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed", owed, err)
 	}
-	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
-	defer cancelOwed()
+	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds := &waitBounds{}
+	bounds := &waitBounds{wait: &lockWaitBounds{lock: `select pg_advisory_lock($1)`}}
 	traced := storetest.TracedStore(t, database, bounds)
-	requireNoSessionTimeouts(t, traced.Pool, "a session of the step's pool")
+	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
 	booted := make(chan error, 1)
 	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
+	reading := testwait.ReadingContext(t)
 	var waiting int
+	var readErr error
 	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
-		var err error
-		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
-			t.Fatalf("count the backends queued behind the step's lock: %v", err)
+		if readErr == nil {
+			waiting, readErr = storetest.LockWaiters(reading, holder)
 		}
-		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
+		if bound := bounds.earlyEnd(since, owedDeadline); waiting > 0 && bound != "" {
 			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
 		}
 		select {
@@ -305,7 +303,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 			t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
 		default:
 		}
-		return fmt.Sprintf("%d backends queued behind the step's lock", waiting), waiting > 0
+		return fmt.Sprintf("%d backends queued behind the step's lock (read error: %v)", waiting, readErr), readErr == nil && waiting > 0
 	})
 	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
@@ -317,6 +315,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
+	bounds.wait.requireNone(t, "the boot's wait for the step's lock")
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
 	}

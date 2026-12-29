@@ -12,6 +12,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -55,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -72,6 +75,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -135,23 +139,28 @@ const policyRefresh = 5 * time.Minute
 const rereadListenWait = 5 * time.Second
 
 // oauthSecretTimeout bounds oauthstore.Store.Secret, one of the boot calls that run after the
-// bind: an insert ... on conflict do nothing and a select on a one-row table. It needs a bound
-// of its own because it runs on serving, which no signal cancels - a pod the load balancer may
-// already be sending requests to has to drain rather than die mid-request - and a hang there is
-// a pod holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL
-// at the end of the grace period. Ten seconds is far above any contention two statements against
-// a one-row table ever meet, and far below the 60-second shutdownTimeout the grace period
+// bind: a select of the issuer ring's signer (the one-row oauth_issuer_generation joined to its
+// key in oauth_issuer_keys), and on a fresh database, whose ring has no signer yet, an insert ...
+// on conflict do nothing into the one-row oauth_provider_secret, whose trigger writes the ring's
+// first key and generation (migration 0071), and the same select again. It needs a bound of its
+// own because it runs on serving, which no signal cancels - a pod the load balancer may already
+// be sending requests to has to drain rather than die mid-request - and a hang there is a pod
+// holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL at the
+// end of the grace period. Ten seconds is far above any contention those statements, each on a
+// table of a row or a few, ever meet, and far below the 60-second shutdownTimeout the grace period
 // already has to cover, so it can only fire on a database that has stopped answering.
 //
-// The headroom is measured, not assumed. Two sessions running these two statements at the same
-// moment against a fresh database - the contention a cold two-pod boot makes on
-// oauth_provider_secret, where both pods insert the row and one of them loses - take 2.7-6.3 ms
-// for the session that waits and 0.8-1.5 ms for the one that does not, over five runs: three
-// orders of magnitude inside this bound. The caveat belongs with the figure. That was measured
-// with psql against a one-row table of the same shape rather than through the broker's own pgx
-// call on the migrated schema, so it is the order of magnitude of the contention and not the
-// whole cost of the call. oauth_secret_timeout_test.go measures the call itself, and asserts a
-// margin rather than a duration.
+// The measured headroom covers two statements:
+// insert ... on conflict do nothing and a select on oauth_provider_secret. Two sessions running
+// those two statements at the same moment against a fresh database - the contention a cold
+// two-pod boot makes on oauth_provider_secret, where both pods insert the row and one of them
+// loses - take 2.7-6.3 ms for the session that waits and 0.8-1.5 ms for the one that does not,
+// over five runs: three orders of magnitude inside this bound. The caveat belongs with the
+// figures. They measured only those two statements, not the ring's select or the insert's
+// trigger, and with psql against a one-row table of the same shape rather than through the
+// broker's own pgx call on the migrated schema, so they are the order of magnitude of the
+// contention and not the whole cost of the call. oauth_secret_timeout_test.go measures the call
+// itself, and asserts a margin rather than a duration.
 const oauthSecretTimeout = 10 * time.Second
 
 // oauthSecretReadTimeout is oauthSecretTimeout in the broker's time unit (config.Config.TimeUnit):
@@ -199,6 +208,8 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
+	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
+	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
 	fileRules := profiles.FileRules()
@@ -247,8 +258,12 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
-	holdSchema, err := migratedSchema(ctx, st)
+	registry := metrics.New()
+	natsMetrics := natscallout.NewMetrics(registry)
+	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
+	defer login.close()
+	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
@@ -267,8 +282,7 @@ func main() {
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
-	registry := metrics.New()
-	logUnusableStoredSessions(ctx, st.Pool, registry, slog.Default())
+	logUnusableStoredSessions(ctx, st.Pool, login, registry, slog.Default())
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
 	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
@@ -291,11 +305,14 @@ func main() {
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
-	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
+	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), issuerKeys(giveUp))
 	fatal(err)
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
 	edgeListeners := cfg.NATS.EdgeListeners()
+
+	airlockTLS, err := airlockTLSBind(cfg, proxied)
+	fatal(err)
 
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
@@ -310,13 +327,14 @@ func main() {
 				Refresh:     peerReread(current, dropAirlockName),
 			}).Run(serving)
 		},
-		Listen:        listenTCP(cfg.ListenAddr),
-		ListenAirlock: airlockListen(cfg, proxied),
-		ListenEdge:    edgeListen(cfg),
-		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
-		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		Listen:           listenTCP(cfg.ListenAddr),
+		ListenAirlock:    airlockListen(cfg, proxied),
+		ListenAirlockTLS: airlockTLS,
+		ListenEdge:       edgeListen(cfg),
+		ListenMetrics:    listenTCP(cfg.MetricsListenAddr),
+		ListenWait:       rereadListenWait,
+		Catchup:          func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:              slog.Default(),
 	})
 	fatal(err)
 	if started.Serving == nil {
@@ -335,6 +353,9 @@ func main() {
 	if started.AirlockListener != nil {
 		slog.Info("airlock proxy listening", "addr", started.AirlockListener.Addr().String())
 	}
+	if started.AirlockTLSListener != nil {
+		slog.Info("airlock TLS proxy listening", "addr", started.AirlockTLSListener.Addr().String())
+	}
 	if started.EdgeListener != nil {
 		logEdgeListening(started.EdgeListener.Addr().String(), &cfg)
 	}
@@ -345,22 +366,23 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
+		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
+		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	enr.Chain.EdgeAudience = cfg.EdgeURL
 	mux := http.NewServeMux()
-	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: mux})
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: mux}, apiClock)
 	fatal(err)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch.reader, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers = identities.Issuers
 	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
 	requestMachine.Store(reqMachine)
-	wireJudge(ctx, cfg, reqMachine, dispatch)
+	wireJudge(ctx, cfg, reqMachine, dispatch.reader)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enr.RevokeReusedCredential
@@ -371,12 +393,12 @@ func main() {
 	}
 	enr.Sessions = oauthStore
 	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretReadTimeout(cfg))
-	oauthSecret, err := oauthStore.Secret(secretCtx)
+	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
-		PaneRegistrars: cfg.PaneRegistrars}
+		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -417,15 +439,27 @@ func main() {
 		}
 		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
+	introspectionNow, err := introspectionClock(cfg)
+	fatal(err)
+	pathPool := login.Pool
+	if cfg.NATS.Enabled() {
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+		fatal(err)
+		defer pathPool.Close()
+	}
+	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
+	paths.log()
 	provider, err := oauth.New(oauth.Config{
-		Secret: oauthSecret, DeviceLifetime: machineLoginPendingTTL,
+		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
 		RefreshLifetime: credentialLifetime, VerificationURL: cfg.MachineLoginURL,
-		ProofSkew:      time.Duration(cfg.ProofSkewSeconds) * time.Second,
-		Exchange:       exchangeConfig,
-		Airlock:        resultAirlock(cfg, fileRules, entryDigest, airlockCA),
-		Approve:        approveSettings,
-		DispatchSignIn: cfg.DispatchSignIn,
+		ProofSkew:        time.Duration(cfg.ProofSkewSeconds) * time.Second,
+		Exchange:         exchangeConfig,
+		Airlock:          resultAirlock(cfg, fileRules, entryDigest, airlockCA),
+		Approve:          approveSettings,
+		DispatchSignIn:   cfg.DispatchSignIn,
+		IntrospectionNow: introspectionNow,
+		Paths:            paths.inTokens(),
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -450,14 +484,14 @@ func main() {
 	if !cfg.PolicyConfiguration.SignInOff {
 		page, err = approval.New(approval.Config{
 			SignIn: cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
-			Store: st, Machine: reqMachine, Hold: holdGate,
+			Store: st, Machine: reqMachine, Hold: holdGate, WaitArm: giveUp,
 		})
 		fatal(err)
 	}
 
 	var waker func(context.Context, string, string, string)
 	if cfg.EnvoyURL != "" {
-		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
+		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
 			sid, _ := reqMachine.SessionID(ctx, requestID)
 			if sid == "" {
@@ -470,7 +504,7 @@ func main() {
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
 	if page != nil {
-		go runClientChecks(ctx, cfg.SignIn, st)
+		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
 
 	rereadRate := api.NewRereadRate(storeBackend.RereadBudget(), slog.Default())
@@ -480,7 +514,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -503,7 +537,8 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
@@ -538,6 +573,10 @@ func main() {
 			Idle:             time.Duration(cfg.AirlockIdleSeconds) * time.Second,
 			Log:              slog.Default(),
 			Answers:          answers,
+			ValueEntries:     proxy.NewValueEntries(registry),
+			CarriedCalls:     proxy.NewCarriedCalls(registry),
+			CarriedGrants:    proxy.NewCarriedGrants(registry),
+			GitHubCalls:      proxy.NewGitHubCalls(registry),
 			ClusterRanges:    cfg.AirlockClusterRanges,
 			PrivateUpstreams: proxyDestinations(cfg.ProxyPrivateUpstreams),
 			Resolve:          airlockTestResolver(cfg.AirlockTestResolve),
@@ -550,6 +589,7 @@ func main() {
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
+		reqMachine.AirlockPod = proxyServer
 	}
 	var edgeServer *http.Server
 	if started.EdgeListener != nil {
@@ -573,21 +613,25 @@ func main() {
 	}()
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
-			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
+			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
+			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
-			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+			DaemonProjects: identities.Registry.ProjectsForAccount,
+			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+			Log: slog.Default(), Metrics: natsMetrics,
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)
+			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 			fatal(err)
 			defer holdPool.Close()
-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, holdSchema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+			Protected: cfg.NATS.Protected,
 		}, deps)
 		fatal(err)
 		callout.Store(service)
@@ -621,6 +665,7 @@ func main() {
 		fatal(err)
 	}
 	go sweeper.Run(ctx)
+	go paths.sweep(ctx, sweeper.Interval)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
@@ -636,12 +681,18 @@ func main() {
 	go replica.HandOver(ctx, listener.Addr().String())
 	context.AfterFunc(ctx, func() { replica.Draining(serving) })
 	if proxyServer != nil {
-		go func() {
-			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: airlock proxy serve", "error", err)
-				stopNotify()
-			}
-		}()
+		serves := []func() error{func() error { return proxyServer.Serve(started.AirlockListener) }}
+		if started.AirlockTLSListener != nil {
+			serves = append(serves, func() error { return proxyServer.ServeBoundOnly(started.AirlockTLSListener) })
+		}
+		for _, serve := range serves {
+			go func() {
+				if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					slog.Error("broker: airlock proxy serve", "error", err)
+					stopNotify()
+				}
+			}()
+		}
 	}
 	if edgeServer != nil {
 		go func() {
@@ -766,17 +817,13 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins and policy-head subcommands must
-// not. All five open the store here, so each subcommand reaches the same database and signs in to
-// it the same way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
+// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
+// subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
-	mint, err := databaseSignIn(ctx, cfg)
+	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
 		return nil, err
-	}
-	var opts []store.Option
-	if mint != nil {
-		opts = append(opts, store.WithTokenMinter(mint))
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL, opts...)
 	if err != nil {
@@ -785,12 +832,16 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	return st, nil
 }
 
-// databaseSignIn is the minter of cfg's database: for an IAM-form BROKER_DATABASE_URL, the RDS IAM
-// token minter over the AWS configuration it loads (awssdk.LoadConfig, whose logger is the
-// broker's own); nil for any other URL, which signs in as it says, with no AWS configuration
-// loaded.
-func databaseSignIn(ctx context.Context, cfg config.Config) (store.TokenMinter, error) {
-	if !cfg.DatabaseIAM {
+func signInOptions(ctx context.Context, iam bool) ([]store.Option, error) {
+	mint, err := databaseSignIn(ctx, iam)
+	if err != nil || mint == nil {
+		return nil, err
+	}
+	return []store.Option{store.WithTokenMinter(mint)}, nil
+}
+
+func databaseSignIn(ctx context.Context, iam bool) (store.TokenMinter, error) {
+	if !iam {
 		return nil, nil
 	}
 	awsCfg, err := awssdk.LoadConfig(ctx)
@@ -860,21 +911,49 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+type testSetting struct {
+	name string
+	set  bool
+}
+
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
 	}
-	if cfg.TestSecond != 0 {
-		return errors.New("BROKER_TEST_SECOND is for tests alone and is refused by this build; take it out")
+	return refuseOrdinaryTestSettings(allowed, []testSetting{
+		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
+	})
+}
+
+func refuseOrdinaryTestSettings(allowed bool, settings []testSetting) error {
+	if allowed {
+		return nil
 	}
-	if cfg.ProjectAccessTestFailureTTL != 0 {
-		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	for _, setting := range settings {
+		if setting.set {
+			return fmt.Errorf("%s is for tests alone and is refused by this build; take it out", setting.name)
+		}
 	}
 	return nil
+}
+
+type giveUpClock struct {
+	clock.Clock
+	deadline clock.Deadline
+}
+
+func (c giveUpClock) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return c.deadline.WithTimeout(clock.Real(), ctx, bound)
+}
+
+func testGiveUp(deadline clock.Deadline) (oidc.WaitArm, clock.Clock) {
+	if deadline.IsZero() {
+		return nil, nil
+	}
+	c := giveUpClock{Clock: clock.Real(), deadline: deadline}
+	return c.WithTimeout, c
 }
 
 // brokerSweep is BROKER_SWEEP_SECONDS in the broker's time unit (config.Config.TimeUnit), the one
@@ -910,24 +989,16 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// the BROKER_AIRLOCK_TEST_* settings, result grant's lifetime, time unit, project access's
+// failure cache, proxy chain, introspection clock and judge, unless the store is a development
+// store. These settings replace trusted endpoints, shorten lifetimes or bypass checks.
+// A production start must refuse them before it reaches the database or binds a socket.
+// The refusal names the setting so the operator knows which one to remove.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
 	}
-	for _, setting := range []struct {
-		name string
-		set  bool
-	}{
+	return refuseDevelopmentTestSettings(store, []testSetting{
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE", cfg.AirlockTestGitHubAPIBase != ""},
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
@@ -944,12 +1015,21 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
-	} {
+	})
+}
+
+func refuseDevelopmentTestSettings(store secretstore.Backend, settings []testSetting) error {
+	if store.Development() {
+		return nil
+	}
+	for _, setting := range settings {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())
 		}
@@ -1043,6 +1123,24 @@ func proxyAuthority(ctx context.Context, cfg config.Config, rules proxyrules.Rul
 		"release_roots", len(releaseRoots))
 	go authority.Intermediates(ctx, pool, renewBefore)
 	return authority, nil
+}
+
+// introspectionClock is the clock an introspection answer's valid_for is counted on
+// (oauth.Config.IntrospectionNow): nil, the system's, unless
+// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE names the local stack's file, whose Go duration moves
+// it as BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's moves the proxy's authority (proxy.OffsetFileClock,
+// read again at every reading). A file that cannot be read or holds no duration refuses the boot,
+// naming the setting.
+func introspectionClock(cfg config.Config) (func() time.Time, error) {
+	if cfg.IntrospectionTestClockOffsetFile == "" {
+		return nil, nil
+	}
+	clock, err := proxy.NewOffsetFileClock(cfg.IntrospectionTestClockOffsetFile)
+	if err != nil {
+		return nil, fmt.Errorf("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: %w", err)
+	}
+	slog.Info("introspection clock", "source", "offset file", "file", cfg.IntrospectionTestClockOffsetFile)
+	return clock.Now, nil
 }
 
 // readProxyReleaseRoots is BROKER_PROXY_RELEASE_ROOTS_FILE's roots, none for an empty path. A
@@ -1235,6 +1333,20 @@ func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, er
 	return listenTCP(cfg.AirlockListenAddr)
 }
 
+func airlockTLSBind(cfg config.Config, proxied []string) (func() (net.Listener, error), error) {
+	if cfg.AirlockTLSListenAddr == "" && cfg.AirlockTLSCertFile == "" && cfg.AirlockTLSKeyFile == "" {
+		return nil, nil
+	}
+	if len(proxied) == 0 || cfg.AirlockTLSListenAddr == "" || cfg.AirlockTLSCertFile == "" || cfg.AirlockTLSKeyFile == "" {
+		return nil, errors.New("airlock TLS needs proxy profiles and all BROKER_AIRLOCK_TLS_* listener settings")
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.AirlockTLSCertFile, cfg.AirlockTLSKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load airlock TLS key pair: %w", err)
+	}
+	return func() (net.Listener, error) { return listenAirlockTLS(cfg.AirlockTLSListenAddr, cert) }, nil
+}
+
 // edgeListen is brokerBoot.ListenEdge in production: the bind on BROKER_EDGE_LISTEN_ADDR, and nil
 // for a deployment that names no edge, which binds nothing for one.
 func edgeListen(cfg config.Config) func() (net.Listener, error) {
@@ -1315,6 +1427,7 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
 	githubApp := newGitHubApp(cfg, retry, kms)
+	githubApp.Listings = &secrets.InstallationListings{}
 	slackLogin := &secrets.SlackLogin{Retry: retry}
 	if st != nil {
 		slackLogin.Chains = st.SecretStoreDatabase()
@@ -1323,27 +1436,27 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
 	}
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
+	minters := typeMinters(
+		githubApp,
+		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
+		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
+		&secrets.AnthropicFederation{
+			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
+			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
+			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
+			Retry:         retry,
+		},
+		slackLogin,
+		&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry})
 	m := &requests.Machine{
 		Store: st, Policy: current, Secrets: secretStore, PendingTTL: agentSecretPendingTTL,
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Replay: replay,
-		ServicesByAccount: cfg.ServicesByAccount,
-		ServiceEnrollers:  cfg.ServiceEnrollers,
-		AzureLoginSecret:  cfg.PolicyConfiguration.AzureLoginSecret,
-		Minters: typeMinters(
-			githubApp,
-			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-			&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
-			&secrets.AnthropicFederation{
-				Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
-				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
-				Retry:         retry,
-			},
-			slackLogin,
-			&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
-		),
+		ServicesByAccount:        cfg.ServicesByAccount,
+		ServiceEnrollers:         cfg.ServiceEnrollers,
+		AzureLoginSecret:         cfg.PolicyConfiguration.AzureLoginSecret,
+		Minters:                  minters,
 		GiveBacks:                map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack, policy.TypeGitHubAppKMS: githubApp.GiveBackKMS},
 		ScopeTokenCheck:          githubApp.TokenLive,
 		AirlockProxyURL:          cfg.AirlockProxyURL,
@@ -1496,6 +1609,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 	named := map[string]string{}
 	for account, service := range cfg.ServicesByAccount {
 		named[account] = "BROKER_SERVICES binds it to the service " + service
+		if cfg.PodEnrollmentRegistrars[account] != "" {
+			named[account] = "BROKER_RESTRICTED_POD_SERVICES binds it to the service " + service
+		}
 	}
 	for account := range cfg.ServiceLogins {
 		named[account] = "BROKER_SERVICE_LOGINS names it, as a service's account"
@@ -1557,13 +1673,6 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 // fails this build rather than a deployment's first judged request.
 var _ judge.Requests = (*requests.Machine)(nil)
 
-// judgeDispatchTimeout bounds each of the judge's Dispatch GETs (the issue, its spec document and
-// the ask the reason cites). A run's own 30-second
-// budget already ends a read whose server never answers, but that budget is shared with the
-// 20-second model call, so a client with no timeout of its own would let one stalled read eat
-// the whole run. Ten seconds is wake.Envoy's own bound for the same kind of call, an authorized
-// GET against a service inside the cluster. The request machine's assignee read holds itself to
-// a shorter bound of its own (requests' assigneeBound).
 const judgeDispatchTimeout = 10 * time.Second
 
 // wireJudge gives m the broker's model judge when this deployment configures one. The judge and
@@ -1646,9 +1755,16 @@ func logIntrospectors(cfg config.Config) {
 // as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
 // it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
 // listed caller its entry does not name. A token bound to none is read as before.
-func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
+func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
+		reading := metrics.Reading(ctx, natscallout.ReadToken)
+		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
+				reading(natscallout.BadRow, nil)
+				return
+			}
+			reading(natscallout.ReadOK, err)
+		})
 	}
 }
 
@@ -1692,42 +1808,40 @@ func serviceNames(cfg config.Config) []string {
 	return cfg.PolicyConfiguration.RegisteredServices
 }
 
-// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
-// source a token's own key is resolved against, both for the verifier that answers whether a
-// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
-// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
-// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
-// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
-// names itself, in the background, so none of them refuses the boot.
-func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
-	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
-	defer cancel()
-	return oidc.NewKeys(discovery, issuer)
+func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
+	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
+		defer cancel()
+		return oidc.NewKeys(discovery, issuer, oidc.WithWaitArm(arm))
+	}
 }
 
-// typeMinters is the broker's minter for each type. Its arguments are the production minters in
-// newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
-// its own binding of each google-service-account, anthropic-federation and userdata secret to the
-// account that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a
-// minter given no binding at all mints no secret of that type. These three minters are pointers:
-// a method value would otherwise copy the credentials each caches away from the minter every
-// later mint reads. The Slack login minter is a pointer too: it tracks background stores on its
-// instance. The other three are copied, and each Retry they hold is a pointer, so minters
-// given one Retry still draw from its one budget; the GitHub App minter's KMS is a pointer too,
-// so every copy of its github-app-kms minter reuses the one token KMS keeps for each App. The
-// github-installations minter takes no setting and calls no endpoint: it reads the tokens the
-// secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.Minter {
-	return map[string]requests.Minter{
-		policy.TypeGitHubApp:            githubApp.Mint,
-		policy.TypeGitHubAppKMS:         githubApp.MintKMS,
-		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Mint,
-		policy.TypeGoogleLogin:          googleLogin.Mint,
-		policy.TypeAzureLogin:           azureLogin.Mint,
-		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
-		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
-		policy.TypeSlackLogin:           slackLogin.Mint,
-		policy.TypeUserData:             userData.Mint,
+// typeMinters registers each type's mint and metadata read together. The metadata answers from
+// the same minter's settings what its release would mint without minting it
+// (requests.Machine.Minters). Its arguments are the production minters in newRequestMachine; a
+// test passes ones aimed at its own endpoints and projected token file, and its own binding of
+// each google-service-account, anthropic-federation and userdata secret to the account that minter
+// may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at
+// all mints no secret of that type. The google-service-account, anthropic-federation and userdata
+// minters are pointers: a method value would otherwise copy the credentials each caches away from
+// the minter every later mint reads. The Slack login minter is a pointer too: it tracks background
+// stores on its instance. The other three are copied, and each Retry and the GitHub App listing
+// cache they hold are pointers, so minters given one Retry still draw from its one budget and
+// read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
+// KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
+// it reads the tokens the secret stores, so it is built here.
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
+	installations := secrets.GitHubInstallations{}
+	return map[string]requests.TypeMinter{
+		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
+		policy.TypeGitHubAppKMS:         {Mint: githubApp.MintKMS, Metadata: githubApp.MetadataKMS},
+		policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
+		policy.TypeGoogleLogin:          {Mint: googleLogin.Mint, Metadata: googleLogin.Metadata},
+		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
+		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
+		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
+		policy.TypeSlackLogin:           {Mint: slackLogin.Mint, Metadata: slackLogin.Metadata},
+		policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 	}
 }
 
@@ -1768,7 +1882,7 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
 // so every binding would read as unresolved against it.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
-	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
+	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations, Log: logger}
 	for _, account := range unscopedAppAccounts(cfg) {
 		logger.Warn(AppOperationUnscopedMessage, "account", account)
 	}
@@ -1869,12 +1983,10 @@ type clientCheckLog struct {
 	unwritten bool
 }
 
-// runClientChecks checks the sign-in client at once and every clientCheckInterval after, until
-// ctx ends, holding what the passes logged.
-func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Store) {
+func runClientChecks(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store) {
 	var logged clientCheckLog
 	for {
-		checkSignInClient(ctx, signIn, st, &logged)
+		checkSignInClient(ctx, signIn, arm, st, &logged)
 		select {
 		case <-ctx.Done():
 			return
@@ -1883,23 +1995,8 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 	}
 }
 
-// checkSignInClient takes one pass of the client check and writes what it found, with the time,
-// into the row GET /signin/status answers. A test drives this rather than waiting an hour for
-// the loop above to take its second pass.
-//
-// Neither half can stop the broker. A provider that cannot be asked is the answer
-// issuer_unreachable and a line in the log, not a boot that fails: people sign in through a
-// path that reads the discovery document again on its own, so a check that fails says nothing
-// about whether the next sign-in works. A write that fails loses this pass's answer and the
-// next pass writes again.
-//
-// Each half logs only a change from what logged holds, which it then updates: the check
-// logs clientCheckFailedMessage when it finds a state that is not ready and not the one logged
-// last, and clientCheckReadyMessage when it finds ready after one that was not; the write logs
-// clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
-// when it succeeds after one that failed.
-func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.Store, logged *clientCheckLog) {
-	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
+func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store, logged *clientCheckLog) {
+	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret, oidc.WithWaitArm(arm))
 	if ctx.Err() != nil {
 		return
 	}
@@ -1924,10 +2021,12 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 }
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
-// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `profiles check`
-// (profilesCommand, profilescheck.go), `approvals count` (approvalsCommand, approvals.go),
-// `policy-config` (policyConfigCommand, policyconfig.go) and `policy-head` (policyHeadCommand,
-// policyhead.go).
+// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
+// (oldSessionsCommand, old_sessions.go), `issuer-keys`
+// (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
+// `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
+// policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
+// (policyAddressesCommand, policyaddresses.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -1946,18 +2045,23 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return endSessions(ctx, strings.TrimSpace(args[1]), stdout, stderr)
+	case issuerKeysCommand:
+		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return versions(ctx, stdout, stderr)
 	case revokeDispatchSignInsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", revokeDispatchSignInsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case oldSessionsCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return oldSessions(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -1983,8 +2087,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 
@@ -1996,13 +2100,6 @@ func logEdgeListening(addr string, cfg *config.Config) {
 		"verification_uri", redact.URL(cfg.EdgeMachineLoginURL), "workspace_domains", cfg.WorkspaceDomains())
 }
 
-// versions prints what broker_schema_migrations records of each version against the migrations
-// this image embeds, and what this image's next boot would do with each row (store.CheckVersions):
-// the check to take, read-only, before an image with a different set rolls out. It reads the same
-// configuration the server does and signs in to the database the same way, the RDS IAM token
-// minter included (openStore), binds no listener and migrates nothing. It exits 0 when every
-// recorded version has a file of this image and the next boot refuses none, 1 when one has no file,
-// a row would be refused or the table records nothing, and 2 when the check could not be taken.
 func versions(ctx context.Context, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -2020,10 +2117,30 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
+	login, err := openLoginDatabase(ctx, cfg, st, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
+		return 2
+	}
+	defer login.close()
+	loginCheck, err := login.CheckVersions(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)
+		return 2
+	}
 	check.Write(stdout)
-	if !check.OK() {
+	ok := check.OK()
+	if loginCheck.Recorded == 0 {
+		fmt.Fprintf(stdout, "versions: %s records no version: the next boot makes the tables of the NATS login that are missing\n", loginCheck.Table)
+	} else {
+		loginCheck.Write(stdout)
+		ok = ok && loginCheck.OK()
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "versions: NOT OK")
 		return 1
 	}
+	fmt.Fprintln(stdout, "versions: ok")
 	return 0
 }
 

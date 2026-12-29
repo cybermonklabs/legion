@@ -15,8 +15,8 @@ const (
 
 var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
 
-// RegisterGitHubCalls adds the process's request metrics and its quota response snapshot.
-// Dispatch calls it once at startup, before starting any GitHub traffic.
+// RegisterGitHubCalls must run before the first call to GitHub, so that the series miss no call
+// that the counter counts.
 func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter) {
 	if registry == nil || counter == nil {
 		return

@@ -34,17 +34,10 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 }
 
 func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
-		return false
-	}
-	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
-	return !asked
+	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
-func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
-	if at != phase.Step {
-		return false, nil
-	}
+func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
 		slot, _ := owner.Slot()
@@ -52,58 +45,6 @@ func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []rec
 	}
 	worker, err := taskWorker(s, role, runs)
 	return err == nil && owner != worker, err
-}
-
-func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	issue := s.issue
-	if !conflictNoticeOwed(s, pr) {
-		return nil
-	}
-	state := conflictNoticeOf(pr, issue.Generation)
-	at := conflictAt(s)
-	if state != nil && state.Delivered {
-		return nil
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	if state != nil && state.Phase == at {
-		left, err := conflictStepLeft(s, at, state.Owner, runs)
-		if err != nil || !left {
-			return err
-		}
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
-	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
-	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}
-	if to.role == "" || to.role == claim.RoleArchitect {
-		owner, err := e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		to.issue, to.role = owner, claim.RoleArchitect
-	} else {
-		if to.worker, err = taskWorker(s, to.role, runs); err != nil {
-			return unnamable(to, err)
-		}
-	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, unnamable, nil)
-	if err != nil || len(addressed) == 0 {
-		return err
-	}
-	owner := addressed[0]
-	notice := conflictNoticePayload(s, pr)
-	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: owner.token}
-	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
-		return err
-	}
-	if queued, err := e.store.QueuedConflictNotice(ctx, tx, owner.issue, owner.token, notice); err != nil || queued {
-		return err
-	}
-	return e.enqueue(ctx, tx, owner.issue, record.RoleMessage{Role: string(owner.token), Body: record.ConflictNotice(pr), Conflict: &notice})
 }
 
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {
@@ -129,14 +70,12 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	if notice.Phase == phase.Step {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, nil, err
-		}
-		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
-			return nil, nil, err
-		}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, nil, err
+	}
+	if left, err := conflictWorkerLeft(s, notice.Phase, token, runs); err != nil || left {
+		return nil, nil, err
 	}
 	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
@@ -268,6 +207,8 @@ func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
 
+// ConflictNoticeEnded settles a conflict notice that left the outbox. told is the launch that the notice went to,
+// 0 for none. Without delivered, no session of that launch has it: the launch gets no second one, and the next gets one.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {
@@ -280,13 +221,14 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
-	reached := launchReached(delivered, told, notice.SentLaunch)
-	if state != nil && reached != 0 {
+	if state != nil && (delivered || told != 0) {
+		reached := max(told, notice.SentLaunch)
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
-		case own && reached > state.SentLaunch, !own && !state.Delivered:
+		case reached == 0:
+		case own && reached > state.SentLaunch, !own && !state.Delivered && delivered:
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
-				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}
+				Phase: notice.Phase, Owner: token, Delivered: delivered || state.Delivered, SentLaunch: reached}
 			if err := records.PutConflictNotice(ctx, tx, key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
 				return err
 			}

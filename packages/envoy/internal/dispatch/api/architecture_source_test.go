@@ -13,11 +13,16 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -35,10 +40,12 @@ const (
 )
 
 type fakeGitHubApp struct {
-	installations map[string]string
-	tokenMints    int
-	repos         map[string]*fakeArchitectureRepo
-	headReads     []string
+	installations  map[string]string
+	tokenMints     int
+	repos          map[string]*fakeArchitectureRepo
+	workflows      map[string]string
+	workflowStatus int
+	headReads      []string
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -46,7 +53,9 @@ var fixtureBranches = map[string]bool{"main": true, "release": true}
 type fakeArchitectureRepo struct {
 	commit        string
 	files         map[string]string
+	ciChecks      *string
 	branchMissing bool
+	treeStatus    int
 }
 
 func (f *fakeGitHubApp) repo(r *http.Request) *fakeArchitectureRepo {
@@ -87,7 +96,25 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		fmt.Fprint(w, `{}`)
+		fmt.Fprint(w, `{"default_branch":"main"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
+			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.workflowStatus != 0 {
+			if f.workflowStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
+			return
+		}
+		path := f.workflows[r.PathValue("workflow")]
+		if _, ok := f.installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok || path == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"path":%q}`, path)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))
@@ -127,12 +154,17 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, ok := strings.Cut(r.PathValue("ref"), ":"); !ok || dir != architecture.SourceDir {
-			t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), architecture.SourceDir)
+		_, dir, ok := strings.Cut(r.PathValue("ref"), ":")
+		if !ok || (dir != ".dispatch" && dir != architecture.SourceDir) {
+			t.Errorf("tree read %q is neither .dispatch nor %s", r.PathValue("ref"), architecture.SourceDir)
 		}
 		repo := f.repo(r)
 		if repo == nil {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if repo.treeStatus != 0 {
+			w.WriteHeader(repo.treeStatus)
 			return
 		}
 		names := make([]string, 0, len(repo.files))
@@ -141,15 +173,39 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 		sort.Strings(names)
 		digest := sha256.New()
-		entries := []map[string]any{}
 		for _, name := range names {
 			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
+		}
+		subSHA := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		if dir == ".dispatch" {
+			entries := []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
+			}
+			dispatchDigest := sha256.New()
+			_, _ = fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
+			if repo.ciChecks != nil {
+				sum := sha256.Sum256([]byte(*repo.ciChecks))
+				blobSHA := "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+				_, _ = fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				entries = append(entries, map[string]any{
+					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
+				})
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"sha": "dispatch-" + hex.EncodeToString(dispatchDigest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
+		entries := []map[string]any{}
+		for _, name := range names {
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			t.Errorf("encode tree: %v", err)
 		}
@@ -160,7 +216,20 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		blobSHA := r.PathValue("sha")
+		if strings.HasPrefix(blobSHA, "blob-cichecks-") {
+			if repo.ciChecks == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+			}); err != nil {
+				t.Errorf("encode ci-checks blob: %v", err)
+			}
+			return
+		}
+		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -191,7 +260,7 @@ func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions
 
 func archFiles() map[string]string {
 	return map[string]string{
-		"api.md":   "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API.\n",
+		"api.md":   "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API.\n",
 		"store.md": "---\ntitle: Store\n---\nThe store.\n",
 	}
 }
@@ -507,10 +576,6 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	}
 }
 
-// Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
-// and a bearer save or removal is attributed to the session its body names. A save and a removal
-// are writes of a setting, so the agent's token holds the settings scope; the shared token, which
-// holds none, is refused the save and still lists and refreshes the sources.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
@@ -820,6 +885,35 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 	}
 }
 
+// The server's importer records a refusal of the notes under the build the server serves, so a
+// process of another build reads that tree again.
+func TestTheSyncRouteRecordsARefusalOfTheNotesUnderTheServersBuild(t *testing.T) {
+	t.Parallel()
+	fake := twoSourceFake()
+	options := architectureAppOptions(t, fake)
+	options.buildCommit = shaRelease
+	handler, database, _ := newTestServer(t, options)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	arch := fake.repos["legion/arch"]
+	arch.commit = shaBroken
+	arch.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
+
+	synced := syncSource(t, handler, "CORE", "legion/arch")
+	if synced.LastError == nil || !strings.Contains(*synced.LastError, "duplicate component id") {
+		t.Fatalf("the sync of notes that do not parse = %s; want the parse failure on the row", synced)
+	}
+	var build string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(failed_tree_build, '<null>') from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and failed_tree_at = last_sync_at`).Scan(&build); err != nil {
+		t.Fatalf("read the recorded refusal: %v", err)
+	}
+	if build != shaRelease {
+		t.Fatalf("the refusal is recorded under build %q; want the server's, %q", build, shaRelease)
+	}
+}
+
 // The one-source Refresh route (and the `dispatch architecture-sync --repo` command that rides
 // it): a happy import answers the updated row; a rejected model still answers 200 with the reason
 // on the row, because the HTTP call itself succeeded and the previous projection stays up; a
@@ -895,6 +989,23 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("front matter NUL key response: %s", key)
 	}
 
+	arch.treeStatus = http.StatusInternalServerError
+	syncUnderAKey := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "sync-while-github-fails")
+	}
+	unread := syncUnderAKey()
+	if unread.Code != http.StatusOK {
+		t.Fatalf("sync while GitHub fails: status=%d body=%s", unread.Code, unread.Body.String())
+	}
+	failed := decodeStrict[architectureSourceWrite](t, unread)
+	if failed.LastError == nil || !strings.Contains(*failed.LastError, "status 500") || failed.LastCommit == nil || *failed.LastCommit != shaOne {
+		t.Fatalf("sync while GitHub fails: %s; want GitHub's failure on the row", failed)
+	}
+	arch.treeStatus = 0
+	if again := syncUnderAKey(); again.Code != http.StatusOK || !replayed(again) || decodeStrict[architectureSourceWrite](t, again).String() != failed.String() {
+		t.Fatalf("the same sync sent again under its key: status=%d replayed=%t body=%s; want %s replayed", again.Code, replayed(again), again.Body.String(), failed)
+	}
+
 	arch.branchMissing = true
 	blocked := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
 	if blocked.Code != http.StatusConflict || decodeBody[map[string]string](t, blocked)["code"] != "SOURCE_ACCESS" {
@@ -908,6 +1019,98 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 	if got, want := listSources(t, handler, "CORE")[1].String(), "CORE acme/infra@main enabled=true commit=- error=- components=0"; got != want {
 		t.Fatalf("acme/infra after legion/arch's syncs = %s, want %s", got, want)
+	}
+}
+
+func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	both := []string{"legion/arch", "acme/infra"}
+	for _, route := range []struct {
+		name, target string
+		body         any
+		imports      []string
+	}{
+		{"one source", sourcePath("CORE", "acme/infra") + "/sync", nil, []string{"acme/infra"}},
+		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
+		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
+		{"every source at v2", v2, map[string]any{}, both},
+		{"named sources at v2", v2, map[string]any{"repos": both}, both},
+	} {
+		for _, commit := range []struct{ name, wrote string }{
+			{"of the installation", `select installation_id = 77 from architecture_sources where repo = 'acme/infra'`},
+			{"of the import", `select exists (select from components where id = 'deploy')`},
+		} {
+			t.Run(route.name+", the commit "+commit.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database := newArchitectureSourceServer(t, twoSourceFake())
+				createTestProject(t, handler, "CORE")
+				putSource(t, handler, "CORE", "legion/arch", "main")
+				putSource(t, handler, "CORE", "acme/infra", "main")
+				seedExec(t, database, "installations that GitHub has replaced", `update architecture_sources set installation_id = 1`)
+				send := func(ctx context.Context) *httptest.ResponseRecorder {
+					request := newDispatchRequest(t, http.MethodPost, route.target, route.body, "alice").WithContext(ctx)
+					request.Header.Set(contracts.IdempotencyKeyHeader, "sync-after-a-failed-commit")
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					return response
+				}
+
+				var failed atomic.Bool
+				broken := send(store.WithBeforeRequestWriteCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					var wrote bool
+					if err := tx.QueryRow(ctx, commit.wrote).Scan(&wrote); err != nil {
+						return err
+					}
+					if wrote {
+						failed.Store(true)
+						return fmt.Errorf("the test fails the commit %s", commit.name)
+					}
+					return nil
+				}))
+				if !failed.Load() {
+					t.Fatalf("no commit %s was failed: %d %s", commit.name, broken.Code, broken.Body)
+				}
+				if broken.Code != http.StatusInternalServerError {
+					t.Errorf("the sync whose commit failed: %d %s, want 500", broken.Code, broken.Body)
+				}
+				for _, source := range listSources(t, handler, "CORE") {
+					if source.LastError != nil {
+						t.Errorf("the failed commit is recorded as the result of a sync: %s", source)
+					}
+				}
+				again := send(t.Context())
+				if again.Code != http.StatusOK || replayed(again) {
+					t.Fatalf("the same sync sent again under its key: %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+				}
+				want := []string{
+					"CORE legion/arch@main enabled=true commit=- error=- components=0",
+					"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
+				}
+				if len(route.imports) == 2 {
+					want[0] = "CORE legion/arch@main enabled=true commit=" + shaArch + " error=- components=2"
+				}
+				if got := sourceStrings(listSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
+					t.Errorf("both tries left the sources %q, want %q", got, want)
+				}
+				rows, err := database.Pool.Query(t.Context(), `
+					select type || ' ' || (payload->>'repo') from events where type like 'architecture.%' order by id`)
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				synced := make([]string, len(route.imports))
+				for index, repo := range route.imports {
+					synced[index] = "architecture.synced " + repo
+				}
+				if !reflect.DeepEqual(events, synced) {
+					t.Errorf("both tries left the events %q, want %q", events, synced)
+				}
+			})
+		}
 	}
 }
 

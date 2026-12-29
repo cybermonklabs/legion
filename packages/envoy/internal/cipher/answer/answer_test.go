@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -132,10 +132,6 @@ func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 	}
 }
 
-// Each refusal writes one line at WARN naming its code - read from the body's code, else its
-// error, else the code its writer noted, else HTTP_<status> - and the answer id its header
-// carries, and a JSON object body gains answer_id, its length dropped since the body grew. The
-// line holds no word of the refusal's message.
 // If this test fails because it is brittle, delete it.
 func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 	const message = "the words the caller reads"
@@ -488,16 +484,6 @@ func TestTheEdgesAnswersNameTheirPortAndItsUnroutedOnesWriteNoLine(t *testing.T)
 	}
 }
 
-// A refusal's line lists the secret names its request named in the request's order, up to 32 KiB
-// of names, and says how many the request named (secrets_count) and, when it left names out, how
-// many it left out (secrets_omitted). Cloud Logging refuses an entry over 256 KiB, and GKE drops a
-// jsonPayload entry over that size, so a line that listed every name of a request naming
-// thousands would leave that refusal with no record at all (ca-refusal-record, Verification v9).
-// A request below the bound still lists every name, with its count and no secrets_omitted. The
-// line is read as the broker writes it, through its own JSON handler, so its size is the entry's.
-//
-// The named revert: list every name the request noted, with no bound and no counts (fbaa5626);
-// the row of 4,000 names then writes a line of about a MiB, and this test fails.
 // If this test fails because it is brittle, delete it.
 func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 	const (

@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 var jitterN = func(n time.Duration) time.Duration {
@@ -57,6 +57,11 @@ const (
 
 func RunLeased(ctx context.Context, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
 	RunLeasedOn(ctx, clock.Real(), nil, leases, name, interval, first, pass)
+}
+
+// RunLeasedFenced is RunLeased with each pass under ExclusiveFenced.
+func RunLeasedFenced(ctx context.Context, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	runLeased(ctx, clock.Real(), nil, leases, name, interval, first, ExclusiveFenced, pass)
 }
 
 func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {

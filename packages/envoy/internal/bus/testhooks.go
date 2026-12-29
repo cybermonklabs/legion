@@ -1,6 +1,10 @@
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
 
@@ -31,3 +35,11 @@ const (
 )
 
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+var heldStateReadBegins atomic.Pointer[func(conn *nats.Conn)]
+
+func beforeHeldStateRead(conn *nats.Conn) {
+	if begins := heldStateReadBegins.Load(); begins != nil {
+		(*begins)(conn)
+	}
+}

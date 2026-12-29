@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / Run the suite	packages/web		bunx playwright test --config e2e/playwright.config.ts	1 spec files, config packages/web/e2e/playwright.config.ts	a step of .github/workflows/w.yaml
-REVIEW	bun	.github/workflows/w.yaml#e2e / Run the suite	packages/web		bun -e	inline code not followed: .github/workflows/w.yaml:14	a step of .github/workflows/w.yaml

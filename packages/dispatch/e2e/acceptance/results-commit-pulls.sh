@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
@@ -31,7 +31,7 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
+readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
 
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
@@ -292,8 +292,6 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
-  # The default repository is a setting, which needs the settings scope: the signed-in person
-  # holds it, and the agent bearer does not.
   person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
   pass setup "created the project $project, whose default repository is $project_repo"
@@ -325,8 +323,8 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
-await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
+await_entry setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
+  '.message == "dispatch delivery: NATS consumer bound" and .name == "delivery-events"'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||

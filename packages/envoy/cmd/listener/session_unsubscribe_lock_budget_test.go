@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -91,7 +91,7 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 			got = append(got, info.Config.FilterSubject)
 		}
 		slices.Sort(got)
-		want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
+		want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), topics)
 		if !slices.Equal(got, want) {
 			t.Fatalf("the consumer of %s filters on %v, want %v", sessionID, got, want)
 		}

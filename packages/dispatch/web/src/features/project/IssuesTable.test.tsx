@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -10,6 +11,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
@@ -30,6 +32,7 @@ import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from 
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
+import { runningAgent } from "../credentials/agent-fixture";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -416,6 +419,108 @@ test("a possible duplicate offers an explicit force choice rather than forcing t
     ).toContain("Made the epic")
   );
   expect(calls.map((input) => input.force)).toEqual([undefined, true]);
+});
+
+test("Create anyway is held, not disabled, while another table action runs, and takes the press after it", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => saved.promise);
+  const create = spyOn(api, "createIssue").mockRejectedValue(
+    new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: "Possible duplicate of CORE-9" })
+  );
+  restores.push(() => {
+    create.mockRestore();
+    patch.mockRestore();
+  });
+  table(
+    [
+      issue("CORE-1", { labels: ["epic"], title: "Platform" }),
+      issue("CORE-2", { parent: "CORE-1" }),
+    ],
+    "?group=epic"
+  );
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(screen.getByRole("button", { name: "New epic from these" }));
+  await nameTheEpic(user, "Existing epic");
+  const anyway = await screen.findByRole<HTMLButtonElement>("button", { name: "Create anyway" });
+  await user.click(screen.getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(screen.getByRole("button", { name: "Rename" }));
+  await nameTheEpic(user, "Payments");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+
+  expect(heldNotDisabled(anyway, "Create anyway")).toBe(true);
+  act(() => anyway.focus());
+  await user.keyboard("{Enter}");
+  await user.click(anyway);
+  expect(anyway).toHaveFocus();
+  expect(create).toHaveBeenCalledTimes(1);
+
+  await act(async () => saved.resolve(savedIssue("CORE-1")));
+  await waitFor(() => expect(anyway).not.toHaveAttribute("aria-disabled"));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+});
+
+test("the epic name dialog refuses an empty name, says why on its submit, and takes one once it is typed", async () => {
+  const user = userEvent.setup();
+  const create = spyOn(api, "createIssue").mockRejectedValue(
+    new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: "Possible duplicate of CORE-9" })
+  );
+  restores.push(() => create.mockRestore());
+  table([issue("CORE-1")]);
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await user.click(screen.getByRole("button", { name: "New epic from these" }));
+  const dialog = await screen.findByRole("dialog", { name: /epic/i });
+  const name = within(dialog).getByRole("textbox", { name: "Name" });
+  const submit = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Create epic" });
+  expect(name).toHaveFocus();
+  await user.keyboard("  {Enter}");
+  expect(heldNotDisabled(submit, "Create epic")).toBe(true);
+  expect(submit).toHaveAccessibleDescription("Type a name first.");
+  expect(submit).toHaveAttribute("title", "Type a name first.");
+  await user.tab();
+  await user.tab();
+  expect(submit).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(submit).toHaveFocus();
+  expect(create).not.toHaveBeenCalled();
+
+  await user.type(name, "Billing");
+  expect(submit).not.toHaveAttribute("aria-disabled");
+  expect(submit).not.toHaveAttribute("title");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+});
+
+test("Merge… is refused and says why until an epic is picked, and then asks", async () => {
+  const user = userEvent.setup();
+  table(
+    [
+      issue("CORE-1", { labels: ["epic"], title: "Source" }),
+      issue("CORE-2", { labels: ["epic"], title: "Target" }),
+      issue("CORE-3", { parent: "CORE-1" }),
+    ],
+    "?group=epic"
+  );
+  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
+  if (!source) throw new Error("The source epic has no heading row");
+  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  const merge = screen.getByRole<HTMLButtonElement>("button", { name: "Merge…" });
+  expect(heldNotDisabled(merge, "Merge…")).toBe(true);
+  expect(merge).toHaveAccessibleDescription("Choose an epic first.");
+  expect(merge).toHaveAttribute("title", "Choose an epic first.");
+  act(() => merge.focus());
+  await user.keyboard("{Enter}");
+  await user.click(merge);
+  expect(merge).toHaveFocus();
+  expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
+  await user.click(screen.getByRole("option", { name: "Target" }));
+  expect(merge).not.toHaveAttribute("aria-disabled");
+  expect(merge).not.toHaveAttribute("title");
+  await user.click(merge);
+  expect(await screen.findByRole("dialog", { name: "Merge this epic?" })).toBeInTheDocument();
 });
 
 test("a stopped epic creation retries its committed request under the same key", async () => {
@@ -1238,6 +1343,19 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
+test("Clear selection after the header's select-all focuses the issue marked last by hand", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")], "", { inMain: true });
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  expect(bar.textContent).toContain("3 selected");
+  act(() => within(bar).getByRole("button", { name: "Clear selection" }).focus());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
+  await waitFor(() => expect(focusedName()).toBe("Select CORE-2"));
+});
+
 function pressAtBarOn(
   type: "click" | "keydown" | "submit",
   target: Element,
@@ -1578,21 +1696,61 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
+test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
+  const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
+  const live = runningAgent({ session_id: "session-one", last_seen: lastSeen });
+  const claimed = issue("CORE-1", {
+    claim: { actor: { kind: "session", id: live.session_id }, at: "2026-09-24T06:00:00Z" },
+    claim_liveness: {
+      holder_state: "live",
+      last_seen: new Date(lastSeen).toISOString(),
+      takeable_at: null,
+    },
+  });
+  const unclaimed = issue("CORE-2");
+  const { client, registry } = table([claimed, unclaimed], "?unclaimed=1", {
+    agents: Promise.resolve([live]),
+  });
+  const claimedRow = () => screen.queryByRole("row", { name: "CORE-1 Work CORE-1" });
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await waitFor(() => expect(registry).toHaveBeenCalled());
+  expect(claimedRow()).toBeNull();
+
+  registry.mockImplementation(statesOf([{ ...live, state: "unresponsive" }]));
+  await act(() => client.refetchQueries({ queryKey: ["agent-states"] }));
+  await waitFor(() => expect(claimedRow()).not.toBeNull());
+
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      {
+        ...claimed,
+        claim_liveness: {
+          holder_state: "live",
+          last_seen: new Date().toISOString(),
+          takeable_at: null,
+        },
+      },
+      unclaimed,
+    ]);
+  });
+  await waitFor(() => expect(claimedRow()).toBeNull());
+});
+
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const hidden: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-hidden", origin: { session_title: "Hidden holder" } },
     at: "2026-09-10T00:00:00Z",
   };
-  table([issue("CORE-1"), issue("CORE-2", { claim: gone })], "", { agents: registry.promise });
+  table([issue("CORE-1"), issue("CORE-2", { claim: hidden })], "", { agents: registry.promise });
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
   expect(claims()).toHaveLength(3);
   expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
   registry.resolve([]);
-  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 2 issues"));
+  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
 });
 
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {
@@ -1671,14 +1829,14 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const quiet: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-quiet", origin: { session_title: "Quiet holder" } },
     at: "2026-09-10T00:00:00Z",
   };
   table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
-      issue("CORE-2", { assignee: "bob", claim: gone, priority: 2 }),
+      issue("CORE-2", { assignee: "bob", claim: quiet, priority: 2 }),
     ],
     "?unclaimed=1",
     { agents: registry.promise }
@@ -1689,7 +1847,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
   }
-  registry.resolve([]);
+  registry.resolve([runningAgent({ session_id: "session-quiet", state: "unresponsive" })]);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
@@ -2636,8 +2794,13 @@ test("a row's Start next stays held until the list read again takes it away, and
 
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table(
     [
@@ -2691,8 +2854,13 @@ test("a row's Start next refused after an unanswered attempt, whose list read ag
 test("a row's Start next refused after an unanswered attempt stays held while the list read again is out, and is free once it answers", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table([
     issue("CORE-1", { labels: ["legion"], rank: "B" }),

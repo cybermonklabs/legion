@@ -371,28 +371,36 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 	})
 }
 
-// Family 1 at the daemon's missing-current site, in each order, on one copy, an R1 cluster and R3:
-// on fixed names the predecessor's late state write lands in the state of the consumer made again
-// under its name, so after the restart it delivers from past the predecessor's floor and loses the
-// messages it was created to deliver (the control, M4), or, in the create-error order, the create
-// fails and the boot with it; an order whose control delivers is a compatibility row there
-// (collisionOrder). On fresh names the consumer made again is another name, created at the
-// predecessor's last floor + 1, and after the restart every message from there arrives.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
-	row := -1
-	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
-		count := len(topologies) * len(collisionOrders)
+	const (
+		control = iota
+		treatment
+	)
+	row, variant := -1, -1
+	orders := len(collisionOrders)
+	r3 := len(topologies) - 1
+	total := os.Getenv("TEST_TOTAL_SHARDS")
+	if raw := os.Getenv("FORCED_ORDER_INTAKE_R3_TREATMENT"); raw != "" {
+		order, err := strconv.Atoi(raw)
+		if err != nil || order < 0 || order >= orders || (total != "" && total != "1") || topologies[r3].replicas != 3 {
+			t.Fatalf("forced-order R3 treatment requires one unsharded case, got order %q and shard count %q", raw, total)
+		}
+		row, variant = r3*orders+order, treatment
+	} else if total != "" && total != "1" {
+		count := len(topologies) * orders
 		if total != strconv.Itoa(count) {
 			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
 		}
-		var err error
-		row, err = strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
-		if err != nil || row < 0 || row >= count {
+		shard, err := strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+		if err != nil || shard < 0 || shard >= count {
 			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
+		}
+		row = shard
+		if row/orders == r3 {
+			variant = control
 		}
 	}
 	for i, where := range topologies {
@@ -405,50 +413,46 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 					continue
 				}
 				t.Run(order.name, func(t *testing.T) {
-					t.Run("control: the fixed name made again", func(t *testing.T) {
-						got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
-						want := order.control
-						if where.replicas > 1 {
-							want = order.controlR3
-						}
-						switch {
-						case want == refuses:
-							if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
-								t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
+					if variant == -1 || variant == control {
+						t.Run("control: the fixed name made again", func(t *testing.T) {
+							got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
+							want := order.control
+							if where.replicas > 1 {
+								want = order.controlR3
 							}
-						case got.boot != nil:
-							t.Fatalf("the third boot on fixed names: %v", got.boot)
-						case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
-						case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
-						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
-						}
-					})
-					t.Run("treatment: a fresh name made again", func(t *testing.T) {
-						got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &lockedBuffer{}, js) }, true)
-						if got.boot != nil {
-							t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
-						}
-						if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
-							t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
-						}
-					})
+							switch {
+							case want == refuses:
+								if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
+									t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
+								}
+							case got.boot != nil:
+								t.Fatalf("the third boot on fixed names: %v", got.boot)
+							case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
+							case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
+							case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
+							}
+						})
+					}
+					if variant == -1 || variant == treatment {
+						t.Run("treatment: a fresh name made again", func(t *testing.T) {
+							got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &lockedBuffer{}, js) }, true)
+							if got.boot != nil {
+								t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
+							}
+							if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
+								t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
+							}
+						})
+					}
 				})
 			}
 		})
 	}
 }
 
-// Family 2, a paused creator: a boot's create of its wake consumer's fresh name is held before the
-// server serves it, so the boot never hears an answer and stops with the operation open. The next
-// boot finds the candidate nowhere, retires it once its reservation is two seconds old, and creates
-// another; the held create is then served and the candidate lands, late. A third boot keeps the
-// second boot's consumer, the candidate is never selected, no name is created twice, and the
-// operator's status lists the candidate as retired and cleanup deletes it. On main the hold is
-// never reached: main creates the fixed name, which is no fresh name.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
 	server, url := testnats.StartInProcess(t)

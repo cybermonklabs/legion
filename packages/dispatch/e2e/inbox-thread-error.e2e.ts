@@ -15,7 +15,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
@@ -76,10 +76,9 @@ function listedRows(view: View, seeded: Seeded): { refused: string[]; answered: 
         refused: [...seeded.asks].sort(),
       };
     case "/?type=agent":
-      return { answered: [...seeded.agents].sort(), refused: [] };
     case "/?type=reply":
     case "/replies":
-      return { answered: [...seeded.replies].sort(), refused: [] };
+      return { answered: [...seeded.replies, ...seeded.agents].sort(), refused: [] };
   }
 }
 
@@ -151,9 +150,9 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
   let holding = false;
   let inboxReads = 0;
   try {
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await holdReadMarks(page);
-    await page.goto("/?type=reply");
+    await page.goto("/?type=reply&project=CORE");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });
     await page.route(
       (url) => url.pathname === "/api/v1/me/replies",

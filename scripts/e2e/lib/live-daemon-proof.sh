@@ -34,8 +34,6 @@ check_jj() {
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
-# runfile PATH prints PATH as a file this run can open: a Bazel test names its declared files by
-# their runfiles path, relative to TEST_SRCDIR; an absolute path, or any path outside Bazel, as given.
 runfile() {
   case $1 in
     /*) printf '%s\n' "$1" ;;
@@ -74,8 +72,11 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local ldflags=() race=()
-  [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
+  local api_package ldflags=() race=()
+  if [ -n "${2:-}" ]; then
+    api_package=$(go -C "$root/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
+    ldflags=(-ldflags "-X $api_package.contractOrder=$2")
+  fi
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
   go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
@@ -90,6 +91,12 @@ require_test_pg_dsn() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
+}
+
+clear_driver_env() {
+  unset LEGION_TEST_NATS_URLS LEGION_TEST_NATS_MONITOR_URLS
+  unset OMP_SESSION_ID OMP_SESSION_STORAGE OMP_SESSION_SQL_DSN OMP_SESSION_SQL_DSN_FILE OMP_CONFIG_ROOT OMP_PROFILE \
+    PI_PROFILE PI_SESSION_FILE PI_SESSION_ID PI_CONFIG_FILES PI_CONFIG_DIR PI_CODING_AGENT_DIR PI_SHELL_PREFIX PI_TOOL_CALL_ID
 }
 
 start_nats_broker() {
@@ -132,8 +139,6 @@ live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
-    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
-    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
   fi
   proof_label=$1

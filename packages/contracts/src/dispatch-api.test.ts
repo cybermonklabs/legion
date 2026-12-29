@@ -11,6 +11,8 @@ import {
   AskEventPayloadSchema,
   answerNotKept,
   CHECK_STATES_UNSETTLED,
+  CheckResultEventPayloadSchema,
+  CheckResultRetractedEventPayloadSchema,
   type Comment,
   CommentEventPayloadSchema,
   CommentSchema,
@@ -19,6 +21,7 @@ import {
   type CreateMessageInput,
   DISPATCH_SERVER_STARTED_SUBJECT,
   type DispatchEvent,
+  DispatchEventSchema,
   DispatchServerStartedPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   everyBuildReadsSearch,
@@ -56,8 +59,57 @@ import {
   signInScopes,
   sleep,
   WrittenArtifactReviewEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
+
+test("result events keep the check when the recording issue is omitted", () => {
+  const common = {
+    result_id: "result-1",
+    check_issue: "EXAMPLE-1",
+    check_block_id: "check-1",
+    commit_sha: "a".repeat(40),
+  };
+  const recorded = {
+    ...common,
+    check_artifact_id: "document-1",
+    check_version: 1,
+    when: "before_merge",
+    verdict: "pass",
+    role: "tester",
+  } as const;
+  const retracted = { ...common, reason: "Ran the wrong check." };
+  expect(CheckResultEventPayloadSchema.parse({ ...recorded, issue: "EXAMPLE-2" })).toEqual({
+    ...recorded,
+    issue: "EXAMPLE-2",
+  });
+  expect(
+    CheckResultRetractedEventPayloadSchema.parse({ ...retracted, issue: "EXAMPLE-2" })
+  ).toEqual({
+    ...retracted,
+    issue: "EXAMPLE-2",
+  });
+  expect(CheckResultEventPayloadSchema.safeParse(recorded)).toMatchObject({
+    success: true,
+    data: recorded,
+  });
+  expect(CheckResultRetractedEventPayloadSchema.safeParse(retracted)).toMatchObject({
+    success: true,
+    data: retracted,
+  });
+});
+
+test("a child event with no readable parent still has a valid event header", () => {
+  const event = {
+    issue_key: null,
+    artifact_id: null,
+    project: "",
+    type: "child.status",
+    actor: { kind: "user", id: "reader" },
+    payload: { child_key: "EXAMPLE-2", from: "triage", to: "in_progress" },
+  };
+  expect(DispatchEventSchema.parse(event)).toEqual(event);
+});
 
 test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
   const payload = {
@@ -177,23 +229,27 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-test("only a true status authority mark survives the issue event decoder", () => {
+test("the issue event decoder preserves both status authority values", () => {
   const status = { status: "todo" };
-  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
-    ...status,
-    status_rights: true,
-  });
+  for (const status_rights of [true, false]) {
+    expect(IssueEventPayloadSchema.parse({ ...status, status_rights })).toEqual({
+      ...status,
+      status_rights,
+    });
+  }
   expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
   expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
     undefined
   );
 });
 
-test("only controller survives the status role event decoder", () => {
-  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
-    status: "todo",
-    status_role: "controller",
-  });
+test("the status role event decoder preserves each known permission", () => {
+  for (const status_role of ["controller", "managing_parent", "person"] as const) {
+    expect(IssueEventPayloadSchema.parse({ status: "backlog", status_role })).toEqual({
+      status: "backlog",
+      status_role,
+    });
+  }
   expect(
     IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
   ).toBe(undefined);
@@ -388,58 +444,6 @@ test("an issue event parses with status-write fields and without them", () => {
   ).toBe(false);
 });
 
-test("an issue event keeps a board move cause and rejects malformed causes", () => {
-  const issue = {
-    key: "ACME-4",
-    project: "ACME",
-    number: 4,
-    title: "Keep this card in place",
-    status: "todo",
-    priority: null,
-    rank: "V",
-    labels: [],
-    parent: null,
-    blocked_by: [],
-    assignee: null,
-    claim: null,
-    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-    external_links: [],
-    route: null,
-    repo: null,
-    resolved_repo: null,
-    created_by: null,
-    created_at: "2026-12-01T00:00:00Z",
-    updated_at: "2026-12-17T00:00:00Z",
-    closed_at: null,
-    primary_artifact_id: "artifact-4",
-    last_seq: 10,
-    changed: ["rank"],
-  };
-  const cause = { kind: "rank", issue: "BETA-2" };
-  const payload = { ...issue, cause };
-  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
-  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
-  const read = {
-    title: issue.title,
-    status: issue.status,
-    priority: issue.priority,
-    rank: issue.rank,
-    changed: issue.changed,
-  };
-  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
-  for (const malformed of [
-    null,
-    { kind: "other", issue: "BETA-2" },
-    { kind: "rank" },
-    { kind: "rank", issue: 2 },
-    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
-  ]) {
-    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
-      false
-    );
-  }
-});
-
 test("models a handoff record and its event, which carries its waits and never the body", () => {
   const summary = {
     author: { id: "implementer-session", kind: "session" },
@@ -477,40 +481,6 @@ test("models a handoff record and its event, which carries its waits and never t
   expect(
     HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
   ).toBe(false);
-});
-
-test("models Dispatch's announcement of its fleet's build and the subject it is published on", () => {
-  expect(DISPATCH_SERVER_STARTED_SUBJECT).toBe("notifications.dispatch.server.started");
-  const payload = {
-    commit: "0123456789abcdef0123456789abcdef01234567",
-    started_at: "2026-10-19T12:00:00Z",
-  };
-  expect(DispatchServerStartedPayloadSchema.parse(payload)).toEqual(payload);
-  expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, commit: "" }).success).toBe(
-    false
-  );
-  expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, extra: true }).success).toBe(
-    false
-  );
-  expect(
-    DispatchServerStartedPayloadSchema.safeParse({ ...payload, started_at: "noon" }).success
-  ).toBe(false);
-  const emitting = {
-    ...payload,
-    emits: ["step.recorded", "plan.recorded"],
-    emits_fields: ["result.recorded:observed"],
-  };
-  expect(DispatchServerStartedPayloadSchema.parse(emitting)).toEqual(emitting);
-  for (const none of [{ emits_fields: [] }, { emits: null, emits_fields: null }, { emits: [] }]) {
-    expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, ...none }).success).toBe(
-      true
-    );
-  }
-  for (const field of ["observed", "result.recorded:", ":observed", "result.recorded: observed"]) {
-    expect(
-      DispatchServerStartedPayloadSchema.safeParse({ ...payload, emits_fields: [field] }).success
-    ).toBe(false);
-  }
 });
 
 test("the envelope Dispatch publishes for an announcement carries a payload this schema reads", async () => {
@@ -678,6 +648,15 @@ test("a reply names the block it answers, and an event recorded before reads no 
   expect(ReplyBlockSchema.safeParse({ block_id: "b2", node: "comment/c#b2" }).success).toBe(false);
 
   expect(CommentEventPayloadSchema.parse(comment).reply_block).toEqual(block);
+  const source = { ...comment, artifact_name: "", reply_block_projects: ["DSP"] };
+  expect(WrittenCommentEventPayloadSchema.parse(source).reply_block_projects).toEqual(["DSP"]);
+  expect(
+    WrittenCommentEventPayloadSchema.parse({
+      ...source,
+      reply_block_projects: [],
+    }).reply_block_projects
+  ).toEqual([]);
+  expect(CommentEventPayloadSchema.parse(source).reply_block_projects).toEqual(["DSP"]);
   expect(MessageEventPayloadSchema.parse(reply).reply_block).toEqual(directBlock);
   expect(MessageEventPayloadSchema.parse({ ...reply, reply_block: null }).reply_block).toBeNull();
 

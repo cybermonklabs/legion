@@ -207,13 +207,19 @@ func NewVerifierSet(issuers []NamedIssuer, audience string, options ...LazyOptio
 }
 
 func (s *VerifierSet) Verify(ctx context.Context, raw string) (string, Claims, error) {
+	return s.VerifyClaims(ctx, raw)
+}
+
+// VerifyClaims is Verify that also decodes the verified payload into each of into, as
+// LazyVerifier.VerifyClaims does, such as a projected token's jti and its pod's uid.
+func (s *VerifierSet) VerifyClaims(ctx context.Context, raw string, into ...any) (string, Claims, error) {
 	iss, err := UnverifiedIssuer(raw)
 	if err != nil {
 		return "", Claims{}, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	for _, entry := range s.entries {
 		if issuerNamed(entry.verifier.discovery.issuer, iss) {
-			claims, err := entry.verifier.Verify(ctx, raw)
+			claims, err := entry.verifier.VerifyClaims(ctx, raw, into...)
 			return entry.name, claims, err
 		}
 	}

@@ -162,7 +162,7 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 }
 
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+	return []string{dispatchConsumerName(project), WakeConsumerName(project), keptConsumerName(project)}
 }
 
 func isFresh(logical, physical string) bool {
@@ -382,11 +382,12 @@ func (s operatorServer) Info(ctx context.Context, name string) (*jetstream.Consu
 	return consumer.CachedInfo(), nil
 }
 
-func (s operatorServer) Delete(ctx context.Context, name string) error {
-	if err := s.stream.DeleteConsumer(ctx, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return err
+func (s operatorServer) Delete(ctx context.Context, name string) (bool, error) {
+	err := s.stream.DeleteConsumer(ctx, name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 func operatorCleanup(t testing.TB, pool *pgxpool.Pool, stream jetstream.Stream, logical string) (int, error) {
@@ -395,11 +396,12 @@ func operatorCleanup(t testing.TB, pool *pgxpool.Pool, stream jetstream.Stream, 
 	if err != nil {
 		t.Fatalf("the naming of %s in %s: %v", logical, rigFamily(), err)
 	}
-	return consumernames.New(consumernames.Config{
+	deleted, _, err := consumernames.New(consumernames.Config{
 		Store: storeOf(t, rigFamily(), pool), Server: operatorServer{stream},
 		Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey, Owner: "the operator's cleanup",
 		Floor:       func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID:    func(context.Context) (string, error) { return "", nil },
 		CreateBound: createBound,
 	}).Cleanup(context.Background(), logical)
+	return deleted, err
 }

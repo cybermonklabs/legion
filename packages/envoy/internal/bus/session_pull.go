@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 type SessionAcker interface {
@@ -23,12 +24,13 @@ type SessionAcker interface {
 }
 
 type SessionMessage struct {
-	Subject   string
-	Header    nats.Header
-	Data      []byte
-	StreamSeq uint64
-	Delivered uint64
-	StoredAt  time.Time
+	Subject     string
+	Header      nats.Header
+	Data        []byte
+	StreamSeq   uint64
+	ConsumerSeq uint64
+	Delivered   uint64
+	StoredAt    time.Time
 	SessionAcker
 }
 
@@ -80,6 +82,75 @@ type SessionPull struct {
 	beforeNextPull func(sessionID string)
 
 	drain func() error
+
+	observer PullObserver
+	origin   PullOrigin
+	requests uint64
+}
+
+// PullOrigin names the relay run whose pull sends a session consumer's pull requests, as its
+// observer is told of each (PullRequest): the session, the relay and its run, and the binding the
+// run's relay started under, "" where the caller knows none. The caller puts it on the context it
+// calls SessionConsumers.Pull with (WithPullOrigin), and the pull reads it there once.
+type PullOrigin struct {
+	SessionID string
+	RelayID   string
+	RunID     string
+	BindID    string
+}
+
+type pullOriginKey struct{}
+
+// WithPullOrigin is ctx carrying origin, which SessionConsumers.Pull reads from its context, once,
+// for every request the pull sends; a context derived from the one returned, a call's timeout
+// among them, carries it too. Only a pull with an observer reads it (SetPullObserver).
+func WithPullOrigin(ctx context.Context, origin PullOrigin) context.Context {
+	return context.WithValue(ctx, pullOriginKey{}, origin)
+}
+
+// PullOriginOf is the origin ctx carries (WithPullOrigin), and whether it carries one.
+func PullOriginOf(ctx context.Context) (PullOrigin, bool) {
+	origin, ok := ctx.Value(pullOriginKey{}).(PullOrigin)
+	return origin, ok
+}
+
+// PullRequestKind says which of a pull's requests one is: the first, which Pull sends, or a
+// renewal, which Next sends once the request before it was delivered in full or ended.
+type PullRequestKind uint8
+
+const (
+	PullRequestFirst PullRequestKind = iota + 1
+	PullRequestRenewal
+)
+
+// String is the kind's name: "first" or "renewal".
+func (k PullRequestKind) String() string {
+	switch k {
+	case PullRequestFirst:
+		return "first"
+	case PullRequestRenewal:
+		return "renewal"
+	}
+	return "unknown"
+}
+
+// PullRequest is one pull request ($JS.API.CONSUMER.MSG.NEXT) a pull sends, as its observer is
+// told of it: the origin its Pull's context carried, the consumer it asks, the inbox the server
+// answers it on, and its ordinal among the pull's requests, counting from 1 for the first, with
+// its kind. A request the pull did not publish because its call's context ended first takes no
+// ordinal, so the request sent after it takes the same one.
+type PullRequest struct {
+	Origin   PullOrigin
+	Consumer string
+	Inbox    string
+	Ordinal  uint64
+	Kind     PullRequestKind
+}
+
+// PullObserver hears each pull request a pull sends (SessionConsumers.SetPullObserver).
+type PullObserver interface {
+	BeforeRequest(ctx context.Context, request PullRequest)
+	RequestSent(request PullRequest, err error)
 }
 
 type SessionPullFlushEnd int
@@ -123,17 +194,21 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded, drainBegun, beforeNextPull := s.flushEnded, s.drainBegun, s.beforeNextPull
+	flushEnded, drainBegun, observer, beforeNextPull := s.flushEnded, s.drainBegun, s.pullObserver, s.beforeNextPull
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
+		observer: observer,
+	}
+	if observer != nil {
+		p.origin, _ = PullOriginOf(ctx)
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
-	if err := p.pull(); err != nil {
+	if err := p.pull(ctx); err != nil {
 		p.Stop()
 		return nil, err
 	}
@@ -192,12 +267,29 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 	return msg.Header.Get("Status"), msg.Header.Get("Description")
 }
 
-func (p *SessionPull) pull() error {
+func (p *SessionPull) pull(ctx context.Context) error {
+	var request PullRequest
+	if p.observer != nil {
+		kind := PullRequestRenewal
+		if p.requests == 0 {
+			kind = PullRequestFirst
+		}
+		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: p.inbox, Ordinal: p.requests + 1, Kind: kind}
+		p.observer.BeforeRequest(ctx, request)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.mu.Unlock()
-	if err := p.watch.conn.PublishRequest(p.next, p.inbox, p.request); err != nil {
-		return Reconnecting(err)
+	err := Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, p.request))
+	if p.observer != nil {
+		p.observer.RequestSent(request, err)
+	}
+	if err != nil {
+		return err
 	}
 	p.remaining = sessionPullBatch
 	return nil
@@ -209,7 +301,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
-			if err := p.pull(); err != nil {
+			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
 		}
@@ -229,6 +321,76 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}
 	}
+}
+
+const (
+	requeuedFirstWait = time.Second
+	requeuedNextWait  = 100 * time.Millisecond
+)
+
+// AwaitRequeued waits for the messages that the restart start had the server put back, before the
+// first Next: up to a second for the first of them, and then until all came or none came for a tenth
+// of a second. A newer message ends the wait, since the server delivers what it put back first. The
+// pull then hands on those that came in stream order, before any other. The server delivers them in
+// the order they reached its queue, where a message that an ending relay returned stands before one
+// that it could not return. A message that comes after the wait keeps the server's order.
+// AwaitRequeued answers how many came, with an error where the pull or ctx ended first.
+func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerStart) (int, error) {
+	clk := clock.Real()
+	came, until := 0, clk.Now().Add(requeuedFirstWait)
+	for {
+		timer := clk.NewTimer(until.Sub(clk.Now()))
+		waiting := true
+		var ended error
+		select {
+		case <-p.wake:
+		case <-timer.C():
+			waiting = false
+		case <-p.watch.life:
+			ended = p.lostErr()
+		case <-p.watch.changed:
+			ended = p.lostErr()
+		case <-ctx.Done():
+			ended = ctx.Err()
+		}
+		timer.Stop()
+		p.mu.Lock()
+		requeued, rest, newer := p.requeuedLocked(start.PriorDelivered)
+		if ended != nil || !waiting || newer || len(requeued) >= start.Requeued {
+			slices.SortFunc(requeued, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
+			p.queue = p.queue[:0]
+			for _, msg := range requeued {
+				p.queue = append(p.queue, msg.msg)
+			}
+			p.queue = append(p.queue, rest...)
+			p.mu.Unlock()
+			return len(requeued), ended
+		}
+		p.mu.Unlock()
+		if len(requeued) > came {
+			came, until = len(requeued), clk.Now().Add(requeuedNextWait)
+		}
+	}
+}
+
+type sequencedMsg struct {
+	seq uint64
+	msg *nats.Msg
+}
+
+func (p *SessionPull) requeuedLocked(through uint64) (requeued []sequencedMsg, rest []*nats.Msg, newer bool) {
+	for _, msg := range p.queue {
+		if status, _ := pullStatus(msg); status != "" {
+			rest = append(rest, msg)
+			continue
+		}
+		if meta, err := msg.Metadata(); err == nil && meta.Sequence.Stream <= through {
+			requeued = append(requeued, sequencedMsg{meta.Sequence.Stream, msg})
+			continue
+		}
+		rest, newer = append(rest, msg), true
+	}
+	return requeued, rest, newer
 }
 
 func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
@@ -283,6 +445,7 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		Header:       msg.Header,
 		Data:         msg.Data,
 		StreamSeq:    meta.Sequence.Stream,
+		ConsumerSeq:  meta.Sequence.Consumer,
 		Delivered:    meta.NumDelivered,
 		StoredAt:     meta.Timestamp,
 		SessionAcker: sessionAck{msg},

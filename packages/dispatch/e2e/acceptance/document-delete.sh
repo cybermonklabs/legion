@@ -822,13 +822,8 @@ cut_leaves_out() {
     --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)'
 }
 
-coverage_filled() {
-  get "/api/v1/search/coverage"
-  [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
-}
-
 embedder() {
-  wait_until "the server's search coverage is filled" 120 coverage_filled
+  get "/api/v1/search/coverage"
   want_status 200 "$row" "read the search coverage"
   [[ -n "$(jq -r '.identity // ""' "$work/body")" ]] ||
     fail "$row" "the server has an embedder" "GET /api/v1/search/coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
@@ -973,6 +968,12 @@ walk_reaching() {
     "/api/v1/asks/$anchored_ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
+  for version in v1 v2; do
+    route "POST /api/$version/asks/{id}/instructed-rewrites of its block ask" person POST \
+      "/api/$version/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+    route "POST /api/$version/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
+      "/api/$version/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+  done
   for version in v1 v2; do
     route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
       "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"

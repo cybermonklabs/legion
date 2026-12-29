@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -32,7 +30,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
+func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -47,16 +45,16 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 
 			move(t, pool, engine, root.Key, TriggerStepFailed, record.TaskPlace{}, record.PhaseRow{})
 
-			why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", tc.at, tc.role)
-			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(tc.at) {
-				t.Fatalf("task a of %s = %s at %+v stopped with %q, want stopped at step %d with %q", root.Key, task.State, task.Place, task.StoppedReason, tc.at, why)
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(tc.at))
+			if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 {
+				t.Fatalf("task a of %s counts %+v after the fail, want one return", root.Key, counts)
 			}
-			want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
-				t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
+			starts := roleStartsOf(t, pool, root.Key, tc.role)
+			if len(starts) == 0 || starts[len(starts)-1].Phase != phase.Step {
+				t.Fatalf("the starts of the %s = %+v, want the step's start again", tc.role, starts)
 			}
-			if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); !reflect.DeepEqual(roles, []claim.Role{tc.role}) {
-				t.Fatalf("the task-stopped notices name %v, want the %s once", roles, tc.role)
+			if notices := noticesOf(t, pool, root.Key, "task-stopped"); len(notices) != 0 {
+				t.Fatalf("the fail told %+v, want no task-stopped notice", notices)
 			}
 		})
 	}
@@ -66,9 +64,9 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	t.Parallel()
 	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
 	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
-	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
-	if err == nil || stops {
-		t.Fatalf("the return of a missing testing place = stop %t, %v; want an error and no stop", stops, err)
+	_, again, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
+	if err == nil || again {
+		t.Fatalf("the return of a missing testing place = run again %t, %v; want an error and no run again", again, err)
 	}
 }
 

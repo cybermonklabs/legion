@@ -1,4 +1,5 @@
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
+import { stopOnSignals } from "../src/codex/codex-process-reads"
 import { runCodexEnvoyServer, runCodexEnvoyStandby } from "../src/codex/codex-server"
 import { installCodexStandbyLog } from "../src/codex/codex-standby"
 import { runEnvoyChannelServer } from "../src/envoy-channel-server"
@@ -7,6 +8,8 @@ import { exitProcess } from "../src/process-exit"
 const args = process.argv.slice(2)
 const standby = args[0] === "--codex-standby"
 const codex = standby || args.join(" ") === "--host codex"
+
+if (codex) stopOnSignals()
 
 if (standby) installCodexStandbyLog()
 

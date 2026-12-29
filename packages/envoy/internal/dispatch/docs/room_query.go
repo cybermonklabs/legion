@@ -31,7 +31,6 @@ const (
 const (
 	roomQueryWait  = 500 * time.Millisecond
 	roomShareLimit = 64 << 10
-	roomFlushPoll  = 2 * time.Millisecond
 )
 
 type roomQuery struct {
@@ -329,7 +328,7 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 		r.service.log().Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
 		return
 	}
-	sending, cancel := r.service.clock.WithTimeout(ctx, roomSyncSendTimeout)
+	sending, cancel := r.service.clock.WithTimeout(ctx, max(roomSyncSendTimeout, r.answerWait()))
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.service.roomSyncSender.Notify(sending, documentAnswerChannel, payload); err != nil {
@@ -448,15 +447,19 @@ func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedC
 	if instance == nil || len(classes) == 0 {
 		return nil
 	}
-	ticker := time.NewTicker(roomFlushPoll)
-	defer ticker.Stop()
 	for {
-		listed := instance.unstoredUpdates()
-		if !slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(listed, class) }) {
+		instance.unstoredMu.Lock()
+		listed := slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(instance.unstored, class) })
+		var wake <-chan struct{}
+		if listed {
+			wake = instance.delivery.stored.wait()
+		}
+		instance.unstoredMu.Unlock()
+		if !listed {
 			return nil
 		}
 		select {
-		case <-ticker.C:
+		case <-wake:
 		case <-ctx.Done():
 			return ctx.Err()
 		}

@@ -18,6 +18,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -28,6 +29,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -7919,7 +7921,9 @@ test("a row of the outline waits on the page's read for a reference the page ask
   });
   const rowWords = (id: string) => rowsFor(view.container, id)[0]?.textContent ?? "";
   try {
-    await waitFor(() => expect(rowWords("comment-1")).toContain(words));
+    await waitFor(() =>
+      expect(rowWords("comment-1")).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.publish(publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords("comment-1")).toContain(`See ${name} first.`));
@@ -8304,6 +8308,13 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
+  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
+  // with no Legion task.
+  answerRequests(
+    http.get("/api/v1/issues/:key/steps", ({ params }) =>
+      Response.json({ issue: params.key, tasks: [] })
+    )
+  );
   const held: { navigate?: NavigateFunction } = {};
   let drawn = issue;
   const draw = () => (
@@ -9217,7 +9228,12 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
 }
 
 test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
-  await namesLineOverView("verification", "Verification view");
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  try {
+    await namesLineOverView("verification", "Verification view");
+  } finally {
+    results.mockRestore();
+  }
 });
 
 test("under the Plan view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {

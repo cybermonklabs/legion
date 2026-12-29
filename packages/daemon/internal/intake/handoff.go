@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -59,18 +60,21 @@ type DispatchAnswer struct {
 }
 
 type DispatchPayload struct {
-	ID           string            `json:"id"`
-	IssueKey     *string           `json:"issue_key"`
-	Body         string            `json:"body"`
-	Author       *DispatchActor    `json:"author"`
-	Target       *string           `json:"target"`
-	InReplyTo    *string           `json:"in_reply_to"`
-	ReplyTo      *string           `json:"reply_to"`
-	AskID        *string           `json:"ask_id"`
-	Mentions     []DispatchMention `json:"mentions"`
-	AskWaitingOn string            `json:"ask_waiting_on"`
-	Kind         string            `json:"kind"`
-	Answer       *DispatchAnswer   `json:"answer"`
+	ID              string            `json:"id"`
+	IssueKey        *string           `json:"issue_key"`
+	ArtifactID      *string           `json:"artifact_id"`
+	DirectSessionID *string           `json:"direct_session_id"`
+	Body            string            `json:"body"`
+	Author          *DispatchActor    `json:"author"`
+	Target          *string           `json:"target"`
+	InReplyTo       *string           `json:"in_reply_to"`
+	ReplyTo         *string           `json:"reply_to"`
+	AskID           *string           `json:"ask_id"`
+	Mentions        []DispatchMention `json:"mentions"`
+	Deliveries      []json.RawMessage `json:"deliveries"`
+	AskWaitingOn    string            `json:"ask_waiting_on"`
+	Kind            string            `json:"kind"`
+	Answer          *DispatchAnswer   `json:"answer"`
 }
 
 type DispatchEvent struct {
@@ -239,5 +243,5 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 }
 
 func handoffConsumerName(token string) string {
-	return "legion-go-" + token + "-answers"
+	return consumernames.DaemonHandoffName(token)
 }

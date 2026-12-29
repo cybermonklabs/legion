@@ -48,7 +48,7 @@ import {
   tester,
 } from "./ask-card";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -62,6 +62,10 @@ const SIDE_QUESTION = "They selected these words in it and asked what they mean"
 
 function popover(page: Page): Locator {
   return page.locator("[data-define-popover]");
+}
+
+function stillDefining(page: Page): Locator {
+  return popover(page).getByRole("status", { exact: true, name: `Defining “${WORDS}”…` });
 }
 
 async function define(page: Page, surface: Surface, hand: Hand): Promise<string> {
@@ -169,6 +173,37 @@ for (const surface of SURFACES) {
   });
 }
 
+// SLOW(>=2s): the picture needs a real popover with only part of its meaning.
+test("Define draws the model's draft before its citations", async ({ browser }, testInfo) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const { link } = await definingBlockLink(seeded);
+  const rule = defineRule(WORDS, MEANING, [link]);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, chunkMs: 450 } }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await define(page, "reading pane", hand);
+    const panel = popover(page);
+    const draft = panel.getByRole("status", { name: `Defining “${WORDS}”…` });
+    const partial = draft.locator("[data-definition-meaning]");
+    await expect(partial).toBeVisible();
+    expect(await partial.textContent()).not.toBe(MEANING);
+    await expect(panel.getByRole("link")).toHaveCount(0);
+    const picture = testInfo.outputPath("define-meaning-as-it-is-written.png");
+    await panel.screenshot({ path: picture });
+    await testInfo.attach("define-meaning-as-it-is-written", {
+      path: picture,
+      contentType: "image/png",
+    });
+    await expect(panel.getByRole("link")).toHaveCount(1);
+    await expect(panel.locator("[data-definition-meaning]")).toHaveText(MEANING);
+  } finally {
+    await alice.close();
+  }
+});
+
 const ORIGINAL_WORDS = "run before the ledger moves";
 const ORIGINAL_MEANING = "The order the agent asked about: the audit first, the ledger move after.";
 
@@ -220,7 +255,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
   const seeded: Seeded = await seedSurface("reading pane");
   await setLiveSessions([TESTER]);
   const { link } = await definingBlockLink(seeded);
-  await setModelRules([defineRule(WORDS, MEANING, [link])]);
+  const rule = defineRule(WORDS, MEANING, [link]);
+  const meaningFirst = { ...rule.reply, pauseAfter: rule.reply.text?.indexOf(',"words"') };
+  await setModelRules([{ ...rule, once: true, reply: meaningFirst }, rule]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -229,6 +266,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
     await setSessionState(TESTER.session_id, "unresponsive");
     await define(page, "reading pane", hand);
     await expect(popover(page)).toContainText(MEANING);
+    await expect(stillDefining(page)).toHaveCount(1);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(stillDefining(page)).toHaveCount(0);
     await expect(popover(page).locator("[data-define-agent]")).toHaveCount(0);
     expect(await sideQuestions()).toHaveLength(0);
     await page.keyboard.press("Escape");
@@ -419,19 +459,30 @@ test.describe("blank Define replies", () => {
       expect(posted.id).toEqual(expect.any(String));
       expect(posted.id).not.toBe("");
 
-      const savedResponse = await alice.request.get(`/api/v1/definitions/${posted.id}`);
-      const saved = (await savedResponse.json()) as Definition;
-      evidence.get = { body: saved, status: savedResponse.status() };
-      expect(savedResponse.status()).toBe(200);
+      let saved: Definition | undefined;
+      await expect
+        .poll(async () => {
+          const read = await alice.request.get(`/api/v1/definitions/${posted.id}`);
+          if (!read.ok()) return read.status();
+          saved = (await read.json()) as Definition;
+          return saved.state;
+        })
+        .toBe("failed");
+      if (saved === undefined) throw new Error("the completed Define was not read");
+      evidence.get = { body: saved, status: 200 };
       expect(response.request().postDataJSON()).toEqual({
         ask_id: seeded.askId,
         words: [WORDS],
       });
       expect(posted.words).toEqual([WORDS]);
-      expect(posted.failure).toEqual(expect.any(String));
-      expect(posted.failure?.trim().length).toBeGreaterThan(0);
-      expect(posted.definitions).toEqual([]);
-      expect(posted.calls).toEqual([
+      expect(posted.state).toBe("defining");
+      expect(posted.calls).toEqual([]);
+      const failure = saved.failure;
+      if (failure === undefined || failure.trim() === "") {
+        throw new Error("the saved Define has no failure text");
+      }
+      expect(saved.definitions).toEqual([]);
+      expect(saved.calls).toEqual([
         expect.objectContaining({
           deployment: REWRITE_DEFINE_MODEL,
           fault: "malformed",
@@ -439,14 +490,13 @@ test.describe("blank Define replies", () => {
           served: REWRITE_DEFINE_MODEL,
         }),
       ]);
-      expect(posted.calls?.[0]).not.toHaveProperty("attempts");
-      expect(saved).toEqual({ ...posted, write_recipients: undefined });
+      expect(saved.calls?.[0]).not.toHaveProperty("attempts");
 
       const panel = popover(page);
       await expect(panel).toBeVisible();
       await expect(panel).toHaveAccessibleName(`What “${WORDS}” means`);
       await expect(panel).toContainText("Dispatch could not define these words.");
-      await expect(panel.getByText(posted.failure ?? "", { exact: true })).toBeVisible();
+      await expect(panel.getByText(failure, { exact: true })).toBeVisible();
       await expect(panel.getByRole("status")).toHaveCount(0);
       await expect(hand.question).toContainText(WORDS);
       const answerAfterMs = Date.now() - pressedAt;

@@ -25,12 +25,12 @@ func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
 		store.Reused = d.Enroll.RevokeReusedCredential
-		secret, err := store.Secret(context.Background())
+		_, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
 		}
 		config := oauth.Config{
-			Secret: secret, DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
+			DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
 			VerificationURL: ciphertest.MachineLoginURL, ProofSkew: time.Minute,
 		}
 		if adjust != nil {
@@ -94,7 +94,7 @@ func TestTheOAuthRoutesNeedTheProvider(t *testing.T) {
 func TestRegisterRefusesAProviderWithoutItsSteps(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: 15 * time.Minute,
+		DeviceLifetime: time.Minute, AccessLifetime: 15 * time.Minute,
 		RefreshLifetime: time.Hour, VerificationURL: "https://dispatch.example/credentials/machine",
 		ProofSkew: time.Minute,
 	}, nil)
@@ -131,6 +131,7 @@ func TestADeviceAuthorizationSpendsItsAddressesLauncherBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: 1500 * time.Millisecond, Burst: 1},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	if status, _, body := postForm(t, ts.URL+"/v1/oauth/device_authorization", signedDeviceForm(t, ts)); status != http.StatusOK {

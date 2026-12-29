@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -54,6 +55,10 @@ func (l *listenerRecorder) server(t *testing.T) *httptest.Server {
 }
 
 func (l *listenerRecorder) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/") {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	l.mu.Lock()
 	asked := &l.recorded.read
 	if r.Method == http.MethodDelete {
@@ -509,28 +514,30 @@ func TestSessionStopsInFlightDoesNotWaitForAStopStartedAfterTheFinalWaitBegan(t 
 
 func TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait(t *testing.T) {
 	t.Parallel()
-	var stops sessionStopsInFlight
-	returned := make(chan struct{})
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		stops.wait()
-		close(returned)
-	}()
-	counted := stops.start()
-	time.Sleep(200 * time.Millisecond)
-	if counted {
+	synctest.Test(t, func(t *testing.T) {
+		var stops sessionStopsInFlight
+		returned := make(chan struct{})
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			stops.wait()
+			close(returned)
+		}()
+		counted := stops.start()
+		synctest.Sleep(200 * time.Millisecond)
+		if counted {
+			select {
+			case <-returned:
+				t.Fatal("the final wait returned with the stop it counted still in flight")
+			default:
+			}
+			stops.end()
+		}
 		select {
 		case <-returned:
-			t.Fatal("the final wait returned with the stop it counted still in flight")
-		default:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the final wait did not return once the stop started beside it had ended")
 		}
-		stops.end()
-	}
-	select {
-	case <-returned:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the final wait did not return once the stop started beside it had ended")
-	}
+	})
 }
 
 func TestCleanSessionStopFitsTwiceInTheStopBudget(t *testing.T) {

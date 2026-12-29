@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var asOfCorpusDerived = []string{
@@ -24,9 +25,7 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 	if !copied {
 		return false, nil
 	}
-	if filled {
-		fillReusedAsOfCorpus(t, database)
-	} else {
+	if !filled {
 		deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
 	}
 	return true, countAsOfCorpus(t, database)
@@ -51,24 +50,11 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
 	started = time.Now()
 	for _, table := range asOfCorpusDerived {
-		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public."+table); err != nil {
 			t.Fatalf("vacuum public.%s: %v", table, err)
 		}
 	}
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
-}
-
-func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
-	t.Helper()
-	started := time.Now()
-	written, err := database.FillIssueSessions(t.Context())
-	if err != nil {
-		t.Fatalf("fill issue_sessions on the copy an earlier run derived: %v", err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.issue_sessions"); err != nil {
-		t.Fatalf("vacuum public.issue_sessions: %v", err)
-	}
-	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
 func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {

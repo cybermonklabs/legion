@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 var (
@@ -20,9 +21,9 @@ var (
 	_ oauth2.DPoPBoundSession = (*ExchangeSession)(nil)
 )
 
-const PodSessionRetention = 24 * time.Hour
+var ErrUnsupportedActorClaim = errors.New("oauthstore: delegation act claim cannot be stored")
 
-const claimActor = "act"
+const PodSessionRetention = 24 * time.Hour
 
 // ExchangeSession is the session an exchanged token's request runs on: the *oauth2.DefaultSession
 // every other grant of this provider uses, with the subject and actor token claims the RFC 8693
@@ -71,6 +72,22 @@ type ExchangeSession struct {
 	SubjectSignature string `json:"-"`
 
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
+	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
+	// issuance (SetClaims) and is not serialized directly.
+	Decided oauthwire.Claims `json:"-"`
+
+	// RequestedProjects is the request's projects parameter as the exchange's decision parsed it,
+	// sorted, or nil when the request named none. The actor pilot's bootstrap holds it to the
+	// binding's grant, since the pilot's Google decision is made without it.
+	RequestedProjects []string `json:"-"`
+
+	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
+	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
+	// read the session's own claims. Storage checks it in sessionOf before persisting any token
+	// row.
+	actorErr error
 }
 
 func NewExchangeSession() *ExchangeSession {
@@ -111,16 +128,43 @@ func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = t
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
+	if s.DelegatingSession != "" {
+		act = map[string]any{"sub": s.DelegatingSession}
+	}
+	actor, err := oauthwire.ActorFrom(act)
+	if err != nil {
+		s.actorErr = fmt.Errorf("%w: %w", ErrUnsupportedActorClaim, err)
+		return
+	}
+	claims, err := s.Claims()
+	if err != nil {
+		s.actorErr = fmt.Errorf("oauthstore: session claims: %w", err)
+		return
+	}
+	s.actorErr = nil
+	claims.Act = actor
+	s.SetClaims(claims)
+}
+
+// Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero
+// Claims for a session that holds none.
+func (s *ExchangeSession) Claims() (oauthwire.Claims, error) {
+	if s.DefaultSession == nil {
+		return oauthwire.Claims{}, nil
+	}
+	return oauthwire.ReadClaims(s.Extra)
+}
+
+// SetClaims writes claims onto the session through the one writer (oauthwire.Claims.WriteExtra),
+// where the library stores them with the token and an introspection reads them back.
+func (s *ExchangeSession) SetClaims(claims oauthwire.Claims) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
 	}
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
-	if s.DelegatingSession != "" {
-		act = map[string]any{"sub": s.DelegatingSession}
-	}
-	s.Extra[claimActor] = act
+	claims.WriteExtra(s.Extra)
 }
 
 func (s *ExchangeSession) AccessTokenClaimsMap() map[string]any {
@@ -151,6 +195,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:      s.AccessDeadline,
 		SubjectSignature:    s.SubjectSignature,
 		SubjectExpiresAt:    s.SubjectExpiresAt,
+		Decided:             s.Decided,
+		actorErr:            s.actorErr,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
@@ -365,19 +411,9 @@ type CredentialAccount struct {
 }
 
 func (s *Store) CredentialApprover(ctx context.Context, credentialID string) (CredentialAccount, error) {
-	return s.credentialAccount(ctx, `select coalesce(approver_issuer, ''), coalesce(approver_subject, ''), created_at
-		from launcher_credentials where id = $1::uuid`, credentialID)
-}
-
-func (s *Store) SignInCreatedAt(ctx context.Context, person, thumbprint string) (time.Time, error) {
-	read, err := s.credentialAccount(ctx, `select '', '', created_at from person_signins
-		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint)
-	return read.CreatedAt, err
-}
-
-func (s *Store) credentialAccount(ctx context.Context, query string, args ...any) (CredentialAccount, error) {
 	var read CredentialAccount
-	err := s.db(ctx).QueryRow(ctx, query, args...).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)
+	err := s.db(ctx).QueryRow(ctx, `select coalesce(approver_issuer, ''), coalesce(approver_subject, ''), created_at
+		from launcher_credentials where id = $1::uuid`, credentialID).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CredentialAccount{}, nil
 	}
@@ -385,6 +421,20 @@ func (s *Store) credentialAccount(ctx context.Context, query string, args ...any
 		return CredentialAccount{}, fmt.Errorf("read what a token's credential records: %w", err)
 	}
 	return read, nil
+}
+
+// SignInRow answers the id and the creation time of person's live sign-in on a machine by the key of
+// thumbprint, "" and the zero time where there is none.
+func (s *Store) SignInRow(ctx context.Context, person, thumbprint string) (id string, createdAt time.Time, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select id::text, created_at from person_signins
+		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint).Scan(&id, &createdAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("read what a token's credential records: %w", err)
+	}
+	return id, createdAt, nil
 }
 
 func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (released int, err error) {

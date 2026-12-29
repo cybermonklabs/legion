@@ -42,6 +42,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
+		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
 		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
 		select p.key || '-' || ((g - 1) / $2 + 1), p.key, (g - 1) / $2 + 1, 'Scale issue ' || g,
@@ -50,6 +51,7 @@ func testCrossRankScalePlan(t *testing.T) {
 		       case when g % 10 = 0 then 'role:infra' end
 		from generate_series(1, $1::int) g
 		join unnest($3::text[]) with ordinality as p(key, n) on p.n = (g - 1) % $2 + 1`,
+		`insert into issue_resolved (issue_key, repo_too_deep) select key, false from issues`,
 	} {
 		args := []any{}
 		if strings.Contains(statement, "$1") {
@@ -62,8 +64,12 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.db.Pool.Exec(ctx, `analyze issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, r.db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
+	}
+	var v1Pages []string
+	for _, texts := range []listingTexts{rankListingsV1, rankProjectListingsV1} {
+		v1Pages = append(v1Pages, texts.now.every.page, texts.routed.every.page)
 	}
 	for _, row := range []struct {
 		target, index string
@@ -84,21 +90,25 @@ func testCrossRankScalePlan(t *testing.T) {
 			}
 			var page *crossRankStatement
 			for _, statement := range trace.of(row.target) {
-				if strings.Contains(statement.SQL, "page as materialized") {
+				if slices.Contains(v1Pages, statement.SQL) || strings.Contains(statement.SQL, "page as materialized") {
 					page = &statement
 				}
 			}
 			if page == nil {
 				t.Fatalf("%s sent no page statement", row.target)
 			}
+			within := "CTE page"
+			if slices.Contains(v1Pages, page.SQL) {
+				within = ""
+			}
 			custom := explaintest.AnalyzedPlanUnder(t, ctx, r.db.Pool, page.SQL, nil, page.Args...)
-			requireRankPagePlan(t, "the plan for the request's values", custom, row.index, true)
-			requireRankPagePlan(t, "the generic plan", genericPlanOf(t, ctx, r, page.SQL), row.index, false)
+			requireRankPagePlan(t, "the plan for the request's values", custom, row.index, within, true)
+			requireRankPagePlan(t, "the generic plan", genericPlanOf(t, ctx, r, page.SQL), row.index, within, false)
 		})
 	}
 }
 
-func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, index string, analyzed bool) {
+func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, index, pageWithin string, analyzed bool) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	sorts := func(node explaintest.Node) bool { return node.Type == "Sort" || node.Type == "Incremental Sort" }
@@ -116,10 +126,10 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 			within = nodes[cur].SubplanName
 		}
 		scans = append(scans, node.Index+" in "+within)
-		ordered = ordered || (node.Index == index && within == "CTE page" && !sorted)
+		ordered = ordered || (node.Index == index && within == pageWithin && !sorted)
 	}
 	if !ordered {
-		t.Errorf("%s reads the page's CTE through no unsorted scan of %s (its index scans of issues: %v):\n%s",
+		t.Errorf("%s reads the page through no unsorted scan of %s (its index scans of issues: %v):\n%s",
 			subject, index, scans, explaintest.Outline(t, plan))
 	}
 	if !analyzed {
@@ -297,6 +307,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the en_US database's pool to come back, so the pool closes", database.Pool.Close)
 	})

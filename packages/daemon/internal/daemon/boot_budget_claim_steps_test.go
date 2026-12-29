@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -226,7 +226,7 @@ func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) [
 		token := mint(issue, claim.RoleReviewer)
 		putClaim(t, cfg, supervise.Claim{
 			Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: claim.RoleReviewer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+			Generation: 1, State: supervise.StateIdle, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		})
 		writePrompt(t, cfg, token)
 		tokens[i] = token

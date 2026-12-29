@@ -22,7 +22,7 @@ go_test(
     name = "classify_test",
     size = "small",
     srcs = [
-        "conflict_needs_merge_test.go",
+        "commit_id_forms_test.go",
         "decisions_export_test.go",
         "deploy_order_test.go",
         "fixtures_test.go",

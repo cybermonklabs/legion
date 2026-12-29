@@ -820,7 +820,7 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere/\"]\n\tinsteadOf = file://\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere\"]\n\tinsteadOf = https://github.com/acme/widgets\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
@@ -1507,7 +1507,7 @@ func slowGitGC(t *testing.T, cache string) {
 	if err := blob.Close(); err != nil {
 		t.Fatal(err)
 	}
-	object := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "hash-object", "-w", blob.Name()))
+	object := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "-c", "core.looseCompression=0", "hash-object", "-w", blob.Name()))
 	runSetup(t, cache, "git", "--git-dir="+cache, "update-ref", "refs/large-blob", object)
 }
 

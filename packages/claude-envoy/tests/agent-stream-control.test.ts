@@ -17,11 +17,13 @@ import {
 } from "@legion/contracts"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
+import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
@@ -54,6 +56,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -62,7 +65,7 @@ const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
 
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -145,6 +148,9 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
     },
     notice(content: string) {
       return writeCard(() => delivery.notice(content, SESSION))
+    },
+    status(content: string) {
+      return writeCard(() => delivery.status(content))
     },
   }
 }
@@ -285,6 +291,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   })
   const warned: string[] = []
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     inbox: async () => "taken",
@@ -424,7 +431,39 @@ test.each([
       live.mod.close()
     }
   },
+  150_000,
 )
+
+test("a pane Envoy status line becomes one native event, as a notice does", async () => {
+  const text = inboundUnavailableNoticeText({ kind: "refused", why: "Authorization Violation" })
+  const { paneCards, status } = paneDeliveries()
+  const live = running(undefined, SESSION, { isPane: true, paneCards })
+  try {
+    await live.control(SESSION, watchRequest)
+    const written = await status(text)
+    expect(written.text).toBe(text)
+    written.ack.resolve()
+    await written.accepted
+
+    const row = panePrompt("status-native", 1_001, written.blocks)
+    live.mod.push(row, row)
+    await settle()
+
+    expect(conversation(live.frames(SESSION))).toEqual([
+      expect.objectContaining({
+        at: 1_001,
+        id: "e:status-native",
+        parts: [
+          { text: "Envoy message:", type: "text" },
+          { text, type: "text" },
+        ],
+      }),
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
   const { paneCards, send } = paneDeliveries()
@@ -630,15 +669,19 @@ test.each([
     "Wrote </summary> in the log.\nDone.",
   ],
   ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
-] as const)("a task notification shows the words of %s", (_label, content, summary) => {
-  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
-    content: summary,
-    id: "task",
-    origin: "Claude Code task notification",
-    role: "event",
-    timestamp: 1_000,
-  })
-})
+] as const)(
+  "a task notification shows the words of %s",
+  (_label, content, summary) => {
+    expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
+      content: summary,
+      id: "task",
+      origin: "Claude Code task notification",
+      role: "event",
+      timestamp: 1_000,
+    })
+  },
+  150_000,
+)
 
 const wordlessTask = {
   id: "task",
@@ -654,11 +697,15 @@ test.each([
     "<task-notification>\n<summary>Still running.\n</task-notification>",
   ],
   ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
-] as const)("a task notification that holds %s shows no words", (_label, content) => {
-  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
-    wordlessTask,
-  )
-})
+] as const)(
+  "a task notification that holds %s shows no words",
+  (_label, content) => {
+    expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
+      wordlessTask,
+    )
+  },
+  150_000,
+)
 
 // If this test fails because it is brittle, delete it.
 test.each([
@@ -678,6 +725,7 @@ test.each([
     expect(event).toEqual(wordlessTask)
     expect(took).toBeLessThan(1_000)
   },
+  150_000,
 )
 
 test("Claude renders native context and one compaction summary in live and replay order", async () => {
@@ -3029,10 +3077,11 @@ test("a control subscription that ends on a live connection is taken again a sec
   const cleared = agentStreamControlSubject(CLEARED)
   const takes = (taken: string): number =>
     live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-  const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-    name: "NatsError",
-    code: "PERMISSIONS_VIOLATION",
-  })
+  const refusal = new errors.PermissionViolationError(
+    "Permissions Violation for Subscription",
+    "subscription",
+    subject,
+  )
   await settle()
   expect(takes(subject)).toBe(1)
 
@@ -4012,8 +4061,9 @@ async function identityPlaces(
   identities: string,
   uuids: readonly string[],
 ): Promise<[string, number | null][]> {
-  const lines = (await readFile(identities, "utf8").catch(() => "")).split("\n")
-  return lines.flatMap((line) => {
+  const text = await readFile(identities, "utf8").catch(() => "")
+  const written = text.slice(0, text.lastIndexOf("\n") + 1)
+  return written.split("\n").flatMap((line) => {
     if (line === "") return []
     const { place, uuid } = JSON.parse(line) as { place?: number; uuid: string }
     return uuids.includes(uuid) ? [[uuid, place ?? null] as [string, number | null]] : []

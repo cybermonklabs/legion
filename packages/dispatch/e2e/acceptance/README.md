@@ -1,6 +1,7 @@
 # e2e/acceptance
 
 In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+Where a driver starts an earlier server on a database that this tree has migrated, that server must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that this tree's migrations drop.
 
 ## Acceptance drivers
 
@@ -209,37 +210,61 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   pull request head: the run's name, conclusion, output and URL, and a pull-request body line that
   names the run and no recorder. A failed run prints `fail`, and `check_results` holds no row for
   either block. The head of the merged pull request still answers. Three such checks at one head
-  cost one check-runs read (`GET /__fixture/requests`), an open head is read before an older
-  merged one, an issue with no such check reads no check runs, and a summary of 2,500 runes is cut
-  to 2,000.
-- `k3`: the eleven outcomes of the run, among them the fake GitHub's `500` and a read the fake
-  holds 12 s, past the server's own 10 s deadline, which therefore takes 10 s of the run. Two runs
-  of one name are decided by the higher id, in both orders of their conclusions.
+  ask the fake GitHub for no check runs (`GET /__fixture/requests`), an open head is read before an
+  older merged one, an issue with no such check asks for none either, and a summary of 2,500 runes
+  is cut to 2,000.
+- `k3`: the outcomes of the run, each at a head of its own: success, `neutral`, `skipped`,
+  `cancelled`, a run in progress (its check suite has not completed, a gap of Dispatch's CI record,
+  so the check is unread for `read_failed`), no run of the name, `timed_out`, a conclusion R3 does
+  not name, a head the record holds no row of (unread for `read_failed`), and a re-run in the next
+  attempt of the workflow run, which decides in both orders of the two conclusions.
 - `k4`: a tester's and an implementer's result for a check CI proves are refused `409
   CHECK_PROVED_BY_CI`, naming the block and the run; the same call against an ordinary check is
   recorded and `dispatch results` shows it.
 - `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit
-  stands), then a failed run, a head moved to a commit the run does not cover, and a head the fake
-  GitHub serves that Dispatch's own head record does not hold yet.
+  stands), then a failed re-run, a head moved to a commit no CI delivery reached yet (unread for
+  `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own
+  head record does not hold yet.
+
+When Dispatch serves event evidence, it reads a check CI proves from its own CI record, which its
+CI intake fills from the listener's copies of GitHub CI deliveries. The script
+builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
+the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
+the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
+`workflow_run` and, once its runs completed, the suite's completed `check_suite`. Each `check_run`
+and `check_suite` carries the suite's `created_at`, the start of its workflow run's first attempt,
+as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `workflow_job`. It
+waits until the server's CI intake has recorded its position `dispatch-ci-copies` in
+`ci_event_positions` before the first post, and after each head until the intake has applied each
+delivery (`applied_deliveries`).
+
+Before the first post, the script seeds an already-serving generation in a test database with no
+CI lane controls. It sets the activation before the recorded GitHub times in the fixtures. This
+sets up a results-read test; it does not exercise the operator command or full backfill. If a
+control already exists, the script leaves it unchanged and fails unless it selects event evidence
+and predates the earliest GitHub fixture by more than five minutes.
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
-GitHub the server reads), `DATABASE_URL` (the server's own database) and `DEV_SIGNIN_LOGIN` (a
-document socket admits a person alone, so the sockets of `k1` sign that person in). The harness
-runs with NATS disabled, so no `pull_request` event stores a pull request head: the script stages
-each head with `psql` as one `pull_request_heads` row attributed to its issue, and gives the fake
-one repository holding the same pull requests and each head's check runs, replacing every
-repository the fake served. That repository is `PROJECT`'s default where it has one, and
-otherwise one of the run's own, which is no project's default. Before its first result, the run
-gives its own session the tester role of `k1`'s issue, as `verification.sh` does, since `k4` reads
-the tester's pass back by the role Dispatch stores. It writes nine issues in
+GitHub the server reads), `DATABASE_URL` (the server's disposable test database),
+`DEV_SIGNIN_LOGIN` (a document socket admits a person alone, so the sockets of `k1` sign that person
+in) and `DISPATCH_E2E_NATS_URLS` (the bus the server runs with). No `pull_request` delivery reaches the
+server, so the script stages each head with `psql` as one `pull_request_heads` row attributed to
+its issue, and gives the fake one repository holding the same pull requests and each fed head as a
+commit, replacing every repository the fake served. That repository is `PROJECT`'s default where
+it has one, and otherwise one of the run's own, which is no project's default. Before its first
+result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does,
+since `k4` reads the tester's pass back by the role Dispatch stores. It writes nine issues in
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged and empties the fake. Against `bun run dispatch:local`, with the URL, the fake GitHub's
-port and the database it prints:
+staged, empties the fake and stops its listener. The CI record's rows and the lane's activation
+stay, and a later run records no second activation. Start a JetStream NATS of your own and provision
+`ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
+dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
 
 ```bash
+DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   FAKE_GITHUB_PORT=9022 DATABASE_URL=<the database it prints> DEV_SIGNIN_LOGIN=alice \
-  bash packages/dispatch/e2e/acceptance/ci-check.sh
+  DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
 `e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
@@ -248,11 +273,11 @@ Through A it writes two projects, an issue in each whose `verification.md` holds
 It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
 It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
 Its header names each pull request, commit and row.
-Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `dispatchd-test` every process serves, default `$TMPDIR/bin/dispatchd-test`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/dispatchd-test" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -261,7 +286,7 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=dis
 
 Its rows are:
 
-- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 36 to 72 hours where it hears head changes (the row reads a span of 35 h 50 min to 72 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
 
 - `other-process-asks-nothing`: process B's read asks nothing.
 
@@ -293,9 +318,9 @@ Four negative controls show what the rows can and cannot see:
 3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
    It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
 
-4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
-   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
-   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 36 hours.
+   It is `ok` at every row: a held span of 35 h 50 min to 72 h cannot tell one end from another, so the driver does not check how the ends spread, nor that a commit held again draws a new length.
+   `TestAHeldAnswerEndsAtItsBackstop` and `TestDailySweepsKeepTheHeldCommitsSpread` in the delivery package do.
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
@@ -353,6 +378,10 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
+It reads each line by its members' names in either form a build writes: the JSON object of
+`logging.NewCloudHandler`, which Logging keeps as the entry's `jsonPayload`, or the text line of
+slog's text handler, which an older build writes, as after a rollback, kept as the entry's
+`textPayload`.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
@@ -417,7 +446,8 @@ it measures in production the server's time for the read the priority page draws
 from, the page's own first request for its table's rows, which it sends itself through the API,
 as `priority-list-production.sh` above sends its forms. On the live priority with the most open
 issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
-in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+in the page's order, with the headers the web app sends, `Dispatch-Trees: 1` and
+`Dispatch-Web-Capabilities: document-delete`, as the fixture beside
 it, `priority-page-request.json`, holds them: its rows per page, its path and query with
 `{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
 package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
@@ -437,7 +467,8 @@ forms, as the p90 of the access log's `elapsed_ms`: for the full read over three
 own reads of `GET /api/v1/priorities`, and for the summary over a probe of 200 reads of
 `GET /api/v1/priorities?summary=true` that the script sends itself.
 It reads the lines of the route in those three hours back from the deployment's container logs
-with `gcloud logging read`, and keeps those of `method=GET` and `status=200` whose `user_agent`
+with `gcloud logging read`, each by its members' names in either form, as the look above reads
+its lines, and keeps those whose `method` is `GET`, whose `status` is 200 and whose `user_agent`
 does not start with `priorities-production/`, a probe's.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
 forms apart: a line at or above 2,048 bytes is the full read, and one below it a summary
@@ -513,7 +544,7 @@ answered a status other than 200, or a stopped probe holds 21 or more lines over
 look cannot measure (an input unset or malformed, no answer from `/healthz`, a first answer of the
 probe that is not 200 or does not hold the summary's two counts, a log read that failed, an
 announcement of the fleet's commit whose entry holds no time as Logging writes one, a line of the
-route without its `user_agent`, `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
+route without its `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
 after 10 minutes, a probe id of another build, or under `WINDOW_START` a full read that neither
 fails nor waits, since the summary is not read); and 3 for a look that waits (a fleet that does
 not carry the merge or serves no one commit, a compare GitHub does not answer, three hours still to
@@ -799,10 +830,11 @@ run's session. Each row runs whatever the rows before it showed:
 
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
 drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
-`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
-`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
-server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
-it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`$TMPDIR/bin/dispatchd-test`, this head's build with `-tags testhooks`), `DEV_SIGNIN_LOGIN` (the
+project's owner, default `alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes
+its evidence to: the server's log (`server.log`), each answer of `GET /__fixture/requests` it read
+with the row that read it (`fixture-requests.jsonl`), each `psql` answer with its SQL
+(`psql-answers.txt`), the scrape of
 `/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
 a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
 exits 1 after the last row where any failed. Its negative control is a server built from
@@ -836,7 +868,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
@@ -863,51 +895,6 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
-`e2e/acceptance/ci-reconcile-reads.sh` drives Dispatch's CI reconcile pass as an operator reads
-it: the real `envoy-dispatch`'s `ci reconcile pass` lines and its GitHub requests for each head,
-beside the real GitHub webhook listener, which marks the records it writes, across a real process
-restart (INFRA-3663). It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s
-`natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it
-(`start_ci_listener`, healthy before it takes a signed `check_run` delivery through
-`post_github_webhook`), seeds the fake GitHub with seven heads of `acme/widgets` and their check
-runs and check suites, boots the server with a CI reconcile pass every 20 s from its start
-(`DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`), and stages the
-seven open rows of `pull_request_heads` with `psql`. Its header names each head and each row.
-Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
-drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves, default
-`$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's) and
-`CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
-
-```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
-createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
-DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
-  CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
-  bash packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh
-```
-
-Its rows are `beside-marking-listener`, `named-stamped`, `empty-stamped`, `head-branch-stamped`,
-`fork-waits`, `parent-pr-waits`, `running-waits`, `pass-line`, `no-read-within-process`,
-`restart-keeps-stamps` and `restart-forgets-waits`, the last a control that shows the fake's
-counts see a read after the restart. Each row prints `== <row>`, then `ok <row>` or
-`FAIL <row> at <assertion>`, every row runs whatever an earlier row did, and the driver exits 1
-after the last row where any failed. The evidence directory gets `requests-<row>.json`, the
-fake's `GET /__fixture/requests` after each row, `heads.txt`, the seven rows after each process,
-and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
-
-Three negative controls show that the rows can fail:
-
-1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
-   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
-   driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
-   `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
-   whose record no webhook marked again after its wait, and is `ok` at the other rows.
-2. This tree's server with `headAnswer.namesPull` comparing the pull request's number alone,
-   whatever its base repository: it fails at `parent-pr-waits`, since a parent repository's pull
-   request listed on the head's suites stamps H6.
-3. This tree's server with `stampAnswered` writing no deadline for a head with no record: it
-   fails at `no-read-within-process` on H2, which every pass then reads again.
-
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
@@ -920,8 +907,10 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
-an access log line holds; `announcement`, the server's newest announcement
+`gcloud logging read` of the access log's entries, each holding its line as a JSON object
+or as a text line; `access_fields`, the members a step names
+of each of those lines, read by name in either form; `request_numbers`, the status and the elapsed
+time of such a line as numbers; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
@@ -935,11 +924,15 @@ that reads a probe's lines again until they are all there or the window ends; `p
 probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet, with the span a lost line names.
+
+`//packages/dispatch:acceptance_access_log_test` exercises the shared access-log reader with JSON
+and text entries, quoted user agents, non-request warnings and a missing timing field.
+
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`ci-reconcile-reads.sh`, `node-visibility-census.sh`, `parent-pull-requests.sh`,
+`node-visibility-census.sh`, `parent-pull-requests.sh`,
 `parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:

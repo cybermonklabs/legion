@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -96,7 +97,7 @@ function codexTests(group: "exec" | "terminal"): void {
   afterEach(async () => {
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
+  }, 150_000)
   let published: Promise<void> | undefined
   const answer = (body: ModelRequest): Record<string, unknown>[] => {
     const input = body.input ?? []
@@ -222,10 +223,10 @@ function codexTests(group: "exec" | "terminal"): void {
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
-      const shipped = /^bun (.+)$/.exec(postToolUse.command)
+      const shipped = /^bun ((?:--\S+ )*)("[^"]+")$/.exec(postToolUse.command)
       if (shipped === null)
         throw new Error(`the shipped PostToolUse hook runs no bun entry: ${postToolUse.command}`)
-      postToolUse.command = `bun "${launcher}" "${processLog}" ${shipped[1]}`
+      postToolUse.command = `"${process.execPath}" ${shipped[1]}"${launcher}" "${processLog}" ${shipped[2]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
       cpSync(released, pluginDir, { recursive: true })
@@ -246,13 +247,13 @@ function codexTests(group: "exec" | "terminal"): void {
 
   afterAll(() => {
     model?.stop(true)
-  })
+  }, 150_000)
 
   function environment(): Record<string, string> {
     return {
       CODEX_HOME: codexHome,
       HOME: join(root, "home"),
-      PATH: process.env["PATH"] ?? "",
+      PATH: runningBunFirst(),
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",

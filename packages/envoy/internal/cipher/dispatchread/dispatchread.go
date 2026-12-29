@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")

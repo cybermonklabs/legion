@@ -10,12 +10,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -28,6 +29,7 @@ type roleForward struct {
 	sessionID   string
 	holderEpoch uint64
 	resolvedAt  time.Time
+	origin      string
 }
 
 type roleForwarder struct {
@@ -60,7 +62,7 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 
 func (f roleForward) msgID(subject string) string {
 	if bus.KeyNamesTheMessage(f.item) {
-		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
+		return bus.KeyedMsgID(f.forwarded(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }
@@ -100,7 +102,13 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
+		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)
+		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
+		if originCopyTooLarge(err) {
+			go f.endTooLarge(forward, err)
+			continue
+		}
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -128,7 +136,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.origin)
 }
 
 func (f *roleForwarder) release() {
@@ -138,6 +146,13 @@ func (f *roleForwarder) release() {
 
 func (f *roleForwarder) finish(forward roleForward, err error) {
 	finishRoleForward(f.cfg, forward, err)
+	f.release()
+}
+
+func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
+	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
+	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
 	f.release()
 }
 

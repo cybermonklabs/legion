@@ -1,5 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -36,11 +37,6 @@ import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
   inputClasses,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
@@ -67,21 +63,35 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
-export type UploadBase = { readonly token: string | undefined } | { readonly unreadable: unknown };
+/**
+ *
+ */
+export type UploadBase =
+  | { readonly token: string | undefined; readonly deleteCount: number | undefined }
+  | { readonly unreadable: unknown };
 
+/**
+ *
+ *
+ */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,
   name?: string
 ): Promise<UploadBase> {
   if ("session" in owner || mediaTypeOf(file) !== "text/markdown") {
-    return { token: undefined };
+    return { deleteCount: undefined, token: undefined };
   }
   try {
-    return { token: (await api.ownerArtifactText(owner, uploadName(file, name))).token };
+    const text = await api.ownerArtifactText(owner, uploadName(file, name));
+    return { deleteCount: text.delete_count, token: text.token };
   } catch (error) {
-    if (isArtifactNotFound(error) || isDocumentSchemaError(error)) {
-      return { token: undefined };
+    if (isArtifactNotFound(error)) {
+      return { deleteCount: undefined, token: undefined };
+    }
+    if (error instanceof ApiError && isDocumentSchemaError(error)) {
+      const count = error.body.delete_count;
+      return { deleteCount: typeof count === "number" ? count : undefined, token: undefined };
     }
     return { unreadable: error };
   }
@@ -103,14 +113,15 @@ export async function uploadFile(
   if ("unreadable" in options.base) {
     throw new UploadBaseUnreadableError(options.base.unreadable);
   }
-  const base = options.base.token;
+  const { deleteCount, token } = options.base;
   return api.uploadArtifact(
     owner,
     {
+      delete_count: deleteCount,
       file,
       name: uploadName(file, options.name),
       summary: options.summary,
-      ...(base === undefined ? {} : { precondition: { document: base } }),
+      ...(token === undefined ? {} : { precondition: { document: token } }),
       uploadSource: options.uploadSource,
     },
     bounds
@@ -581,20 +592,20 @@ export function ArtifactUploadStaging({
         placeholder="Summary (optional)"
         value={upload.summary}
       />
-      <button
-        className={`min-h-11 shrink-0 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        {...heldPress(upload.isPending, upload.confirm)}
-        type="button"
+      <Button
+        onClick={heldPress(upload.isPending, upload.confirm).onClick}
+        pending={upload.isPending}
+        variant="secondary-compact"
       >
         Upload
-      </button>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        {...heldPress(upload.isPending, upload.cancel)}
-        type="button"
+      </Button>
+      <Button
+        onClick={heldPress(upload.isPending, upload.cancel).onClick}
+        pending={upload.isPending}
+        variant="link"
       >
         Cancel
-      </button>
+      </Button>
       {status}
     </div>
   );

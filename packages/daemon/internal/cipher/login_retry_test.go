@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -425,8 +425,8 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 			if row.schedule == "short" {
 				wait = shortWait
 			}
-			head := fmt.Sprintf("level=ERROR msg=%q class=%s schedule=%s retry_in=%s error=",
-				failedLoginMsg, row.class, row.schedule, wait)
+			head := fmt.Sprintf("level=ERROR msg=%q service=%s class=%s schedule=%s retry_in=%s error=",
+				failedLoginMsg, launcherService, row.class, row.schedule, wait)
 			if !strings.HasPrefix(got, head) {
 				t.Fatalf("the line\n\t%s\nwants the head\n\t%s", got, head)
 			}
@@ -495,7 +495,7 @@ func TestALoginTheBrokerRateLimitedWaitsItsRetryAfter(t *testing.T) {
 				t.Cleanup(server.Close)
 				got = failedLoginLine(t, server.URL, server.Client())
 			}
-			head := fmt.Sprintf("level=ERROR msg=%q class=broker-unavailable schedule=short retry_in=", failedLoginMsg)
+			head := fmt.Sprintf("level=ERROR msg=%q service=%s class=broker-unavailable schedule=short retry_in=", failedLoginMsg, launcherService)
 			rest, headed := strings.CutPrefix(got, head)
 			waited, _, named := strings.Cut(rest, " error=")
 			if !headed || !named {

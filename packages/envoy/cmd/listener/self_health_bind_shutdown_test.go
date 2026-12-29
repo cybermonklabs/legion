@@ -18,7 +18,7 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
 	consumer := "listener-" + machine
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
-	listener := startListenerProcess(t, heldWindowsListenerBinary(t), relay.relayed, machine)
+	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), relay.relayed, machine)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener output:\n%s", listener.Output.String())

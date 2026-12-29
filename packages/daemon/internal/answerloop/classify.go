@@ -31,8 +31,6 @@ func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 
 var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
-const answerDedupePrefix = "legion-answer:"
-
 const outboxDedupePrefix = "legion-outbox:"
 
 type Origin struct {
@@ -47,6 +45,7 @@ type Origin struct {
 	CommentID     string
 	Target        string
 	Attempt       int
+	Direct        bool
 	Issue         string
 	AskID         string
 	Thread        string
@@ -83,8 +82,8 @@ func QuestionID(project, identity, token string) string {
 func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	env := h.Envelope
 	switch {
-	case strings.Contains(env.DedupeKey, answerDedupePrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
-		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, answerDedupePrefix) {
+	case strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
+		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) {
 			origin, err := ReadOrigin(h)
 			if err != nil {
 				return Verdict{}, err
@@ -150,6 +149,9 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 			return asksNothing("a message not sent to the agent, with no delivery to answer"), nil
 		}
 	case "comment.created":
+		if event.Delivery != nil && directReply(event.Payload) && len(event.Payload.Deliveries) == 0 {
+			return asksNothing("a Define side question, which lists no delivery attempt and which Dispatch sends only to a live session"), nil
+		}
 		if event.Payload.AskID == nil {
 			if because, err := commentSkip(ctx, h, event, reader); err != nil || because != "" {
 				return asksNothing(because), err
@@ -300,6 +302,14 @@ func itemRef(issue, kind, id string) string {
 	return "dispatch://" + issue + "/" + kind + "/" + id
 }
 
+func directReply(p intake.DispatchPayload) bool {
+	return p.DirectSessionID != nil || p.IssueKey == nil && p.ArtifactID == nil
+}
+
+func directIdentity(comment string, attempt int) string {
+	return "dispatch:" + comment + "/attempt/" + strconv.Itoa(attempt)
+}
+
 func ReadOrigin(h intake.Handoff) (Origin, error) { return readOrigin(h, false) }
 
 func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
@@ -336,6 +346,21 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 			o.Where = "a message on the agent's Dispatch conversation page"
 		} else {
 			o.Where = "a Dispatch message on " + issue
+		}
+	case event.Type == "comment.created" && event.Delivery != nil && directReply(p):
+		id := event.Delivery.CommentID
+		if id == "" {
+			return Origin{}, fmt.Errorf("the Dispatch delivery of %s names no comment", p.ID)
+		}
+		o.Kind, o.Direct, o.CommentID, o.Target, o.Attempt = KindMention, true, id, event.Delivery.Target, event.Delivery.Attempt
+		o.Identity, o.Ref = directIdentity(id, o.Attempt), itemRef("", "comment", id)
+		if p.ReplyTo != nil {
+			o.Thread = *p.ReplyTo
+		}
+		if p.DirectSessionID != nil {
+			o.Where = "a direct post in the agent's Dispatch conversation"
+		} else {
+			o.Where = "a Dispatch post to the agent's role"
 		}
 	case event.Type == "comment.created" && event.Delivery != nil:
 		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, event.Delivery.Target, event.Delivery.Attempt

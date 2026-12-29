@@ -1,8 +1,9 @@
 import io
 import json
 import tempfile
+import tracemalloc
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,6 +77,14 @@ def raw_prompt(id='prompt', parent=None):
                  data={'blocks': ['recorded prompt'], 'digest': 'd'})
 
 
+def legion_rows(journal, part=1024 * 1024):
+    """What the Legion reader returns: the file row with its recorded length, then its parts."""
+    data = journal if isinstance(journal, bytes) else journal.encode()
+    yield {'byte_len': len(data), 'start_offset': 0, 'content': ''}
+    for offset in range(0, len(data), part):
+        yield {'start_offset': offset, 'content': data[offset:offset + part].decode()}
+
+
 class Store:
     """Only the ClickHouse wire boundary is replaced, not evidence normalization."""
 
@@ -103,19 +112,21 @@ class Store:
 
 
 class LedgerInputsTest(unittest.TestCase):
-    def build(self, root, store, *options):
+    def build(self, root, store, *options, status=0):
         with patch('sources.stream_rows', side_effect=lambda argv, _: store(argv[2])), \
-                redirect_stdout(io.StringIO()):
-            status = instruction_analysis.main([
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = instruction_analysis.main([
                 'ledger', 'build', '--start', START, '--end', END, '--host', HOST,
                 '--out-dir', str(root), *options,
             ])
-        self.assertEqual(status, 0)
+        self.assertEqual(code, status)
+        if status:
+            return err.getvalue()
         receipt = json.loads((root / 'receipt.json').read_text())
         turns = [json.loads(line) for line in (root / 'turns.jsonl').read_text().splitlines()]
         return receipt, turns
 
-    def test_build_recovers_a_skill_without_store_ancestry_only_with_an_opted_in_route(self):
+    def test_build_numbers_turns_only_from_an_opted_in_journal_route(self):
         path = '/fixture/example/SKILL.md'
         text = f'[Skill file: {path}]\nUse the receipt.'
         store = Store(inventory=[row(1, path=FILE)], context_rows=[
@@ -130,29 +141,54 @@ class LedgerInputsTest(unittest.TestCase):
                    assistant('answer', 'result')]
         journal = ''.join(json.dumps(item) + '\n' for item in entries)
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(ledger_inputs, 'stream_rows', return_value=iter([
-                    {'start_offset': 0, 'content': journal},
-                ])) as postgres:
+                patch.object(ledger_inputs, 'stream_rows', return_value=legion_rows(journal)) as postgres:
             root = Path(tmp)
             services = root / 'services.json'
             services.write_text(json.dumps({HOST: 'fixture-reader'}))
-            _, stored_turns = self.build(root / 'without-route', store)
+            error = self.build(root / 'without-route', store, status=1)
             postgres.assert_not_called()
-            self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'])
-                              for t in stored_turns],
-                             [(3, 'transcript-store', False), (5, 'transcript-store', False)])
+            self.assertEqual(error, f'ledger: No journal route for {HOST}: turns are numbered by the journal, '
+                                    'so give --local-host and --local-root, or --legion-services\n')
+            self.assertFalse((root / 'without-route' / 'receipt.json').exists())
             receipt, remote_turns = self.build(root / 'with-route', store, '--legion-services', str(services))
-        self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'])
+        self.assertEqual([(t['raw_line'], t['turn'], t['source'], t['skill_text_observed'])
                           for t in remote_turns],
-                         [(3, 'legion-postgres', False), (5, 'legion-postgres', True)])
+                         [(3, 1, 'legion-postgres', False), (5, 2, 'legion-postgres', True)])
         self.assertEqual(receipt['source_gaps']['store_gaps'], {'ancestry': 1})
         postgres.assert_called_once()
         argv, name = postgres.call_args.args
-        self.assertEqual((argv[:-1], name, postgres.call_args.kwargs['env']['PGSERVICE']),
-                         (['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c'],
+        self.assertEqual((argv[:7], name, postgres.call_args.kwargs['env']['PGSERVICE']),
+                         (['psql', '-w', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'FETCH_COUNT=16'],
                           'Legion Postgres', 'fixture-reader'))
-        self.assertIn(f"WHERE path IN ('{FILE}')", argv[-1])
-        self.assertIn('sum(octet_length(content)) <= ', argv[-1])
+        statements = argv[8::2]
+        self.assertEqual((argv[7::2], statements[0], statements[-1]),
+                         (['-c'] * 4, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'COMMIT'))
+        self.assertTrue(all(f"WHERE path IN ('{FILE}')" in sql for sql in statements[1:3]))
+        self.assertIn('ORDER BY start_offset', statements[2])
+        self.assertFalse(any('octet_length' in sql or 'LIMIT 1)' not in sql for sql in statements[1:3]))
+
+    def test_legion_journal_must_be_contiguous_and_as_long_as_recorded(self):
+        journal = ''.join(json.dumps(item) + '\n' for item in [header(), raw_prompt(), assistant('a', 'prompt')])
+        whole = list(legion_rows(journal, part=64))
+        cases = {
+            'missing': ([], 'inventoried Legion journal is missing'),
+            'gap': ([*whole[:2], *whole[3:]], 'session parts are not contiguous'),
+            'short': (whole[:-1], 'do not add up to its recorded length'),
+            'long': ([{**whole[0], 'byte_len': whole[0]['byte_len'] - 1}, *whole[1:]],
+                     'do not add up to its recorded length'),
+            'no length': ([{**whole[0], 'byte_len': None}, *whole[1:]], 'no recorded length'),
+        }
+        route = ledger_inputs.LegionSessions({HOST: 'fixture-reader'})
+        store = Store(inventory=[row(1, path=FILE)], messages=[turn(3)])
+        for case, (rows, error) in cases.items():
+            with self.subTest(case=case), patch.object(ledger_inputs, 'stream_rows', return_value=(r for r in rows)):
+                [session] = store.sessions(legion_sessions=route)
+                self.assertEqual(session['source'], 'transcript-store')
+                self.assertIn(error, session['source_stats']['raw_error'])
+        with patch.object(ledger_inputs, 'stream_rows', return_value=(r for r in whole)):
+            [session] = store.sessions(legion_sessions=route)
+        self.assertEqual((session['source'], [e['line'] for e in session['events'] if e['kind'] == 'turn']),
+                         ('legion-postgres', [3]))
 
     def test_remote_skill_without_entry_id_cannot_load_on_its_sibling(self):
         text = '[Skill file: /fixture/example/SKILL.md]\nUse the receipt.'
@@ -167,9 +203,7 @@ class LedgerInputsTest(unittest.TestCase):
         entries = [header(), raw_prompt(), skill_call('read', 'call', 'prompt'), detached, assistant('answer', 'read')]
         journal = ''.join(json.dumps(item) + '\n' for item in entries)
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(ledger_inputs, 'stream_rows', return_value=iter([
-                    {'start_offset': 0, 'content': journal},
-                ])) as postgres:
+                patch.object(ledger_inputs, 'stream_rows', return_value=legion_rows(journal)) as postgres:
             root = Path(tmp)
             services = root / 'services.json'
             services.write_text(json.dumps({HOST: 'fixture-reader'}))
@@ -178,7 +212,7 @@ class LedgerInputsTest(unittest.TestCase):
         self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'], t['skill_default']) for t in turns],
                          [(3, 'legion-postgres', False, 'unknown'), (5, 'legion-postgres', False, 'unknown')])
 
-    def test_build_only_probes_remote_for_missing_chronological_store_ancestry(self):
+    def test_every_legion_session_is_read_from_its_journal_whatever_the_store_ancestry(self):
         prompt = [
             context(2, 'system-prompt', {'digest': 'd'}, entry_id='prompt'),
             context(2, 'system-prompt', 'recorded prompt', index=0, entry_id='prompt'),
@@ -206,22 +240,18 @@ class LedgerInputsTest(unittest.TestCase):
                 row(3, kind='system', role='custom:skill-prompt', text='Use the receipt.'),
             ], True),
         ]
-        for case, events, deliveries, probe in cases:
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
-                    patch.object(ledger_inputs, 'stream_rows', return_value=iter(())) as postgres:
-                root = Path(tmp)
-                services = root / 'services.json'
-                services.write_text(json.dumps({HOST: 'fixture-reader'}))
+        route = ledger_inputs.LegionSessions({HOST: 'fixture-reader'})
+        for case, events, deliveries, ancestry_gap in cases:
+            with self.subTest(case=case), \
+                    patch.object(ledger_inputs, 'stream_rows', return_value=(r for r in ())) as postgres:
                 store = Store(inventory=[row(1, path=FILE)], context_rows=events,
                               messages=[turn(6), *deliveries])
-                receipt, [turn_row] = self.build(root / 'out', store, '--legion-services', str(services))
-                self.assertEqual(turn_row['source'], 'transcript-store')
-                self.assertEqual(receipt['source_gaps']['store_gaps'], {'ancestry': 1} if probe else {})
-                if probe:
-                    postgres.assert_called_once()
-                    self.assertEqual(sum(receipt['source_gaps']['raw_error'].values()), 1)
-                else:
-                    postgres.assert_not_called()
+                [session] = store.sessions(legion_sessions=route)
+                postgres.assert_called_once()
+                self.assertEqual(session['source'], 'transcript-store')
+                self.assertEqual(session['source_stats'], {
+                    'store_gaps': ['ancestry'] if ancestry_gap else [],
+                    'raw_error': 'inventoried Legion journal is missing'})
 
     def test_prompt_metadata_is_not_text_and_blocks_are_indexed(self):
         data = [context(2, 'system-prompt', 'second\n', index=1, digest='d', parent_id='p'),
@@ -429,7 +459,7 @@ class LedgerInputsTest(unittest.TestCase):
                               ('prompt_gap', 6), ('turn', 7)])
             self.assertIn('prompt', session['source_stats']['store_gaps'])
 
-    def test_full_rate_reads_past_aggregate_byte_and_line_limits(self):
+    def test_rate_limit_throttles_but_does_not_change_the_read(self):
         with tempfile.TemporaryDirectory() as root:
             local_journal(root, [header(), raw_prompt(),
                                  entry('message', 'user', 'prompt', message={
@@ -438,20 +468,142 @@ class LedgerInputsTest(unittest.TestCase):
             store = Store(messages=[turn(4)])
             size = (Path(root) / FILE).stat().st_size
             rate = 100_000_000
-            with patch.object(ledger_inputs, '_MAX_JOURNAL_BYTES', 1024), \
-                    patch.object(ledger_inputs, '_MAX_JOURNAL_LINES', 3), \
-                    patch.object(ledger_inputs, '_JOURNAL_READ_BLOCK', 512), \
+            with patch.object(ledger_inputs, '_JOURNAL_READ_BLOCK', 512), \
                     patch.object(ledger_inputs.time, 'sleep') as sleep:
-                [bounded] = store.sessions(target_files={KEY}, local_host=HOST, local_root=root)
+                [plain] = store.sessions(target_files={KEY}, local_host=HOST, local_root=root)
+                self.assertEqual(sleep.call_count, 0)
                 [full] = store.sessions(target_files={KEY}, local_host=HOST, local_root=root,
                                         local_read_rate=rate)
-        self.assertFalse(bounded['complete'])
-        self.assertIn('raw_error', bounded['source_stats'])
         self.assertTrue(full['complete'])
+        self.assertEqual(plain, full)
         self.assertEqual([(e['kind'], e['line']) for e in full['events']],
                          [('prompt', 2), ('link', 3), ('turn', 4)])
         self.assertGreater(len(sleep.call_args_list), 1)
         self.assertEqual(round(sum(call.args[0] for call in sleep.call_args_list) * rate), size)
+
+    def test_journal_over_both_old_caps_reads_one_part_at_a_time(self):
+        # The old ledger refused a journal over 32 MiB or 100,000 lines (_MAX_JOURNAL_BYTES and
+        # _MAX_JOURNAL_LINES at legion 41a0f2bd). This one is over both.
+        old_bytes, old_lines = 32 * 1024 * 1024, 100_000
+        middle, last = 50_000, old_lines + 10
+        items, parent = [header(), raw_prompt(), assistant('first', 'prompt')], 'first'
+        for number in range(4, last):
+            item = (assistant('middle', parent) if number == middle else
+                    entry('custom', f'n{number}', parent, customType='fixture-noise', data='x' * 300))
+            items.append(item)
+            parent = item['id']
+        items.append(assistant('last', parent))
+        journal = b''.join(json.dumps(item).encode() + b'\n' for item in items)
+        del items
+        self.assertGreater(len(journal), old_bytes)
+        self.assertEqual(journal.count(b'\n'), last)
+        store = Store(inventory=[row(1, path=FILE)], messages=[turn(3), turn(middle), turn(last)])
+        expected = [(3, 1), (middle, 2), (last, 3)]
+        route = ledger_inputs.LegionSessions({HOST: 'fixture-reader'})
+        tracemalloc.start()
+        try:
+            with io.BufferedReader(ledger_inputs._LegionJournal(legion_rows(journal)), 64 * 1024) as stream:
+                read = sum(1 for _ in ledger_inputs._journal_lines(stream))
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(read, last)
+        # Parts are 1 MiB: the read holds a few of them, never the journal.
+        self.assertLess(peak, 8 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(ledger_inputs, 'stream_rows', return_value=legion_rows(journal)):
+                [session] = store.sessions(legion_sessions=route)
+            self.assertEqual((session['source'], session['complete'], session['source_stats'].get('raw_error')),
+                             ('legion-postgres', True, None))
+            self.assertEqual([e['line'] for e in session['events'] if e['kind'] == 'turn'], [3, middle, last])
+            # The parse keeps one small event for each identified entry: it grows with the line count.
+            self.assertEqual(sum(e['kind'] == 'link' for e in session['events']), last - 5)
+            services = root / 'services.json'
+            services.write_text(json.dumps({HOST: 'fixture-reader'}))
+            with patch.object(ledger_inputs, 'stream_rows', return_value=legion_rows(journal)):
+                _, remote = self.build(root / 'legion', store, '--legion-services', str(services))
+            (root / FILE).parent.mkdir()
+            (root / FILE).write_bytes(journal)
+            _, local = self.build(root / 'local', store, '--local-host', HOST, '--local-root', str(root))
+        self.assertEqual([(t['raw_line'], t['turn'], t['source']) for t in remote],
+                         [(*pair, 'legion-postgres') for pair in expected])
+        self.assertEqual([(t['raw_line'], t['turn'], t['source']) for t in local],
+                         [(*pair, 'local-journal') for pair in expected])
+
+    def test_planted_store_turn_shift_does_not_reach_the_turn_numbers(self):
+        bash_call = [{'type': 'toolCall', 'id': 'call', 'name': 'bash', 'arguments': {'command': 'true'}}]
+        entries = [header(), raw_prompt(), assistant('a', 'prompt'),
+                   entry('message', 'b', 'a', message={'role': 'assistant', 'content': bash_call}),
+                   entry('message', 'r', 'b', message={'role': 'toolResult', 'toolCallId': 'call',
+                                                        'toolName': 'bash', 'isError': False,
+                                                        'content': [{'type': 'text', 'text': 'ok'}]}),
+                   assistant('c', 'r')]
+        journal = ''.join(json.dumps(item) + '\n' for item in entries)
+        # Planted shift: the store copy has no row for the tool-call-only reply on line 4, as the
+        # real store has none for most of them, and its ancestry is complete, so it looks whole.
+        store = Store(inventory=[row(1, path=FILE)], context_rows=[
+            context(2, 'system-prompt', {'digest': 'd'}, digest='d', entry_id='prompt'),
+            context(2, 'system-prompt', 'recorded prompt', index=0, digest='d', entry_id='prompt'),
+            context(3, 'assistant-tools', {}, entry_id='a', parent_id='prompt'),
+            context(6, 'assistant-tools', {}, entry_id='c', parent_id='a'),
+        ], messages=[turn(3), turn(6)])
+        store_count = {3: 1, 6: 2}
+        journal_count = {}
+        for line, item in enumerate(entries, 1):
+            if item.get('message', {}).get('role') == 'assistant':
+                journal_count[line] = len(journal_count) + 1
+        self.assertEqual(journal_count, {3: 1, 4: 2, 6: 3})
+        self.assertNotEqual(store_count[6], journal_count[6])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            services = root / 'services.json'
+            services.write_text(json.dumps({HOST: 'fixture-reader'}))
+            [stored] = store.sessions()
+            self.assertEqual(stored['source_stats']['store_gaps'], [])
+            with patch.object(ledger_inputs, 'stream_rows', return_value=legion_rows(journal)):
+                receipt, turns = self.build(root / 'read', store, '--legion-services', str(services))
+            self.assertEqual({t['raw_line']: t['turn'] for t in turns}, journal_count)
+            self.assertEqual({t['source'] for t in turns}, {'legion-postgres'})
+            self.assertEqual(receipt['sessions_without_journal'], 0)
+            # Without its journal the session has no numbered rows, rather than the store's count.
+            with patch.object(ledger_inputs, 'stream_rows', return_value=(r for r in ())):
+                error = self.build(root / 'unread', store, '--legion-services', str(services), status=1)
+            self.assertEqual(error, 'ledger: No eligible assistant turns: no session was read from its journal '
+                                    '(inventoried Legion journal is missing (1))\n')
+
+    def test_unreadable_provider_call_still_counts_as_a_journal_turn(self):
+        long_call = entry('message', 'b', 'a', message={'role': 'assistant', 'content': [
+            {'type': 'toolCall', 'id': 'call', 'name': 'write', 'arguments': {'content': 'x' * 2048}}]})
+        short_call = entry('message', 'b', 'a', message={'role': 'assistant', 'content': [
+            {'type': 'toolCall', 'id': 'call', 'name': 'write', 'arguments': {'content': 'x'}}]})
+        long_result = entry('message', 'b', 'a', message={'role': 'toolResult', 'toolCallId': 'call', 'toolName': 'write',
+                                                           'isError': False, 'content': [{'type': 'text', 'text': 'x' * 2048}]})
+        reply = entry('message', 'r', 'b', message={'role': 'toolResult', 'toolCallId': 'call', 'toolName': 'write',
+                                                     'isError': False, 'content': [{'type': 'text', 'text': 'ok'}]})
+        # The store, as it does for most replies that only call a tool, has no row for line 4.
+        store = Store(inventory=[row(1, path=FILE)], messages=[turn(3), turn(6)])
+        cases = [
+            ('over-long call', long_call, {3: 1, 4: 2, 6: 3}),
+            ('cut call', json.dumps(long_call)[:300].encode(), {3: 1, 4: 2, 6: 3}),
+            ('call with an invalid timestamp', {**short_call, 'timestamp': 'not a time'}, {3: 1, 6: 3}),
+            ('over-long tool result', long_result, {3: 1, 6: 2}),
+            ('record of unknown kind', b'{"id": "b", "type": "message"', None),
+        ]
+        for case, middle, numbers in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(ledger_inputs, '_MAX_JOURNAL_LINE', 512):
+                root = Path(tmp)
+                local_journal(root, [header(), raw_prompt(), assistant('a', 'prompt'), middle, reply, assistant('c', 'r')])
+                if numbers is None:
+                    error = self.build(root / 'out', store, '--local-host', HOST, '--local-root', str(root), status=1)
+                    self.assertEqual(error, 'ledger: No eligible assistant turns: no session was read from its journal '
+                                            '(raw journal has a record of unknown kind before a turn, so the turn '
+                                            'numbers are unknown (1))\n')
+                    continue
+                _, turns = self.build(root / 'out', store, '--local-host', HOST, '--local-root', str(root))
+                self.assertEqual({t['raw_line']: t['turn'] for t in turns}, numbers)
+                self.assertEqual({t['source'] for t in turns}, {'local-journal'})
 
     def test_full_rate_recovers_later_rows_without_attesting_a_skipped_prefix(self):
         with tempfile.TemporaryDirectory() as root:

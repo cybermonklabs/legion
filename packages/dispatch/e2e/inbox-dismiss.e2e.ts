@@ -27,6 +27,7 @@ import {
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
@@ -38,7 +39,6 @@ import {
 } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -72,7 +72,7 @@ async function seedInbox(): Promise<Seeded> {
 
 async function inboxPage(context: BrowserContext, address = "/"): Promise<Page> {
   const page = await context.newPage();
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
   await holdReadMarks(page);
   await page.goto(address);
   return page;
@@ -131,7 +131,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
@@ -175,8 +175,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(1);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(2);
 
     await selectRow(page, replyRowId(seeded.reply));
     const control = page.locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`);
@@ -198,8 +197,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expectSidebarInboxCount(page, 2);
 
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(0);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(1);
 
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);

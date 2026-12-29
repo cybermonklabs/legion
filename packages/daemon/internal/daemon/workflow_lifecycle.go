@@ -9,11 +9,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/intakelimit"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -30,35 +33,43 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		return fmt.Errorf("open Envoy JetStream: %w", natsauth.WithLastError(err, conn))
 	}
 	w.log.Info("legion workflow boot stage", "stage", "intake")
-	logIntakeHandlerLimit(ctx, w.log, cfg)
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
+	intakelimit.LogIntakeHandlerLimit(ctx, w.log, cfg)
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return w.refreshCacheRepositories(ctx, tx)
+	}); err != nil {
 		conn.Close()
 		w.conn.Store(nil)
 		return err
 	}
+
 	servesNone := len(w.repositories.liveNames()) == 0
+
 	spec := intake.ConsumerSpec{
-		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission:  w.reviewerCanWrite,
+		Project:  cfg.Project,
+		AckWait:  cfg.WorkerRPCTimeout,
+		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow},
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
+		Scoped:    cfg.ScopedNATSIntake,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
+
 			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
 			if err == nil {
+
 				go w.reconnectWatchdogWith(context.Background(), generation, name)
 			}
 			return generation, err
 		},
 	}
+
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	if w.taskIssues != nil {
+		w.taskIssues.configureIntake(&spec)
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
@@ -66,10 +77,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
 	}
-	if err := w.loadLinksAtBoot(ctx); err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return err
+	if w.taskIssues != nil {
+		if err := w.consumers.StartDispatch(w.life, w.consumerHandlers()...); err != nil {
+			w.consumers.Close()
+			conn.Close()
+			w.conn.Store(nil)
+			return fmt.Errorf("start the Dispatch task receiver: %w", err)
+		}
 	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
@@ -93,7 +107,10 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 	}
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	if nc.credential.Source() == natsauth.SourceServiceToken {
-		file, setting, _ := nc.credential.ServiceToken()
+		file, setting, account := nc.credential.ServiceToken()
+		if cfg.ScopedNATSIntake {
+			options = append(options, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+		}
 		return natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
 	}
 	return natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
@@ -139,7 +156,22 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (w *workflowRuntime) run(ctx context.Context) error {
+	if w.endLife != nil {
+		defer w.endLife()
+	}
 	group, running := errgroup.WithContext(ctx)
+	if w.taskIssues != nil {
+		close(w.taskReady)
+		group.Go(func() error {
+			w.consumers.WatchTaskDispatchConnection(running)
+			return nil
+		})
+		group.Go(func() error {
+			w.taskIssues.runRoster(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+	}
+
 	group.Go(func() error {
 		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
@@ -173,10 +205,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
@@ -205,23 +233,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readHandedOff(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readMergeStates(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		w.tickIdle(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
@@ -229,6 +241,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+
 		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
 			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
@@ -299,6 +312,7 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 		if downtime < warnEvery || (!warnedAt.IsZero() && time.Since(warnedAt) < warnEvery) {
 			continue
 		}
+
 		w.log.Warn("NATS has not reconnected", "connection", name, "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
 		warnedAt = time.Now()
 	}

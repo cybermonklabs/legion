@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The grant natsgrant.Listener renders now, not the saved listener-grant fixture, lets its user
-// publish $JS.API.STREAM.NAMES to the embedded server's JetStream API and read back the stream
-// names filtered by the interest bucket's subjects, which list that bucket's own stream alone,
-// while a Session grant's publish to it is refused. The session sends with Publish rather than
-// Request: a Session grant holds no reply-inbox subscription, so a request's refused inbox
-// subscription would not show that the STREAM.NAMES publish itself was refused.
 func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *testing.T) {
 	t.Parallel()
 

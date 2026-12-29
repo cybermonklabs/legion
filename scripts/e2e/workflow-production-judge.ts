@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
@@ -123,7 +124,7 @@ function ownership(capture: Capture): string {
 
   const previous = architectSessions(capture, "before", adopted);
   requireEvidence(previous.length > 0, `${adopted} had no architect session before takeover`);
-  type Claim = { issue: string; role: string; state: string; session: string };
+  type Claim = { issue: string; role: string; state: string; session: string; locator?: unknown };
   const operationId = operationReceipts(capture, "end")[0]?.receipt.operation;
   requireEvidence(isText(operationId), "the takeover receipt has no operation ID");
   const { claims } = capture.read<{ claims: Claim[] }>("end/claims.json");
@@ -132,8 +133,10 @@ function ownership(capture: Capture): string {
     if (claim.issue !== adopted || claim.role !== "architect" || !previous.includes(claim.session))
       continue;
     requireEvidence(
-      claim.state === "retired" || claim.state === "failed",
-      `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}`
+      claim.state === "failed to start" ||
+        (claim.state === "queued" && claim.locator === undefined),
+      `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}` +
+        (claim.locator === undefined ? "" : " with a process")
     );
   }
   type Call = {
@@ -218,8 +221,6 @@ function noCopy(capture: Capture): string {
   return `${adopted} is the only issue with its title and the only filed issue with its tasks`;
 }
 
-// An open Dispatch step records its worker token before it has a handoff's session.
-// The operator's claim read supplies the live session at that checkpoint.
 function workerSession(capture: Capture, snapshot: Snapshot, step: StepRecord): string {
   if (isText(step.session)) return step.session;
   requireEvidence(step.ended_at === null, `ended step ${step.id} has no session`);
@@ -626,6 +627,7 @@ function childReleaseTransition(capture: Capture) {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
+  const request = typeof response === "string" ? dispatchRequestLine(response) : undefined;
   const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
     entry &&
@@ -635,16 +637,18 @@ function childReleaseTransition(capture: Capture) {
       isText(entry.receipt.operation) &&
       architectSessions(capture, "transition", enclosing).includes(session) &&
       session === entry.receipt.session &&
-      isText(response) &&
-      response.includes(
-        `method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/${adopted} `
-      ) &&
-      response.includes(`caller=${session} `) &&
-      response.includes("status=403 ") &&
-      response.endsWith("credential=shared-token"),
+      request?.method === "PATCH" &&
+      request.route === "/api/v1/issues/{key}" &&
+      request.path === `/api/v1/issues/${adopted}` &&
+      request.caller === session &&
+      requestNumber(request.status) === 403 &&
+      request.credential === "shared-token",
     "no shared-token 403 records the taking architect's direct child status write"
   );
-  const refusedAt = timestamp(/^time=(\S+)/.exec(response)?.[1], "architect refusal");
+  const refusedAt = timestamp(
+    typeof request?.time === "string" ? request.time : undefined,
+    "architect refusal"
+  );
   return { person: before.created_by?.id, entry, session, refusedAt };
 }
 
@@ -763,8 +767,6 @@ function identityReceipt(capture: Capture) {
     "the identity control needs a capture before the production checks stand"
   );
 
-  // The pinned release cannot restore the parent-proxy path. Model its duplicate execution
-  // by putting a passed task result under a new canonical issue while keeping the original plan.
   const step = records(capture, "end").find(
     (row) => row.kind === "step" && row.result === "passed"
   );
@@ -781,8 +783,6 @@ function identityReceipt(capture: Capture) {
   );
   step.issue = adopted;
 
-  // Keep the actual merge and unverified check results. Change only the canonical child's
-  // reported state to the premature close that a readiness-only implementation would write.
   issue(capture, "end", adopted).status = "done";
   const unverifiedClose = observedRefusal(
     () => openBeforeVerification(capture),
@@ -802,9 +802,7 @@ function dropClaims(capture: Capture): void {
     try {
       capture.read(path, "array");
       capture.files.set(path, []);
-    } catch {
-      // Keep missing or unreadable evidence unchanged so a check can report it.
-    }
+    } catch {}
   }
   for (const snapshot of ["transition", "end"] as const) {
     try {
@@ -820,9 +818,7 @@ function dropClaims(capture: Capture): void {
         `${snapshot}/${adopted}/events.json`,
         events.filter((event) => !Object.hasOwn(event.payload ?? {}, "taken_in"))
       );
-    } catch {
-      // Keep missing or unreadable evidence unchanged so a check can report it.
-    }
+    } catch {}
   }
 }
 

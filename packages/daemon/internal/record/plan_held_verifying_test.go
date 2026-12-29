@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
@@ -20,8 +21,8 @@ func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
 		heldPlanTasks(t, tx)
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitVerifying, &t0))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 	})
 	refusedEach(t, st, []refusedWrite{
 		{name: "no wait of held task c", task: "c", write: func(tx pgx.Tx) error {

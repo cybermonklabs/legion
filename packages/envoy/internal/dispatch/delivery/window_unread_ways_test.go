@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -65,20 +65,20 @@ func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]
 	pull := windowUnapproved(number)
 	pull["headRefOid"] = head
 	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
+		pull["commits"] = approvalCheckAnswer(commit)
 		return pull
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
+	pull["commits"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
 	return pull
 }
 
 func windowApprovalCheckPull(commit string, run int64, conclusion string) map[string]any {
 	pull := windowTestPull(7, "main")
 	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
+		pull["commits"] = approvalCheckAnswer(commit)
 		return pull
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, conclusion)))
+	pull["commits"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, conclusion)))
 	return pull
 }
 
@@ -157,19 +157,19 @@ func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 					t.Fatalf("the pass that reads #7's CI record: %v", err)
 				}
 			}
-			ci.set(cistore.State{}, false, readErr)
+			ci.set(cievents.Head{}, false, readErr)
 		},
 		facts: map[string]string{mergewindow.UnreadChecks: "no CI record of the head"},
 		again: func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, errors.New("the CI record store did not answer"))
+			ci.set(cievents.Head{}, false, errors.New("the CI record store did not answer"))
 			return map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record store did not answer"}
 		},
-		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cistore.State{}, true, nil) }}
+		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cievents.Head{}, true, nil) }}
 	if readErr != nil {
 		way.name = "a CI record read that fails " + rows[hasRow]
 		way.facts = map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: " + readErr.Error()}
 		way.again = func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, nil)
+			ci.set(cievents.Head{}, false, nil)
 			return map[string]string{mergewindow.UnreadChecks: "no CI record of the head"}
 		}
 	}
@@ -203,10 +203,10 @@ func windowRefreshStoppedWay() windowUnreadWay {
 }
 
 func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
-	run := uint64(702)
+	run := int64(702)
 	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
 		run++
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", run, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", run, "failure")
 		fake.directRefused = false
 		facts := windowNodeRefusedAgain(7, "mergeable")(t, r, fake, ci, id)
 		facts[mergewindow.UnreadApprovalCheck] = "the read of it failed: " + facts[mergewindow.UnreadReviews]
@@ -293,13 +293,13 @@ func windowUnreadWays() []windowUnreadWay {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("the pass that reads run 701: %v", err)
 		}
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
 	}
 	checkAnswered := func(fake *windowTestGitHub, _ *windowTestCI) {
 		fake.directRefused, fake.reviewsRefused, fake.nodeRefused = false, false, nil
 		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 702, "failure")}
 		pull19 := windowTestPull(19, "main")
-		pull19["approvalCheck"] = approvalCheckAnswer("head-19")
+		pull19["commits"] = approvalCheckAnswer("head-19")
 		fake.direct[19] = pull19
 	}
 	notFound7 := "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7."

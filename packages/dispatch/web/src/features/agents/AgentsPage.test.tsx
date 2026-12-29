@@ -26,6 +26,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -53,6 +54,7 @@ import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AgentPodRow,
   BroadcastCreated,
   CreateBroadcastInput,
   IssueSummary,
@@ -65,7 +67,7 @@ import type {
 } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
@@ -206,6 +208,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
+  pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
@@ -214,6 +217,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
+  pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -229,6 +233,7 @@ function renderAgents({
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listAgentPods = spyOn(api, "listAgentPods").mockResolvedValue(pods);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators()
@@ -331,6 +336,7 @@ function renderAgents({
         });
     },
     listAgentMessages,
+    listAgentPods,
     listAgents,
     listen: (answer: ListenerAnswer) => {
       answerRegistry(answer, registry);
@@ -356,6 +362,7 @@ function renderAgents({
       listUsers.mockRestore();
       listIssues.mockRestore();
       listAgentMessages.mockRestore();
+      listAgentPods.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
       getSessionAskCounts.mockRestore();
@@ -860,6 +867,110 @@ test("a row's hover names the pod a labelled session runs in, where its name dif
     expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
     expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
     expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a bound session without a machine label shows its pod telemetry", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: 26_402_816,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: "2026-12-22T17:00:03Z",
+    logs_url: "https://console.cloud.google.com/logs/query;query=example-pod-a",
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 3,
+    session_id: pod.session_id,
+    spend_read_at: "2026-12-22T17:00:00Z",
+    spend_usd: 804.28,
+    state: "killed_for_memory",
+    turns_read_at: "2026-12-22T17:01:00Z",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Reviewer" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(page.listAgentPods).toHaveBeenCalledWith(expect.arrayContaining([pod.session_id]));
+    expect(line.getAttribute("data-agent-pod")).toBe("example-pod-a");
+    expect(line.querySelector("[data-pod-state]")?.textContent).toBe(
+      "killed for memory · 3 restarts"
+    );
+    expect(line.querySelector("[data-pod-last-turn]")?.textContent).toStartWith("last turn ");
+    expect(line.querySelector("[data-pod-cpu]")?.textContent).toBe("CPU 0.40/4.00 cores");
+    expect(line.querySelector("[data-pod-memory]")?.textContent).toBe("memory 0.64/16.0 GiB");
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk 0.02/50.0 GiB");
+    expect(line.querySelector("[data-pod-spend]")?.textContent).toBe("spend $804.28");
+    expect(line.querySelector("[data-pod-logs]")?.getAttribute("href")).toBe(row.logs_url);
+    expect(card(region, "Planner").querySelector("[data-agent-pod]")).toBe(null);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pod whose disk use is not measured shows ? against its disk's limit", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: null,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: null,
+    logs_url: null,
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 0,
+    session_id: pod.session_id,
+    spend_read_at: null,
+    spend_usd: null,
+    state: "running",
+    turns_read_at: null,
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk ?/50.0 GiB");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a failed pods read says so once for the page, and draws no pod line", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const page = renderAgents({ listedAgents: [agents[0], pod] });
+  page.listAgentPods.mockRejectedValue(new Error("this Dispatch reads no pods"));
+
+  try {
+    const notice = await screen.findByTestId("agent-pods-error");
+    expect(notice.textContent).toBe(
+      "Could not read the pods' state, use, spend and logs: this Dispatch reads no pods"
+    );
+    const region = await screen.findByRole("region", { name: "Agents" });
+    expect(card(region, "Reviewer").querySelector("[data-agent-pod]")).toBe(null);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1942,9 +2053,9 @@ for (const [name, session, read, headline, retries] of [
       const target = card(await screen.findByRole("region", { name: "Agents" }), session);
       await expand(user, target, session);
       await within(target).findByText(wholeText(headline));
-      expect(within(target).queryAllByRole("button", { name: "Use BTW instead" })).toHaveLength(
-        retries
-      );
+      expect(
+        within(target).queryAllByRole("button", { name: /^(Send again as BTW|Use BTW instead)$/ })
+      ).toHaveLength(retries);
     } finally {
       page.view.unmount();
       page.restore();
@@ -2303,10 +2414,6 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
   }
 });
 
-// A Clear Dispatch made with no answer to give (`409 KEY_COMMITTED`) has every read asked again,
-// and the read of the viewer's agent state is what draws it: the conversation and Clear go then,
-// while the press is still the reader's, and the focus goes to the control after Clear's place,
-// the composer's issue picker.
 test("Clear conversation that lands with no answer hands the focus on once the read after it draws the Clear", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2658,6 +2765,58 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
         undefined
       )
     );
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a message to a role that nobody took names the role on the row of the session its send named", async () => {
+  const user = userEvent.setup();
+  const failed = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: "2026-12-27T10:02:00Z",
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} planner-session`,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    reply_id: null,
+    session_id: "planner-session",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  } as const;
+  const page = renderAgents({
+    messages: [
+      {
+        message: message("Can this ship?", {
+          deliveries: [{ ...failed, message_id: "message-1" }],
+          target: "role:reviewer",
+        }),
+        replies: [],
+      },
+      {
+        message: message("Where is the dashboard?", {
+          deliveries: [{ ...failed, message_id: "message-2" }],
+          id: "message-2",
+        }),
+        replies: [],
+      },
+    ],
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const turnOf = async (body: string) =>
+      (await within(planner).findByText(body)).closest("[data-turn]")?.textContent;
+    const toRole = await turnOf("Can this ship?");
+    expect(toRole).toContain("to role:reviewer");
+    expect(toRole).toContain(
+      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at ${momentOnPage(failed.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(failed.stopped_at)}.`
+    );
+    await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
+    expect(await turnOf("Where is the dashboard?")).not.toContain("role:");
   } finally {
     page.view.unmount();
     page.restore();
@@ -3071,7 +3230,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.click(planner);
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
-    await user.click(restore);
+    expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
@@ -3782,9 +3941,6 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   }
 });
 
-/** A reload of `page`, as far as kept sends go: it goes, its view and the spies it set, and its
- *  code stops, so nothing it still runs keeps anything more, and what it kept is there for the
- *  page after it. */
 function reloadTab(page: {
   readonly restore: () => void;
   readonly view: { readonly unmount: () => void };

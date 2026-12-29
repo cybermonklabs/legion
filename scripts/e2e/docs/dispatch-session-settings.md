@@ -236,6 +236,14 @@ Each item below names a check, then what it holds.
 
   a second session of the same profile, started before every switch, still reports the model and level it started with (`get_state`, `/effort`)
 
+- `late-direct-send`
+
+  Send ordinary text from the page to a running Oh My Pi session, then repeat with its process stopped.
+  Resume it more than a minute after Dispatch stored the second Send.
+  Both messages become one user turn each, not a card or a pending row.
+  The check reads the session file and Dispatch's acceptance record, then checks the delayed turn again after the page reloads.
+  Pass `late-direct-send` to `dispatch-session-settings.sh` to run this check and `no-answer` with the local model fixture and no provider key.
+
 - `no-answer`
 
   the session's Oh My Pi gets `SIGSTOP`, and then a model is picked.

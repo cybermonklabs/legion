@@ -69,7 +69,6 @@ That cleanup is an explicit operator choice, not a required way back returned by
 Run it with the daemon stopped, before the earlier image is pinned.
 Otherwise leave the harmless rows in place.
 
-While no Dispatch release reads `issue_role_holders` to record a result, the rollback costs nothing.
-After such a release is live, an earlier daemon publishes nothing, and each new or relaunched session records its results with no role.
-So roll Dispatch back first, to the release before that one, and then roll back the daemon.
+Dispatch reads `issue_role_holders` to record a result, and each release that did not is below [Dispatch's rollback floor](../site/src/content/docs/dispatch/server/processes.md), so Dispatch stays where it is.
+An earlier daemon publishes nothing, so each new or relaunched session records its results with no role until the daemon rolls forward.
 The kind check keeps the name after the rollback, and the rollback needs no statement for it: an earlier release never writes the kind, so the check refuses nothing that release writes.

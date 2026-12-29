@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -108,7 +106,6 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 		if err := returnRefused(t, pool, engine, root.Key); err != nil {
 			t.Errorf("the return of %s refused task b's own held start before b's first run: %v; want it released", root.Key, err)
 		}
-		joinsEnd(t, pool, engine, root.Key)
 
 		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
 		if len(starts) != 1 {
@@ -273,11 +270,10 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 		a             planTask
 		before, after phase.Phase
 		status        string
-		writes        []string
 	}{
-		{name: "no other task runs", before: phase.AwaitingChildren, after: phase.Reviewing, status: "in_progress", writes: []string{PhaseStatus(phase.Reviewing)},
+		{name: "no other task runs", before: phase.AwaitingChildren, after: phase.Reviewing, status: "in_progress",
 			a: planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskWaiting}},
-		{name: "a runs at its tester's step", before: phase.Testing, after: phase.Testing, status: "testing", writes: []string{},
+		{name: "a runs at its tester's step", before: phase.Testing, after: phase.Testing, status: "testing",
 			a: planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskRunning, place: stepPlace(2)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,9 +291,8 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 
 			returnsFromChildren(t, pool, engine, root.Key)
 
-			if writes := queuedStatuses(t, pool)[len(before):]; !slices.Equal(writes, tc.writes) {
-				t.Fatalf("the status writes the return queued for %s = %q, want %q: the status of %s, where its tasks put it, once and alone",
-					root.Key, writes, tc.writes, tc.after)
+			if writes := queuedStatuses(t, pool)[len(before):]; len(writes) != 0 {
+				t.Fatalf("the status writes the return queued for %s = %q, want none: the daemon writes no display stage", root.Key, writes)
 			}
 			back := issueOf(t, pool, engine, root.Key)
 			if back.Phase != tc.after || back.ChildrenWait != nil {
@@ -432,11 +427,11 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 		assertRuns(t, tasks, "b", stepPlace(2))
 		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
-		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != PhaseStatus(phase.Reviewing) || back.ChildrenWait != nil {
-			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing needs_review holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
+		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != "in_progress" || back.ChildrenWait != nil {
+			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing in_progress holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
 		}
-		if got := queuedStatuses(t, pool)[statuses:]; !slices.Equal(got, []string{PhaseStatus(phase.Reviewing)}) {
-			t.Fatalf("the return queued the status writes %q, want needs_review once: only b's reviewer runs", got)
+		if got := queuedStatuses(t, pool)[statuses:]; len(got) != 0 {
+			t.Fatalf("the return queued the status writes %q, want none: the daemon writes no display stage", got)
 		}
 	})
 }
@@ -543,6 +538,8 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 	t.Parallel()
 	a := planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
 		state: record.TaskRunning, place: stepPlace(2)}
+	z := planTask{id: "z", steps: []string{"implementer:z", "tester:check-z"},
+		agents: []claim.Agent{"impl-z", "test-z"}, needs: []string{"a"}, state: record.TaskWaiting}
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
@@ -554,18 +551,24 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 		due   func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue)
 	}{
 		{name: "a later version adds a task that needs nothing", task: "f", role: claim.RoleImplementer, at: phase.AwaitingChildren, stand: phase.Implementing,
-			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
+			tasks: []planTask{a, z},
 			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
-					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+					keyed(t, "a", "", a.steps), keyed(t, "f", "", []string{"implementer:f", "tester:check-f"}),
+					keyed(t, "z", "", z.steps, "a", "f"))))
 			}},
-		{name: "a later version adds a task at the wait's phase", task: "f", role: claim.RoleReviewer, at: phase.AwaitingChildren, stand: phase.Reviewing,
-			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
+		{name: "an added task reaches the wait's exact review phase", task: "f", role: claim.RoleReviewer, at: phase.AwaitingChildren, stand: phase.Reviewing,
+			tasks: []planTask{a, z},
 			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"reviewer:f"}),
-					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+					keyed(t, "a", "", a.steps), keyed(t, "f", "", []string{"implementer:f", "reviewer:review-f"}),
+					keyed(t, "z", "", z.steps, "a", "f"))))
+				if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "f"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+					t.Fatalf("f's implementer starts = %+v, want one implementing start before its review", starts)
+				}
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+					Number: 45, Branch: claim.TaskBranch(root.Key, "f"), Base: root.DefaultBranch, HeadSHA: "head-f", Failing: []string{}})
+				taskMoves(t, pool, engine, root.Key, "f", TriggerImplementationReady, "")
 			}},
 		{name: "a running task that does not merge passes its last step", task: "d", role: claim.RoleImplementer, pulls: []string{"c"},
 			at: phase.Implementing, stand: phase.Implementing,
@@ -648,92 +651,6 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 			t.Errorf("%s while the child is open holds the wait %+v, want none: its open child binds no task", root.Key, got.ChildrenWait)
 		}
 	})
-}
-
-func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		advance func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue, root record.Issue) error
-		refused bool
-	}{
-		{name: "adoption of a todo member", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			issue.Status = "todo"
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
-		}},
-		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
-		}},
-		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))
-		}},
-		{name: "next change", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			_, err := engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
-			return err
-		}},
-		{name: "a write of the next generation that keeps the wait", refused: true,
-			advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-				next := issue
-				next.Generation++
-				if err := engine.store.CarryPlan(ctx, tx, issue.Key, issue.Generation, next.Generation, true); err != nil {
-					return err
-				}
-				return recordtest.WriteIssue(ctx, tx, engine.store, next)
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRootOf(t, pool, "LEGION-300", phase.Implementing)
-			waiting := cwSeedWaiting(t, pool, cwParent, phase.Implementing)
-			seedTreeLifecycle(t, pool, cwParent)
-			before := storedIssue(t, pool, cwParent)
-			if before.ChildrenWait == nil || before.ChildrenWait.Owner.String() != "default" {
-				t.Fatalf("premise: %s holds the wait %+v, want one of its one task, default", cwParent, before.ChildrenWait)
-			}
-			err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := engine.store.Issue(ctx, tx, waiting.Key)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %v", waiting.Key, err)
-				}
-				if err := tc.advance(ctx, tx, engine, *issue, root); err != nil {
-					return err
-				}
-				return engine.SettleFact(ctx, tx)
-			})
-			after := storedIssue(t, pool, cwParent)
-			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "generation") {
-					t.Fatalf("a write of %s's next generation that keeps its wait = %v, want the store's refusal", cwParent, err)
-				}
-				if after.Generation != before.Generation || !sameOwnedWait(after.ChildrenWait, before.ChildrenWait) {
-					t.Fatalf("%s after the refused write = generation %d holding %+v, want generation %d with the wait unchanged",
-						cwParent, after.Generation, after.ChildrenWait, before.Generation)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the %s of %s: %v", tc.name, cwParent, err)
-			}
-			if after.Generation <= before.Generation || after.ChildrenWait != nil {
-				t.Fatalf("%s after the %s = generation %d holding %+v, want a later generation than %d holding no wait",
-					cwParent, tc.name, after.Generation, after.ChildrenWait, before.Generation)
-			}
-			stored, err := record.NewStore().Plan(t.Context(), mustBegin(t, pool), cwParent, after.Generation)
-			if err != nil {
-				t.Fatalf("read the plan of %s at generation %d: %v", cwParent, after.Generation, err)
-			}
-			if stored == nil {
-				return
-			}
-			for task := range tasksIn(stored) {
-				if record.StartHeldByChildren(after, stored, task, phase.Implementing) {
-					t.Fatalf("task %s of %s's generation %d is held by a wait, want none to take the old one", task, cwParent, after.Generation)
-				}
-			}
-		})
-	}
 }
 
 func mustBegin(t *testing.T, pool *pgxpool.Pool) pgx.Tx {

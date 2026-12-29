@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,13 +18,14 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func sendTextOfSize(t *testing.T, sessionID string, size int) string {
@@ -34,9 +36,22 @@ func sendTextOfSize(t *testing.T, sessionID string, size int) string {
 	}, size)
 }
 
-func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contracts.Envelope, uint64) {
+func storeSized(t *testing.T, rig *relayRig, subject string, size int, change ...func(*contracts.Envelope)) (contracts.Envelope, uint64) {
 	t.Helper()
+	return storeSizedFrom(t, rig, subject, "", size, change...)
+}
+
+func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size int, change ...func(*contracts.Envelope)) (contracts.Envelope, uint64) {
+	t.Helper()
+	msg := &natsgo.Msg{Subject: subject}
+	if origin != "" {
+		msg.Header = natsgo.Header{native.HeaderOriginSubject: {origin}}
+		size -= bus.MessageBytes(msg)
+	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	for _, apply := range change {
+		apply(&item)
+	}
 	fixed := len(marshalListenerEnvelope(t, item))
 	if size <= fixed {
 		t.Fatalf("UNKNOWN: an envelope of %d bytes is smaller than its fixed fields, %d bytes", size, fixed)
@@ -46,7 +61,8 @@ func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contract
 	if len(data) != size {
 		t.Fatalf("UNKNOWN: the envelope takes %d bytes, want %d", len(data), size)
 	}
-	ack, err := rig.harness.client.JS().Publish(subject, data)
+	msg.Data = data
+	ack, err := rig.harness.client.JS().PublishMsg(msg)
 	if err != nil {
 		t.Fatalf("store a message of %d bytes on %s: %v", size, subject, err)
 	}
@@ -71,6 +87,11 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 	t.Helper()
 	window := newNoticeAckWindow(t)
 	rig, fake := newRelayRigOnFakeClock(t, window.configure)
+	return tooLargeRigOver(t, rig, window, sessionID, afterBefore), fake
+}
+
+func tooLargeRigOver(t *testing.T, rig *relayRig, window noticeAckWindow, sessionID string, afterBefore func(relayedFrame) []string) tooLargeRig {
+	t.Helper()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var switched atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
@@ -87,7 +108,7 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 	switched.Store(true)
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 	banded, bandSeq := storeSized(t, rig, agent, maxPayload)
-	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}, fake
+	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}
 }
 
 func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
@@ -96,7 +117,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	holdDone.Store(true)
 	rig, fake := newTooLargeRigWith(t, "ses_too_large_notice", func(frame relayedFrame) []string {
 		if holdDone.Load() {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -169,7 +190,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		"event_id":   rig.banded.EventID,
 		"topic":      rig.agent,
 	})
-	rig.standIn.reply(notice, relayReplyDone)
+	rig.standIn.reply(notice, bus.RelayReplyDone)
 	fence, fenceSeq := rig.storeEvent(t, rig.agent)
 	requireFrames(t, rig.standIn.receive(t, 1), fence)
 	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, fenceSeq)
@@ -233,9 +254,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		fenceFrame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(first, relayReplyReceived)
-		standIn.reply(fenceFrame, relayReplyReceived)
-		standIn.reply(fenceFrame, relayReplyDone)
+		standIn.reply(first, bus.RelayReplyReceived)
+		standIn.reply(fenceFrame, bus.RelayReplyReceived)
+		standIn.reply(fenceFrame, bus.RelayReplyDone)
 		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 		again := standIn.receive(t, 1)[0]
@@ -246,17 +267,14 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		window.require(t, rig.consumers, sessionID)
 		if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
-			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
+			t.Errorf("the notice sent after the restart carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
 		}
 		if floor := ackFloorOf(t, rig.consumers, sessionID); floor >= bandSeq {
 			t.Errorf("before the session answered either notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 		}
-		standIn.reply(again, relayReplyReceived)
-		standIn.reply(again, relayReplyDone)
-		fenceAgain := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{fenceAgain}, fence)
-		standIn.reply(fenceAgain, relayReplyReceived)
-		standIn.reply(fenceAgain, relayReplyDone)
+		standIn.reply(again, bus.RelayReplyReceived)
+		standIn.reply(again, bus.RelayReplyDone)
+		awaitAcked(t, rig.consumers, sessionID, fenceSeq)
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
@@ -269,8 +287,8 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 		name, sessionID, answer string
 		sends                   int
 	}{
-		{"nak then done", "ses_too_large_nak", relayReplyNak, 2},
-		{"progress then done", "ses_too_large_progress", relayReplyProgress, 1},
+		{"nak then done", "ses_too_large_nak", bus.RelayReplyNak, 2},
+		{"progress then done", "ses_too_large_progress", bus.RelayReplyProgress, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -288,9 +306,9 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 			fence, fenceSeq := rig.storeEvent(t, agent)
 			fenceFrame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{fenceFrame}, fence)
-			standIn.reply(sent, relayReplyReceived)
-			standIn.reply(fenceFrame, relayReplyReceived)
-			standIn.reply(fenceFrame, relayReplyDone)
+			standIn.reply(sent, bus.RelayReplyReceived)
+			standIn.reply(fenceFrame, bus.RelayReplyReceived)
+			standIn.reply(fenceFrame, bus.RelayReplyDone)
 			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)
 			standIn.reply(sent, row.answer)
 			for send := 2; send <= row.sends; send++ {
@@ -301,17 +319,142 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 					t.Errorf("the notice sent again after the session's %s carries stream sequence %d and %s %q, want the message's own %d and delivery %d",
 						row.answer, again.seq, bus.RelayHeaderDelivered, delivered, bandSeq, send)
 				}
-				standIn.reply(again, relayReplyReceived)
+				standIn.reply(again, bus.RelayReplyReceived)
 				sent = again
 			}
 			if floor := ackFloorOf(t, rig.consumers, row.sessionID); floor >= bandSeq {
 				t.Errorf("before the session's done the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 			}
-			standIn.reply(sent, relayReplyDone)
+			standIn.reply(sent, bus.RelayReplyDone)
 			rig.requireSettledBeforeFence(t, standIn, row.sessionID, bandSeq)
 			rig.noneThroughMarker(t, standIn, row.sessionID)
 			requireTooLargeLines(t, rig, row.sessionID, banded, bandSeq, row.sends)
 		})
+	}
+}
+
+// A notice of a message with a holder epoch names it on every send, a redelivery included, until an
+// edge socket answers that the notice is not the one it builds (notice_not_canonical): from then on
+// the relay sends the message's notice as a build before the epoch makes it. A session's own nak and
+// an edge that could not read the stream each have it sent again with its epoch. Control: a relay
+// that leaves the epoch out on each delivery after the first fails those two rows.
+func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
+	t.Parallel()
+	const epoch = 7
+	edgeAnswers := func(reason string) func(*sessionStandIn, relayedFrame) {
+		return func(standIn *sessionStandIn, frame relayedFrame) {
+			held := &natsgo.Msg{Subject: frame.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyNak)}
+			held.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+			held.Header.Set(relayHeaderAnswerReason, reason)
+			held.Header.Set(relayHeaderWithheld, "true")
+			if err := standIn.conn.PublishMsg(held); err != nil {
+				standIn.t.Errorf("answer the notice as an edge socket that holds it: %v", err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name, sessionID string
+		refuse          func(*sessionStandIn, relayedFrame)
+		older           bool
+		role, scope     string
+	}{
+		{"a session's nak", "ses_notice_epoch_naked",
+			func(standIn *sessionStandIn, frame relayedFrame) {
+				standIn.reply(frame, bus.RelayReplyNak)
+			}, false, "", ""},
+		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), false, "", ""},
+		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, "", ""},
+		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, "PRIV.notice-epoch", ""},
+		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			window := newNoticeAckWindow(t)
+			rig, _ := newRelayRigOnFakeClock(t, window.configure, shortenEdgeNakLadder)
+			agent := contracts.LegacyAgentSubject(row.sessionID)
+			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
+			rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-1"))
+			window.require(t, rig.consumers, row.sessionID)
+			origin := ""
+			if row.role != "" {
+				origin = contracts.RoleTopicPrefix + "PRIV.notice-epoch"
+				rig.post(t, "/v1/roles/set", `{"session_id":"`+row.sessionID+`","role":"`+row.role+`"}`)
+			}
+			_, bandSeq := storeSizedFrom(t, rig, agent, origin, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+				item.HolderEpoch = new(int64(epoch))
+				if row.role != "" {
+					item.Topic, item.Role = contracts.RoleTopicPrefix+row.role, row.role
+				}
+			})
+
+			first := standIn.receive(t, 1)[0]
+			if first.seq != bandSeq || first.item.Source != "envoy" || first.item.HolderEpoch == nil || *first.item.HolderEpoch != epoch {
+				t.Fatalf("the first send is %+v at sequence %d, want the notice of the message at %d naming the holder epoch %d", first.item, first.seq, bandSeq, epoch)
+			}
+			if scope := first.msg.Header.Get(scopeSubjectHeader); scope != row.scope {
+				t.Fatalf("UNKNOWN: the notice names scope %q, want %q, so the row does not test its case", scope, row.scope)
+			}
+			row.refuse(standIn, first)
+			again := standIn.receive(t, 1)[0]
+			if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); again.seq != bandSeq || delivered == "1" {
+				t.Fatalf("UNKNOWN: the second send is delivery %s of sequence %d, not a later delivery of the message at %d, so the row tests nothing", delivered, again.seq, bandSeq)
+			}
+			want := first.item
+			want.IssuedAt = again.item.IssuedAt
+			if row.older {
+				want.HolderEpoch = nil
+			}
+			if !reflect.DeepEqual(again.item, want) {
+				t.Errorf("the second send of the notice is %+v, want %+v", again.item, want)
+			}
+			if scope := again.msg.Header.Get(scopeSubjectHeader); scope != row.scope {
+				t.Errorf("the second send of the notice names scope %q, want %q as the first did", scope, row.scope)
+			}
+			if row.older {
+				standIn.reply(again, bus.RelayReplyNak)
+				again = standIn.receive(t, 1)[0]
+				if want.IssuedAt = again.item.IssuedAt; again.seq != bandSeq || !reflect.DeepEqual(again.item, want) {
+					t.Errorf("after the session's own nak of the older form the notice is %+v at sequence %d, want %+v at %d: the relay sends no form that the edge refused", again.item, again.seq, want, bandSeq)
+				}
+			}
+			standIn.reply(again, bus.RelayReplyReceived)
+			standIn.reply(again, bus.RelayReplyDone)
+			rig.requireSettledBeforeFence(t, standIn, row.sessionID, bandSeq)
+			rig.noneThroughMarker(t, standIn, row.sessionID)
+		})
+	}
+}
+
+// A hand-over raises the message's delivery count with no edge refusing its notice, so the next relay
+// sends the second delivery's notice with the holder epoch. Control: as above.
+func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
+	t.Parallel()
+	const sessionID, epoch = "ses_notice_epoch_handover", 7
+	rig, _ := newRelayRigOnFakeClock(t, newNoticeAckWindow(t).configure)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	storeSized(t, rig, contracts.LegacyAgentSubject(sessionID), int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) { item.HolderEpoch = new(int64(epoch)) })
+	first := standIn.receive(t, 1)[0]
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	rig.relays.setOwned(false)
+	requireWholeRelayHandOver(t, rig, sessionID, 1)
+	pull := openNextOwnerPull(t, rig.consumers, sessionID)
+	defer pull.Stop()
+	ctx := testwait.Context(t)
+	msg, err := pull.Next(ctx)
+	if err != nil || msg.StreamSeq != first.seq || msg.Delivered != 2 {
+		t.Fatalf("UNKNOWN: the next relay was delivered sequence %d (delivery %d), %v; want %d as delivery 2, so the test tests nothing", msg.StreamSeq, msg.Delivered, err, first.seq)
+	}
+	frame := &relayFrame{reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t)}
+	if err := rig.relays.sendFrame(ctx, &relayRun{sessionID: sessionID}, msg, frame); err != nil {
+		t.Fatalf("send the handed-over message: %v", err)
+	}
+	again := standIn.receive(t, 1)[0]
+	want := first.item
+	want.IssuedAt = again.item.IssuedAt
+	if want.HolderEpoch == nil || *want.HolderEpoch != epoch || !reflect.DeepEqual(again.item, want) {
+		t.Errorf("after the hand-over the notice is %+v, want the first, %+v, naming the holder epoch %d", again.item, first.item, epoch)
 	}
 }
 
@@ -412,24 +555,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		const sessionID = "ses_too_large_gap"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-		start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-		if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
-			t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
-		}
-		consumerStart := start.Delivery.ConsumerStart
-		_, goneSeq := rig.storeEvent(t, "notifications.team.too-large-gone")
-		if consumerStart > goneSeq {
-			t.Fatalf("UNKNOWN: the consumer starts at %d, past the discarded sequence %d, so its start is no gap", consumerStart, goneSeq)
-		}
-		js := rig.harness.client.JS()
-		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: consumerStart}); err != nil {
-			t.Fatalf("purge the stream below the consumer's start %d: %v", consumerStart, err)
-		}
-		for seq := consumerStart; seq <= goneSeq; seq++ {
-			if err := js.DeleteMsg(bus.Stream, seq); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("delete the stored message at %d: %v", seq, err)
-			}
-		}
+		registerPastItsStart(t, rig, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
 		rig.relays.setOwned(true)
@@ -451,6 +577,28 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		}
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
 	})
+}
+
+func registerPastItsStart(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
+		t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
+	}
+	consumerStart := start.Delivery.ConsumerStart
+	_, goneSeq := rig.storeEvent(t, "notifications.team.too-large-gone")
+	if consumerStart > goneSeq {
+		t.Fatalf("UNKNOWN: the consumer starts at %d, past the discarded sequence %d, so its start is no gap", consumerStart, goneSeq)
+	}
+	js := rig.harness.client.JS()
+	if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: consumerStart}); err != nil {
+		t.Fatalf("purge the stream below the consumer's start %d: %v", consumerStart, err)
+	}
+	for seq := consumerStart; seq <= goneSeq; seq++ {
+		if err := js.DeleteMsg(bus.Stream, seq); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("delete the stored message at %d: %v", seq, err)
+		}
+	}
 }
 
 func ackFloorOf(t *testing.T, consumers *bus.SessionConsumers, sessionID string) uint64 {
@@ -482,7 +630,7 @@ func requireTooLargeLines(t *testing.T, rig *relayRig, sessionID string, banded 
 
 func noticeEventOf(t *testing.T, rig *relayRig, seq uint64) contracts.Envelope {
 	t.Helper()
-	data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: "x", Data: []byte("{}")}, rig.streamID(t), 0, 0, 1<<20, relayNoticeTestIssuedAt)
+	data, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: seq, Subject: "x", Data: []byte("{}")}, rig.streamID(t), 0, 0, relayNoticeTestIssuedAt).fitting(1 << 20)
 	if err != nil {
 		t.Fatalf("build the notice the relay would send for stream sequence %d: %v", seq, err)
 	}
@@ -617,4 +765,34 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 		t.Fatalf("a role send one byte past that: status %d, want 413 naming the relay frame and the server's max payload; body %.300s", refused.Code, refused.Body.String())
 	}
 	rig.noneThroughMarker(t, standIn, holder)
+}
+
+// A role frame too large to publish reaches its holder as the relay's notice, and the notice
+// carries the frame's holder_epoch beside its role mark, as every role frame to a holder carries
+// the epoch of the claim it was forwarded under. No route stores such a frame for a waiting sender
+// (the row above answers it 413), and the stream keeps no role lane, so the row stores the forward
+// itself, of the server's max payload to the byte, where a forwarded role frame stands: on the
+// holder's own agent subject, on the role's lane, with the role mark and the epoch of the holder's
+// claim (envelopeHolderEpoch). The claim names the holder, so the relay sends the frame rather than
+// copy it away (takeOverFrame), and the publish refuses it for its size.
+func TestTheNoticeOfARoleFrameTooLargeToPublishCarriesItsHolderEpoch(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	withPublishRoute(t, rig.deps)
+	const holder, role = "ses_role_notice_epoch", "notice-epoch-holder"
+	topic := contracts.RoleTopicPrefix + role
+	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+role+`"}`)
+	claim := epochLeaderClaim(t, rig.deps.registry, role)
+	requireClaimEpoch(t, claim, holder)
+
+	_, seq := storeSized(t, rig, contracts.LegacyAgentSubject(holder), int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+		item.Topic, item.Role, item.HolderEpoch = topic, role, envelopeHolderEpoch(claim.HolderEpoch())
+	})
+	notice := requireEventuallyDelivered(t, standIn, noticeEventOf(t, rig, seq), listenerWaitBound(t))
+	if notice.item.Source != "envoy" || notice.item.Topic != topic || notice.item.Role != role {
+		t.Fatalf("the holder was handed %s's %s on %s with role mark %q, want envoy's notice on %s marked %s", notice.item.Source, notice.item.EventID, notice.item.Topic, notice.item.Role, topic, role)
+	}
+	requireFrameEpoch(t, "the notice of the role frame", notice.msg.Data, claim.HolderEpoch())
 }

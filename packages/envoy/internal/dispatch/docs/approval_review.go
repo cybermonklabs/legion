@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // An approval ask's fixed options: the labels a human's answer is matched against, and the ones
@@ -30,15 +31,61 @@ const (
 // document). A review Dispatch carries to a later version keeps the kind of the review it
 // carries (writeCarriedReview), so a restored plan version is still the plan review's approval.
 const (
-	ReviewKindPerson     = "person"
-	ReviewKindPlanReview = "plan_review"
+	ReviewKindPerson      = "person"
+	ReviewKindPlanReview  = "plan_review"
+	ReviewKindParentOwner = reviewbasis.ParentOwner
 )
 
 // ReviewKinds are the kinds that may be recorded on an artifact review.
-var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview}
+var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
+
+const recordedParentApprovalSQL = reviewbasis.RecordedParentApprovalSQL
+const currentParentSQL = reviewbasis.CurrentParentSQL
+
+// CurrentReviewAuthoritySQL leaves historical parent reviews in the review list but excludes them
+// from reads of standing approvals after the issue moves to another parent.
+const CurrentReviewAuthoritySQL = reviewbasis.CurrentReviewAuthoritySQL
+
+// HistoricalDesignReviewSQL preserves a requirement to run checks once approved, even after the
+// approval can no longer authorize new work.
+const HistoricalDesignReviewSQL = `((kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+	and state = 'approved') or ` + recordedParentApprovalSQL + `)`
+
+// DesignReviewAuthoritySQL selects reviews that can decide a design version.
+const DesignReviewAuthoritySQL = designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and " + currentParentSQL + "))"
+
+const designPersonReviewSQL = `(
+	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+		and state in ('approved', 'changes_requested'))`
+
+// StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
+func StandingDesignVersionSQL(artifactID string) string {
+	return standingDesignVersionSQL(artifactID, "", DesignReviewAuthoritySQL)
+}
+
+// StandingDesignVersionAtSQL reads the standing approval through an owner event sequence.
+func StandingDesignVersionAtSQL(artifactID, sequence, parent string) string {
+	authority := designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and parent_issue_key = " + parent + "))"
+	return standingDesignVersionSQL(artifactID, "and (event_seq is null or event_seq <= "+sequence+")", authority)
+}
+
+func standingDesignVersionSQL(artifactID, cutoff, authority string) string {
+	return `
+		select version
+		from (
+			select distinct on (version) version, state
+			from artifact_reviews
+			where artifact_id = ` + artifactID + ` and ` + authority + `
+				` + cutoff + `
+			order by version, ` + ReviewOrder + `
+		) latest
+		where state = 'approved'
+		order by version desc
+		limit 1`
+}
 
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
-const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
+const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
@@ -54,13 +101,13 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // an order by names the output column ReviewColumns selects, `id::text`, which orders the same
 // and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
 // whole. Every read that orders by it selects from artifact_reviews under that name.
-const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_reviews.id desc`
+const ReviewOrder = reviewbasis.ReviewOrder
 
 // ScanReview decodes one ReviewColumns row.
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source); err != nil {
+	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -96,17 +143,28 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, written func(model.ArtifactReview, model.Event)) error {
+// PlanParentReview queues an exact-version approval and publishes its event after commit.
+func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
+	sink := eventSink(ctx)
+	return l.Queue(func(b *store.WriteBatch) error {
+		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, func(review model.ArtifactReview, event model.Event) {
+			sink(event)
+			written(review, event)
+		})
+	})
+}
+
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -119,9 +177,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	var review model.ArtifactReview
 	var event model.Event
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)
@@ -144,6 +202,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			Actor:          actor,
 			Reason:         reason,
 			AskID:          askID,
+			ParentIssueKey: parentIssueKey,
 		},
 	), func(appended model.Event) { event = appended }); err != nil {
 		return fmt.Errorf("append %s: %w", eventType, err)
@@ -169,7 +228,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	b.Queue("record the sequence of "+eventType, `
-		update artifact_reviews set event_seq = (select seq from events where id = `+store.LatestEventID+`)
+		update artifact_reviews
+		set event_seq = (select seq from events where id = `+store.LatestEventID+`),
+		    recorded_at = clock_timestamp()
 		where id = $1
 	`, id).Exec(func(pgconn.CommandTag) error {
 		seq := int64(event.Seq)
@@ -219,7 +280,7 @@ func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFi
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1 and state = 'approved'
+	where artifact_id = $1 and state = 'approved' and kind = '` + ReviewKindPerson + `'
 	order by ` + ReviewOrder + `
 	limit 1
 `
@@ -227,13 +288,13 @@ const latestApprovedReviewQuery = `
 const newestReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1
+	where artifact_id = $1 and ` + CurrentReviewAuthoritySQL + `
 	order by ` + ReviewOrder + `
 	limit 1
 `
 
-// LatestApprovedReview is the newest approval of artifactID, whoever gave it, or nil when nobody
-// has approved the document at any version.
+// LatestApprovedReview returns the newest approval by a person, or nil if there is none.
+// A parent approval does not set the baseline for a person's approval request.
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
@@ -256,10 +317,8 @@ func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*mod
 // was made on, or the one whose approval is being carried - and knownApproved its verdict;
 // every other document is read here.
 //
-// A document counts as approved only when its newest review, in any state, is an approval of
-// the version the request names. The newest approval alone cannot see a later request for
-// changes, so a request a person answered "Request changes" on would otherwise read as settled
-// and the person never be asked again about the document they rejected.
+// The newest review must be a person's approval of the named version. A later request for
+// changes ends that approval. A parent review does not answer a request for a person.
 func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
@@ -282,7 +341,7 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 			}
 			review = stored
 		}
-		if review == nil || review.State != "approved" || review.Version != document.Version {
+		if review == nil || review.Kind != ReviewKindPerson || review.State != "approved" || review.Version != document.Version {
 			return false, nil
 		}
 	}

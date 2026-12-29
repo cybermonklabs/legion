@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +85,7 @@ type replyRowPlan struct {
 	createdAt   time.Time
 	replyBlock  *model.ReplyBlock
 	changes     model.ReferenceChanges
-	write       docs.WriteStep
+	write       writequeue.Step
 	refusal     error
 }
 
@@ -176,7 +176,7 @@ func (block *namedBlock) nodeID() *string {
 }
 
 func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.Queue("", `select 1 from messages where id = $1 for no key update`, id)
+	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
 }
 
 func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -195,8 +195,9 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
 		if err != nil {
 			return err
 		}
@@ -210,6 +211,47 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
+func statusProjectSight(ctx context.Context) func(string) bool {
+	if viewerHidesRows(ctx) {
+		return projectSeen(ctx)
+	}
+	return nil
+}
+
+func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
+	var ids [len(kinds)][]string
+	for index := range comments {
+		comment := &comments[index]
+		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
+			continue
+		}
+		switch replyBlockOwner(*comment.RepliesToBlock) {
+		case refs.ItemAsk:
+			ids[0] = append(ids[0], comment.ID)
+		case refs.ItemComment:
+			ids[1] = append(ids[1], comment.ID)
+		}
+	}
+	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	seesStatusProject := statusProjectSight(ctx)
+	for index, kind := range kinds {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {
+			return nil, err
+		}
+	}
+	return func() {
+		for index := range comments {
+			comment := &comments[index]
+			for _, byID := range blocks {
+				if block, found := byID[comment.ID]; found {
+					comment.ReplyBlock = block
+				}
+			}
+		}
+	}, nil
+}
+
 func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, messages ...*model.Message) error {
 	ids := make([]string, 0, len(messages))
 	for _, message := range messages {
@@ -217,7 +259,7 @@ func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids)
+	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ const (
 	ScopeApprove                   = "approve"
 	ScopePerson                    = "person"
 	ScopeResults                   = "results"
+	ScopeDeploys                   = "deploys"
 	ScopeP0                        = "p0"
 	ScopeSettings                  = "settings"
 	ScopeIssueCreate               = "issue-create"
@@ -40,6 +41,7 @@ const (
 	ApproveRequestRefused          = "refused"
 	ApproveRequestExpired          = "expired"
 	ExtraDispatchScopes            = "dispatch_scopes"
+	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
 	FormLauncherCredential         = "launcher_credential"
@@ -65,6 +67,26 @@ const (
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
+)
+
+// The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
+// an introspection.
+const (
+	// FormPaths is what the session's program can run, its paths joined by one space. A token request
+	// without it is one of a program that can run legacy alone.
+	FormPaths = "envoy_paths"
+	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
+	// one space.
+	FormReplaces = "envoy_replaces"
+	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
+	// FormPaths are answered it and ExtraPathProblem.
+	ExtraPath = "envoy_path"
+	// ExtraPathProblem is why the session's program takes no mail with the token.
+	ExtraPathProblem = "envoy_path_problem"
+	// FormPath is the introspection's question for the stored path of the token's session, asked with
+	// the value FormPathStored.
+	FormPath       = "envoy_path"
+	FormPathStored = "stored"
 )
 
 const (
@@ -118,6 +140,7 @@ const (
 	ProjectScopeNone       = "none"
 	ProjectScopeResults    = "results"
 	ProjectScopePublic     = "public"
+	ProjectScopeDeploys    = "deploys"
 	ProjectScopeReadNamed  = "read-named"
 	ProjectScopeReadPerson = "read-person"
 	ProjectScopeReadNone   = "read-none"
@@ -128,10 +151,6 @@ var ConsentableScopes = contracts.DispatchSignInScopes
 
 func Consentable(word string) bool {
 	return slices.Contains(ConsentableScopes, word)
-}
-
-func ConsentedPrincipal(person, signIn string) string {
-	return "consented:" + person + ":" + signIn
 }
 
 func DeviceScope(raw string) (string, bool) {
@@ -195,23 +214,6 @@ type CIRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 	// CheckRunID is the check run of the job the token was minted in.
 	CheckRunID string `json:"check_run_id"`
-}
-
-const ClaimCI = "ci"
-
-func CIRunOf(claim any) (*CIRun, error) {
-	if claim == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(claim)
-	if err != nil {
-		return nil, fmt.Errorf("encode the %s claim: %w", ClaimCI, err)
-	}
-	var run CIRun
-	if err := json.Unmarshal(raw, &run); err != nil {
-		return nil, fmt.Errorf("the %s claim is not a run: %w", ClaimCI, err)
-	}
-	return &run, nil
 }
 
 type Run struct {
@@ -347,6 +349,10 @@ const NotHeldUntilPassed int64 = 1
 
 const MaxValidFor = 8 * time.Second
 
+// ValidForSkew is how long before a token's expiry the broker stops counting an introspection
+// answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
+const ValidForSkew = time.Second
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from
@@ -369,6 +375,12 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
+	// ActorUID identifies the actor that holds the binding, absent for other credentials.
+	ActorUID string `json:"actor_uid,omitempty"`
+	// Owner is the configured name of the service that registered the actor's key.
+	Owner string `json:"owner,omitempty"`
+	// BindingGeneration identifies which key registration for the session minted the token.
+	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
@@ -417,7 +429,8 @@ type Introspection struct {
 	// person's session name with the key of that person's enrollment, which names no person, for
 	// that person. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
-	// Dispatch will refuse it the same way once it reads it, and does not yet.
+	// Dispatch does not read it yet. A held answer still says how long it holds (ValidFor), and
+	// every reader keeps it no longer than that, as it keeps every live answer.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
 	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
@@ -425,12 +438,14 @@ type Introspection struct {
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's
 	// Dispatch put on that answer (its not_held_until), which the broker's hold gate serves until
 	// and not at (hold.Gate.Decide). The broker's introspection writes it beside a not-held
-	// answer that has one. The Envoy listener keeps the answer no later than it
-	// (ciphertoken.Caller.NotHeldUntil), and refuses the token as unavailable once it has passed;
-	// Dispatch will do the same once it reads it, and does not yet. A
+	// answer that has one, and counts the answer's validity (ValidFor) no later than it. A reader
+	// in this tree times nothing by it: the verifier (internal/ciphertoken) and the NATS auth
+	// service keep the answer for its validity from their own send of the introspection, and the
+	// NATS auth service expires a session's user at it where it comes before the token's expiry. A
 	// not-held answer the gate judged past its deadline is written NotHeldUntilPassed, 1, a moment
-	// every reader's clock is past. It is 0, and absent, for a held answer, a token naming no
-	// person, and every answer outside IAP.
+	// every reader's clock is past, with a validity of 0, which every reader refuses as
+	// unavailable (ciphertoken.ErrStandingLapsed). It is 0, and absent, for a held answer, a token
+	// naming no person, and every answer outside IAP.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the
@@ -496,8 +511,12 @@ type Introspection struct {
 	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
 	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
 	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
-	// member from an explicit 0. A reader built before it reads exp and not_held_until as it always
-	// has.
+	// member from an explicit 0. The readers in this tree, the verifier Dispatch and the Envoy
+	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
+	// count it from their own send of the introspection on their monotonic clocks, admit nobody
+	// once it has passed, and admit nobody on an active answer that names none or names a count
+	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
+	// built before it reads exp and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
@@ -505,4 +524,94 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Path is what the token names of its session's mail path, which the NATS auth service reads in
+	// the broker's own process. It is in no answer over HTTP.
+	Path SessionPath `json:"-"`
+	// Records are the records whose end ends the token's right, which the NATS auth service labels
+	// the session's connection with. They are in no answer over HTTP.
+	Records TokenRecords `json:"-"`
+	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
+	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
+	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
+	// it (FormPath) is answered it, and PathProblem and PathInstall beside it.
+	StoredPath string `json:"envoy_stored_path,omitempty"`
+	// PathProblem is why the hub gives the session's program no mail with this token now:
+	// program_too_old, not_moved or try_again, and absent where it names no reason.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// PathInstall is one line with the versions of the programs that can run native, as the stack's
+	// operator wrote it, beside the problem program_too_old alone.
+	PathInstall string `json:"envoy_path_install,omitempty"`
+	// Authority is the token's authority, with the values that the answer of the token's trade
+	// carried. The writer of the answer may escape a character of it, so a reader takes its values
+	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
+	// which no exchange decided, and in every answer of a broker built before the member.
+	Authority json.RawMessage `json:"authority,omitempty"`
+}
+
+// SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
+// path and the problem that its request was told, both "" where it was told neither, and what the
+// session's program can run, nil where the token request did not say.
+type SessionPath struct {
+	Path, Problem string
+	Programs      []string
+}
+
+// TokenRecords are the ids of the records whose end ends a token's right, each "" where the token
+// rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
+// sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
+// session's registration for its pod, by the pod's uid and the session, or for its pane, by the
+// machine and the session. Binding is an actor's.
+type TokenRecords struct {
+	Request, Credential, SignIn, Registration, Binding string
+}
+
+// MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST
+// /v1/oauth/introspect/batch) names: 50,000, so one edge replica can renew every connection it
+// holds at ten times today's load while another replica stops. A body that names one more is
+// refused whole, at that token, before the rest of it is read.
+const MaxIntrospectionBatchTokens = 50_000
+
+// MaxIntrospectionBatchBytes is the most bytes the body of one batch introspection may hold: 32
+// MiB. MaxIntrospectionBatchTokens of the broker's 87-character tokens, each character written
+// as JSON's longest escape (\u00XX), take 26,250,012 bytes with their quotes, commas and the
+// object around them, so the longest list the count admits fits however a client escapes it.
+const MaxIntrospectionBatchBytes = 32 << 20
+
+// IntrospectionBatchRequest is the body of a batch introspection: the tokens to read back, each
+// answered as POST /v1/oauth/introspect answers it.
+type IntrospectionBatchRequest struct {
+	// Tokens are the access tokens to read back: 0 to MaxIntrospectionBatchTokens strings, in the
+	// order the answer keeps. A token named twice is answered at each of its positions.
+	Tokens []string `json:"tokens"`
+}
+
+// IntrospectionBatch is the answer of a batch introspection: one item for each token the request
+// named, at that token's position. The items name no token.
+type IntrospectionBatch struct {
+	// Results holds one item for each token of the request, in the request's order, a token named
+	// twice included; empty, never null, for a request that named none.
+	Results []IntrospectionBatchItem `json:"results"`
+}
+
+// IntrospectionBatchItem is one position of a batch introspection's answer: exactly one of Answer
+// and Error.
+type IntrospectionBatchItem struct {
+	// Answer is the token's introspection answer, the body POST /v1/oauth/introspect answers the
+	// same token with, its valid_for counted the same way; absent when Error is set.
+	Answer *Introspection `json:"answer,omitempty"`
+	// Error is the refusal POST /v1/oauth/introspect answers the same token with, in place of an
+	// answer: 503 HOLD_UNCHECKABLE, 500 STORED_CLAIM_MALFORMED or 503 DATABASE_UNAVAILABLE for a
+	// row the broker could not read back; absent when Answer is set.
+	Error *IntrospectionBatchError `json:"error,omitempty"`
+}
+
+// IntrospectionBatchError is the refusal one position of a batch introspection carries: the
+// status, code and message POST /v1/oauth/introspect refuses the same token with.
+type IntrospectionBatchError struct {
+	// Status is the HTTP status POST /v1/oauth/introspect refuses the token with.
+	Status int `json:"status"`
+	// Code is that refusal's code.
+	Code string `json:"code"`
+	// Message is that refusal's message, which names no token.
+	Message string `json:"message"`
 }

@@ -22,7 +22,7 @@ type paneUserHost struct {
 	account    func(name string) (paneuser.Account, error)
 	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
 	inGroup    func(account paneuser.Account) error
-	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error)
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error)
 }
 
 func thisHost() paneUserHost {
@@ -34,11 +34,7 @@ type paneUserRead struct {
 	unproven *launchProbe
 }
 
-func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
-	legion, err := os.Executable()
-	if err != nil {
-		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
-	}
+func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error) {
 	paneUserEnv, err := paneUserHelperEnvironment(cfg, environ, account)
 	if err != nil {
 		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
@@ -299,6 +295,11 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		seen[asked.Path] = true
 		paths = append(paths, asked.Path)
 	}
+	tokenFile := codexGatewayTokenFile(p.cfg)
+	if tokenFile != "" && !seen[tokenFile] {
+		seen[tokenFile] = true
+		paths = append(paths, tokenFile)
+	}
 	if len(paths) == 0 {
 		return nil
 	}
@@ -333,6 +334,10 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
 				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutText(answer.Why))
 		}
+	}
+	if answer, ok := answers[tokenFile]; ok && !answer.Readable {
+		return fmt.Errorf("%s names %s, which the pane user %s could not read (%s)",
+			codexGatewayTokenSetting, tokenFile, p.account.Name, paneuser.CutText(answer.Why))
 	}
 	if err != nil {
 		if len(answers) == len(paths) {

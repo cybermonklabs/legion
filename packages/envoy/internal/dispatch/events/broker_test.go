@@ -146,6 +146,29 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
+		{
+			name: "the committed project rank order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectRankOrderEventPayload{
+				Changed:   []string{model.ProjectRankOrderField},
+				RankOrder: model.ProjectRankOrder{Revision: 17, Keys: []string{"T-2", "T-1"}},
+			}},
+			quiet: true,
+		},
+		{
+			name: "the committed project rank order decoded from the outbox",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
+				"changed":    []any{model.ProjectRankOrderField},
+				"rank_order": map[string]any{"revision": 17, "keys": []string{"T-2", "T-1"}},
+			}},
+			quiet: true,
+		},
+		{
+			name: "a person changes a project field alongside its order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
+				"changed": []any{"name", model.ProjectRankOrderField},
+			}},
+			quiet: false,
+		},
 	}
 	for _, resolved := range []struct {
 		changed []string
@@ -909,6 +932,71 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		key, err := eventOwnerKey(event)
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
+	}
+}
+
+func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('TT-1', 'TT', 1, 'Unsubscribe publication', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed issue: %v", err)
+	}
+
+	broker := NewBroker()
+	issue := "TT-1"
+	appendOne := func(actor model.Actor, payload map[string]any) model.Event {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin tx: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		written, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: &issue,
+			Type:     "subscription.removed",
+			Actor:    actor,
+			Payload:  payload,
+		})
+		if err != nil {
+			t.Fatalf("append event: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit event: %v", err)
+		}
+		return written
+	}
+
+	user := model.Actor{Kind: "user", ID: "alice"}
+	session := model.Actor{Kind: "session", ID: "s1"}
+	topics := []string{"notifications.dispatch.issue.TT-1.>"}
+	plain := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics})
+	withRequestID := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics, "request_event_id": plain.ID})
+	reportedFalse := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": false})
+	report := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": true})
+
+	pending := func(id int64) bool {
+		t.Helper()
+		var isPending bool
+		if err := database.Pool.QueryRow(ctx, `
+			select published_at is null and (payload ->> 'pending') is distinct from 'true'
+			from events where id = $1
+		`, id).Scan(&isPending); err != nil {
+			t.Fatalf("read published_at for event %d: %v", id, err)
+		}
+		return isPending
+	}
+	if pending(report.ID) {
+		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
+	}
+	for _, id := range []int64{plain.ID, withRequestID.ID, reportedFalse.ID} {
+		if !pending(id) {
+			t.Fatalf("non-report subscription.removed event %d has published_at set, want pending for the outbox", id)
 		}
 	}
 }

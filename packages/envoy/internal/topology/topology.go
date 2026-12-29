@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type Requester interface {
@@ -43,14 +45,18 @@ func isAPIError(err error, code uint16) bool {
 
 const peerOfflineDescription = "no suitable peers for placement, peer offline"
 
+func (e *APIError) momentary() bool {
+	return e.ErrCode == ErrCodeTemporarilyUnavailable ||
+		e.ErrCode == ErrCodeNoSuitablePeers && e.Description == peerOfflineDescription
+}
+
 func IsMomentary(err error) bool {
 	for err != nil {
 		switch held := err.(type) {
 		case *UnansweredRead:
 			return true
 		case *APIError:
-			return held.ErrCode == ErrCodeTemporarilyUnavailable ||
-				held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
+			return held.momentary()
 		case interface{ Unwrap() []error }:
 			joined := held.Unwrap()
 			for _, each := range joined {
@@ -69,6 +75,21 @@ func IsMomentary(err error) bool {
 }
 
 const requestTimeout = 5 * time.Second
+
+func write(ctx context.Context, conn Requester, subject string, body []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bounded, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	err := request(bounded, conn, subject, body, nil)
+	var answer *APIError
+	if err == nil || errors.As(err, &answer) || bus.RequestUnsent(err) ||
+		errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
+		return err
+	}
+	return fmt.Errorf("request %s unanswered or unusable; the write may have been applied: %w", subject, err)
+}
 
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
 	msg, err := conn.RequestWithContext(ctx, subject, body)
@@ -168,18 +189,4 @@ type consumerRequest struct {
 	Stream string `json:"stream_name"`
 	Config any    `json:"config"`
 	Action string `json:"action"`
-}
-
-type ConsumerNames bool
-
-const (
-	FixedNames ConsumerNames = false
-	FreshNames ConsumerNames = true
-)
-
-func (m ConsumerNames) String() string {
-	if m == FreshNames {
-		return "fresh"
-	}
-	return "fixed"
 }

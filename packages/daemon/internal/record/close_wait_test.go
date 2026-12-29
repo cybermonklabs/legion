@@ -34,7 +34,7 @@ const (
 var cwEntered = time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)
 
 func cwMerge() Merge {
-	return Merge{Number: 7, Head: cwMergeHead, SHA: cwMergeSHA, Base: "main", Repo: cwRepo, MergedAt: cwEntered}
+	return Merge{Number: 7, Head: cwMergeHead, HeadConfirmed: true, SHA: cwMergeSHA, Base: "main", Repo: cwRepo, MergedAt: cwEntered}
 }
 
 func cwBranch(branch, mergeCommit string) dispatch.CheckBasis {
@@ -90,7 +90,7 @@ func cwSubject(head string, number int, merged bool, answer, reason string, resu
 
 func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBranch(t *testing.T) {
 	t.Parallel()
-	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Head: cwPartHead, Repo: cwRepo}}
+	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Head: cwPartHead, HeadConfirmed: true, Repo: cwRepo}}
 	for _, tc := range []struct {
 		name         string
 		merged       bool
@@ -113,6 +113,95 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBran
 			state, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{})
 			if fresh != tc.merged || fresh && state.State != CheckStatePass {
 				t.Errorf("close state = %+v, fresh = %t; want pass only when its own subject has merged", state, fresh)
+			}
+		})
+	}
+}
+
+func TestCloseDoesNotUseAStoredBeforeMergePassAtAnUnconfirmedHead(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []string{"", cwLinkedRepo} {
+		check := cwBeforeMerge("verified", cwSubject(cwMergeHead, 7, true, dispatch.PassStandsYes, "", "passing-result"))
+		check.CIRepo = scope
+		check.PassStands.Subjects[0].Basis.Repo = scope
+		check.ComparedWith[0].Repo = scope
+		merge := cwMerge()
+		merge.HeadConfirmed = false
+		facts := CloseFacts{Repo: cwRepo, Merge: merge}
+		if scope != "" {
+			merge.Repo = scope
+			facts.Merge = Merge{}
+			facts.Merges = []Merge{merge}
+		}
+		answer, err := json.Marshal(CheckReadAnswer{Results: cwResults(check)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts.Entered, facts.EnteredGeneration, facts.Generation = cwEntered, 1, 1
+		facts.Read = &CheckRead{Generation: 1, ReadAt: cwEntered.Add(time.Minute), Answer: answer}
+		if wait := CloseWaitOf(facts); !wait.Unread || wait.Done() {
+			t.Errorf("before-merge result with scope %q and an unconfirmed head left %+v; want unread", scope, wait)
+		}
+		confirmed := &facts.Merge
+		if scope != "" {
+			confirmed = &facts.Merges[0]
+		}
+		confirmed.HeadConfirmed = true
+		if wait := CloseWaitOf(facts); !wait.Done() {
+			t.Errorf("the pass at the confirmed head with scope %q left %+v; want ready", scope, wait)
+		}
+		confirmed.Head = cwOtherHead
+		if wait := CloseWaitOf(facts); !wait.Unread || wait.Done() {
+			t.Errorf("the pass at the former head of the same pull request with scope %q left %+v; want unread", scope, wait)
+		}
+	}
+}
+
+func TestAnUnknownReasonAtTheMergeHeadKeepsTheCloseWaiting(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	passingAtHead := func(answer, reason string) dispatch.CheckBlock {
+		check := cwBeforeMerge("c-before", cwSubject(cwMergeHead, 7, true, dispatch.PassStandsYes, "", "r-head"))
+		check.PassStands.Answer, check.PassStands.Reason = answer, reason
+		return check
+	}
+	readFailed, readFailedCounts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed), nil)
+	if readFailed.State != CheckStateUnknown || !readFailedCounts {
+		t.Fatalf("a check unknown for %s with a pass at the merge head = %+v, counts %t; want it unknown and counted",
+			dispatch.PassStandsReasonReadFailed, readFailed, readFailedCounts)
+	}
+	fromSubject, fromSubjectCounts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsYes, ""), nil)
+	if fromSubject.State != CheckStatePass || !fromSubjectCounts {
+		t.Fatalf("a passing check with a pass at the merge head = %+v, counts %t; want it passed and counted", fromSubject, fromSubjectCounts)
+	}
+	asReadFailed := func(reason string) CheckWait {
+		wait := readFailed
+		wait.Reason = reason
+		return wait
+	}
+	for _, tc := range []struct {
+		reason string
+		want   CheckWait
+	}{
+		{reason: "not_recorded", want: asReadFailed("not_recorded")},
+		{reason: "comparison_budget_spent", want: asReadFailed("comparison_budget_spent")},
+		{reason: "evidence_window_rolled", want: asReadFailed("evidence_window_rolled")},
+		{reason: dispatch.PassStandsReasonPassAndFail, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNotPlaced, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoDeploy, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoResult, want: fromSubject},
+		{reason: dispatch.PassStandsReasonFail, want: fromSubject},
+		{reason: dispatch.PassStandsReasonProgramNotNamed, want: fromSubject},
+		{reason: dispatch.PassStandsReasonDeployNotMerged, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoResultFromDeploy, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoPullRequestOnBranches, want: fromSubject},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			got, counts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsUnknown, tc.reason), nil)
+			if got != tc.want || !counts {
+				t.Fatalf("checkAtMergeHead for a check unknown for %s with a pass at the merge head = %+v, counts %t; want %+v, counted",
+					tc.reason, got, counts, tc.want)
 			}
 		})
 	}
@@ -766,23 +855,26 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 	noResult := func(check string) CheckWait {
 		return CheckWait{Check: check, State: CheckStateNoResult, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}
 	}
-	firstMerge := Merge{Number: 101, Head: firstHead, SHA: cwMergeSHA, Base: "main", Repo: cwRepo}
+	firstMerge := Merge{Number: 101, Head: firstHead, HeadConfirmed: true, SHA: cwMergeSHA, Base: "main", Repo: cwRepo}
 	for _, tc := range []struct {
-		name    string
-		fixture string
-		atHead  string
-		merge   Merge
-		want    CloseWait
+		name     string
+		fixture  string
+		atHead   string
+		merge    Merge
+		ancestry []MergeAncestry
+		want     CloseWait
 	}{
 		{name: "an issue whose only merge is linked: its after_merge check passes and its default_branch check has no result",
 			fixture: "code-linked-merge-only", merge: Merge{Number: 9, SHA: linkedMerge, Base: "main", Repo: "acme/tools"},
 			want: CloseWait{Checks: []CheckWait{noResult("k5")}}},
 		{name: "an issue merged into a branch that landed on the default branch",
 			fixture: "default-branch-merged-elsewhere-landed", merge: Merge{Number: 7, SHA: elsewhere, Base: "legion/ACME-0", Repo: cwRepo},
+			ancestry: []MergeAncestry{{Repo: cwRepo, Base: "legion/ACME-0", RecordedMerge: elsewhere,
+				BasisMerge: "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"}},
 			want: CloseWait{Checks: []CheckWait{noResult("k5")}}},
 		{name: "an issue merged into a branch that has not landed on the default branch",
 			fixture: "default-branch-merged-elsewhere-not-landed", merge: Merge{Number: 7, SHA: elsewhere, Base: "legion/ACME-0", Repo: cwRepo},
-			want: CloseWait{Checks: []CheckWait{noResult("k5"), noResult("k6")}}},
+			want: CloseWait{Unread: true, Checks: []CheckWait{noResult("k6")}}},
 		{name: "a before_merge check whose merged head no subject names, with a second pull request open",
 			fixture: "before-merge-second-pull-request-open", merge: firstMerge, want: CloseWait{Unread: true}},
 		{name: "that check beside the read at the merged head",
@@ -797,10 +889,10 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 			fixture: "before-merge-no-result-second-pull-request-open", atHead: "before-merge-no-result-at-first-head", merge: firstMerge,
 			want: CloseWait{Checks: []CheckWait{noResult("k1")}}},
 		{name: "a part's check whose part merged before the issue's own pull request, the newest merge",
-			fixture: "before-merge-part-merged-first", merge: Merge{Number: 2, Head: issueHead, SHA: cwMergeSHA, Base: "main", Repo: "example-org/example-repo"}},
+			fixture: "before-merge-part-merged-first", merge: Merge{Number: 2, Head: issueHead, HeadConfirmed: true, SHA: cwMergeSHA, Base: "main", Repo: "example-org/example-repo"}},
 	} {
 		t.Run("the close reads: "+tc.name, func(t *testing.T) {
-			var answer CheckReadAnswer
+			answer := CheckReadAnswer{MergeAncestry: tc.ancestry}
 			answer.Results, _ = resultsOf(t, tc.fixture)
 			if tc.atHead != "" {
 				atHead, _ := resultsOf(t, tc.atHead)
@@ -820,9 +912,45 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 	}
 }
 
+func TestCloseWaitsForAncestryOfAnAfterMergeLanding(t *testing.T) {
+	t.Parallel()
+	merge := cwMerge()
+	merge.Base = "slice/one"
+	proof := MergeAncestry{Repo: cwRepo, Base: merge.Base, RecordedMerge: merge.SHA, BasisMerge: cwLaterSHA}
+	for _, tc := range []struct {
+		name  string
+		bases []dispatch.CheckBasis
+		proof []MergeAncestry
+		done  bool
+	}{
+		{name: "the branch has not landed"},
+		{name: "the landing is not proved", bases: []dispatch.CheckBasis{cwBranch("main", cwLaterSHA)}},
+		{name: "a different repository cannot close the issue",
+			bases: []dispatch.CheckBasis{cwLinkedBranch(cwLinkedRepo, "main", cwLaterSHA)}, proof: []MergeAncestry{proof}},
+		{name: "the landing contains the recorded merge", bases: []dispatch.CheckBasis{cwBranch("main", cwLaterSHA)},
+			proof: []MergeAncestry{proof}, done: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer, err := json.Marshal(CheckReadAnswer{
+				Results:       cwResults(cwCheck("c-after", dispatch.CheckAfterMerge, cwPass, tc.bases...)),
+				MergeAncestry: tc.proof,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := cwEntered.Add(time.Minute)
+			facts := CloseFacts{Repo: cwRepo, Merge: merge, Entered: cwEntered,
+				Read: &CheckRead{Issue: "ACME-1", ReadAt: at, Answer: answer, RecordedAt: at}}
+			if got := CloseWaitOf(facts); got.Done() != tc.done || got.Unread == tc.done {
+				t.Fatalf("CloseWaitOf = %+v, want done=%t", got, tc.done)
+			}
+		})
+	}
+}
+
 func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 	t.Parallel()
-	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
+	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, HeadConfirmed: true, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
 	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), Merges: []Merge{source},
 		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo))}
 	check := cwCheck("source", dispatch.CheckAfterMerge, cwPass,

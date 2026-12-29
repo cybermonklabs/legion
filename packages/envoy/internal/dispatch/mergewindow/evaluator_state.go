@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -88,8 +89,8 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 	return nil
 }
 
-func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, lending []deliveryrank.StackLending) time.Time {
-	ctx, cancel := duty.LeaseCall()
+func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, resultsUnread bool, lending []deliveryrank.StackLending) time.Time {
+	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
 	if complete {
 		e.mu.Lock()
@@ -101,7 +102,12 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		if err == nil {
 			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
 			if err == nil {
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+				var retry *time.Time
+				if !due.IsZero() {
+					retry = &due
+				}
+				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3,
+					failures=case when $4 then least(failures+1,8) else 0 end where repo=$1`, repo, fingerprint, retry, resultsUnread)
 			}
 			if err == nil {
 				err = tx.Commit(ctx)
@@ -118,7 +124,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			}
 			e.lendingTold[repo] = true
 			e.mu.Unlock()
-			return time.Time{}
+			return due
 		}
 		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
 	}
@@ -202,6 +208,10 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	}
 	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
 		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
+}
+
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
 }
 
 type repositoryToken struct {
@@ -330,7 +340,7 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 }
 
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
-	ctx, cancel := duty.LeaseCall()
+	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
 	_, err := j.exec(ctx, e.Pool, `with receipt as (
 		update merge_window_post_attempts set received_run_id=$2, observe_after=null
@@ -388,7 +398,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		from merge_window_post_attempts a
 		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
+		repo, heads, now, publicationReadsPerPass, now.Add(-CheckCreateSettledAfter))
 	if err != nil {
 		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false

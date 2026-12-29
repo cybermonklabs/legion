@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// QuestionMapETagKeyInfo is the HKDF info string used to derive the AES-256-GCM keys that seal
-// GET /api/v1/references/questions validators from DISPATCH_SIGNING_KEY.
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
 
 const (
@@ -109,7 +107,7 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 }
 
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
-	cred, _ := graphstore.ActingCredential(who).([]byte)
+	cred, _ := graphstore.ActingCredentialBytes(who)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// A valid map of each kind parses into its fields, and each malformed map is refused.
 func TestManifestSchemaAndOperations(t *testing.T) {
 	valid := map[manifest.Kind]string{
 		manifest.FileRename: `{"id": "20261201120000-asks", "kind": "file_rename",
@@ -99,8 +98,6 @@ func mapJSON(id string, destination string) string {
 
 func registry(id string) string { return manifest.RegistryDir + "/" + id + "/manifest.json" }
 
-// Read returns the map together with the repository-relative directory that held it, so callers
-// can preserve that exact tree directory without rebuilding a path from the map ID.
 func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
@@ -124,7 +121,6 @@ func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
 	}
 }
 
-// A missing map reports the Git object that was read without presenting its repository path raw.
 func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
@@ -155,10 +151,6 @@ func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
 	}
 }
 
-// The maps a carry applies are the registry directories the target holds and the base does not,
-// read from the target, in the order the target's first-parent history added them: a map a
-// backdated branch added in a merge comes after the one main took first, a map only the branch
-// holds is not listed, and the branch's copy of a map never replaces the target's.
 func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
@@ -186,7 +178,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := manifest.Enumerate(ctx, r, base, target)
+	loaded, err := manifest.Enumerate(ctx, r, base, target, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +198,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if want := testrepo.Git(t, dir, "rev-parse", target+":"+manifest.RegistryDir+"/20261201130000-b"); loaded[0].Registry != want {
 		t.Fatalf("map b's Registry is %q, want the target's registry directory tree %s", loaded[0].Registry, want)
 	}
-	none, err := manifest.Enumerate(ctx, r, target, target)
+	none, err := manifest.Enumerate(ctx, r, target, target, target)
 	if err != nil || len(none) != 0 {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
 	}
@@ -215,7 +207,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	parentOld := testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "the parent carries main", target)
 	parentNew := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	stacked, err := manifest.Enumerate(ctx, r, parentOld, parentNew)
+	stacked, err := manifest.Enumerate(ctx, r, parentOld, parentNew, parentNew)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +224,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
 		registry("20261201160000-d"):    mapJSON("20261201160000-d", "dst-d"),
 	}, nil, "two maps in one commit")
-	_, err = manifest.Enumerate(ctx, r, base, both)
+	_, err = manifest.Enumerate(ctx, r, base, both, both)
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
 		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)

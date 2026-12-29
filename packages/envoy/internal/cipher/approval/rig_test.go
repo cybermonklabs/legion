@@ -13,11 +13,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
@@ -39,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -52,6 +53,11 @@ const (
 	dispatchAccount  = "system:serviceaccount:example-ns:example-dispatch"
 	dispatchAudience = "agent-secrets"
 )
+
+var defaultSigningKey struct {
+	once sync.Once
+	key  *oidctest.Key
+}
 
 type rig struct {
 	url          string
@@ -116,7 +122,12 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	t.Cleanup(srv.Close)
 
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "signing-key")
+	defaultSigningKey.once.Do(func() { defaultSigningKey.key = oidctest.NewKey(t, "signing-key") })
+	key := defaultSigningKey.key
+	if key == nil {
+		t.Fatal("the test issuer's signing key could not be generated")
+	}
+	issuer.Publish(key)
 	signInConfig := ciphertest.SignIn(issuer, key)
 
 	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}, requests.PendingEnder{})

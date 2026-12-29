@@ -40,7 +40,8 @@ type GoogleServiceAccount struct {
 	HTTP    *http.Client
 	Source  oauth2.TokenSource
 
-	Accounts map[string]string
+	Accounts    map[string]string
+	MintSources map[string]string
 
 	Retry *Retry
 
@@ -120,26 +121,30 @@ func boundAccount(accounts map[string]string, req MintRequest, stored string) (s
 }
 
 func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minted, error) {
-	parsed, err := ParseValue(typeGoogleServiceAccount, req.Value)
+	secret, err := m.serviceAccount(req)
 	if err != nil {
-		return Minted{}, err
-	}
-	secret := parsed.GoogleServiceAccount
-	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
 		return Minted{}, err
 	}
 	source, err := ownSource(ctx, m.Source, &m.own)
 	if err != nil {
 		return Minted{}, err
 	}
+	mint := m.Retry.start(req.Type)
+	if account := m.MintSources[req.Name]; account != "" {
+		credential, err := generateAccessToken(ctx, mint, m.HTTP, m.BaseURL, source, account, []string{GoogleCloudPlatformScope}, "300s")
+		if err != nil {
+			return Minted{}, fmt.Errorf("obtain the configured Google minting source: %w", err)
+		}
+		source = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: credential.Value, Expiry: credential.Expires})
+	}
 	scopes := req.GoogleScopes
 	if len(scopes) == 0 {
 		scopes = []string{GoogleCloudPlatformScope}
 	}
-	return generateAccessToken(ctx, m.Retry.start(req.Type), m.HTTP, m.BaseURL, source, secret.ServiceAccount, scopes)
+	return generateAccessToken(ctx, mint, m.HTTP, m.BaseURL, source, secret.ServiceAccount, scopes, GoogleAccessTokenLifetime)
 }
 
-func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string) (Minted, error) {
+func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string, lifetime string) (Minted, error) {
 	const what = "mint Google service account token"
 	own, err := source.Token()
 	if err != nil {
@@ -147,7 +152,7 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 	}
 	endpoint := cmp.Or(base, GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(account) + ":generateAccessToken"
-	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
+	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: lifetime})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: create Google service account token request: %w", ErrMintUpstream, err)
@@ -170,4 +175,32 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 		minted.Expires = expires
 	}
 	return minted, nil
+}
+
+// Metadata is what Mint would release for req without minting it: the refusals Mint makes before
+// it resolves any credential, of a stored value the decoder does not read and of a secret the
+// deployment binds to no account or to another one than the stored value names (boundAccount).
+// The release is one bare access token, so it answers nothing else, and asks Google nothing.
+func (m *GoogleServiceAccount) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, err := m.serviceAccount(req); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
+
+// serviceAccount is the opening Mint and Metadata share: req's stored service account
+// (ParseValue), held to the account the deployment binds to its secret (boundAccount), with each
+// refusal either makes before any credential is resolved.
+func (m *GoogleServiceAccount) serviceAccount(req MintRequest) (GoogleServiceAccountValue, error) {
+	parsed, err := ParseValue(typeGoogleServiceAccount, req.Value)
+	if err != nil {
+		return GoogleServiceAccountValue{}, err
+	}
+	if _, err := boundAccount(m.Accounts, req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
+		return GoogleServiceAccountValue{}, err
+	}
+	if m.MintSources[req.Name] != "" && m.Accounts[req.Name] != parsed.GoogleServiceAccount.ServiceAccount {
+		return GoogleServiceAccountValue{}, fmt.Errorf("%w: the profile's minting source is not configured for its target", ErrMintNotBound)
+	}
+	return parsed.GoogleServiceAccount, nil
 }

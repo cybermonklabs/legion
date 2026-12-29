@@ -27,6 +27,7 @@ go_test(
         "pullrequest_test.go",
         "transport_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubrest/githubrest_test.tsv",
     embed = [":githubrest"],
     tags = ["x86_64"],
     deps = [

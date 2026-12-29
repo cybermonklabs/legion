@@ -3,6 +3,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
@@ -10,16 +11,9 @@ import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
-import {
-  borderStrong,
-  dismissButtonText,
-  focusVisibleRing,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  surfaceBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
@@ -35,12 +29,6 @@ interface NavigateEvent extends Event {
 interface Navigation {
   addEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
-}
-
-declare global {
-  interface Window {
-    readonly navigation?: Navigation;
-  }
 }
 
 async function deploymentChanged(): Promise<boolean> {
@@ -94,9 +82,16 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 }
 
 function markPageStaying(): void {
+  if (leavingPage) {
+    chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
+  }
   leavingPage = false;
   lastDownloadUrl = undefined;
-  chunkReloadAskedAt = undefined;
+  if (chunkReloadOwed) {
+    chunkReloadOwed = false;
+    reloadForChunkFailure();
+  }
 }
 
 function markPageStayingWhenVisible(): void {
@@ -136,13 +131,35 @@ export function spendChunkReload(now: number): boolean {
 
 let chunkReloadAskedAt: number | undefined;
 
+let chunkReloadOwed = false;
+
+let chunkReloadTaken = false;
+
 function spendAskedChunkReload(): void {
   const askedAt = chunkReloadAskedAt;
-  if (askedAt === undefined) {
+  if (askedAt === undefined || !chunkReloadTaken) {
     return;
   }
   chunkReloadAskedAt = undefined;
+  chunkReloadTaken = false;
   spendChunkReload(askedAt);
+}
+
+/**
+ */
+function chunkReloadRecordable(now: number): boolean {
+  try {
+    const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
+    window.sessionStorage.setItem(
+      CHUNK_RELOADS_STORAGE_KEY,
+      JSON.stringify([...recentChunkReloads(now), now])
+    );
+    if (before === null) window.sessionStorage.removeItem(CHUNK_RELOADS_STORAGE_KEY);
+    else window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, before);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function reloadForChunkFailure(): void {
@@ -155,15 +172,31 @@ function reloadForChunkFailure(): void {
   if (chunkReloadAskedAt !== undefined) {
     return;
   }
-  if (recentChunkReloads(Date.now()).length >= CHUNK_RELOAD_BUDGET) {
+  const now = Date.now();
+  if (recentChunkReloads(now).length >= CHUNK_RELOAD_BUDGET || !chunkReloadRecordable(now)) {
     return;
   }
-  chunkReloadAskedAt = Date.now();
-  window.location.reload();
+  chunkReloadAskedAt = now;
+  void reloadAfterSave(() => {
+    if (leavingPage) {
+      chunkReloadAskedAt = undefined;
+      chunkReloadOwed = true;
+      return false;
+    }
+    chunkReloadAskedAt ??= now;
+    chunkReloadTaken = true;
+    return true;
+  });
+}
+
+declare global {
+  interface Window {
+    __dispatchChunkFailed?: () => void;
+  }
 }
 
 export function installChunkFailureRecovery(): () => void {
-  const navigation = window.navigation;
+  const { navigation }: Window & { readonly navigation?: Navigation } = window;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
@@ -172,6 +205,7 @@ export function installChunkFailureRecovery(): () => void {
   window.addEventListener("keydown", markPageStaying, { capture: true });
   document.addEventListener("visibilitychange", markPageStayingWhenVisible);
   window.addEventListener("vite:preloadError", reloadForChunkFailure);
+  window.__dispatchChunkFailed = reloadForChunkFailure;
 
   return () => {
     window.removeEventListener("beforeunload", markPageLeaving);
@@ -182,6 +216,12 @@ export function installChunkFailureRecovery(): () => void {
     window.removeEventListener("keydown", markPageStaying, { capture: true });
     document.removeEventListener("visibilitychange", markPageStayingWhenVisible);
     window.removeEventListener("vite:preloadError", reloadForChunkFailure);
+    if (window.__dispatchChunkFailed === reloadForChunkFailure) {
+      delete window.__dispatchChunkFailed;
+    }
+    chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
+    chunkReloadOwed = false;
     markPageStaying();
   };
 }
@@ -235,8 +275,11 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
+/**
+ */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const reload = usePersonReload();
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   const bannerRef = useRef<HTMLElement>(null);
@@ -253,7 +296,7 @@ export function DeploymentResilience(): ReactNode {
           !holdsUnkeptInput() &&
           spendChunkReload(Date.now())
         ) {
-          window.location.reload();
+          void reloadAfterSave();
           return;
         }
         if (retired || !dismissed.current) setUpdateAvailable(true);
@@ -288,32 +331,30 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >
       <p className={`text-sm ${textSecondaryOnSurface}`}>
-        A new version is available - Reload to receive all updates
+        {reload.held
+          ? UNSAVED_HOLD_WORDS
+          : "A new version is available - Reload to receive all updates"}
       </p>
       <div className="flex shrink-0 items-center gap-2">
-        <button
-          className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
+        <Button onClick={reload.press} type="button" variant="primary">
           Reload
-        </button>
-        <button
+        </Button>
+        <Button
           aria-label="Dismiss update notice"
-          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => {
             dismissed.current = true;
             setUpdateAvailable(false);
           }}
           type="button"
+          variant="ghost"
         >
           Dismiss
-        </button>
+        </Button>
       </div>
     </section>
   );

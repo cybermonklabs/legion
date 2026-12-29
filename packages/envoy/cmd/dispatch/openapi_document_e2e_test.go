@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,6 +169,9 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
 			index.requireLink(t)
 			index.require(t, http.StatusOK, "")
+			if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://using-dispatch" {
+				t.Errorf("GET /api/v2 docs = %q, want skill://using-dispatch", docs)
+			}
 			plain, zipped := openAPILiveRepresentations(t, client, process, host)
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
@@ -204,6 +208,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				}
 				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
+				proveOpenAPIV1Index(t, client, process, host)
 			}
 		})
 	}
@@ -480,8 +485,54 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
 		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
+	}
+}
+
+const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
+	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
+	"Dispatch must verify that handoff occurred within the past minute. " +
+	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
+	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
+
+func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchProcess, host string) {
+	t.Helper()
+	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v1"), host, nil, "")
+	index.require(t, http.StatusOK, "")
+	openAPILiveNoLink(t, index)
+	openAPILiveAcceptRoute(t, index)
+
+	var rendered bytes.Buffer
+	if err := app.WriteRouteIndex(&rendered, 1); err != nil {
+		t.Fatal(err)
+	}
+	openAPILiveBodies(t, "live and offline GET /api/v1 index", index.body, rendered.Bytes())
+}
+
+func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply) {
+	t.Helper()
+	found := false
+	for _, route := range openAPILiveJSON[struct {
+		Routes []struct {
+			Method      string `json:"method"`
+			Path        string `json:"path"`
+			Description string `json:"description"`
+		} `json:"routes"`
+	}](t, index).Routes {
+		if route.Method != http.MethodPost || route.Path != "/api/v1/messages/{id}/deliveries/{attempt}/accept" {
+			continue
+		}
+		if found {
+			t.Fatalf("%s: duplicate accept route", index.request)
+		}
+		if strings.Count(route.Description, acceptExpiry) != 1 {
+			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, acceptExpiry)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("%s: no POST accept route", index.request)
 	}
 }

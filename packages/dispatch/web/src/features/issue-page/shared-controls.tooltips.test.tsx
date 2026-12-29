@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { Button, IconButton } from "@legion/design/ui";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -10,8 +11,13 @@ import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityControl, PriorityEditor } from "../../components/list/priority";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill, Pill, StatusPill } from "../../components/Pill";
+import { LabelPill, Pill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
@@ -23,13 +29,11 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
   RouteReachUnknownMarker,
@@ -40,8 +44,6 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -79,6 +81,7 @@ import {
 interface Mount {
   readonly name: string;
   readonly node: () => ReactNode;
+  readonly stalledSeen?: number;
   readonly settle?: (view: RenderResult, user: UserEvent) => Promise<void>;
   readonly outside?: (root: HTMLElement) => readonly Element[];
 }
@@ -89,7 +92,7 @@ interface Drawn {
 }
 
 async function drawMount(mount: Mount, surface: Surface): Promise<Drawn> {
-  answerDefaults();
+  answerDefaults(mount.stalledSeen);
   const user = userEvent.setup();
   const view = draw(mount.node(), surface);
   await (mount.settle ?? settleReads)(view, user);
@@ -144,6 +147,7 @@ interface Stubs {
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
+  readonly getProjectLabels: Mock<typeof api.getProjectLabels>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
@@ -175,6 +179,7 @@ beforeEach(() => {
     getDocumentRead: spyOn(api, "getDocumentRead"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
+    getProjectLabels: spyOn(api, "getProjectLabels"),
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
@@ -199,7 +204,7 @@ afterEach(() => {
 
 const originalClipboard = navigator.clipboard;
 
-function answerDefaults(): void {
+function answerDefaults(stalledSeen?: number): void {
   stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
@@ -233,6 +238,7 @@ function answerDefaults(): void {
     open_questions: [],
   });
   stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
@@ -254,13 +260,18 @@ function answerDefaults(): void {
       });
     }
     if (path.startsWith("repos/owner/repository/actions/runs")) {
-      return githubAnswer({ workflow_runs: [{ check_suite_id: 1, event: "pull_request", id: 1 }] });
+      return githubAnswer({
+        workflow_runs: [
+          { check_suite_id: 1, event: "pull_request", id: 1, path: ".github/workflows/ci.yml" },
+        ],
+      });
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
-    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+    stalledSeen === undefined ? stalled : { ...stalled, last_seen: stalledSeen },
   ];
   stubs.listAgents.mockResolvedValue(registry);
   stubs.listAgentStates.mockImplementation(statesOf(registry));
@@ -462,7 +473,7 @@ const MOUNTS: readonly Mount[] = [
         <Pill>3</Pill>
         <LabelPill>api</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
   },
@@ -484,6 +495,15 @@ const MOUNTS: readonly Mount[] = [
         <RefusableButton look="secondary-compact" refusal={null}>
           Attach
         </RefusableButton>
+      </>
+    ),
+  },
+  {
+    name: "the design package's Button and IconButton, refused",
+    node: () => (
+      <>
+        <Button refused="Write a reason first.">Send</Button>
+        <IconButton icon="assign" label="Assign" refused="Only the owner assigns." />
       </>
     ),
   },
@@ -817,7 +837,10 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <>
         <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-        <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+        <ClaimChip
+          claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+          liveness={{ holder_state: "gone" }}
+        />
         <ClaimChip
           claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
           liveness={{
@@ -1097,10 +1120,14 @@ const agentsAsAuthors: Mount = {
 
 const claimsAtFixedInstants: Mount = {
   name: "ClaimChip, held, lapsed, unresponsive and free to take, at fixed instants",
+  stalledSeen: Date.parse(HEARD_AT),
   node: () => (
     <>
       <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-      <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+      <ClaimChip
+        claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+        liveness={{ holder_state: "gone" }}
+      />
       <ClaimChip
         claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
         liveness={{ holder_state: "unresponsive", last_seen: HEARD_AT, takeable_at: FREE_FROM }}
@@ -1411,6 +1438,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [pinWithTitle, ["Pin CORE-1"]],
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
+    mountNamed("the design package's Button and IconButton, refused"),
+    ["Write a reason first.", "Only the owner assigns."],
+  ],
+  [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
@@ -1538,12 +1569,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Not running",
       localTime(CLAIMED_AT),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It keeps this issue until ${localTime(FREE_FROM)}, when another agent may take it.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
       localTime(FREE_FROM),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It kept this issue until ${localTime(FREED_AT)}, so another agent may take it now. It has not ended, and may yet answer.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
     ],
@@ -1925,8 +1956,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     const [removable, wider] = scope.getAllByRole("listitem");
-    expect(removable?.textContent).not.toContain(STATE_LINES.subscription_wider);
-    expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
+    const widerLine = /cannot be unsubscribed from this one alone\./u;
+    expect(removable?.textContent).not.toMatch(widerLine);
+    expect(wider?.textContent).toMatch(widerLine);
+    expect(scope.getByRole("button", { description: widerLine, name: "Unsubscribe" })).toBeTruthy();
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
 

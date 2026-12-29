@@ -24,8 +24,9 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	userKey, err := user.PublicKey()
 	require.NoError(t, err)
 	grant := natsgrant.Permissions{Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.dispatch.>"}}
-	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
-		Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
+	now := time.Now()
+	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
+		Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 	require.NoError(t, err)
 	response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 	require.NoError(t, err)
@@ -52,7 +53,7 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			defer reader.Close()
 			lane, err := reader.SubscribeSync("notifications.>")
 			require.NoError(t, err)
-			require.NoError(t, reader.Flush())
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
 
 			a := newSession(t, "ses_a", 15*time.Minute)
 			startService(t, url, keys, Deps{Introspect: introspector(a)}, answering(natsgrant.Permissions{
@@ -64,7 +65,7 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, nc.Publish("notifications.dispatch.x", []byte("dispatch")))
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
-			require.NoError(t, nc.Flush())
+			require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 
 			ctx := testwait.Context(t)
 			var got []string

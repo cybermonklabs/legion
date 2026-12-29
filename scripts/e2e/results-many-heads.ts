@@ -1,7 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { connect } from "nats";
+import { withDatabase } from "@legion/dispatch-e2e/pg-url";
+import { connect } from "@nats-io/transport-node";
+import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -13,6 +15,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import {
@@ -23,12 +26,14 @@ import {
   checksOfAnswer,
   credentialProblems,
   defaultAnswerProblems,
+  diffSummary,
   type FailedDiscoveryRule,
   failedDiscoveryProblems,
   headReadFailedWords,
   type JsonObject,
   type JsonValue,
   jsonDiff,
+  type KnownAdditions,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   normalizeAnswer,
@@ -46,8 +51,11 @@ import {
   textDiff,
   textOf,
   unreadAttributionProblems,
+  withoutKnownAdditions,
 } from "./results-many-heads-answers";
 import {
+  checkRunLink,
+  ciDeliveriesOf,
   envelopeOf,
   githubSeedOf,
   type IssueRole,
@@ -71,15 +79,19 @@ const wordsClient = "21.104.0";
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
-const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const serverUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const database = process.env.RESULTS_MANY_HEADS_DATABASE ?? "";
+const databaseUrl = serverUrl === "" || database === "" ? "" : withDatabase(serverUrl, database);
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
+const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
 
 function usage(): never {
   process.stderr.write(
     "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
-      "  RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
+      "  RESULTS_MANY_HEADS_DATABASE,\n" +
+      "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
   process.exit(2);
 }
@@ -296,6 +308,7 @@ interface Stack {
   readonly proxy_url: string;
   readonly github_url: string;
   readonly nats_url: string;
+  readonly listener_url: string;
   readonly server_log: string;
   readonly exchanges_dir: string;
   readonly cell_dir: string;
@@ -314,8 +327,10 @@ interface Provenance {
 function requireEnvironment(): void {
   const missing = Object.entries({
     RESULTS_MANY_HEADS_AGENT_TOKEN: agentToken,
-    RESULTS_MANY_HEADS_DATABASE_URL: databaseUrl,
+    RESULTS_MANY_HEADS_DATABASE: database,
+    RESULTS_MANY_HEADS_DATABASE_URL: serverUrl,
     RESULTS_MANY_HEADS_EVIDENCE: evidenceDir,
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET: webhookSecret,
     RESULTS_MANY_HEADS_WORK: workDir,
   }).filter(([, value]) => value === "");
   if (missing.length > 0) {
@@ -349,6 +364,95 @@ async function callJson(
 ): Promise<JsonObject> {
   const answer: unknown = await dispatchCall(base, method, path, headers, body);
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
+}
+
+async function awaitFact(what: string, ms: number, read: () => Promise<string>): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const reason = await read();
+    if (reason === "") return;
+    if (Date.now() >= deadline) throw new Error(`${what} within ${ms / 1000} s: ${reason}`);
+    await Bun.sleep(250);
+  }
+}
+
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
+async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
+  if (stack.listener_url === "") throw new Error("a head stack runs no listener");
+  await awaitFact("the CI intake to record its position dispatch-ci-copies", 60_000, async () =>
+    (await psql(
+      databaseUrl,
+      "select count(*) from ci_event_positions where durable = 'dispatch-ci-copies'"
+    )) === "0"
+      ? "ci_event_positions holds no such row"
+      : ""
+  );
+  await psql(
+    databaseUrl,
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:results-many-heads-long-ago', '{}')`
+  );
+  const posted: string[] = [];
+  for (const run of manifest.ci_runs) {
+    for (const { body, event } of ciDeliveriesOf(run)) {
+      const delivery = `results-many-heads-${event}-${run.id}-${randomBytes(4).toString("hex")}`;
+      const bytes = JSON.stringify(body);
+      const response = await fetch(new URL("/webhook/github", stack.listener_url), {
+        body: bytes,
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Delivery": delivery,
+          "X-GitHub-Event": event,
+          "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
+        },
+        method: "POST",
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
+        );
+      }
+      posted.push(delivery);
+    }
+  }
+  const ids = posted.map((delivery) => `'${delivery}'`).join(", ");
+  await awaitFact(
+    `Dispatch's CI intake to apply the ${posted.length} deliveries`,
+    60_000,
+    async () => {
+      const [applied = "", parked = ""] = (
+        await psql(
+          databaseUrl,
+          `select (select count(distinct a.delivery_id) from applied_deliveries a
+                   where a.delivery_id in (${ids}) and a.effect like 'ci\\_%'
+                     and not exists (select 1 from ci_event_held h
+                                     where h.delivery_id = a.delivery_id and h.effect = a.effect))
+            || '|' || (select count(*) from ci_event_parked p where p.delivery in (${ids}))`
+        )
+      ).split("|");
+      if (parked !== "0")
+        throw new Error(
+          `Dispatch's CI intake parked ${parked} of the deliveries; see ci_event_parked`
+        );
+      return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
+    }
+  );
+  if (
+    (await psql(
+      databaseUrl,
+      `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
+       where generation = 1 and op = 'activate'
+         and generation = (select max(generation) from ci_lane_controls)
+       returning generation`
+    )) !== "1"
+  ) {
+    throw new Error("could not select event serving for the head cell's activation");
+  }
+  await psql(databaseUrl, `select pg_notify('dispatch_ci_serving', '')`);
+  return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 
 async function seed(stack: Stack): Promise<void> {
@@ -548,20 +652,20 @@ interface AccessLine {
 function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");
-  const field = (line: string, name: string) => {
-    const value = line.match(new RegExp(`\\b${name}=(\\d+)`))?.[1];
-    return value === undefined ? null : Number(value);
-  };
-  return text
-    .split("\n")
-    .filter((line) => /route=\/api\/v[12]\/issues\/\{key\}\/(results|checks) /.test(line))
-    .map((line) => ({
-      bytes: field(line, "bytes"),
-      db_calls: field(line, "db_calls"),
-      elapsed_ms: field(line, "elapsed_ms"),
-      line,
-      status: field(line, "status"),
-    }));
+  const results = /^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/;
+  return text.split("\n").flatMap((line): AccessLine[] => {
+    const request = dispatchRequestLine(line);
+    if (typeof request?.route !== "string" || !results.test(request.route)) return [];
+    return [
+      {
+        bytes: requestNumber(request.bytes) ?? null,
+        db_calls: requestNumber(request.db_calls) ?? null,
+        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
+        line,
+        status: requestNumber(request.status) ?? null,
+      },
+    ];
+  });
 }
 
 interface AnswerRecord {
@@ -990,13 +1094,64 @@ function githubOrigins(): readonly string[] {
   return recordedGithubOrigins;
 }
 
+let manifestAdditions: KnownAdditions | undefined;
+
+function knownAdditions(): KnownAdditions {
+  if (manifestAdditions === undefined) {
+    const file = join(workDir, "manifest.json");
+    const manifest = existsSync(file) ? readOwn<Manifest>(file) : undefined;
+    const repositories = new Map<string, string>(
+      manifest === undefined
+        ? []
+        : [
+            [manifest.issue, manifest.own],
+            [manifest.merged_only_issue, manifest.own],
+          ]
+    );
+    const links = new Map(
+      (manifest?.ci_runs ?? []).map((run) => [`${run.repo}@${run.head}`, checkRunLink(run)])
+    );
+    manifestAdditions = {
+      ownRepository: (issueKey) => repositories.get(issueKey),
+      runLink: (repo, commit) => links.get(`${repo}@${commit}`),
+    };
+  }
+  return manifestAdditions;
+}
+
 function answerDiff(
   got: JsonValue,
   want: JsonValue,
-  limit = 20,
-  origins = githubOrigins()
+  origins = githubOrigins(),
+  accept = true
 ): string[] {
-  return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
+  return jsonDiff(
+    normalizeAnswer(accept ? withoutKnownAdditions(got, want, knownAdditions()) : got, origins)
+      .value,
+    normalizeAnswer(want, origins).value
+  );
+}
+
+function printedPair(read: LoadedRead, want: LoadedRead): readonly [string, string] {
+  if (read.record.form !== "json" || want.record.form !== "json") return [read.stdout, want.stdout];
+  let got: JsonValue;
+  let wanted: JsonValue;
+  try {
+    got = parsedJson(read.stdout);
+    wanted = parsedJson(want.stdout);
+  } catch {
+    return [read.stdout, want.stdout];
+  }
+  if (
+    read.stdout !== `${JSON.stringify(got, null, 2)}\n` ||
+    want.stdout !== `${JSON.stringify(wanted, null, 2)}\n`
+  ) {
+    return [read.stdout, want.stdout];
+  }
+  return [
+    `${JSON.stringify(withoutKnownAdditions(got, wanted, knownAdditions()), null, 2)}\n`,
+    want.stdout,
+  ];
 }
 
 function equalityProblems(
@@ -1012,15 +1167,15 @@ function equalityProblems(
   if (oracle === undefined) problems.push(`${wantId} holds no complete answer to compare with`);
   else if (got !== undefined) {
     const diff = answerDiff(got, oracle);
-    if (diff.length > 0)
-      problems.push(`the answer differs from ${wantId}'s: ${diff.slice(0, 3).join("; ")}`);
+    if (diff.length > 0) problems.push(`the answer differs from ${wantId}'s: ${diffSummary(diff)}`);
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
     const origins = githubOrigins();
+    const [printed, wanted] = printedPair(read, want);
     const diff = textDiff(
-      normalizeText(read.stdout, origins).value,
-      normalizeText(want.stdout, origins).value
+      normalizeText(printed, origins).value,
+      normalizeText(wanted, origins).value
     );
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
@@ -1046,6 +1201,12 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
     problems.push(`it took ${read.record.wall_ms} ms, past the client's ${clientBoundMs}`);
   }
   if (answerOf(read) === undefined) problems.push("its client got no complete 200 answer");
+  const listed = Object.keys(objectOf(routes.check_runs));
+  if (listed.length > 0) {
+    problems.push(
+      `it asked GitHub for the check runs of ${listed.join(", ")}, where the head build reads CI only from Dispatch's CI record`
+    );
+  }
   if (once) problems.push(...oncePerKeyProblems(routes));
   return problems;
 }
@@ -1129,7 +1290,8 @@ function faultProblems(
   routes: JsonObject,
   oracle: JsonValue | undefined,
   base: JsonValue | undefined,
-  manifest: Manifest
+  manifest: Manifest,
+  keep: (name: string, diff: readonly string[]) => void
 ): string[] {
   const answer = answerOf(read);
   if (answer === undefined) return [];
@@ -1139,42 +1301,54 @@ function faultProblems(
     const problems = unreadAttributionProblems(answer);
     const first = answerOf(firstRead);
     if (read !== firstRead && first !== undefined) {
-      const diff = answerDiff(answer, first);
+      const diff = answerDiff(answer, first, githubOrigins(), false);
+      keep("first-read-difference", diff);
       if (diff.length > 0)
-        problems.push(`the second read differs from the first: ${diff.slice(0, 3).join("; ")}`);
+        problems.push(`the second read differs from the first: ${diffSummary(diff)}`);
     }
     return problems;
   }
-  if (fault === "5d" || fault === "5e") {
+  if (fault === "5e") {
+    const problems: string[] = [];
+    if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
+    else {
+      const diff = answerDiff(answer, oracle);
+      keep("oracle-difference", diff);
+      if (diff.length > 0)
+        problems.push(`the head's answer differs from the oracle's: ${diffSummary(diff)}`);
+    }
+    if (
+      !checksOfAnswer(answer).some((check) => check.block_id === "c-ci" && passOf(check) === "yes")
+    ) {
+      problems.push(
+        "c-ci's pass does not stand, though the check-runs fault touches no read of the head"
+      );
+    }
+    return problems;
+  }
+  if (fault === "5d") {
     const problems: string[] = [];
     if (base === undefined) problems.push("the base cell holds no complete answer to compare with");
     else {
       const diff = answerDiff(answer, base);
       if (diff.length > 0)
-        problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
+        problems.push(`the head's answer differs from the base's: ${diffSummary(diff)}`);
     }
-    const checks = checksOfAnswer(answer);
-    if (fault === "5d") {
-      const branchChecks = checks.filter(
-        (each) => each.block_id === "c-after" || each.block_id === "c-default"
-      );
-      for (const check of branchChecks) {
-        if (
-          objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))
-        ) {
-          problems.push(
-            `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
-          );
-        }
+    const branchChecks = checksOfAnswer(answer).filter(
+      (each) => each.block_id === "c-after" || each.block_id === "c-default"
+    );
+    for (const check of branchChecks) {
+      if (objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))) {
+        problems.push(
+          `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
+        );
       }
-      const unknown = branchChecks
-        .flatMap((check) => objectsOf(check.results))
-        .some((result) => standsOf(result).startsWith("unknown"));
-      if (!unknown)
-        problems.push("no branch check's result is unknown, so the compare fault reached no read");
-    } else if (checks.some((check) => check.block_id === "c-ci" && passOf(check) === "yes")) {
-      problems.push("c-ci reads a pass while a head's check runs were not read");
     }
+    const unknown = branchChecks
+      .flatMap((check) => objectsOf(check.results))
+      .some((result) => standsOf(result).startsWith("unknown"));
+    if (!unknown)
+      problems.push("no branch check's result is unknown, so the compare fault reached no read");
     return problems;
   }
   if (oracle === undefined) return [];
@@ -1298,13 +1472,25 @@ function judge(
       const base =
         baseRecord === undefined ? undefined : answerOf(loadRead(cellDirOf(baseId), baseRecord));
       problems.push(...boundProblems(read, routes, true));
-      problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
+      problems.push(
+        ...faultProblems(
+          j.fault,
+          read,
+          first ?? read,
+          routes,
+          oracle,
+          base,
+          manifest,
+          (name, diff) =>
+            writeFileSync(join(dir, `${name}-${index + 1}.txt`), `${diff.join("\n")}\n`)
+        )
+      );
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
-        const diff = answerDiff(answer, base, 60);
+        const diff = answerDiff(answer, base);
         writeFileSync(join(dir, `base-difference-${index + 1}.txt`), `${diff.join("\n")}\n`);
         notes.push(
-          `beside ${baseId}: ${diff.length === 0 ? "the same answer" : `${diff.length}${diff.length === 60 ? "+" : ""} differences, the first ${diff.slice(0, 2).join("; ")}`}`
+          `beside ${baseId}: ${diff.length === 0 ? "the same answer" : diffSummary(diff, 2)}`
         );
       }
     }
@@ -1336,6 +1522,7 @@ function judge(
     const wantAnswer = want === undefined ? undefined : answerOf(want);
     if (want === undefined || wantAnswer === undefined)
       problems.push(`no answer of ${j.to} to compare with`);
+    const lines: string[] = [];
     for (const [index, read] of loaded.entries()) {
       problems.push(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
@@ -1346,6 +1533,7 @@ function judge(
           normalizeText(read.stdout, origins).value,
           normalizeText(want.stdout, origins).value
         );
+        lines.push(...diff.map((line) => `read ${index + 1} text ${line}`));
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1357,12 +1545,12 @@ function judge(
       if (answer === undefined) problems.push(`answer ${index + 1} is no complete 200`);
       else if (wantAnswer !== undefined) {
         const diff = answerDiff(answer, wantAnswer);
+        lines.push(...diff.map((line) => `answer ${index + 1} ${line}`));
         if (diff.length > 0)
-          problems.push(
-            `answer ${index + 1} differs from ${j.to}'s: ${diff.slice(0, 3).join("; ")}`
-          );
+          problems.push(`answer ${index + 1} differs from ${j.to}'s: ${diffSummary(diff)}`);
       }
     }
+    if (lines.length > 0) writeFileSync(join(dir, "diff.txt"), `${lines.join("\n")}\n`);
     notes.push(
       `the two reads' GitHub requests together, recorded and not gated: ${first?.record.github.requests ?? 0} requests, ${first?.record.github.fetches ?? 0} fetches, ${first?.record.github.repeated_keys.length ?? 0} keys fetched more than once`
     );
@@ -1389,6 +1577,10 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
   await Bun.sleep(1_000);
+  const fed =
+    cell.server === "head" && cell.credentials !== true
+      ? await feedCIRecord(stack, manifest)
+      : undefined;
   const faults = faultsOf(cell.fault, manifest);
   await fixture(
     stack,
@@ -1403,7 +1595,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}`
   );
   const reads: ReadRecord[] = [];
-  const notes: string[] = [];
+  const notes: string[] = fed === undefined ? [] : [fed];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);
@@ -1543,31 +1735,169 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       detail: `GET ${headGithub}/repos/acme/other/commits/c0ffee/check-runs?filter=all&page=1&per_page=100: 500`,
     },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
   );
   plant(
     "a CI detail on a host no stack recorded",
     { detail: `GET http://127.0.0.2:40002${runsPath}: 500` },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
   );
   plant(
     "a CI detail on 127.0.0.1 at a port no stack recorded",
     { detail: `GET http://127.0.0.1:40003${runsPath}: 500` },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
+  );
+  const c2Answer = answerOfCell("c2-json");
+  const otherRepository = manifest.linked[0] ?? "acme/not-its-own";
+  let otherRepo: JsonValue | undefined;
+  if (c2Answer !== undefined && oracle !== undefined) {
+    otherRepo = structuredClone(c2Answer);
+    const [first] = checksOfAnswer(otherRepo);
+    if (first !== undefined) first.repo = otherRepository;
+  }
+  plant(
+    `c2-json's answer with its first check naming ${otherRepository}, not the check's own repository`,
+    otherRepo,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) =>
+      problem.startsWith(`$.checks[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
+  );
+  let otherLink: JsonValue | undefined;
+  let otherLinkLine = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    otherLink = structuredClone(c2Answer);
+    const checks = checksOfAnswer(otherLink);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const [first, second] = objectsOf(objectOf(checks[index]?.pass_stands).subjects);
+    const link = objectOf(second?.ci).url;
+    if (first === undefined || typeof link !== "string") otherLink = undefined;
+    else {
+      first.ci = { ...objectOf(first.ci), url: link };
+      otherLinkLine = `$.checks[${index}].pass_stands.subjects[0].ci.url: ${JSON.stringify(link)}, want absent`;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci's first subject naming the second subject's CI run link",
+    otherLink,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => otherLinkLine !== "" && problem === otherLinkLine
+  );
+  let checkLink: JsonValue | undefined;
+  let checkLinkLine = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    checkLink = structuredClone(c2Answer);
+    const checks = checksOfAnswer(checkLink);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const check = checks[index];
+    const own = objectOf(check?.ci).url;
+    const link = objectsOf(objectOf(check?.pass_stands).subjects)
+      .map((subject) => objectOf(subject.ci).url)
+      .find((url) => typeof url === "string" && url !== own);
+    if (check === undefined || typeof link !== "string") checkLink = undefined;
+    else {
+      check.ci = { ...objectOf(check.ci), url: link };
+      checkLinkLine = `$.checks[${index}].ci.url: ${JSON.stringify(link)}, want absent`;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci's own CI naming a subject's run link, not its own run's",
+    checkLink,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => checkLinkLine !== "" && problem === checkLinkLine
+  );
+  const v2Oracle = answerOfCell("c1-v2");
+  const v2Answer = answerOfCell("c2-v2");
+  let v2Repo: JsonValue | undefined;
+  if (v2Answer !== undefined && v2Oracle !== undefined) {
+    v2Repo = structuredClone(v2Answer);
+    const [first] = objectsOf(objectOf(v2Repo).items);
+    if (first === undefined) v2Repo = undefined;
+    else first.repo = otherRepository;
+  }
+  plant(
+    `c2-v2's answer with its first item naming ${otherRepository}, not the check's own repository`,
+    v2Repo,
+    (value) => answerDiff(value, v2Oracle ?? null),
+    (problem) =>
+      problem.startsWith(`$.items[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
+  );
+  const addedCommit = "e".repeat(40);
+  let extraSubject: JsonValue | undefined;
+  let extraSubjectPath = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    extraSubject = structuredClone(c2Answer);
+    const checks = checksOfAnswer(extraSubject);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const subjects = objectOf(checks[index]?.pass_stands).subjects;
+    const [first] = objectsOf(subjects);
+    if (!Array.isArray(subjects) || first === undefined) extraSubject = undefined;
+    else {
+      const added = structuredClone(first);
+      added.basis = { ...objectOf(added.basis), commit: addedCommit };
+      subjects.push(added);
+      extraSubjectPath = `$.checks[${index}].pass_stands.subjects[${subjects.length - 1}]: `;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci holding one extra subject, which the listing must write whole",
+    extraSubject,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) =>
+      extraSubjectPath !== "" &&
+      problem.startsWith(`${extraSubjectPath}{`) &&
+      problem.endsWith("}, want absent") &&
+      problem.includes(`"commit":"${addedCommit}"`) &&
+      problem.includes('"ci":{') &&
+      problem.includes('"url":')
+  );
+  const c2Read = firstReadOf("c2-json");
+  const c1Read = firstReadOf("c1-json");
+  let reindented: string | undefined;
+  if (c2Read !== undefined && c1Read !== undefined) {
+    try {
+      reindented = `${JSON.stringify(parsedJson(c2Read.stdout), null, 4)}\n`;
+    } catch {
+      reindented = undefined;
+    }
+  }
+  plant(
+    "c2-json's printed --json with only its indent changed, to four spaces",
+    reindented,
+    (value) => {
+      if (c2Read === undefined || c1Read === undefined || typeof value !== "string") return [];
+      const origins = githubOrigins();
+      const [printed, wanted] = printedPair({ ...c2Read, stdout: value }, c1Read);
+      return textDiff(normalizeText(printed, origins).value, normalizeText(wanted, origins).value);
+    },
+    (problem) => problem.startsWith("line ")
+  );
+  const countedRead = loadCell("c2-full")?.reads[0];
+  let extraFetch: JsonValue | undefined;
+  let extraFetchKey = "";
+  if (countedRead !== undefined) {
+    const routes = structuredClone(routesOf(cellDirOf("c2-full"), countedRead));
+    const [route, keys] =
+      Object.entries(routes).find(([, each]) => Object.keys(objectOf(each)).length > 0) ?? [];
+    const [key] = Object.keys(objectOf(keys));
+    if (route !== undefined && key !== undefined) {
+      const counts = objectOf(objectOf(keys)[key]);
+      counts.fetches = (numberOf(counts.fetches) ?? 0) + 1;
+      counts.requests = (numberOf(counts.requests) ?? 0) + 1;
+      extraFetch = routes;
+      extraFetchKey = `${route} ${key}: `;
+    }
+  }
+  plant(
+    "c2-full's GitHub counts with one key fetched once more inside its read",
+    extraFetch,
+    (value) => oncePerKeyProblems(value),
+    (problem) =>
+      extraFetchKey !== "" && problem.startsWith(extraFetchKey) && problem.includes(" fetches (")
   );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(
@@ -1680,6 +2010,11 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   return out;
 }
 
+function caseOf(id: string): string {
+  const [name] = id.split("-");
+  return name ?? id;
+}
+
 function report(): number {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
@@ -1689,11 +2024,15 @@ function report(): number {
     "| cell | plan | server | clients | delay ms | fault | exits | wall ms | GitHub requests / fetches / peak in flight | verdict |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
-  for (const cell of cellsOf()) {
+  const cells = cellsOf();
+  const cases = new Set(cells.map((cell) => caseOf(cell.id)));
+  const unrun = new Set<string>();
+  for (const cell of cells) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell.id));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -1725,6 +2064,7 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
   const controls = negativeControls(manifest);
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);

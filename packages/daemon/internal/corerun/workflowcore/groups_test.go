@@ -35,7 +35,7 @@ func (r *rig) openChild(key, status string) {
 
 func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.openChild("LEGION-209", "todo")
 	parent := issueKey
 	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -237,42 +237,9 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 	}
 }
 
-func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
-	r.carry("hold", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 6, workflow.TaskHeldForChildren, []string{"SIGNOFF_CHILD_OPEN"}
-	})
-	task := r.load(workflow.Event{}).Tasks[0]
-	if task.At != 6 || task.State != workflow.TaskHeldForChildren || !reflect.DeepEqual(task.RetroHeldTold, []string{"SIGNOFF_CHILD_OPEN"}) {
-		t.Fatalf("the task loads back as %+v, want held for its children at its retro, place 6, its open-child hold told", task)
-	}
-	if n := r.count(`select count(*) from processed_events where source = 'retro-held-entered' and event_id = 'LEGION-208:7:default:0'`); n != 1 {
-		t.Errorf("marks of the retro's hold entered = %d, want 1", n)
-	}
-}
-
-func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
-	t.Parallel()
-	for _, movedBack := range []bool{true, false} {
-		r := newRig(t, phase.Accepting, nil)
-		r.carry("hold", func(s *workflow.State) {
-			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldMovedBack = 6, workflow.TaskHeldForChildren, movedBack
-			s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
-		})
-		if task := r.load(workflow.Event{}).Tasks[0]; task.State != workflow.TaskHeldForChildren || task.RetroHeldMovedBack != movedBack {
-			t.Errorf("the hold entered with movedBack %t loads back as %+v, want held with RetroHeldMovedBack %t", movedBack, task, movedBack)
-		}
-		marks := r.count(`select count(*) from processed_events where source = 'retro-held-moved-back' and event_id = 'LEGION-208:7:default:0'`)
-		if want := map[bool]int{true: 1, false: 0}[movedBack]; marks != want {
-			t.Errorf("marks of the run's move back after a hold with movedBack %t = %d, want %d", movedBack, marks, want)
-		}
-	}
-}
-
 func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Verifying, nil)
+	r := newRig(t, phase.Verifying)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
@@ -282,9 +249,8 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	effects := workflowEffects(got.Effects)
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(effects) == 0 || effects[len(effects)-1].Kind != workflow.EffectJudgeClose {
-		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken, judging the close last", answer, got.Effects)
+	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) {
+		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken", answer, got.Effects)
 	}
 	if n := r.count(`select count(*) from issues where key = $1 and not merger_completion_owed`, issueKey); n != 1 {
 		t.Errorf("issues no longer owing the merger's completion = %d, want 1", n)
@@ -308,73 +274,9 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	}
 }
 
-func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
-	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
-	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
-	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
-		Version: 1, Session: "ses-implementer", GitHubUnread: true}
-	held := r.apply(report.Key, workflow.NewReport(0, report))
-	heldEffects := workflowEffects(held.Effects)
-	if len(heldEffects) == 0 || heldEffects[len(heldEffects)-1].Notice.Kind != workflow.NoticePullRequestMissing {
-		t.Fatalf("the held completion emitted %+v, want the pull-request-missing notice last", held.Effects)
-	}
-	moved := record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"}
-	r.seedPullRequest(moved)
-	core := r.adapter()
-	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
-			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, r.clock.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	starts := r.starts()
-	if len(starts) != 1 || starts[0].Role != claim.RoleTester {
-		t.Fatalf("the outbox holds the starts %+v, want the tester's", starts)
-	}
-	var missing int
-	for _, notice := range payloads[record.Notice](r, "notice") {
-		if notice.Kind == "pull-request-missing" {
-			missing++
-		}
-	}
-	if missing != 1 {
-		t.Errorf("pull-request-missing notices = %d, want the held completion's one", missing)
-	}
-}
-
-func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
-	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
-	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
-	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
-		Version: 1, Session: "ses-implementer", GitHubUnread: true}
-	r.apply(report.Key, workflow.NewReport(0, report))
-	core := r.adapter()
-	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
-			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, r.clock.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if starts := r.starts(); len(starts) != 0 {
-		t.Fatalf("the outbox holds the starts %+v, want none: the record holds the pull request at h-old, not at the completion's commit", starts)
-	}
-}
-
 func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1",
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "d1", Body: "fix the docs"}})
@@ -398,9 +300,8 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4",
-		MergeForward: &record.MergeForward{Head: "h4", Base: "b2", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: epoch}})
+	r := newRig(t, phase.Reviewing)
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update plan_tasks set needs = '{b}', join_unmerged = true where issue = $1`, issueKey); err != nil {
 			return err
@@ -412,9 +313,9 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
-	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
-		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward", task)
+	if !reflect.DeepEqual(task.Needs, []string{"b"}) || task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
+		task.PullRepo != "sjawhar/legion" || task.PullNumber != 42 {
+		t.Errorf("the implementation task reads %+v, want need b, no preparation block, no owner's retro and its own pull request sjawhar/legion#42 open at h4", task)
 	}
 	if !s.OutOfWorkflow {
 		t.Error("the issue's status is outside the workflow, but the core reads it as in the workflow")

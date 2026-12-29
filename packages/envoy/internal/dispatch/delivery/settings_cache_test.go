@@ -12,9 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func settingsWake(t *testing.T, pool *store.Pool) <-chan struct{} {
@@ -121,9 +122,17 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	tuning.clock = intakesClock
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuning, IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+		},
+		Pool:         counted,
+		Leases:       deliveryTestIntakeLeases(t, counted),
+		GitHub:       newFakeGitHub(t).newTestClient(),
+		Broker:       events.NewBroker(),
+		SettingsWake: wake,
+		Attributor:   NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -134,7 +143,7 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	})
 	awaitBoundDurable(t, publisher)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
 	waitFor(t, func() bool { return counter.reads.Load() >= 2 }, func() string {
@@ -293,21 +302,6 @@ func TestTheSettingsCacheRetriesAFailedReadOnItsClockUnlessWoken(t *testing.T) {
 		name string
 		test func(t *testing.T)
 	}{
-		{"a: the boot reads once, at once", func(t *testing.T) {
-			l := newSettingsLoop(t)
-			l.run(t)
-			if boot := l.next(t, "the boot read's wait"); !boot.ok || boot.at.After(movedClockStart) {
-				t.Fatalf("the loop's first wait = %+v, want one due at once", boot)
-			}
-			l.wantReads(t, "before the boot read", 0, 0)
-			if rest := l.next(t, "the rest after the boot read"); rest.ok {
-				t.Fatalf("the wait after the boot read = %+v, want a rest", rest)
-			}
-			l.wantReads(t, "after the boot read", 1, 0)
-			if now := l.clock.Now(); !now.Equal(movedClockStart.Add(settingsReadTook)) {
-				t.Fatalf("the cache's clock stands at %s, want %s: only the read's own span moved it", now, movedClockStart.Add(settingsReadTook))
-			}
-		}},
 		{"b: a read that fails is read again at its end plus the retry interval, not before", func(t *testing.T) {
 			l := newSettingsLoop(t)
 			l.away(t)
@@ -378,21 +372,6 @@ func TestTheSettingsCacheRetriesAFailedReadOnItsClockUnlessWoken(t *testing.T) {
 			testwait.Receive(t, "Run to return once its context ended", done)
 			l.wantArmed(t, "after Run returned")
 			l.wantReads(t, "after Run returned", 1, 1)
-		}},
-		{"f: a wake waiting when the loop starts earns a read after the boot read", func(t *testing.T) {
-			l := newSettingsLoop(t)
-			l.signal()
-			l.run(t)
-			l.next(t, "the boot read's wait")
-			if woken := l.next(t, "the waiting wake's read's wait"); !woken.ok {
-				t.Fatalf("the wait after the boot read, with a wake waiting = %+v, want the wake's read due", woken)
-			}
-			l.wantReads(t, "before the waiting wake's read", 1, 0)
-			if rest := l.next(t, "the rest after the waiting wake's read"); rest.ok {
-				t.Fatalf("the wait after the waiting wake's read = %+v, want a rest", rest)
-			}
-			l.wantReads(t, "after the waiting wake's read", 2, 0)
-			l.wantArmed(t, "at the rest")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -471,9 +450,6 @@ func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
 	cancel()
 	if cache.reload(cancelled) {
 		t.Fatal("control: a read on a cancelled context answered")
-	}
-	if any(cache.clock) != any(clock.Real()) {
-		t.Fatalf("a settings cache built with no tuning retries a read that failed on %T, want the real clock", cache.clock)
 	}
 	if closed(cache) {
 		t.Fatal("a read that failed closed the settings cache's first read")

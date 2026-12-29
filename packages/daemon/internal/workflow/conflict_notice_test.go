@@ -3,10 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,178 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	for _, tc := range []struct {
-		phase phase.Phase
-		role  claim.Role
-	}{
-		{phase.Admitted, claim.RoleArchitect},
-		{phase.Implementing, claim.RoleImplementer},
-		{phase.Planning, claim.RolePlanner},
-		{phase.Testing, claim.RoleTester},
-		{phase.Reviewing, claim.RoleReviewer},
-		{phase.Accepting, claim.RoleArchitect},
-		{phase.Retro, claim.RoleImplementer},
-	} {
-		t.Run(string(tc.phase), func(t *testing.T) {
-			status := PhaseStatus(tc.phase)
-			if tc.phase == phase.Admitted {
-				status = "in_progress"
-			}
-			pool := seedConflictIssue(t, tc.phase, status, settledGreen("ci"))
-			var reads []string
-			applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
-			if !reflect.DeepEqual(reads, []string{"sjawhar/legion#42"}) {
-				t.Errorf("base push in %s queued reads for %v, want [sjawhar/legion#42]", tc.phase, reads)
-			}
-			rules := &record.BaseRules{Required: []string{"ci"}}
-			applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
-			assertRoleMessages(t, pool, key, nil)
-			applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(rules))
-			pr := recordedPR(t, pool, key)
-			if pr.MergeState != record.MergeStateDirty || pr.ConflictingHead != conflictHead || pr.MergeForward != nil {
-				t.Fatalf("after confirmation, merge state = %s, conflict = %q, ask = %+v; want a confirmed conflict with no ask", pr.MergeState, pr.ConflictingHead, pr.MergeForward)
-			}
-			notice := func(head string) record.RoleMessage {
-				return record.RoleMessage{Role: treeRoleToken(t, key, tc.role),
-					Body: record.ConflictNotice(&record.PullRequest{Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: pr.Base})}
-			}
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
-
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(rules))
-			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestMergeability{
-				Repo: pr.Repo, Number: pr.Number, Base: pr.Base, HeadSHA: conflictHead,
-				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-			push := basePushOntoMain
-			push.After = "base-3"
-			applyRefusingNothing(t, pool, readsAfter(4*time.Minute), push, conflictingRead(rules))
-			applyRefusingNothing(t, pool, readsAfter(4*time.Minute+conflictConfirmWait), conflictingRead(rules))
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
-
-			applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.PullRequestSynchronized{
-				Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, HeadSHA: forwardHead})
-			next := conflictingRead(&record.BaseRules{})
-			next.HeadSHA = forwardHead
-			applyRefusingNothing(t, pool, readsAfter(6*time.Minute), next)
-			applyRefusingNothing(t, pool, readsAfter(6*time.Minute+conflictConfirmWait), next)
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead), notice(forwardHead)})
-			if got := issuePhase(t, pool); got != tc.phase {
-				t.Fatalf("after both conflicting heads, phase = %s, want %s", got, tc.phase)
-			}
-		})
-	}
-	t.Run("a merge request already covers the conflict", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-		askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictCheckNotGreen, "", "ci")
-		assertRoleMessages(t, pool, key, nil)
-	})
-	t.Run("a held tester is told on the tester topic", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-		holdFrom(t, pool, key, phase.Testing)
-		confirmsConflict(t, pool, &record.BaseRules{Strict: true})
-		pr := recordedPR(t, pool, key)
-		assertRoleMessages(t, pool, key, []record.RoleMessage{{
-			Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr),
-		}})
-	})
-}
-
-func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
-	rules := &record.BaseRules{Required: []string{"ci"}}
-	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
-	applyRefusingNothing(t, pool, readsAfter(30*time.Second), intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, key, claim.RoleReviewer),
-		Commit: conflictHead, Summary: "technical review finished", HandoffRecord: "review-1", HandoffVersion: 1,
-	})
-	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(rules))
-	pr := recordedPR(t, pool, key)
-	if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), nil, phase.Reviewing); !owed || ask.Asked() != claim.RoleImplementer {
-		t.Fatalf("merge request = %+v, owed = %t; want a request that covers the conflict", ask, owed)
-	}
-	assertRoleMessages(t, pool, key, nil)
-
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
-		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
-		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
-	})
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("phase after requesting changes = %s, want implementing", got)
-	}
-	pr = recordedPR(t, pool, key)
-	if pr.MergeForward != nil || pr.ConflictingHead != conflictHead {
-		t.Fatalf("after the move back, merge request = %+v, conflict = %q; want a conflict with no request", pr.MergeForward, pr.ConflictingHead)
-	}
-	want := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleImplementer), Body: record.ConflictNotice(&pr)}}
-	assertRoleMessages(t, pool, key, want)
-	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(&record.BaseRules{}))
-	assertRoleMessages(t, pool, key, want)
-}
-
-func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-	rules := &record.BaseRules{Strict: true}
-	confirmsConflict(t, pool, rules)
-	pr := recordedPR(t, pool, key)
-	notice := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr)}}
-	assertRoleMessages(t, pool, key, notice)
-	conflictNoticeRowDelivered(t, pool, readsAfter(2*time.Minute))
-	if got := recordedPR(t, pool, key).ConflictNotice; got == nil || !got.Delivered || got.Head != conflictHead {
-		t.Fatalf("after its delivery the record's notice is %+v, want it delivered at %s", got, conflictHead)
-	}
-
-	for i, move := range []struct{ from, to string }{{conflictHead, forwardHead}, {forwardHead, conflictHead}} {
-		applyRefusingNothing(t, pool, readsAfter(time.Duration(3+i)*time.Minute), intake.PullRequestSynchronized{
-			Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, HeadSHA: move.to, Before: move.from})
-		if got := recordedPR(t, pool, key); got.HeadSHA != move.to || got.ConflictNotice != nil {
-			t.Fatalf("after the move from %s to %s the record stands at %s with notice %+v, want no notice",
-				move.from, move.to, got.HeadSHA, got.ConflictNotice)
-		}
-	}
-	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), conflictingRead(rules))
-	applyRefusingNothing(t, pool, readsAfter(5*time.Minute+conflictConfirmWait), conflictingRead(rules))
-	assertRoleMessages(t, pool, key, notice)
-}
-
-func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("ci"))
-	rules := &record.BaseRules{Required: []string{"ci"}}
-	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
-	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(rules))
-	told := recordedPR(t, pool, key)
-	if told.ConflictingHead != conflictHead || told.ConflictNotice == nil || told.ConflictNotice.Head != conflictHead {
-		t.Fatalf("UNKNOWN: before the merge the record holds conflicting head %q and notice %+v, want the conflict of %s confirmed and told: the test's premise",
-			told.ConflictingHead, told.ConflictNotice, conflictHead)
-	}
-	engine := readsAfter(2 * time.Minute)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: told.Repo, Number: told.Number,
-		HeadSHA: conflictHead, MergeSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MergedAt: engine.now()})
-	pr := recordedPR(t, pool, key)
-	if pr.State != record.PullRequestMerged || pr.HeadSHA != conflictHead {
-		t.Fatalf("UNKNOWN: the record after the merge is %s at %s, want merged at %s: the test's premise", pr.State, pr.HeadSHA, conflictHead)
-	}
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("UNKNOWN: after the merge the issue is in %s, want testing, a merge outside merging: the test's premise", got)
-	}
-	if pr.ConflictNotice != nil {
-		t.Errorf("the merged record keeps the conflict notice %+v, want none", pr.ConflictNotice)
-	}
-}
-
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"})
 	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.ReplacePullRequestLinks(t.Context(), tx, "LEGION-208", []record.PullRequestLink{link})
@@ -232,64 +60,6 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 	}
 }
 
-func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, repo, peer, scope string
-		at                      phase.Phase
-		owner                   claim.Token
-	}{
-		{name: "the link in acme/other, on the scope of c, the task that merges", repo: "acme/other", peer: "sjawhar/legion", scope: "c",
-			at: phase.Admitted, owner: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))},
-		{name: "b's own in sjawhar/legion, on b's scope", repo: "sjawhar/legion", peer: "acme/other", scope: "b",
-			at: phase.Testing, owner: agentClaim(t, "LEGION-208", "test-b")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := twoRepositoryTasks(t, pool)
-
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				pr, err := engine.pullRequest(ctx, tx, tc.repo, 45)
-				if err != nil {
-					return err
-				}
-				if pr == nil {
-					return fmt.Errorf("the record holds no row of %s#45", tc.repo)
-				}
-				s, ok, err := engine.issueOfPullRequest(ctx, tx, *pr)
-				if err != nil {
-					return err
-				}
-				if !ok || s.Task() != tc.scope {
-					return fmt.Errorf("%s#45 is read on the scope of task %q (its issue recorded: %t), want task %s", tc.repo, s.Task(), ok, tc.scope)
-				}
-				return engine.tellConfirmedConflict(ctx, tx, s, pr)
-			})
-			told := record.ConflictDelivery{Generation: 1, Phase: tc.at, Repo: tc.repo, Number: 45, Head: ownTaskHeadB}
-			if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
-				t.Fatalf("the conflict notices queued after %s#45's conflict was told are %+v, want %+v alone", tc.repo, got, told)
-			}
-			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: tc.at, Owner: tc.owner}
-			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, assigned, "the assignment")
-
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", told, tc.owner)
-				if err == nil && (pr == nil || pr.Repo != tc.repo || pr.Number != 45 || pr.HeadSHA != ownTaskHeadB) {
-					t.Errorf("the fence of %s#45's queued notice answers the pull request %+v, want %s#45 at %s",
-						tc.repo, pr, tc.repo, ownTaskHeadB)
-				}
-				return err
-			})
-
-			conflictNoticeRowDelivered(t, pool, engine)
-			delivered := assigned
-			delivered.Delivered, delivered.SentLaunch = true, 1
-			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, delivered, "the delivered end at launch 1")
-		})
-	}
-}
-
 func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -309,64 +79,7 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	})
 }
 
-func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool, pr, toChecker := conflictAtTheCheckersStep(t)
-	if pr.MergeForward != nil {
-		t.Fatalf("the confirmed conflict asked a merge forward %+v, want none: the one required check is green", pr.MergeForward)
-	}
-
-	engine := readsAfter(conflictConfirmWait + time.Minute)
-	checkersPass(t, pool, engine)
-	toLinter := record.RoleMessage{Role: treeRoleToken(t, key, conflictLinter), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker, toLinter})
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toLinter.Role || state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it addressed to %s and not delivered", state, toLinter.Role)
-	}
-	if delivers, want := conflictNoticeRowsDeliver(t, pool, engine), map[string]bool{toChecker.Role: false, toLinter.Role: true}; !reflect.DeepEqual(delivers, want) {
-		t.Fatalf("the executor delivers the rows %v, want %v: the checker's step has ended, and the linter's runs", delivers, want)
-	}
-}
-
-func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool, _, toChecker := conflictAtTheCheckersStep(t)
-	conflictNoticeRowDelivered(t, pool, readsAfter(conflictConfirmWait+time.Minute))
-
-	engine := readsAfter(conflictConfirmWait + 2*time.Minute)
-	checkersPass(t, pool, engine)
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
-	}
-
-	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: conflictChecker, Launch: 2})
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	if delivers := conflictNoticeRowsDeliver(t, pool, engine); delivers[toChecker.Role] {
-		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
-	}
-}
-
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
-
-func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
-	t.Helper()
-	const key = "LEGION-208"
-	pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("ci"), func(pool *pgxpool.Pool) {
-		seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
-		})
-	})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: wakeTokenOf(t, key, conflictChecker), StepTask: "a", StepPlace: 2})
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	pr := recordedPR(t, pool, key)
-	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, conflictChecker), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	return pool, pr, toChecker
-}
 
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()

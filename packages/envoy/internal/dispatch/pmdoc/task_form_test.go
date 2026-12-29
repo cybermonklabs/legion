@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
@@ -434,7 +435,7 @@ func TestTaskFormInventory(t *testing.T) {
 		})
 	}
 	for _, typ := range schema.Types {
-		if len(typ.Parents) != 0 {
+		if len(typ.Parents) != 0 || typ.CreatableSince > schema.Version {
 			continue
 		}
 		t.Run("typed/"+typ.Name, func(t *testing.T) {
@@ -503,7 +504,7 @@ func TestTaskFormReadings(t *testing.T) {
 				} {
 					t.Run(spelling.name, func(t *testing.T) {
 						t.Run("Parse", func(t *testing.T) {
-							doc, err := Parse(LineFeeds(spelling.markdown))
+							doc, err := Parse(lineending.ToLF(spelling.markdown))
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("Parse = %v, want ErrBlockHTML", err)

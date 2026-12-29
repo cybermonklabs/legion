@@ -1,15 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type gatedStepsAnswer struct {
@@ -323,12 +331,15 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-// A project's v1 create answers rank_revision 0, and a stored change of its rank order leaves 1 on
-// the project.updated a gated-steps PUT appends and in GET /api/v1/projects. The PUT ignores the
-// rank_order its body names and still publishes the steps.
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, uri := testnats.Start(t)
+	broker, err := bus.ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the project event publisher: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, broker) })
+	handler, database, _ := newTestServer(t, testServerOptions{relay: true, outboxPublisher: broker})
 	for _, row := range []struct{ path, key string }{
 		{"/api/v1/projects", "RANK"},
 		{"/api/v2/projects", "BARE"},
@@ -339,6 +350,7 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			t.Fatalf("create %s at %s: status=%d body=%s", row.key, row.path, response.Code, response.Body.String())
 		}
 		answer := decodeBody[map[string]json.RawMessage](t, response)
+		requireNoRankOrder(t, "create "+row.key, response.Body.Bytes())
 		if row.path == "/api/v1/projects" {
 			if got, ok := answer["rank_revision"]; !ok || string(got) != `0` {
 				t.Errorf("create %s at %s answered rank_revision %s (present %t), want 0", row.key, row.path, got, ok)
@@ -348,10 +360,25 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	storeRankOrder(t, database, "RANK", "board_rank_alone")
 	storeRankOrder(t, database, "BARE", "one_board_order")
 
+	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/RANK",
+		map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}, "alice")
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch project: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	requireNoRankOrder(t, "PATCH /api/v2/projects/RANK", patched.Body.Bytes())
+
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
 		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first", "actor": sessionActor()}, "agent-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
+	}
+	requireNoRankOrder(t, "PUT /api/v1/projects/RANK/gated-steps", response.Body.Bytes())
+	var order string
+	if err := database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = 'RANK'`).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	if order != "board_rank_alone" {
+		t.Fatalf("stored rank order after both writes = %q, want the seeded board_rank_alone", order)
 	}
 	event := lastProjectUpdate(t, database, "RANK")
 	if got := string(event["gated_steps"]); got != `["spec"]` {
@@ -365,6 +392,7 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list v1 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
+	requireNoRankOrder(t, "GET /api/v1/projects", response.Body.Bytes())
 	listed := map[string]map[string]json.RawMessage{}
 	for _, project := range decodeBody[[]map[string]json.RawMessage](t, response) {
 		var key string
@@ -377,5 +405,69 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 		if got, carried := listed[key]["rank_revision"]; !carried || string(got) != want {
 			t.Errorf("GET /api/v1/projects lists %s with rank_revision %s (present %t), want %s", key, got, carried, want)
 		}
+	}
+
+	response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list v2 projects: status=%d body=%s", response.Code, response.Body.String())
+	}
+	requireNoRankOrder(t, "GET /api/v2/projects", response.Body.Bytes())
+	if !slices.ContainsFunc(decodeBody[page[map[string]json.RawMessage]](t, response).Items, func(project map[string]json.RawMessage) bool {
+		return string(project["key"]) == `"RANK"`
+	}) {
+		t.Fatalf("GET /api/v2/projects did not list RANK: %s", response.Body.String())
+	}
+
+	var updatedID int64
+	var at time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id, created_at from events where project_key = 'RANK' and type = 'project.updated' order by id desc limit 1
+	`).Scan(&updatedID, &at); err != nil {
+		t.Fatal(err)
+	}
+	const logPath = "/api/v1/events/log?limit=100"
+	for _, path := range []string{logPath, withAsOfValue(t, logPath, at.UTC().Format(time.RFC3339Nano))} {
+		logged := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if logged.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, logged.Code, logged.Body.String())
+		}
+		found := false
+		for _, row := range decodeBody[[]struct {
+			ID      int64           `json:"id"`
+			Project string          `json:"project"`
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}](t, logged) {
+			if row.Project == "RANK" {
+				requireNoRankOrder(t, fmt.Sprintf("GET %s event %d", path, row.ID), row.Payload)
+				found = found || row.ID == updatedID && row.Type == "project.updated"
+			}
+		}
+		if !found {
+			t.Fatalf("GET %s did not carry the project.updated event %d: %s", path, updatedID, logged.Body.String())
+		}
+	}
+
+	subject := "notifications.dispatch.project.RANK.project.updated"
+	eventID := fmt.Sprintf("dispatch-%d", updatedID)
+	ctx := testwait.Context(t)
+	envelope := testwait.Until(t, "the stored "+eventID+" envelope on "+subject, func() (contracts.Envelope, bool) {
+		message, err := broker.LastStoredMessage(ctx, subject)
+		if err != nil {
+			return contracts.Envelope{}, false
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			t.Fatalf("decode the envelope on %s: %v", subject, err)
+		}
+		return envelope, envelope.EventID == eventID
+	})
+	requireNoRankOrder(t, "the "+eventID+" NATS payload", []byte(envelope.Payload))
+}
+
+func requireNoRankOrder(t *testing.T, surface string, raw []byte) {
+	t.Helper()
+	if !json.Valid(raw) || bytes.Contains(raw, []byte(`"rank_order"`)) {
+		t.Fatalf("%s: want JSON without rank_order, got %s", surface, raw)
 	}
 }

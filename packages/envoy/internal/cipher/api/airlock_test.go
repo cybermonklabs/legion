@@ -168,20 +168,6 @@ func rawMembers(t *testing.T, raw json.RawMessage, where string) map[string]json
 	return members
 }
 
-// TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease: a stored secret whose name a dpop block of
-// the profiles file holds - the inline binding of a capability the broker mints and holds, never a
-// stored secret's release - is released to no session. The policy serves no secret by that name
-// (policy.ReasonProfileMinted), so a grant of the stored secret made before the block was there is
-// answered 403 GRANT_NOT_LIVE at its next release, and a new request for the name 400
-// UNKNOWN_SECRET, each a refusal with nothing of the value in it and no placeholder written,
-// rather than a broker fault. The broker writes no ERROR line of its own fault for it, as it does
-// for a 500. Control: a grant of a secret behind the example kind is released as the airlock, 200
-// (TestTheValuesAnswerCarriesTheAirlock). The release's own refusal of a dpop binding
-// (requests.ErrMintedOnly, which this route answers 403 MINTED_ONLY naming the rule, never a
-// stored secret's release) sits behind that policy rule, and the requests package tests it with
-// the set the loader builds before the profiles' apply, the one set where a dpop block binds a
-// name the policy serves.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).

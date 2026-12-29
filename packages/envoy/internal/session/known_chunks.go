@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
-	"strings"
+	"strconv"
 	"sync"
 	"unique"
 	"weak"
@@ -33,10 +33,16 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope         *KnownScope
-	layout        kvchunk.Layout
-	keyThumbprint string
-	proofHash     string
+	scope *KnownScope
+	// shared is the entry that sharedExtras holds weakly. A row whose extra is its own keeps it here,
+	// since the scope alone does not keep the entry from the garbage collector.
+	shared                 *knownRowExtra
+	layout                 kvchunk.Layout
+	keyThumbprint          string
+	keyPrincipal           string
+	keyPrincipalThumbprint string
+	proofHash              string
+	expiry                 *KnownExpiry
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -48,10 +54,12 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
-		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "" || record.Expiry != nil:
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
+			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash, expiry: record.Expiry}
 		if record.Scope != nil {
-			extra.scope = sharedScopeExtra(record.Scope).scope
+			extra.shared = sharedScopeExtra(record.Scope)
+			extra.scope = extra.shared.scope
 		}
 		row.extra = &extra
 	case record.Scope != nil:
@@ -71,7 +79,8 @@ func (r knownRow) session() KnownSession {
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
-		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
+		record.KeyThumbprint, record.KeyPrincipal, record.KeyPrincipalThumbprint = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.keyPrincipalThumbprint
+		record.ProofHash, record.Expiry = r.extra.proofHash, r.extra.expiry
 	}
 	return record
 }
@@ -85,12 +94,21 @@ func (r knownRow) stored() kvchunk.Layout {
 
 type knownScopeKey struct {
 	principal, projects string
+	listed              bool
+}
+
+func scopeKey(scope *KnownScope) knownScopeKey {
+	var projects []byte
+	for _, project := range scope.projects {
+		projects = strconv.AppendQuote(projects, project)
+	}
+	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
 }
 
 var sharedExtras sync.Map
 
 func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
-	key := knownScopeKey{principal: scope.principal, projects: strings.Join(scope.projects, "\x00")}
+	key := scopeKey(scope)
 	if held, ok := sharedExtras.Load(key); ok {
 		if extra := held.(weak.Pointer[knownRowExtra]).Value(); extra != nil {
 			return extra

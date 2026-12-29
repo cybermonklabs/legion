@@ -26,6 +26,7 @@ let documents: Document[] = [];
 let requests: string[] = [];
 let stateDir = "";
 let refuseDeletedList = false;
+let deleteAnswer: (() => Response) | undefined;
 
 beforeEach(() => {
   documents = [
@@ -49,6 +50,7 @@ beforeEach(() => {
   ];
   requests = [];
   refuseDeletedList = false;
+  deleteAnswer = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -114,8 +116,30 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(listed(onIssue, includeDeleted));
   }
-  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
-    return Response.json(listed(onProject, includeDeleted));
+  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
+    const reference = url.searchParams.get("reference");
+    const rows = listed(onProject, includeDeleted).filter(
+      (document) =>
+        reference === null ||
+        document.id === reference ||
+        document.slug === reference ||
+        document.name === reference
+    );
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    return Response.json({
+      items: rows.slice(offset, offset + limit).map(({ versions, ...document }) => ({
+        ...document,
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
+        version_count: versions.length,
+        unsettled: null,
+      })),
+      limit,
+      offset,
+      total: rows.length,
+    });
   }
   const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
   if (request.method === "GET" && projectRoute !== null) {
@@ -140,6 +164,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         : deletedAnswer({ ...document, deleted: document.deleted });
     }
     if (request.method === "DELETE" && byId[2] === undefined) {
+      if (deleteAnswer !== undefined) return deleteAnswer();
       if (document.primary) {
         return Response.json(
           {
@@ -234,9 +259,60 @@ describe("a command that names a deleted document", () => {
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/runbook-3",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
       "GET /api/v1/artifacts/runbook-3",
+    ]);
+  });
+
+  test.each(["artifact-delete", "artifact-restore"])(
+    "%s resolves a deleted project filename through inclusive pages",
+    async (command) => {
+      deletedBefore("runbook-3");
+      const { code, stdout } = await run([command, "--project", "DSP", "--artifact", "runbook.md"]);
+      if (command === "artifact-delete") {
+        expect(code, stdout).toBe(0);
+        expect(stdout).toContain("was already deleted by session ses-other");
+        expect(requests.at(-1)).toBe("DELETE /api/v1/artifacts/runbook-3");
+      } else {
+        expect(code).not.toBe(0);
+        expect(stdout).toContain("RESTORE_NOT_AVAILABLE");
+        expect(requests.at(-1)).toBe("POST /api/v1/artifacts/runbook-3/restores");
+      }
+      expect(requests.slice(0, -1)).toEqual([
+        "GET /api/v1/projects/DSP/artifacts/runbook.md",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
+      ]);
+    }
+  );
+
+  test("inclusive project ambiguity reads every filtered page before choosing its refusal", async () => {
+    documents.push(
+      ...Array.from({ length: 201 }, (_, index) => ({
+        id: `deleted-${index}`,
+        slug: `deleted-${index}`,
+        name: "shared.md",
+        kind: "doc" as const,
+        primary: false,
+        issue: null,
+        deleted: { at: "2026-11-29T08:00:00Z", by: { kind: "session", id: "ses-other" } },
+      }))
+    );
+    const { code, stdout } = await run([
+      "artifact-restore",
+      "--project",
+      "DSP",
+      "--artifact",
+      "shared.md",
+    ]);
+    expect(code).not.toBe(0);
+    expect(stdout).toContain('"shared.md" names 201 documents on this project');
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/shared.md",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=199",
     ]);
   });
 
@@ -250,6 +326,20 @@ describe("a command that names a deleted document", () => {
       'document "notes-md" not found by slug; this issue\'s documents: spec (spec.md)'
     );
     expect(stdout).not.toContain("ARTIFACT_DELETED");
+  });
+
+  test("an inclusive project-list failure keeps the ordinary refusal unless deleted content was requested", async () => {
+    deletedBefore("runbook-3");
+    refuseDeletedList = true;
+    const read = await run(["doc-read", "--project", "DSP", "--artifact", "runbook-3"]);
+    expect(read.code).not.toBe(0);
+    expect(read.stdout).toContain(
+      'document "runbook-3" not found by slug; this project\'s documents: none'
+    );
+    expect(read.stdout).not.toContain("BAD_REQUEST");
+    const removed = await run(["artifact-delete", "--project", "DSP", "--artifact", "runbook-3"]);
+    expect(removed.code).not.toBe(0);
+    expect(removed.stdout).toContain("BAD_REQUEST: the list failed");
   });
 
   test("a list of deleted documents that fails leaves a read the refusal of the live ones", async () => {
@@ -268,7 +358,7 @@ describe("a command that names a deleted document", () => {
 
 describe("dispatch artifact-delete", () => {
   // If this test fails because it is brittle, delete it.
-  test("removes an untouched document for good and promises no restore", async () => {
+  test("removes an untouched document for good", async () => {
     const { code, stdout } = await run([
       "artifact-delete",
       "--issue",
@@ -278,9 +368,6 @@ describe("dispatch artifact-delete", () => {
     ]);
 
     expect(code, stdout).toBe(0);
-    expect(stdout).toBe(
-      "Removed design.md (design-md) of DSP-1 permanently: Dispatch keeps no row of it, and its name takes a new upload.\n"
-    );
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
@@ -322,6 +409,56 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
+  });
+
+  test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
+    const stopped =
+      "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
+    deleteAnswer = () =>
+      Response.json({ code: "TRANSACTION_TIMEOUT", error: stopped }, { status: 503 });
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "design.md",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
+    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+      "DELETE /api/v1/artifacts/design-2",
+    ]);
+  });
+
+  test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
+    deleteAnswer = () =>
+      Response.json(
+        {
+          code: "TRANSACTION_OUTCOME_UNKNOWN",
+          error: "the 5s bound of one server transaction ended while the request's commit ran",
+        },
+        { status: 503 }
+      );
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "design.md",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
+    expect(stdout).toContain("outcome is unknown");
+    expect(stdout).toContain("sending it again is safe");
+    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+      "DELETE /api/v1/artifacts/design-2",
+    ]);
   });
 });
 

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,21 +39,12 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-const rowWaitMargin = 30 * time.Second
-
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-		t.Cleanup(cancel)
-		return ctx
+	if _, bounded := t.Deadline(); bounded {
+		return testwait.Context(t)
 	}
-	if time.Until(deadline) <= rowWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	t.Cleanup(cancel)
 	return ctx
 }

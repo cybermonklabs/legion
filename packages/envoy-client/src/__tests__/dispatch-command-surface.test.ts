@@ -229,6 +229,12 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
+      return response(
+        { reviews: [{ id: "parent-review", version: 2, artifact_id: artifactBody().id }] },
+        201
+      );
+    }
     if (rest === "" && method === "PATCH") {
       const sent: { needs_add?: string[]; needs_remove?: string[] } =
         typeof body === "string" ? JSON.parse(body) : {};
@@ -399,6 +405,9 @@ function answerFor(
     if (rest === "") return response(messageBody());
   }
   if (segments[2] === "projects" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "artifacts") {
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(
@@ -534,6 +543,7 @@ const writeCommands = [
   "dispatch_doc_edit",
   "dispatch_request_approval",
   "dispatch_plan_approve",
+  "dispatch_parent_approve",
   "dispatch_review",
   "dispatch_result",
   "dispatch_deploy",
@@ -885,6 +895,16 @@ const refusals: readonly RefusalCase[] = [
     args: { ref: versionRef, body: "Looks good.", quote: "old wording" },
   },
   {
+    tool: "dispatch_comment",
+    call: "reply_to that is no whole id, and no issue",
+    args: { reply_to: "01234567", body: "Looks good." },
+  },
+  {
+    tool: "dispatch_comment",
+    call: "whole reply_to beside a document's quote, and no issue",
+    args: { reply_to: UUID, body: "Looks good.", artifact: "spec", quote: "old wording" },
+  },
+  {
     tool: "dispatch_message",
     call: "in_reply_to that is no message id",
     args: { issue: ISSUE, body: "Implementation started.", in_reply_to: "not-a-message" },
@@ -898,6 +918,11 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_read",
     call: "message that is no message id",
     args: { message: "not-a-message" },
+  },
+  {
+    tool: "dispatch_read",
+    call: "comment that is no whole comment id",
+    args: { comment: "01234567" },
   },
   {
     tool: "dispatch_read",

@@ -17,35 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// setUpLogging is the first thing main does, so a subcommand that opens the store logs the same
-// shape as the server. Every line slog and the log package write is one JSON object on stderr,
-// which Cloud Logging reads as an entry with its own severity, message and fields
-// (logging.NewCloudHandler), written through the placeholder mask (logmask.Writer), which masks
-// the bytes the handler writes: the message, every key and group name, and every value in the
-// form the handler wrote it. The log package writes through the same handler (logmask.SetDefault):
-// a line a library writes with it - net/http's transport logs what a service sent on an idle
-// connection with log.Printf, which no ErrorLog reaches - has the bytes it quotes from a peer
-// written as a fixed phrase and its first line cut as a call line's fields are. grpc and
-// OpenTelemetry keep loggers of their own on stderr, which write past all of that, so both are
-// pointed at the default logger too (grpcLog, and logr's slog handler): grpc's before any gRPC
-// call, as grpclog asks.
 func setUpLogging(stderr io.Writer) {
 	logmask.SetDefault(logging.NewCloudHandler(logmask.Writer(stderr)))
 	grpclog.SetLoggerV2(grpcLog{})
 	otel.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 }
 
-// grpcMessage is the message of a line grpc writes (grpcLog).
 const grpcMessage = "broker: grpc"
 
-// grpcLog is grpc's logger once setUpLogging has run: each line a slog line of the default
-// logger, with grpc's text as its text field, without the newline its *ln calls end it with,
-// which every component logger of grpc's makes, cut to answer.FieldBytes and masked as every
-// line is. grpc's own default writes its errors to stderr and drops its infos and warnings, so
-// the infos and warnings here are DEBUG, which the broker's INFO handler drops in the same way,
-// its errors ERROR, and its verbose lines none (V answers false past level 0, as grpc's default
-// does with no GRPC_GO_LOG_VERBOSITY_LEVEL). A fatal line is written and then ends the process, as
-// grpc's own Fatal does.
 type grpcLog struct{}
 
 func (grpcLog) line(level slog.Level, text string) {

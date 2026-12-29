@@ -6,43 +6,53 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// ErrRefused means the NATS hub's grant refused a request of the operation to the connection's
-// user: a hub whose clients connect as static users refuses every call on the private-projects
-// bucket, since only the auth service grants them.
 var ErrRefused error = bus.ErrPublishDenied
 
-// BucketMissing reports whether the provisioner has not made the bucket available.
 func BucketMissing(err error) bool { return bus.BucketMissing(err) }
 
-// PrivateProjects owns a connection dedicated to writing the private-projects bucket: one key for
-// each private Dispatch project, which every listener reads to hold each session to the projects
-// its token names. Dispatch alone writes it, through Sync.
 type PrivateProjects struct {
 	writer *bus.PrivateProjects
 }
 
-// PrivateProjectsSync is what one Sync did: the project keys it put and deleted, each in order.
-type PrivateProjectsSync struct {
-	Put, Deleted []string
+// ProjectPrivacy is what the database says of one project: whether its switches explain it and its
+// key, and the revision and the state of the newest one. The zero value is a project the database
+// does not have.
+type ProjectPrivacy struct {
+	Explained   bool
+	Newest      int64
+	NewestState string
 }
 
-// ConnectPrivateProjects opens a dedicated connection in the background using the credentials in
-// environment, such as NATS_SERVICE_TOKEN_FILE. It does not wait for the server. Pass
-// os.LookupEnv to use the process environment.
+// UnexplainedProject is a project whose key and whose rows in the database no person's switch
+// explains together. Revision and State are what its key names: 0 where it has no key. A key that
+// somebody wrote by hand has no state, and names the microsecond at which NATS stored it.
+type UnexplainedProject struct {
+	Project  string
+	Revision int64
+	State    string
+}
+
+// PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
+// after that, the project keys it wrote and deleted, and the projects it left as they were because
+// no switch explains them.
+type PrivateProjectsSync struct {
+	Compared     bool
+	Put, Deleted []string
+	Unexplained  []UnexplainedProject
+}
+
 func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	return connectPrivateProjects(name, urls, environment)
+}
+
+func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, connectOptions(name, environment)...)...)
 	if err != nil {
 		return nil, err
 	}
 	return &PrivateProjects{writer: writer}, nil
 }
 
-// ConnectsAsStaticUser reports whether a process whose environment lookup reads connects to NATS
-// as a static nkey user (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, with no service token): a user
-// whose grant is the hub's own configuration, which holds none of the private-projects bucket's
-// calls, since only the auth service grants them. The server would refuse each call of a writer
-// on such a connection, so its caller starts none.
 func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
 	return bus.ConnectsAsStaticUser(environment)
 }
@@ -51,21 +61,36 @@ func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }
 
 func (p *PrivateProjects) Close() { p.writer.Close() }
 
-// Sync makes the provisioned bucket hold a key for each project private answers and no other key
-// but the completion marker "synced"; it puts the marker, with the pass's time, once its other
-// puts and deletes have landed, after a pass that changed the bucket or found it without the
-// marker, and a listener trusts a listing only while it holds the marker. A
-// read of private that names the marker writes no key for it. private answers the keys of the
-// projects that are private now; Sync calls it before it reads the bucket's state, after it lists
-// the bucket, and, where it deleted a key, after its deletes, putting each key of that last read
-// the bucket may lack. So two processes that run Sync at once converge, and a project private at a
-// Sync's last read holds its key once that Sync and every Sync that deleted the key before that
-// read have ended. A Sync that finds neither the private projects nor the bucket changed since its
-// last list writes nothing. A Sync while the connection is down answers ErrReconnecting, and one
-// the hub's grant refuses answers an error matching ErrRefused; after a refusal, Syncs ask the
-// server nothing for a minute and answer the same. An error of private is returned as it is. ctx
-// bounds the whole Sync.
-func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) ([]string, error)) (PrivateProjectsSync, error) {
-	synced, err := p.writer.Sync(ctx, private)
-	return PrivateProjectsSync{Put: synced.Put, Deleted: synced.Deleted}, err
+// AwaitConnected waits until the connection is up, and answers false where ctx ended first.
+func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
+	return p.writer.AwaitConnected(ctx)
+}
+
+// Sync compares the bucket's project keys with the database. It reads the keys first and hands
+// read the revision that each names; read answers what the database says of each of those projects and
+// of every other one that is private or whose newest switch is not cancelled. Sync then writes the
+// key of each project whose newest switch is prepared or committed, as that switch's revision and
+// state, and deletes the key of each one whose newest switch is cancelled, both only over what it
+// read: that key, its delete marker or nothing. A key that the server refuses to write keeps no
+// other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
+// with no answer. All its writes have 2 seconds together, because the caller repairs the unexplained
+// projects after them. A project that no switch explains it leaves alone and answers, also beside the
+// error of a write that failed.
+func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)) (PrivateProjectsSync, error) {
+	synced, err := p.writer.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+		projects, err := read(ctx, named)
+		if err != nil {
+			return nil, err
+		}
+		says := make(map[string]bus.ProjectPrivacy, len(projects))
+		for project, privacy := range projects {
+			says[project] = bus.ProjectPrivacy(privacy)
+		}
+		return says, nil
+	})
+	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted}
+	for _, project := range synced.Unexplained {
+		result.Unexplained = append(result.Unexplained, UnexplainedProject(project))
+	}
+	return result, err
 }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,7 +198,7 @@ func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int
 }
 
 func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := beginSuggestionPage(ctx, pool)
 	if err != nil {
 		return false, 0, err
 	}
@@ -208,6 +208,12 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 		return false, 0, err
 	}
 	return full, settlesIn, tx.Commit(ctx)
+}
+
+const suggestionPageStatementTimeout = 140 * time.Second
+
+func beginSuggestionPage(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
+	return beginBounded(ctx, pool, suggestionPageStatementTimeout)
 }
 
 func judgeSuggestionPage(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
@@ -282,8 +288,12 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 	return schedule.timerClock().Now().Add(settlesIn), nil
 }
 
-func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
-	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, suggestionOutcomeSchedule)
+func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, period time.Duration) {
+	schedule := suggestionOutcomeSchedule
+	if period > 0 {
+		schedule.minGap, schedule.settle = period, period
+	}
+	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, schedule)
 }
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {

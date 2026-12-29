@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -82,10 +82,11 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 		return nil
 	}
 	retry.Draw = func(ceiling time.Duration) time.Duration { return ceiling }
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	login := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}

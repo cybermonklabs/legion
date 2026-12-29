@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -25,7 +28,9 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	fixtureHandler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour})
 	fixture := buildFullIssueRead(t, fixtureHandler)
 	plans := &explainedStatements{}
-	single, backend := explainingConnection(t, database, plans,
+	sent := &storetest.StatementRecorder{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
+	single, backend := explainingConnection(t, traced, plans,
 		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
 	handler, _, _ := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
 	ctx := context.Background()
@@ -46,10 +51,11 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	plans.take(t)
+	firstStatement := len(sent.Statements())
 	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
 	noCountReq.Header.Set("Authorization", "Bearer agent-token")
 	noCountResponse := httptest.NewRecorder()
@@ -58,11 +64,13 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Fatalf("no-count read: status %d: %s", noCountResponse.Code, noCountResponse.Body.String())
 	}
 	noCountPlans := plans.take(t)
+	noCountSQL := sent.Statements()[firstStatement:]
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
 	rowSQL := issueRowStatementAt(ctx, true)
 	foundRow := false
+	checked := 0
 	for _, plan := range noCountPlans {
 		if plan.backend != backend {
 			t.Fatalf("no-count read ran on backend %d, want %d", plan.backend, backend)
@@ -70,6 +78,10 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		if issueCountStatement(plan.text) {
 			t.Fatal("no-count read reported an issue backlink count")
 		}
+		if !slices.Contains(noCountSQL, plan.text) {
+			continue
+		}
+		checked++
 		foundRow = foundRow || plan.text == rowSQL
 		var generic, custom int64
 		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
@@ -82,7 +94,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if !foundRow {
 		t.Fatal("no-count read reported no issue-row plan")
 	}
-	t.Logf("no-count read: checked %d statements for generic-only planning", len(noCountPlans))
+	t.Logf("no-count read: checked %d client statements for generic-only planning", checked)
 
 	readCount := func(label string, requestContext context.Context) ([]byte, explainedStatement) {
 		t.Helper()
@@ -155,17 +167,23 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		from generate_series(1,50000) n`, fixture.key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	batch := &pgx.Batch{}
 	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
-		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
+	var queued *pgx.QueuedQuery
+	for _, query := range batch.QueuedQueries {
+		if query.SQL == countSQL {
+			queued = query
+			break
+		}
 	}
-	queued := batch.QueuedQueries[0]
+	if queued == nil {
+		t.Fatal("the independent control did not obtain the issue count statement that ran")
+	}
 	for _, control := range []struct {
 		memory string
 		spills bool

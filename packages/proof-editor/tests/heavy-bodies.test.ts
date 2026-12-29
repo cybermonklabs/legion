@@ -4,12 +4,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import {
-  type CostShape,
-  measuredRowCeilingMs,
-  parsedWithinCostBounds,
-  refusalWithinCostBounds,
-} from "./cpu-time";
+import { type CostShape, parsedWithinCostBounds, refusalWithinCostBounds } from "./cpu-time";
 
 const bodyCap = 32_000;
 
@@ -135,48 +130,36 @@ function depthOf(node: ProseMirrorNode, type: string): number {
 for (const shape of shapes) {
   const refused = shape.refusedInDefaultMode;
 
-  test(
-    `the read-only engine parses ${shape.name} at a cost proportional to its length`,
-    async () => {
-      const proof = await readOnlyProof();
+  test(`the read-only engine parses ${shape.name} at a cost proportional to its length`, async () => {
+    const proof = await readOnlyProof();
+    const doc = parsedWithinCostBounds(
+      `the read-only engine's parse of ${shape.name}`,
+      shape,
+      (body) => proof.parseMarkdown(body)
+    );
+    shape.expectDoc(doc);
+  }, 300_000);
+
+  if (refused === undefined) {
+    test(`the default mode parses ${shape.name} at a cost proportional to its length`, async () => {
+      const proof = await defaultProof();
       const doc = parsedWithinCostBounds(
-        `the read-only engine's parse of ${shape.name}`,
+        `the default mode's parse of ${shape.name}`,
         shape,
         (body) => proof.parseMarkdown(body)
       );
       shape.expectDoc(doc);
-    },
-    measuredRowCeilingMs
-  );
-
-  if (refused === undefined) {
-    test(
-      `the default mode parses ${shape.name} at a cost proportional to its length`,
-      async () => {
-        const proof = await defaultProof();
-        const doc = parsedWithinCostBounds(
-          `the default mode's parse of ${shape.name}`,
-          shape,
-          (body) => proof.parseMarkdown(body)
-        );
-        shape.expectDoc(doc);
-      },
-      measuredRowCeilingMs
-    );
+    }, 300_000);
   } else {
-    test(
-      `the default mode refuses ${shape.name} at a cost proportional to its length`,
-      async () => {
-        const proof = await defaultProof();
-        refusalWithinCostBounds(
-          `the default mode's refusal of ${shape.name}`,
-          shape,
-          (body) => proof.parseMarkdown(body),
-          refused
-        );
-      },
-      measuredRowCeilingMs
-    );
+    test(`the default mode refuses ${shape.name} at a cost proportional to its length`, async () => {
+      const proof = await defaultProof();
+      refusalWithinCostBounds(
+        `the default mode's refusal of ${shape.name}`,
+        shape,
+        (body) => proof.parseMarkdown(body),
+        refused
+      );
+    }, 300_000);
   }
 }
 

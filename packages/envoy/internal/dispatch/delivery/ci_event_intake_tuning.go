@@ -14,13 +14,17 @@ const (
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
+	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
+	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
+	ciReplayRetryPause = 30 * time.Second
 )
 
 type ciIntakeTuning struct {
 	fetchWait, bindEvery                        time.Duration
 	retryLaterDelay, failureBackoff, stopBudget time.Duration
+	replayRetryPause                            time.Duration
 	maxHeld                                     int
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
@@ -35,7 +39,8 @@ func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
 		fetchWait: ciFetchWait, bindEvery: durableBindInterval,
 		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
-		maxHeld: cievents.MaxHeld, log: slog.Default(),
+		replayRetryPause: ciReplayRetryPause,
+		maxHeld:          cievents.MaxHeld, log: slog.Default(),
 	}
 }
 
@@ -51,6 +56,7 @@ type ciIntakeMetrics struct {
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
+	repairAnswers *metrics.Counter
 }
 
 var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
@@ -79,13 +85,14 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
 			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
-			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
+			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
 			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
+		repairAnswers: cievents.RepairAnswers(registry),
 	}
 }
 

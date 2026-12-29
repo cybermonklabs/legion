@@ -20,11 +20,17 @@ func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renam
 	return pr != nil, err
 }
 
-func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
+func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key, task string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key)
+	var pr *record.PullRequest
+	var err error
+	if task == "" {
+		pr, err = store.MergePullRequestRow(ctx, tx, key)
+	} else {
+		pr, err = store.MergeRunPullRequestRowOfTask(ctx, tx, key, task)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -35,11 +41,28 @@ func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
-	if err != nil {
+	rows, err := store.MergeRunPullRequestRows(ctx, tx, key)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
+	issue, err := store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	p, err := store.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || len(rows) < len(p.MergingTasks()) {
+		return nil, err
+	}
+	newest := &rows[0]
+	for i := range rows {
+		if !record.IssueMerged(&rows[i]) {
+			return nil, nil
+		}
+		if record.CompareMergeTimes(&rows[i], newest) > 0 {
+			newest = &rows[i]
+		}
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, key, newest)
 }
 
 func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, pr *record.PullRequest) (*record.PullRequest, error) {
@@ -55,39 +78,6 @@ func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 
 func (e *Engine) phaseFinished(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	return PhaseFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, issue)
-}
-
-func PastBound(at time.Time, bound time.Duration, now time.Time) bool {
-	if at.IsZero() || bound <= 0 {
-		return false
-	}
-	return at.Add(bound).Before(now)
-}
-
-func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time) bool {
-	return background || nextReminder.After(now)
-}
-
-const WaitSilenceBound = 24 * time.Hour
-
-func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
-	if issue.ReleasedForWaitAt != nil {
-		return WaitSilenceBound
-	}
-	return configured
-}
-
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
-		return false
-	}
-	c := run.Claim
-	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
-		return false
-	}
-	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
 }
 
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
@@ -110,18 +100,111 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, current, c.State) {
 		return false
 	}
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
 }
 
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, current phase.Phase,
 	row record.PhaseRow,
 ) (bool, error) {
-	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, current)
+	finished, err := phaseFinishedBy(ctx, store, renames, tx, issue.Key, row.StepTask, current)
 	if err != nil || finished != nil {
 		return false, err
 	}
 	return row.CompletedAt.IsZero(), nil
+}
+
+type phaseWorkerReading struct {
+	scope TaskScope
+	root  record.Issue
+	gate  record.TreeGate
+	run   record.RoleRun
+	entry record.Run
+	waits bool
+}
+
+func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, requested claim.Token) (*phaseWorkerReading, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	if issue.Generation != generation {
+		return nil, nil
+	}
+	if _, ok := openStepIn(OpenStepsOf(*issue), role); !ok || !recordsSteps(*issue) {
+		return nil, nil
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	var step record.RunningStep
+	var entry record.Run
+	var token claim.Token
+	found := false
+	for _, open := range OpenStepsOf(*issue) {
+		if open.Role != role {
+			continue
+		}
+		selected, openRun := record.RunOfStep(runs, issue.Key, open)
+		worker, err := record.RunWorker(project, issue.Key, open.Role, selected, openRun)
+		if err != nil {
+			return nil, nil
+		}
+		if requested == "" || worker == requested {
+			step, entry, token, found = open, selected, worker, true
+			break
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	if entry.Wait != nil && entry.Wait.EndedAt == nil {
+		cause, err := record.WaitEndCause(ctx, e.store, tx, *issue, entry)
+		if err != nil {
+			return nil, err
+		}
+		if cause == "" {
+			return &phaseWorkerReading{waits: true}, nil
+		}
+	}
+	root := issue
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := scopeOfStepOn(*issue, stored, step)
+	if err != nil {
+		return nil, err
+	}
+	scope.attachRun(runs)
+	issue = &scope.issue
+	row, err := e.phaseRowOn(ctx, tx, scope.issue, scope.walk, role)
+	if err != nil {
+		return nil, err
+	}
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, e.cfg.RepositoryRenames, tx, *issue, scope.workPhase(), row)
+	if err != nil || !owed {
+		return nil, err
+	}
+	if issue.Tree != issue.Key {
+		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+			return nil, err
+		}
+	}
+	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, *issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, run: run, entry: entry}, nil
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -161,28 +244,6 @@ func refused(code, message string) intake.Result {
 
 func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
-}
-
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
-	targets, err := e.claimTargets(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, target := range targets {
-		if target.role != role {
-			continue
-		}
-		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
-			return err
-		}
-	}
-	if found {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {

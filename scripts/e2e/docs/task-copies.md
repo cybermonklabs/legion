@@ -19,7 +19,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 The header of `scripts/e2e/task-copies.sh` holds the full walk of each check and the full text of each control.
 The driver is `packages/daemon/internal/daemon/task_copies_live_test.go`.
-It shares the run around its checks (`liveTasksRun`) with the driver of [`tasks.sh`](./tasks.md#taskssh).
+It makes the run around its checks with `liveTasksRun` (`packages/daemon/internal/daemon/tasks_live_test.go`).
 
 ## Prerequisites
 
@@ -54,7 +54,15 @@ Each check prints `== <name>`, notes indented by three spaces, and one result li
 
 The first result that is not `ok` ends the run.
 The run boots one daemon over two issues of one project.
-Both issues get the example plan of [`tasks.sh`](./tasks.md#the-four-issues).
+Both issues get the example plan (`examplePlan`, `packages/daemon/internal/daemon/tasks_rig_test.go`):
+
+- `a` and `b` are `implementer reviewer`, and need nothing.
+
+- `c` and `d` are `implementer:cd reviewer:r`.
+  `c` needs `b`, and `d` needs `a` and `c`.
+
+- `e` is `implementer tester`, and needs `d`.
+
 On the second issue, `a` and `c` each change the one line of `x.txt` that `main` holds.
 
 | check | what it holds |
@@ -107,5 +115,5 @@ Nothing reaches github.com or a deployed Dispatch.
 `TASK_COPIES_EVIDENCE_DIR` names the evidence directory.
 By default, the run makes a fresh directory under `TMPDIR`, keeps it and prints its path.
 It holds the files that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) lists, and Dispatch's `dispatch.log`.
-[A GitHub-hosted runner](./github-hosted-runner.md) runs the script with no `TASK_COPIES_CONTROL`.
-A run with a control is made by hand.
+Run the proof normally with no `TASK_COPIES_CONTROL`.
+Set it explicitly to exercise a control.

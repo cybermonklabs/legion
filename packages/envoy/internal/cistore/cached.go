@@ -25,12 +25,18 @@ type cachedRecord struct {
 	VerifyHeldAt     int64
 	ready            bool
 	waiting          bool
+	rerun            bool
 	stopped          bool
 	snapshot         [sha256.Size]byte
 }
 
-func cachedOf(st State, revision uint64) cachedRecord {
+func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
+	ready := readyButSuites(st)
+	var gaps []suiteGap
+	if ready {
+		gaps = suiteGaps(st, verdictApp)
+	}
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -45,8 +51,9 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            SettlementReady(st),
+		ready:            ready && len(gaps) == 0,
 		waiting:          waitsOnAnEnd(st) && st.Webhook,
+		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:         snapshot,
 	}
@@ -56,12 +63,12 @@ func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }
 
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
 	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	row := cachedOf(st, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
