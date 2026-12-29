@@ -75,7 +75,8 @@ type DeliveryIntent struct {
 	// when it selects an intent, and the relay checks the clock again before sending. The relay
 	// also sets it when it cannot decode the intent's post, attempt or event IntentMaxRetryAge
 	// after its commit.
-	PastBound bool
+	PastBound   bool
+	FoundNobody bool
 }
 
 // GivesUp reports PastBound: the relay ends the intent without sending it.

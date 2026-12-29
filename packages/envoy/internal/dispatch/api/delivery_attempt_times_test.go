@@ -685,6 +685,7 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 	}{
 		{name: "the relay ends one it never tried", session: "s-takes", reason: notSent},
 		{name: "the relay ends one it tried", session: "s-outage", tried: true, reason: mayHave},
+		{name: "the relay ends one whose try found nobody", session: "s-nowhere", tried: true, reason: notSent},
 		{name: "the sweep ends one that was never tried", session: "s-takes", swept: true, reason: notSent},
 		{name: "the sweep ends one that was tried", session: "s-outage", tried: true, swept: true, reason: mayHave},
 		{name: "the sweep ends one that an older build left with no intent", session: "s-takes", swept: true, noIntent: true, reason: mayHave},
