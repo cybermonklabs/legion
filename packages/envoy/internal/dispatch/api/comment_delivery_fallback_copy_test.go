@@ -150,6 +150,7 @@ func (claimedRole) TTL() time.Duration { return 5 * time.Minute }
 
 func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, issueKey string) {
 	t.Helper()
+	deps = deps.systemWork()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

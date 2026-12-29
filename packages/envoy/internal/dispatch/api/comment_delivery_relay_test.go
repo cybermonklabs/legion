@@ -483,6 +483,7 @@ func claimRunSpan(t *testing.T) time.Duration {
 
 func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	t.Helper()
+	deps = deps.systemWork()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

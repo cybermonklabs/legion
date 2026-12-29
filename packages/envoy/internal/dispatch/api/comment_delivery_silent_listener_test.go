@@ -99,6 +99,7 @@ func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Serve
 
 func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
+	deps = deps.systemWork()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
