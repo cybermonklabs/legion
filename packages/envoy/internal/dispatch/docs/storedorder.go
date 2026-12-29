@@ -154,30 +154,45 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	return foldStoredOrder(ctx, tx, artifactID, since, at, cuts, report)
 }
 
+const storedOrderVersionPage = 128
+
 var storedVersionsRead = `
 		select v.number, v.doc_update_version, v.created_at, md5(coalesce(` + versions.TextOf("v") + `, '')),
 		       coalesce(` + versions.DocumentSizeOf("v") + `, 0), v.renderer_version
-		from artifact_versions v where v.artifact_id = $1 order by v.number
+		from artifact_versions v
+		where v.artifact_id = $1 and v.number > $2
+		order by v.number
+		limit $3
 	`
 
 func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]storedVersion, error) {
-	rows, err := tx.Query(ctx, storedVersionsRead, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's versions: %w", err)
-	}
-	defer rows.Close()
-	var versions []storedVersion
-	for rows.Next() {
-		var version storedVersion
-		if err := rows.Scan(&version.number, &version.docUpdateVersion, &version.createdAt, &version.md5, &version.length, &version.rendererVersion); err != nil {
-			return nil, fmt.Errorf("scan a document version: %w", err)
+	var out []storedVersion
+	after := 0
+	for {
+		rows, err := tx.Query(ctx, storedVersionsRead, artifactID, after, storedOrderVersionPage)
+		if err != nil {
+			return nil, fmt.Errorf("read the document's versions: %w", err)
 		}
-		versions = append(versions, version)
+		pageCount := 0
+		for rows.Next() {
+			var version storedVersion
+			if err := rows.Scan(&version.number, &version.docUpdateVersion, &version.createdAt, &version.md5, &version.length, &version.rendererVersion); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan a document version: %w", err)
+			}
+			out = append(out, version)
+			after = version.number
+			pageCount++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read the document's versions: %w", err)
+		}
+		rows.Close()
+		if pageCount < storedOrderVersionPage {
+			return out, nil
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's versions: %w", err)
-	}
-	return versions, nil
 }
 
 func rewrittenHistory(versions []storedVersion, first, last, count int64) string {
@@ -562,29 +577,35 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	for number := range respelled {
 		numbers = append(numbers, number)
 	}
-	rows, err := tx.Query(ctx, `
-		select v.number, coalesce(`+versions.TextOf("v")+`, ''), coalesce(`+versions.SchemaVersionOf("v")+`, 0)
-		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
-	`, artifactID, numbers)
-	if err != nil {
-		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
-	}
-	defer rows.Close()
+	slices.Sort(numbers)
 	readsAsFold := make(map[int]bool, len(respelled))
-	for rows.Next() {
-		var version versions.Stored
-		if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
-			return fmt.Errorf("scan a document version's markdown: %w", err)
+	query := `
+		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0)
+		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
+	`
+	for chunk := range slices.Chunk(numbers, storedOrderVersionPage) {
+		rows, err := tx.Query(ctx, query, artifactID, chunk)
+		if err != nil {
+			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 		}
-		if version.Admit() != nil {
-			continue
+		for rows.Next() {
+			var version versions.Stored
+			if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan a document version's markdown: %w", err)
+			}
+			if version.Admit() != nil {
+				continue
+			}
+			if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+				readsAsFold[version.Number] = true
+			}
 		}
-		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
-			readsAsFold[version.Number] = true
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
+		rows.Close()
 	}
 	kept := report.Mismatches[:0]
 	for _, mismatch := range report.Mismatches {
