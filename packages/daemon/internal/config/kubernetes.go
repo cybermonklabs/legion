@@ -241,9 +241,14 @@ type AgentSecretsConfig struct {
 	Audience           string
 	TokenExpirySeconds int
 	ExchangeAudience   string
+	LauncherService    string
 }
 
 const DefaultAgentSecretsAudience = "cipher"
+
+const DefaultLauncherService = "legion-daemon"
+
+var launcherServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
 const (
 	agentSecretsKey           = kubernetesKey + ".agent_secrets"
@@ -266,7 +271,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if fields["operator"] != nil {
 		return nil, fmt.Errorf("%s.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key", agentSecretsKey)
 	}
-	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds}
+	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds, LauncherService: DefaultLauncherService}
 	if block.URL, err = requiredString(fields["url"], agentSecretsKey+".url", ""); err != nil {
 		return nil, err
 	}
@@ -301,6 +306,14 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 			return nil, fmt.Errorf("%s.token_expiry_seconds must be between %d and %d", agentSecretsKey, minTokenExpirySeconds, maxTokenExpirySeconds)
 		}
 		block.TokenExpirySeconds = *expiry
+	}
+	if service, err := optionalString(fields["launcher_service"], agentSecretsKey+".launcher_service"); err != nil {
+		return nil, err
+	} else if service != "" {
+		if !launcherServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name", agentSecretsKey)
+		}
+		block.LauncherService = service
 	}
 	exchange, err := optionalString(fields["exchange_audience"], agentSecretsKey+".exchange_audience")
 	if err != nil {

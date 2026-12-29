@@ -14,6 +14,9 @@ Stored logs and rolled-back processes can also hold the same fields as slog text
 A saved search for the text form, such as `msg="dispatch: request"` or `elapsed_ms=`, finds no JSON line: search for `jsonPayload.message="dispatch: request"` and the other `jsonPayload` fields.
 Match the message whole, because the previous-shared-token warning starts with the same words.
 
+`commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
+It is empty for a build with no commit stamp.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
