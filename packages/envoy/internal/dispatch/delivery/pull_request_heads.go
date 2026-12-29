@@ -210,8 +210,9 @@ func markHeadNotStored(err error) error {
 }
 
 // UpsertPullRequestHead writes one pull request's head row. An event older than the one the row
-// already holds changes nothing: GitHub redelivers and the reconcile reads concurrently, so the
-// row keeps the newest `updated_at` either has seen rather than whichever write landed last.
+// already holds changes nothing, but for a whole history's credit over a cut list's (below): GitHub
+// redelivers and the reconcile reads concurrently, so the row keeps the newest `updated_at` either
+// has seen rather than whichever write landed last.
 // Every writer carries one — the envelope its own, the reconcile and the read-through the
 // pull request's `updated_at` as GitHub answered it — so a write with no event time is only one
 // whose envelope carried none; it always applies, as does one landing on a row that has none.
@@ -257,10 +258,17 @@ func markHeadNotStored(err error) error {
 // are its whole history's. Otherwise a write that holds no results read's memo (CommitMessageReads)
 // reads its whole history once (readHeadHistory) and files its keys, and any other write, the
 // read-through of a recorded result among them (ReadThroughCommitPulls), credits from the list,
-// files no keys and stores the digest of no inputs, so no later event keeps that credit. A pull
-// request that has not merged is credited from the commits its write reads, a comparison cut at its
-// page bound included, and files their keys; its envelopes take the keys stored before they read
-// (recordPullRequestHead), and its refresh never does.
+// files no keys and stores the digest of no inputs, so no later event keeps that credit. A complete
+// write of a merged head that files keys, whose messages are therefore its whole history
+// (creditsWholeHistory), replaces such a credit, one with the digest of no inputs and no keys under
+// wholeHistoryKeysVersion at its head and base, whatever the two event times: where the event-time
+// guard refuses the write, it writes the row's issue and source alone (replaceCutListCredit), and
+// then files its keys and digest, appends the move and follows the delivery row as an applied write
+// does. The row keeps its other columns as the guard left them, its event time and read time
+// included, so its event time never moves back; the guard still orders two credits of the same
+// kind. A pull request that has not merged is credited from the commits its write reads, a
+// comparison cut at its page bound included, and files their keys; its envelopes take the keys
+// stored before they read (recordPullRequestHead), and its refresh never does.
 //
 // A complete write, one that read every source its issue can come from and stamps the row read,
 // stores the digest of the inputs other than the commits (read_inputs_digest, readInputsDigest).
@@ -278,13 +286,14 @@ func markHeadNotStored(err error) error {
 // (the intake's delivery write, partial completion and the attribution backfill:
 // storeWholeHistory) writes the head row from that read and the pull request GitHub answered it
 // with, a missing row included: it credits the issue the whole history names and files its keys,
-// under the lock and the event-time guard every write takes, and leaves the delivery row to the
-// step, which writes it itself. A row whose attribution is incomplete it leaves incomplete,
-// unread and holding its issue, and files the keys alone, so the next refresh decides the row
-// from them and reads no history. A complete write of a merged head from a list that may be cut
-// (a results write, the read-through of a recorded result: PullRequestHead.cutList) judges its
-// issue again under the lock from the keys a whole read stored at its head and base after its own
-// read, where there are such keys, so it never replaces the issue a whole read gave the row.
+// under the lock and the event-time guard every write takes, but over a cut list's credit whatever
+// its event time (above), and leaves the delivery row to the step, which writes it itself. A row
+// whose attribution is incomplete it leaves incomplete, unread and holding its issue, and files the
+// keys alone, so the next refresh decides the row from them and reads no history. A complete write
+// of a merged head from a list that may be cut (a results write, the read-through of a recorded
+// result: PullRequestHead.cutList) judges its issue again under the lock from the keys a whole read
+// stored at its head and base after its own read, where there are such keys, so it never replaces
+// the issue a whole read gave the row.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -401,8 +410,8 @@ func markHeadNotStored(err error) error {
 // The events are appended only where this write may replace the row's issue (AttributionComplete
 // above), and only where it did: the row's issue is read under its own lock before the write, and
 // the two are compared after it. An incomplete write cannot move an attribution, a write the
-// event-time guard refused changed no row, and a write that stores the issue the row already
-// held moved nothing — none of the three appends anything.
+// event-time guard refused changed no row unless it replaced a cut list's credit, and a write that
+// stores the issue the row already held moved nothing — none of the three appends anything.
 //
 // An applied upsert batches the event appends with the unpark of the owed link read, and a
 // complete one, but a delivery step's, then writes the head row's issue to the pull request's
@@ -569,6 +578,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	applied, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
+	}
+	if !applied && head.creditsWholeHistory() {
+		if applied, err = replaceCutListCredit(ctx, tx, head); err != nil {
+			return headWritten{}, err
+		}
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
 	if applied {
@@ -1017,6 +1031,29 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	return applied, nil
+}
+
+func (head PullRequestHead) creditsWholeHistory() bool {
+	return head.AttributionComplete && head.State == "merged" && head.commitKeys != nil
+}
+
+const replaceCutListCreditQuery = `
+	with replaced as (
+		update pull_request_heads set issue_key = $5, attribution_source = $6
+		where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4 and state = 'merged'
+			and attribution_complete and read_inputs_digest = ''
+			and (commit_keys_version is distinct from $7 or commit_keys_head is distinct from head_sha
+				or commit_keys_base is distinct from base_ref)
+		returning 1)
+	select exists (select from replaced)`
+
+func replaceCutListCredit(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
+	var replaced bool
+	if err := db.QueryRow(ctx, replaceCutListCreditQuery, head.Repo, head.Number, head.HeadSHA, head.BaseRef,
+		head.IssueKey, head.AttributionSource, wholeHistoryKeysVersion).Scan(&replaced); err != nil {
+		return false, fmt.Errorf("%w: replace the cut list's credit of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+	}
+	return replaced, nil
 }
 
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
