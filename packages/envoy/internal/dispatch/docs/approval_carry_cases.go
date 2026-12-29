@@ -149,7 +149,12 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		var stripped pmdoc.BlockValues
-		for _, name := range pmdoc.ServerAttributes(node.Type) {
+		attributes, _ := pmdoc.BlockTypeAttributes(node.Type)
+		for _, attribute := range attributes {
+			name := attribute.Name
+			if pmdoc.BlockAttributeReadRule(node.Type, name) != pmdoc.AttributeNotServed {
+				continue
+			}
 			if _, held := node.Attrs.Block[name]; held {
 				if stripped == nil {
 					stripped = maps.Clone(node.Attrs.Block)

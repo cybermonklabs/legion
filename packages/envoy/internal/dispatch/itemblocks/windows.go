@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -64,6 +65,7 @@ func DocumentWindows(title string, blocks []WindowBlock) []Window {
 		}
 	}
 	for _, block := range blocks {
+		block.Text = pmdoc.WithoutUnservedAttributes(block.Text)
 		if block.Type == headingType {
 			flush()
 			context = title

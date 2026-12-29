@@ -1231,7 +1231,7 @@ func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]
 // that answered (api's search record), and it is an input of the search's pipeline version
 // (api's searchPipelineInputs), so a change of the embedded text changes the version a record
 // names.
-const EmbeddedTextVersion = 1
+const EmbeddedTextVersion = 2
 
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
 // transaction, which holds the document's owner, and stamps the state those blocks are in
@@ -1423,6 +1423,10 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 	if err != nil {
 		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
+	enqueue := "embeddings_enqueue_window"
+	if kind == DocumentWindowKind {
+		enqueue = "embeddings_enqueue_document_window"
+	}
 	return `
 		with state as (
 			` + state.query + `
@@ -1438,7 +1442,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
 		)
-		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
+		select ` + enqueue + `($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
