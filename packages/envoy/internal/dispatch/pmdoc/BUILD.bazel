@@ -127,6 +127,7 @@ go_library(
         "update.go",
         "valid_document.go",
         "version_source.go",
+        "version_source_spans.go",
         "walk.go",
         "whole_addresses.go",
         "work.go",
