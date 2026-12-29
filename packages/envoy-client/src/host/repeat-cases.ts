@@ -50,6 +50,8 @@ const RETRY: HandledIdentity = {
   eventId: "post-2",
   person: { ...PERSON, attempt: 2 },
 };
+const SENT_KEY = `agent.${RECIPIENT}.${PERSON.id}:${PERSON.target}:${PERSON.mode}`;
+const OWN_TURNS = [{ resource: "message" }, { resource: "comment", direct: true }] as const;
 const { dedupeKey: _postKey, ...KEYLESS_POST } = POST;
 const { dedupeKey: _retryKey, ...KEYLESS_RETRY } = RETRY;
 
@@ -242,4 +244,15 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     hours: 100,
     repeats: true,
   },
+  ...OWN_TURNS.map((post) => ({
+    name: `a person's Retry of a ${post.resource} under the key that ends in its attempt's number`,
+    held: { ...POST, dedupeKey: SENT_KEY, person: { ...PERSON, ...post } },
+    next: {
+      ...RETRY,
+      dedupeKey: `${SENT_KEY}:2`,
+      person: { ...PERSON, ...post, attempt: 2 },
+    },
+    hours: 1,
+    repeats: false,
+  })),
 ];
