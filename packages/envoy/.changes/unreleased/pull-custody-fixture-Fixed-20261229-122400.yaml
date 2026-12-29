@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The multi-process delivery fixtures include GitHub repository and pull request identities,
+  so an identity refresh does not count as a second handling in the custody proof.
+time: 2026-12-29T12:24:00Z
+custom:
+  Issue: INFRA-7385
