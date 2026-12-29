@@ -2,8 +2,6 @@ name: Plan and reserve package releases
 on:
   workflow_call:
     outputs:
-      planned:
-        value: ${{ jobs.plan_releases.outputs.planned }}
       plan:
         value: ${{ jobs.reserve_releases.outputs.plan }}
       legion_state:
@@ -41,9 +39,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read
     outputs:
-      planned: ${{ steps.admission.outputs.admitted }}
       plan: ${{ steps.plan.outputs.plan }}
       legion_notes: ${{ steps.plan.outputs.legion_notes }}
       legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
@@ -56,30 +52,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          path: release-admission
-          persist-credentials: false
-          sparse-checkout: .github/scripts/release-admission.sh
-          sparse-checkout-cone-mode: false
-      - name: Admit this source before planning
-        id: admission
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.admission.outputs.admitted == 'true'
-        with:
-          ref: ${{ github.sha }}
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
       - name: Read main history for release planning
-        if: steps.admission.outputs.admitted == 'true'
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
       - uses: ./.github/actions/install-changie
-        if: steps.admission.outputs.admitted == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.admission.outputs.admitted == 'true'
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -87,12 +66,12 @@ jobs:
           cache: false
       - name: Plan every release
         id: plan
-        if: steps.admission.outputs.admitted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
           plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
@@ -165,14 +144,11 @@ jobs:
           path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        if: steps.admission.outputs.admitted == 'true'
         run: .github/scripts/release-push.sh no-credential
 
   reserve_releases:
     needs: plan_releases
-    if: >-
-      always() && !cancelled() && needs.plan_releases.result == 'success' &&
-      needs.plan_releases.outputs.planned == 'true'
+    if: always() && !cancelled() && needs.plan_releases.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none

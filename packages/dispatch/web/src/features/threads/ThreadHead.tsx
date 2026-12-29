@@ -25,6 +25,7 @@ import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
 import { PaneItemHead, usePaneItemHead } from "../inbox/pane-item-nav";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useControlName } from "../inbox/useControlName";
+import { useWithinIssue } from "../inbox/within-issue";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -83,7 +84,8 @@ export function ThreadHead({
   const needsIssue = issue !== undefined && (issueStatus === undefined || priority === undefined);
   const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: needsIssue });
   const status = issueStatus ?? issueRead.data?.status;
-  const showOwner = !inReadingView && owner !== null;
+  const within = useWithinIssue(issue?.key);
+  const showOwner = !inReadingView && owner !== null && !within;
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);

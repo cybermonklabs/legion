@@ -1,3 +1,4 @@
+import { KindGlyph } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -20,9 +21,11 @@ export function AskAvatar({ actor }: { actor: Actor }): ReactNode {
       className={`grid size-[20px] shrink-0 place-items-center text-xs font-semibold ${actor.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
       data-ask-avatar=""
     >
-      {actor.kind === "session" && text.label(actor).startsWith("session:")
-        ? "✦"
-        : text.initials(actor)}
+      {actor.kind === "session" && text.label(actor).startsWith("session:") ? (
+        <KindGlyph kind="agent" />
+      ) : (
+        text.initials(actor)
+      )}
     </span>
   );
 }

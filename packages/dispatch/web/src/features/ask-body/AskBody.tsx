@@ -103,6 +103,7 @@ import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
+import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
@@ -473,7 +474,12 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const host: "card" | "document" = inBlock ? "document" : "card";
+  const onCard = host === "card";
+  const ownWording = onCard ? (original?.body ?? draft) : (draft ?? original?.body);
+  const drafting = onCard && (rewriting.running || rewriting.revealing);
+  const questionBox = useGrowingBox(drafting, onCard && ownWording !== undefined);
+  const optionsBox = useGrowingBox(drafting, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -917,7 +923,7 @@ export function AskBody({
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
         aria-disabled={refusing || undefined}
-        className="mt-3 min-w-0 space-y-2"
+        className="min-w-0 space-y-2"
         ref={optionsRef}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
@@ -1065,20 +1071,35 @@ export function AskBody({
   const question =
     inBlock && ownWording === undefined ? null : (
       <div
+        aria-busy={drafting || undefined}
+        aria-live={onCard ? "polite" : undefined}
         className={`min-w-0 basis-full ${questionClass}`}
         data-ask-card-words={inBlock ? undefined : ""}
         data-ask-header={framed && !inBlock ? "" : undefined}
         data-ask-question=""
+        data-ask-wording={onCard ? (ownWording === undefined ? "saved" : "shown") : undefined}
+        ref={onCard ? questionBox : undefined}
       >
-        {renderText({
-          markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-          source,
-          surface: "ask-card-question",
-          tree:
-            ownWording === undefined && blockQuestion === undefined && !inBlock
-              ? displayedAsk.question_tree
-              : undefined,
-        })}
+        {onCard ? (
+          <div className="flow-root">
+            {renderText({
+              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+              source,
+              surface: "ask-card-question",
+              tree:
+                ownWording === undefined && blockQuestion === undefined
+                  ? displayedAsk.question_tree
+                  : undefined,
+            })}
+          </div>
+        ) : (
+          renderText({
+            markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+            source,
+            surface: "ask-card-question",
+            tree: undefined,
+          })
+        )}
       </div>
     );
   const about = (
@@ -1178,7 +1199,11 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {approvalFoot === undefined ? options : null}
+      {approvalFoot !== undefined || options === null ? null : (
+        <div className="mt-3" ref={optionsBox}>
+          {options}
+        </div>
+      )}
       {documentPanel === undefined ? null : (
         <div className="mt-4" data-ask-documents={framed ? "" : undefined}>
           {documentPanel}

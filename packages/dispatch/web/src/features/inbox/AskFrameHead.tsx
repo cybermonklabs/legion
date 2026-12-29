@@ -1,3 +1,4 @@
+import { KindGlyph } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -86,14 +87,6 @@ export function askKind(ask: OwnedAsk): AskKind {
   return isDecisionAsk(ask) ? "decision" : "question";
 }
 
-const KIND_GLYPHS: Record<AskKind, string> = {
-  agent: "✦",
-  approval: "✓",
-  comment: "❝",
-  decision: "◆",
-  message: "✉\uFE0E",
-  question: "?",
-};
 const KIND_WORDS: Record<AskKind, string> = {
   agent: "Agent message",
   approval: "Approval request",
@@ -110,7 +103,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
       data-ask-glyph=""
     >
-      {KIND_GLYPHS[kind]}
+      <KindGlyph kind={kind} />
     </span>
   );
 }

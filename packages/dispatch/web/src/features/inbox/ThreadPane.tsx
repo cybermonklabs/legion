@@ -22,6 +22,7 @@ import {
   type TurnActions,
 } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
+import { WithinIssueContext } from "./within-issue";
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
 
@@ -265,6 +266,22 @@ export function AskThreadPane({
 }
 
 export function ThreadPane({
+  thread,
+  turnActions,
+  withinIssue,
+}: {
+  thread: MyReplyRow;
+  turnActions?: TurnActions;
+  withinIssue?: string;
+}): ReactNode {
+  return (
+    <WithinIssueContext.Provider value={withinIssue}>
+      <ThreadPaneContent thread={thread} turnActions={turnActions} />
+    </WithinIssueContext.Provider>
+  );
+}
+
+function ThreadPaneContent({
   thread,
   turnActions,
 }: {
