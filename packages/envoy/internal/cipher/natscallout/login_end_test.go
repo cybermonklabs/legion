@@ -459,5 +459,7 @@ func TestAServiceTokenThatEndsDuringTheHoldReadIsRefused(t *testing.T) {
 		conn.Close()
 	}
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the token had expired by the end of the hold read")
-	require.Equal(t, 1, hubReadRefusals(server, "the login has no time left"))
+	testwait.Eventually(t, "the hub's line of the refusal", func() bool {
+		return hubReadRefusals(server, "the login has no time left") == 1
+	})
 }

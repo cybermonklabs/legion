@@ -1,5 +1,5 @@
 kind: Fixed
-body: NATS login credentials retain their allotted lifetime when the authorization service takes time to answer.
+body: A NATS login is no longer cut short by the time the authorization service takes to decide it.
 time: 2026-12-29T19:43:49Z
 custom:
   Issue: INFRA-4143

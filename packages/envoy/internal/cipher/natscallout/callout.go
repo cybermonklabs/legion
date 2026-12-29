@@ -509,7 +509,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	if !decision.Expires.After(now) {
+	if !decision.Expires.After(now.Round(0)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires)
