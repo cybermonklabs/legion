@@ -24,10 +24,11 @@ const CIRepairReadsPerPass = 100
 // RepairStep publishes repair answers from receipt-backed loss recovery and live CI copies.
 // Reconciliation owns the receipt scans and the copy intake owns the targeted suite reads.
 type RepairStep struct {
-	Pool         *store.Pool
-	Publisher    *lanerepair.Publisher
-	ReadsPerPass int
-	Logger       *slog.Logger
+	Pool              *store.Pool
+	Publisher         *lanerepair.Publisher
+	ReadsPerPass      int
+	Logger            *slog.Logger
+	SuiteWebhookGrace time.Duration
 
 	suiteReads sync.Map
 }

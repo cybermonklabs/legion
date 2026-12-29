@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -182,7 +183,10 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 	waitIntakes()
 }
 
-const ciRepairUserAgent = "envoy-dispatch-ci-repair"
+const (
+	ciRepairUserAgent       = "envoy-dispatch-ci-repair"
+	ciRepairSuiteWebhookLag = 10 * time.Second
+)
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string) (*cievents.RepairStep, error) {
@@ -195,5 +199,7 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers(), RawStream: rawStream}
-	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
+	step := cievents.NewRepairStep(database.Pool, publisher, slog.Default())
+	step.SuiteWebhookGrace = ciRepairSuiteWebhookLag
+	return step, nil
 }

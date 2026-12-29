@@ -23,6 +23,8 @@ const (
 	suiteReadPublished        = "ci_check_suite_read_published"
 	suiteReadWaitsForWorkflow = "ci_check_suite_read_waits_for_workflow"
 	suiteReadTimeout          = 30 * time.Second
+	suiteWebhookPoll          = 500 * time.Millisecond
+	suiteAbsentPatience       = 10 * time.Minute
 	workflowCompletionNeed    = "2"
 	missingCheckSuiteNeed     = "9"
 )
@@ -48,13 +50,15 @@ type suiteRepairTrigger struct {
 	updated         *time.Time
 	epoch           int64
 	seq             uint64
+	published       time.Time
 }
 
 func suiteRepairOf(msg Message) (suiteRepairTrigger, bool) {
 	if msg.Repair != nil || msg.Replayed || msg.Envelope.Source != "github" || !strings.HasSuffix(msg.Subject, ".completed") {
 		return suiteRepairTrigger{}, false
 	}
-	trigger := suiteRepairTrigger{object: lanerepair.Object{Kind: contracts.GithubCheckSuite}, epoch: msg.StreamEpoch, seq: msg.StreamSeq}
+	trigger := suiteRepairTrigger{object: lanerepair.Object{Kind: contracts.GithubCheckSuite}, epoch: msg.StreamEpoch, seq: msg.StreamSeq,
+		published: msg.PublishedAt}
 	switch msg.Kind {
 	case contracts.GithubCheckRun:
 		in, err := incomingOf(msg)
@@ -222,10 +226,14 @@ type suiteRepairFlight struct {
 }
 
 func (s *RepairStep) finishSuiteRead(ctx context.Context, trigger suiteRepairTrigger, held HeldMessage) {
-	ctx, cancel := context.WithTimeout(ctx, suiteReadTimeout)
-	defer cancel()
 	settle := held.Ack
-	if err := s.shareSuiteRead(ctx, trigger); err != nil {
+	err := s.awaitSuiteWebhook(ctx, trigger)
+	if err == nil {
+		readCtx, cancel := context.WithTimeout(ctx, suiteReadTimeout)
+		err = s.shareSuiteRead(readCtx, trigger)
+		cancel()
+	}
+	if err != nil {
 		s.log().Warn("dispatch ci suite repair: read remains due", "repo", trigger.object.Repo,
 			"sha", trigger.object.HeadSHA, "suite", trigger.object.ID, "attempt", trigger.object.Attempt, "error", err)
 		settle = held.HandBack
@@ -233,6 +241,23 @@ func (s *RepairStep) finishSuiteRead(ctx context.Context, trigger suiteRepairTri
 	if err := settle(); err != nil {
 		s.log().Warn("dispatch ci suite repair: settle the copy", "stream_seq", held.StreamSeq, "error", err)
 	}
+}
+
+func (s *RepairStep) awaitSuiteWebhook(ctx context.Context, trigger suiteRepairTrigger) error {
+	until := trigger.published.Add(s.SuiteWebhookGrace)
+	for time.Now().Before(until) {
+		var absent bool
+		if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from ci_check_suites where check_suite_id = $1)`,
+			trigger.object.ID).Scan(&absent); err != nil || !absent {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(suiteWebhookPoll, time.Until(until))):
+		}
+	}
+	return nil
 }
 
 func (s *RepairStep) shareSuiteRead(ctx context.Context, trigger suiteRepairTrigger) error {
@@ -281,6 +306,9 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 	case answer.Status >= http.StatusInternalServerError, answer.Status == http.StatusTooManyRequests,
 		answer.Status == http.StatusForbidden, answer.Status == http.StatusRequestTimeout:
 		return fmt.Errorf("GitHub returned HTTP %d during %s", answer.Status, answer.Phase)
+	case (answer.Status == http.StatusNotFound || answer.Status == http.StatusGone) &&
+		time.Since(trigger.published) < suiteAbsentPatience:
+		return fmt.Errorf("GitHub returned HTTP %d during %s before the suite could exist there", answer.Status, answer.Phase)
 	}
 	hasBody := answer.Status == http.StatusOK && !answer.TooLarge
 	target, err := trigger.pending(ctx, s.Pool, hasBody, false)
