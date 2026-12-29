@@ -9,8 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -56,9 +55,9 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{ bustest.NoBatches }
+type censusStream struct{ envoybustest.NoBatches }
 
-func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
+func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 
 func (censusStream) Connected() bool { return true }
 
@@ -70,7 +69,7 @@ func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-cha
 	return acknowledged()
 }
 
-func (censusStream) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return acknowledged()
 }
 

@@ -11,6 +11,7 @@ import (
 )
 
 type (
+	NoBatches       = bustest.NoBatches
 	UnreadableReads = bustest.UnreadableReads
 	StoredRead      = bustest.StoredRead
 )
