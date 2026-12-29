@@ -1,7 +1,6 @@
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
-load("@registry_head_digest//:digest.bzl", "HEAD_DIGEST")
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
 load(":head_bazel_test.bzl", "patch_build_files_test", "registry_head_files_test")
@@ -34,8 +33,11 @@ registry_test_files_test(
 
 genquery(
     name = "inputs_loads",
-    expression = 'filter("(legion_workspace_packages|registry_head_digest)//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads))',
-    scope = ["//tools/moves/internal/registryloads"],
+    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/sealedbazel:all_files))',
+    scope = [
+        "//tools/moves/internal/registryloads",
+        "//tools/moves/internal/sealedbazel:all_files",
+    ],
 )
 
 write_file(
@@ -50,7 +52,7 @@ write_file(
 diff_test(
     name = "inputs_loads_test",
     size = "small",
-    failure_message = "inputs.bzl, or a .bzl file it loads, loads a file that changes with the tree: ci would select every target that uses @bun whenever it does (the docstring of inputs.bzl)",
+    failure_message = "inputs.bzl, or a .bzl file it loads, loads a file of @legion_workspace_packages: ci would select every target that uses @bun whenever a package is added or removed (the docstring of inputs.bzl)",
     file1 = ":inputs_loads_want",
     file2 = ":inputs_loads",
 )
@@ -64,7 +66,6 @@ go_module_proxy(
 registry_gazelle_cache(
     name = "gazelle_cache",
     bazel = "@registry_head_bazel//:bazel",
-    head_digest = HEAD_DIGEST,
     modules = ":head_modules",
     repository_cache = "@registry_head_bazel//:repository_cache",
     repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
