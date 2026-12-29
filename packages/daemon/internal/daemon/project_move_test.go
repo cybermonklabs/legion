@@ -287,7 +287,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		if len(applied) != len(readyFacts) {
 			missing := []string{}
 			for _, fact := range readyFacts {
-				if !slices.Contains(applied, fact) {
+				if !applied[fact] {
 					missing = append(missing, fmt.Sprintf("%s at generation %d", readyOf[fact], m.claimsNow()[readyOf[fact]].generation))
 				}
 			}
