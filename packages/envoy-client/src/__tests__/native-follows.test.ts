@@ -1088,7 +1088,7 @@ test("rule 13: what the host names after its list is no longer asked for still g
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T"] };
   const first = send(forgotten(newFollows({ changes: [], isNew: false, savedList })));
   const again = send(retryList(first.state));
-  const lower: ListAnswer = { status: "changed", list: list(12) };
+  const lower: ListAnswer = changed(list(12));
   let state = takeAnswer(again.state, first.call, lower, 0, () => 0);
   expect(state.whole).toBe("wanted");
   state = saved(takeAnswer(state, again.call, stored(list(13, ["T"])), 0, () => 0));
