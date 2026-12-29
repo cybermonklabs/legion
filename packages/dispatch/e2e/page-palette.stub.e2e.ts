@@ -151,7 +151,6 @@ async function readPalettes(page: Page): Promise<Palettes> {
           surface: details.backgroundColor,
           "surface-recessed": pageBackground,
           text: inkOf(issuePage),
-          "text-disabled": quietInk,
           "text-muted": details.color,
         },
       };
