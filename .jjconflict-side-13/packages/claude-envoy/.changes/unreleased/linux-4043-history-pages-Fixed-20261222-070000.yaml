@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A live view's history page of a long session no longer holds the session for its whole
+    transcript in one call: the agent stream indexes the transcript's rows in place order a slice
+    of the event loop at a time, and reads only the page's rows from that index. A Codex session's
+    history hands the same array as it grows, so a later page walks only the rows it gained; a
+    Claude Code session's reader builds a new array on each read, so each page indexes the whole
+    transcript again, in slices. A row the source draws again in place is sent as it reads now.
+time: 2026-12-22T07:00:00Z
+custom:
+    Issue: LINUX-4043

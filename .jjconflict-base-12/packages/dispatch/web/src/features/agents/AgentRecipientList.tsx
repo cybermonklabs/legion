@@ -1,0 +1,60 @@
+import { type ReactNode, useRef, useState } from "react";
+
+import { MultiSelect } from "../../components/MultiSelect";
+import { useCachedAgentText } from "../refs/AgentName";
+import { registeredAgent, useAgentRows } from "../refs/agent-registry";
+
+interface AgentRecipientListProps {
+  readonly disabled?: boolean;
+  readonly label: string;
+  readonly onChange: (selected: string[]) => void;
+  readonly selected: readonly string[];
+  readonly triggerClassName?: string;
+}
+
+export function AgentRecipientList({
+  disabled,
+  label,
+  onChange,
+  selected,
+  triggerClassName,
+}: AgentRecipientListProps): ReactNode {
+  const { agents, isError, isPending, refetch } = useAgentRows();
+  const text = useCachedAgentText();
+  const [open, setOpen] = useState(false);
+  const seen = useRef<Map<string, string> | null>(null);
+  seen.current ??= new Map();
+  const titles = seen.current;
+  for (const agent of agents) titles.set(agent.session_id, agent.title);
+
+  const options = [
+    ...agents.map((agent) => agent.session_id),
+    ...selected.filter((sessionId) => registeredAgent(agents, sessionId) === undefined),
+  ];
+
+  return (
+    <MultiSelect
+      disabled={disabled}
+      emptyMessage={
+        isPending
+          ? "Loading agents…"
+          : agents.length === 0
+            ? "No agent is connected."
+            : "No agent matches that."
+      }
+      error={isError ? "Could not load agents." : null}
+      label={label}
+      onChange={onChange}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) void refetch();
+      }}
+      open={open}
+      optionLabel={(sessionId) => text.sessionText(sessionId, titles.get(sessionId))}
+      options={options}
+      searchLabel="Search agents"
+      selected={selected}
+      triggerClassName={triggerClassName}
+    />
+  );
+}
