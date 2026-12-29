@@ -509,7 +509,12 @@ jobs:
                 exit 1
               fi
             fi
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            selected="$RUNNER_TEMP/affected-targets.txt"
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+            if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
+              printf '%s\n' '//packages/envoy:squawk_migrations' >> "$selected"
+              LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi

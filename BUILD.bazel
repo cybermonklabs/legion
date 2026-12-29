@@ -933,6 +933,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/host-abi:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
