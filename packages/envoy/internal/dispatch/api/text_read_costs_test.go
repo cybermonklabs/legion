@@ -560,7 +560,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 		closeIdle(separate)
 	}
-	conn, err := r.pool.Acquire(ctx)
+	conn, err := r.pool.AcquireJudged(ctx)
 	if err != nil {
 		t.Fatalf("dial the counted connection: %v", err)
 	}

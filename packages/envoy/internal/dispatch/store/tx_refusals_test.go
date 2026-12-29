@@ -50,9 +50,9 @@ func scanRows(rows pgx.Rows, see func(pgx.Rows) error) error {
 	return rows.Err()
 }
 
-// waysToRows is each way that a transaction lets its caller see rows, each of which gives them to see
-// once.
-func waysToRows(pool *store.Pool) []rowsWay {
+// waysToRows is each way that a transaction, or a pool in its place (bareTx), lets its caller see rows, each
+// of which gives them to see once.
+func waysToRows(senders map[string]batchSender) []rowsWay {
 	ways := []rowsWay{
 		{"Query", func(ctx context.Context, tx pgx.Tx, see func(pgx.Rows) error) error {
 			rows, err := tx.Query(ctx, threeRows)
@@ -107,7 +107,7 @@ func waysToRows(pool *store.Pool) []rowsWay {
 			item.Fn = func(results pgx.BatchResults) error { return read(results, see) }
 		}
 	}
-	for sender, send := range txBatchSenders(pool) {
+	for sender, send := range senders {
 		for _, name := range slices.Sorted(maps.Keys(ofResults)) {
 			ways = append(ways, rowsWay{sender + ", " + name, func(ctx context.Context, tx pgx.Tx, see func(pgx.Rows) error) error {
 				var batch pgx.Batch
@@ -151,7 +151,7 @@ func eachTransaction(t *testing.T, pool *store.Pool, test func(t *testing.T, ctx
 func TestTheRowsOfATransactionNeverGiveItsConnection(t *testing.T) {
 	t.Parallel()
 	pool := underTheCutDecorator(t, store.OpenTestStore(t).Pool)
-	ways := waysToRows(pool)
+	ways := waysToRows(txBatchSenders(pool))
 	eachTransaction(t, pool, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 		for _, way := range ways {
 			t.Run(way.name, func(t *testing.T) {
@@ -171,10 +171,51 @@ func TestTheRowsOfATransactionNeverGiveItsConnection(t *testing.T) {
 	})
 }
 
+type bareTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (b bareTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return b.pool.Query(ctx, sql, args...)
+}
+
+func (b bareTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return b.pool.QueryRow(ctx, sql, args...)
+}
+
+func TestTheRowsOfAPoolNeverGiveItsConnection(t *testing.T) {
+	t.Parallel()
+	pool := underTheCutDecorator(t, store.OpenTestStore(t).Pool)
+	senders := map[string]batchSender{
+		"Pool.SendBatch": func(ctx context.Context, _ pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+			return pool.SendBatch(ctx, batch)
+		},
+		"Pool.SendBatchInOneTrip": func(ctx context.Context, _ pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+			return pool.SendBatchInOneTrip(ctx, batch)
+		},
+	}
+	for _, way := range waysToRows(senders) {
+		t.Run(way.name, func(t *testing.T) {
+			seen := 0
+			err := way.read(t.Context(), bareTx{pool: pool}, func(rows pgx.Rows) error {
+				seen++
+				if !refusedByPanic(func() { rows.Conn() }) {
+					t.Error("the rows gave their connection")
+				}
+				return nil
+			})
+			if err != nil || seen != 1 {
+				t.Errorf("the rows were seen %d times, %v; want once", seen, err)
+			}
+		})
+	}
+}
+
 func TestTheRowsOfATransactionReadAsPgxReadsThem(t *testing.T) {
 	t.Parallel()
 	pool := underTheCutDecorator(t, store.OpenTestStore(t).Pool)
-	ways := waysToRows(pool)
+	ways := waysToRows(txBatchSenders(pool))
 	stop := errors.New("the caller stops at this row")
 	eachTransaction(t, pool, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 		usable := func(t *testing.T, after string) {

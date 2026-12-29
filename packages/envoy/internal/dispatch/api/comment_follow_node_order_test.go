@@ -97,12 +97,11 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 
 func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.Store) uint32 {
 	t.Helper()
-	conn, err := single.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
+	var pid uint32
+	if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the call's connection: %v", err)
 	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	return pid
 }
 
 func orderDeadlockNote(err error) string {
