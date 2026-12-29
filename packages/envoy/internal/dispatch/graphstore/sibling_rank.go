@@ -18,6 +18,17 @@ const (
 	treeUnderKinds  = `'` + KindIssue + `', ` + treePlacedKinds
 )
 
+// IsTreeUnderKind reports whether a part_of to a node of kind places a node in an issue's
+// conversation tree: one to the issue itself or to a node the tree places, and no part_of to a
+// document.
+func IsTreeUnderKind(kind string) bool {
+	switch kind {
+	case KindIssue, KindAsk, KindComment, KindMessage, KindRequirement, KindCheck, KindConstraint:
+		return true
+	}
+	return false
+}
+
 func treeReplied(kind, id string) string {
 	return `(exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
 			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))
