@@ -27,15 +27,18 @@ These cover whole waits that can span several upstream calls and shared database
 
 For one deployment and the same ten-minute measurement window, report these three results together.
 Apply the deployment's scrape-target selector to each expression.
-Before the window, send one request for each credential kind being measured to every selected process, then obtain a baseline scrape from those same targets.
-The warm-up requests create each credential's access series; exclude them from the measured window.
-The access sum, in seconds, is:
+Before the window, send one warm-up request for each credential being measured to every selected process.
+Wait for those requests to finish so each process has created the credentials' access series.
+Start the ten-minute window and take the first scrape from every selected process inside it.
+Only then issue the measured requests, and wait for all of them to return before taking the last scrape from those same processes, before the window ends.
+The first and last scrapes must bracket all measured observations; keep the warm-up requests outside the window.
+The estimated access sum, in seconds, is:
 
 ```promql
 sum(increase(envoy_dispatch_auth_duration_seconds_sum[10m]))
 ```
 
-The number of excluded waits, by operation, is:
+The estimated number of excluded waits, by operation, is:
 
 ```promql
 sum by (operation) (
@@ -43,7 +46,7 @@ sum by (operation) (
 )
 ```
 
-Their p99, in seconds, by operation, is:
+Their estimated p99, in seconds, by operation, is:
 
 ```promql
 histogram_quantile(0.99,
@@ -55,10 +58,9 @@ histogram_quantile(0.99,
 
 Take each process's increase or rate before combining replicas so a restart is handled first.
 Use the same window and targets as the access sum.
-Prometheus extrapolates `increase`, so a window's reported count can be fractional.
-For an isolated run without restarts, subtract each process's baseline count from its end count for the exact invocation count.
+Prometheus extrapolates `increase` for each count and bucket series independently, so a window's reported count can be fractional.
 The p99 is a bucket estimate; with no observations it is `NaN`, not zero.
-Also report the count above `60` seconds if any, since the `+Inf` bucket gives no finite estimate above that bound.
+Also report the estimated count above `60` seconds, since the `+Inf` bucket gives no finite estimate above that bound.
 
 ```promql
 sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_count[10m]))
@@ -67,6 +69,13 @@ sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{l
 ```
 
 The selector accepts Prometheus 2's `le="60"` and Prometheus 3's normalized `le="60.0"`.
+Independent extrapolation can make this estimated difference nonzero even when no observed wait exceeded 60 seconds.
+It does not establish that a long wait occurred.
+For an isolated run without process restarts or unrelated observations, use the first and last scrapes that bracket the measured requests for exact access time and counts.
+For each process and measured credential, subtract the first `envoy_dispatch_auth_duration_seconds_sum` from its last value, then sum those differences for the access time.
+For each process and operation, subtract the first `_count` from the last `_count` for the invocation count.
+Separately subtract the first finite `_bucket` with the 60-second bound from its last value, accepting either `le="60"` or `le="60.0"`.
+Subtract that finite-bucket difference from the count difference for the exact number of waits above 60 seconds, then sum the results across the same selected processes.
 
 ### Combining replicas
 

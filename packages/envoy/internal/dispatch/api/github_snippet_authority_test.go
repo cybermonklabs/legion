@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -165,6 +166,11 @@ type snippetAuthorityRig struct {
 
 func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRig {
 	t.Helper()
+	return newSnippetAuthorityRigWithTracers(t, visibility, [2]pgx.QueryTracer{})
+}
+
+func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers [2]pgx.QueryTracer) *snippetAuthorityRig {
+	t.Helper()
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve(t)})
 	person := &snippetPrincipalIdentity{}
@@ -172,12 +178,14 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 		app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
 		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
 		metrics:     metrics.New(),
+		tracer:      tracers[0],
 	})
 	person.header = headerIdentity(database)
 	other, _, _, second := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
 		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
 		metrics:     metrics.New(),
+		tracer:      tracers[1],
 	})
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -475,10 +483,13 @@ func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string
 }
 
 // TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess holds each GitHub wait after arrival,
-// including a claim statement inside authority recheck. A shared recheck must observe both
+// including claim and authority statements inside recheck. A shared recheck must observe both
 // requests, including a request that loses another process's claim, and failed calls must still
 // be observed. Removing either call site's timer loses its count; timing only the shared work
-// loses the local waiter's observation. Timing the held claim as access leaves a span open.
+// loses the local waiter's observation. Timing either held statement as access leaves a span open.
+// The authority SQL also runs as request access, so its hold selects the detached recheck's
+// bounded context. Tracers go in before the servers start, since their background goroutines read
+// the store.
 func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 	t.Parallel()
 	t.Run("two_rechecks_in_one_request", func(t *testing.T) {
@@ -519,8 +530,8 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		name, operation                       string
-		fail, shared, otherProcess, statement bool
+		name, operation, statement string
+		fail, shared, otherProcess bool
 	}{
 		{name: "refresh/success", operation: "refresh_token"},
 		{name: "refresh/error", operation: "refresh_token", fail: true},
@@ -531,10 +542,25 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		{name: "recheck/shared/success", operation: "recheck_authority", shared: true},
 		{name: "recheck/shared/error", operation: "recheck_authority", fail: true, shared: true},
 		{name: "recheck/other_process", operation: "recheck_authority", shared: true, otherProcess: true},
-		{name: "recheck/held_statement", operation: "recheck_authority", statement: true},
+		{name: "recheck/held_statement", operation: "recheck_authority", statement: "insert into github_read_claims as c"},
+		{name: "recheck/held_authority_statement", operation: "recheck_authority", statement: "select clock_timestamp(), coalesce(g.generation, 0)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newSnippetAuthorityRig(t, "PUBLIC")
+			var held, refreshJoined *heldStatement
+			var tracers [2]pgx.QueryTracer
+			if row.statement != "" {
+				held = newHeldStatement(t, row.statement)
+				held.when = func(ctx context.Context, conn *pgx.Conn) bool {
+					_, bounded := ctx.Deadline()
+					return bounded && inARequest(ctx, conn)
+				}
+				tracers[0] = held
+			}
+			if row.operation == "refresh_token" && row.shared {
+				refreshJoined = newHeldStatement(t, "coalesce(refresh_claim_until > clock_timestamp(), false)")
+				tracers[1] = refreshJoined
+			}
+			rig := newSnippetAuthorityRigWithTracers(t, "PUBLIC", tracers)
 			for process := range rig.servers {
 				answer, _ := snippetAnswer(t, rig.response(t, process, "alice", snippetCommit, "main.go"))
 				requireLines(t, answer, snippetCommit, 10, 12)
@@ -559,12 +585,8 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				rig.github.mu.Unlock()
 			}
 			joined := make(chan struct{}, 2)
-			var refreshJoined *heldStatement
-			if row.operation == "refresh_token" && row.shared {
-				refreshJoined = newHeldStatement(t, "coalesce(refresh_claim_until > clock_timestamp(), false)")
+			if refreshJoined != nil {
 				refreshJoined.armed.Store(true)
-				rig.servers[1].deps.GitHubConnections = store.NewGitHubConnections(
-					storetest.Traced(t, rig.database.Pool, refreshJoined, nil), testSigningKey)
 			}
 			for _, served := range rig.servers {
 				served.githubSnippets.joined = func(key string) {
@@ -610,9 +632,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 			}
 			var arrived <-chan struct{}
 			var release func()
-			if row.statement {
-				held := newHeldStatement(t, "insert into github_read_claims as c")
-				rig.servers[0].deps.Store = storetest.TracedStore(t, rig.database, held)
+			if held != nil {
 				held.armed.Store(true)
 				arrived, release = held.reached, held.let
 			} else {
@@ -620,7 +640,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 			}
 			defer release()
 			timers := []*authTime{start(0)}
-			testwait.Receive(t, "the request's GitHub call or authority claim statement", arrived)
+			testwait.Receive(t, "the request's GitHub call or authority recheck statement", arrived)
 			want := []int64{1, 0}
 			if row.shared {
 				process := 0
