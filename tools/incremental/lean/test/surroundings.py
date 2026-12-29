@@ -171,10 +171,15 @@ def twice(one):
             running.wait()
 
 
+# what holds nothing of a record
+BODIES = {".c", ".ilean", "messages"}
+
+
 @dataclasses.dataclass
 class Case:
     """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
-    time, and `packages` are the directories of others whose modules are compared too."""
+    time, and `packages` are the directories of others whose modules are compared too. After the changes `unrecorded` Lake writes no
+    records, so there only `BODIES` are compared."""
 
     what: str
     files: dict
@@ -185,6 +190,7 @@ class Case:
     never: tuple = ()
     lake: bool = True
     packages: tuple = ()
+    unrecorded: tuple = ()
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -543,6 +549,7 @@ def toolchain_case(root):
             ("the first Lean, and the first definition", also(first, a(1))),
         ],
         lake=False,
+        unrecorded=("another Lean, and another definition", "the first definition", "another Lean"),
     )
 
 
@@ -598,13 +605,13 @@ class World:
                 try:
                     if count:
                         case.changes[count - 1][1](program)
-                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count))))
+                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), BODIES if what in case.unrecorded else None)))
                 except RuntimeError as why:
                     rows.append((name, program.name, what, "NOT JUDGED", str(why), {}))
             program.set = usual
         return rows
 
-    def judge(self, case, ours, right, is_later):
+    def judge(self, case, ours, right, is_later, only):
         """What a build came to, a reason, and what ran."""
         gives, says = right.given(), f": {complaint(ours.said)}"
         if ours.exit < 0:
@@ -614,11 +621,12 @@ class World:
         told = bool(case.says) and case.says in ours.said
         if right.exit and not ours.exit and not told:
             return "WRONG", f"it ends well, and the one from nothing does not: {complaint(right.said)}", ours.ran
-        wrong = {
-            module: sorted(part for part in ours.parts.get(module, {}).keys() | right.parts.get(module, {}).keys() if ours.parts.get(module, {}).get(part) != right.parts.get(module, {}).get(part))
-            for module in sorted(has)
-            if ours.parts.get(module) != right.parts.get(module)
-        }
+        parts_of = lambda build, module: {part: is_ for part, is_ in build.parts.get(module, {}).items() if not only or part in only}
+        wrong = {}
+        for module in sorted(has):
+            a, b = parts_of(ours, module), parts_of(right, module)
+            if a != b:
+                wrong[module] = sorted(part for part in a.keys() | b.keys() if a.get(part) != b.get(part))
         if wrong:
             return "WRONG", f"{ {module: (parts, 'compiled' if module in ours.ran else 'KEPT') for module, parts in wrong.items()} }", ours.ran
         if is_later and (kept := [module for module in case.never if module not in ours.ran]) and ours.has is not None:

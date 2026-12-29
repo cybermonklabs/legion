@@ -58,11 +58,12 @@ FAULTS = {
         ],
     ),
     "toolchain": (
-        "a file of the toolchain that is written during a build changes nothing",
-        [
-            ("compile.rs", "if keys.runtime.map(hex).as_deref() != runtime {", 'if keys.runtime.map(hex).as_deref() != runtime && !crate::fault("toolchain") {'),
-            ("plug.rs", "self.shared.project.toolchain_files.written().map_or(", 'self.shared.project.toolchain_files.written().filter(|_| !crate::fault("toolchain")).map_or('),
-        ],
+        "a file of the toolchain that is written during a build is none",
+        [("plug.rs", "self.shared.project.toolchain_files.written()?.display();", 'self.shared.project.toolchain_files.written().filter(|_| !crate::fault("toolchain"))?.display();')],
+    ),
+    "other-toolchain": (
+        "a file of the toolchain with other bytes counts as the one that the manifest lists",
+        [("toolchain.rs", "        (!self.changed.is_empty()).then(", '        (!self.changed.is_empty() && !crate::fault("other-toolchain")).then(')],
     ),
     "unsaid": (
         "a compile that read what its record does not say is kept by the record",
@@ -177,8 +178,9 @@ def names():
 
 
 def controls(command):
-    """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names()] if command else []
+    """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
+    toolchain: with those two faults `toolchain.py` has to fail."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name] if command else []
 
 
 def plant(root):
@@ -193,7 +195,7 @@ def plant(root):
     arms = "".join(f'        "{kind.lower()}" => Some(kind::{kind}),\n' for kind in KINDS)
     texts["lib.rs"] += LIB.replace("ARMS", arms)
     texts["engine/lib.rs"] += ENGINE_LIB
-    known = {name for name in re.findall(r'(?:crate|leanplug)::fault\("(\w+)"\)', "".join(texts.values()))}
+    known = {name for name in re.findall(r'(?:crate|leanplug)::fault\("([\w-]+)"\)', "".join(texts.values()))}
     if known != FAULTS.keys():
         sys.exit(f"these faults have no place, or no name: {sorted(known ^ FAULTS.keys())}")
     for name, text in texts.items():
