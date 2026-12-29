@@ -112,7 +112,7 @@ func TestPublishGenerationDoesNotIndexFailedImmutableUploads(t *testing.T) {
 }
 
 func TestPublishGenerationUsesNewestUsableTargetAndNeverMovesSequenceBackward(t *testing.T) {
-	for _, scenario := range []string{"same target", "older sequence", "withdrawn target", "missing target object"} {
+	for _, scenario := range []string{"same target", "newer sequence same target", "older sequence", "older sequence same target", "withdrawn target", "missing target object"} {
 		t.Run(scenario, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
 			sealed, entry := objectTestSealed(t)
@@ -140,9 +140,14 @@ func TestPublishGenerationUsesNewestUsableTargetAndNeverMovesSequenceBackward(t 
 			case "same target":
 				want = "skipped"
 				entry.RunSequence = loaded.RunSequence
+			case "newer sequence same target":
+				want = "skipped"
 			case "older sequence":
 				want = "superseded"
 				entry.Commit = objectTestTree
+				entry.RunSequence = loaded.RunSequence - 1
+			case "older sequence same target":
+				want = "superseded"
 				entry.RunSequence = loaded.RunSequence - 1
 			case "withdrawn target":
 				index.Withdrawn = []string{loaded.Generation}

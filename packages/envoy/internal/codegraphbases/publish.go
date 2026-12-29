@@ -267,7 +267,11 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 }
 
 func (s Store) publicationDecision(ctx context.Context, bucket, repo string, index Index, entry Entry) (string, error) {
-	for i := len(index.Entries) - 1; i >= 0; i-- {
+	last := len(index.Entries) - 1
+	if last >= 0 && entry.RunSequence < index.Entries[last].RunSequence {
+		return "superseded", nil
+	}
+	for i := last; i >= 0; i-- {
 		prior := index.Entries[i]
 		if EntryWithdrawn(index, prior) {
 			continue
@@ -284,7 +288,7 @@ func (s Store) publicationDecision(ctx context.Context, bucket, repo string, ind
 		}
 		break
 	}
-	if len(index.Entries) != 0 && entry.RunSequence <= index.Entries[len(index.Entries)-1].RunSequence {
+	if last >= 0 && entry.RunSequence == index.Entries[last].RunSequence {
 		return "superseded", nil
 	}
 	if slices.ContainsFunc(index.Entries, func(prior Entry) bool { return prior.Generation == entry.Generation }) {
