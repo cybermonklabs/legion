@@ -29,7 +29,7 @@ var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9]
 var policyHost = regexp.MustCompile(`^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::[0-9]+)?$`)
 
 func setPageHeaders(h http.Header, host, scripts, frame string) {
-	h.Set("Content-Security-Policy", contentPolicy(host, scripts)+"; "+frame)
+	setContentPolicy(h, host, scripts, frame)
 	if frame == framedByNone {
 		h.Set("X-Frame-Options", "DENY")
 	}
@@ -62,26 +62,36 @@ func conversationFramePolicy(origins []string) (string, error) {
 	return policy, nil
 }
 
-func contentPolicy(host, scripts string) string {
-	assets := servedFile(host, assetRoots[0]+"/")
+func setContentPolicy(h http.Header, host, scripts, frame string) {
+	named := policyHost.FindStringSubmatch(host)
+	if named != nil {
+		if address, err := netip.ParseAddr(named[1]); err == nil && address != netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+			named = nil
+		}
+	}
+	assets, pushLabel, worker := "'self'", "'self'", "'self'"
+	if named != nil {
+		assets = host + assetRoots[0] + "/"
+		pushLabel = host + pushLabelPath
+		worker = host + serviceWorkerPath
+	}
 	if scripts != "" {
 		scripts += " "
 	}
-	return "default-src 'self'; script-src " + scripts + assets + " " + servedFile(host, pushLabelPath) +
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
-		"; worker-src " + assets + " " + servedFile(host, serviceWorkerPath) +
-		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri " + cspReportsRoute
-}
-
-func servedFile(host, path string) string {
-	named := policyHost.FindStringSubmatch(host)
-	if named == nil {
-		return "'self'"
+	h.Set("Content-Security-Policy", "default-src 'self'; script-src "+scripts+assets+" "+pushLabel+
+		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'"+
+		"; worker-src "+assets+" "+worker+
+		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri "+cspReportsRoute+"; "+frame)
+	if named != nil {
+		return
 	}
-	if address, err := netip.ParseAddr(named[1]); err == nil && address != netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
-		return "'self'"
-	}
-	return host + path
+	// Wildcard IP matching is observed in Chromium/Firefox/WebKit but not promised by
+	// https://w3c.github.io/webappsec-csp/#match-hosts; a stricter browser fails closed
+	// rather than admitting uploads.
+	assets = "http://*:*" + assetRoots[0] + "/ https://*:*" + assetRoots[0] + "/"
+	h.Add("Content-Security-Policy", "script-src "+scripts+assets+" http://*:*"+pushLabelPath+" https://*:*"+pushLabelPath+
+		"; worker-src "+assets+" http://*:*"+serviceWorkerPath+" https://*:*"+serviceWorkerPath+
+		"; report-uri "+cspReportsRoute)
 }
 
 func setWorkerPolicy(h http.Header, host, path string) {
@@ -92,7 +102,7 @@ func setWorkerPolicy(h http.Header, host, path string) {
 	case path != serviceWorkerPath:
 		return
 	}
-	h.Set("Content-Security-Policy", contentPolicy(host, scripts)+"; "+framedByNone)
+	setContentPolicy(h, host, scripts, framedByNone)
 }
 
 type pageScripts struct {

@@ -68,7 +68,10 @@ The three share one module, which pins their dependency versions, and one image;
   HTTP application assembly owns the router and the dashboard assets it mounts, alongside the startup and release code that uses them.
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
   Every page carries a policy that the browser enforces, and each file that a worker can start from carries one of its own (`internal/dispatch/routes/page_headers.go`).
-  It names the build's files at the request's `Host`, so a proxy that changes the `Host` leaves the page empty.
+  It names the build's files at the request's `Host`, which a proxy must preserve so named script paths still match the browser's origin.
+  Where a policy cannot name the host, two enforced policies intersect same-origin access with the build's script and worker paths, so the fallback does not admit an upload.
+  Each policy carries the inline-script hashes, asset-only WebAssembly permission and report address; only the first restricts other resources and framing.
+  Wildcard matching of IP addresses is supported by the three tested browsers but not promised by CSP; a stricter browser refuses the build instead of admitting uploads.
   An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.

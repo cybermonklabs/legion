@@ -2132,7 +2132,7 @@ func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 		"assets/app.worker.js":    worker,
 		"assets/app.worker.js.br": compressed,
 		"assets/worker.html":      page,
-		"sw.js":                  worker,
+		"sw.js":                   worker,
 	} {
 		if err := os.WriteFile(filepath.Join(webDist, name), []byte(body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
