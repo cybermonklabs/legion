@@ -18,10 +18,12 @@
 -- the migration takes that lock first, which waits for the batch of the drain, of the fill or of
 -- the counts' walk that holds it. No batch then runs until commit.
 --
--- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds no read. The delete
--- reads the comments that have neither an issue nor a document and probes search_items' primary key
--- for each; every comment the release before this one writes has one or the other, so it finds no
--- row to delete on a database that no later build wrote. Half a second, shorter than
+-- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds no read but every write.
+-- So the delete finds its comments by their index on direct_session_id (20261227170001), and reads
+-- no other comment under that lock: a comment with neither an issue nor a document has a session
+-- (20261227170000). It probes search_items' primary key for each. The release before this one writes
+-- no such comment, so it finds no row to delete on a database that no later build wrote. Half a
+-- second, shorter than
 -- deadlock_timeout, makes this migration give up first with 55P03, having applied nothing, and the
 -- runner tries it again within its retry budget (internal/pgmigrate/doc.go). Rolling back past it is
 -- an image rollback alone.
@@ -49,4 +51,4 @@ create trigger search_items_comment_owner before insert or update on search_item
 
 delete from search_items s
  using comments c
- where c.issue_key is null and c.artifact_id is null and s.kind = 'comment' and s.id = c.id::text;
+ where c.direct_session_id is not null and s.kind = 'comment' and s.id = c.id::text;

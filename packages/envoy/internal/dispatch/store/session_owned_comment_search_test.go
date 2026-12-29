@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // searchItemsCommentOwnerVersion is the migration that keeps a comment with no issue and no
@@ -130,4 +132,42 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 			t.Errorf("with the trigger dropped a base build's upsert writes no row of the direct post: the test no longer shows that the trigger keeps it out")
 		}
 	})
+}
+
+func TestTheSearchRowsOfDirectPostsAreFoundByTheirIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if err := store.migrate(ctx, migrationsThrough(t, searchItemsCommentOwnerVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", searchItemsCommentOwnerVersion, err)
+	}
+	const name = "migrations/20261227170015_search_items_comment_owner.up.sql"
+	body, err := migrationFiles.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deletes = "delete from search_items "
+	_, rest, found := strings.Cut(string(body), "\n"+deletes)
+	if !found {
+		t.Fatalf("%s holds no statement that begins with %q", name, deletes)
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, "explain (costs off) "+deletes+rest)
+	if err != nil {
+		t.Fatalf("explain the delete of %s: %v", name, err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(plan, "\n"); !strings.Contains(text, "comments_direct_session_created") {
+		t.Errorf("the delete holds search_items against every write and finds its comments without comments_direct_session_created:\n%s", text)
+	}
 }
