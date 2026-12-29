@@ -1,6 +1,7 @@
 import { piLineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule } from "./host-records-options";
 import { shellCommand } from "./host-records-pi-commands";
+import { toldOnReturn } from "./host-records-pi-gap";
 import {
   accessChanged,
   accessChangedRoleMoved,
@@ -29,8 +30,11 @@ import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
-import { commandCut, legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
-import { piRetriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
+import { commandCut, legacyTakeover, newOldNew, returned } from "./host-records-pi-upgrade";
+import {
+  piRetriedInTheOtherMode,
+  piRetryKilledAtTheRow,
+} from "./host-records-retry-in-the-other-mode";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -63,6 +67,12 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     run: piRetriedInTheOtherMode,
   },
+  {
+    case: "handled",
+    name: "retry-killed-at-the-row",
+    placement: ["local"],
+    run: piRetryKilledAtTheRow,
+  },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
@@ -83,6 +93,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     base: true,
     run: legacyTakeover,
   },
+  { case: "upgrade", name: "return-and-back", placement: ["local"], base: true, run: returned },
   { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   {
@@ -132,6 +143,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
+  { case: "gap", name: "told-on-return", placement: ["local"], base: true, run: toldOnReturn },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"], run: reconnectLosses },
   { case: "expiry", name: "unread-losses", placement: ["local"] },

@@ -39,6 +39,7 @@ import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row"
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
 import { oldLauncherSaves } from "./host-records-old-launcher";
+import { baseLegion, olderBridge } from "./host-records-older-bridge";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import { pastedCards } from "./host-records-pasted-cards";
@@ -51,7 +52,7 @@ import {
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
-import { returnAndBack } from "./host-records-return";
+import { type ReturnAndBackOptions, returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
   eligible,
@@ -694,7 +695,26 @@ export class Scenarios {
       mayShow: host.placement === "pod",
     });
   }
-  private async returned(host: Host): Promise<void> {
+  /** The return of a session whose launcher keeps it in the session database, each time on an empty disk. */
+  private async returnedOnTheDatabase(dir: string): Promise<void> {
+    const host = this.host(dir, false);
+    const legion = await baseLegion(this.rig);
+    host.localKeeper = true;
+    host.legion = legion;
+    await host.start(false, this.rig.basePlugin);
+    await this.returned(host, (build, between) =>
+      this.changeBuild(host, build, async () => {
+        await between?.();
+        host.emptyRoot();
+        host.legion = build === "base" ? legion : undefined;
+      })
+    );
+  }
+  private async returned(
+    host: Host,
+    changeBuild: ReturnAndBackOptions["changeBuild"] = (build, between) =>
+      this.changeBuild(host, build, between)
+  ): Promise<void> {
     await returnAndBack({
       relay: this.relay,
       dir: host.dir,
@@ -703,7 +723,7 @@ export class Scenarios {
         const words = marker(label);
         return { words, delivery: await this.take(host, words, from === "person") };
       },
-      changeBuild: (build, between) => this.changeBuild(host, build, between),
+      changeBuild,
       follow: (topic) => follow(this, host, topic),
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
@@ -922,6 +942,14 @@ export class Scenarios {
           ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
           : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
+    }
+    if (schedule.name === "older-bridge") {
+      await this.inOwnSessions(() => olderBridge(this, dir));
+      return;
+    }
+    if (schedule.name === "return-on-the-database") {
+      await this.inOwnSessions(() => this.returnedOnTheDatabase(dir));
+      return;
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const cleared = local && schedule.name === "new-session";
