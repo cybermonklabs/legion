@@ -3,22 +3,20 @@ body: |-
   A Claude Code subagent's row in the live agent view opens that subagent's own transcript, which
   Claude Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. A listed
   subagent whose record has given a row carries a history cursor, and a history request with that
-  cursor answers with pages of that record alone, newest page first, drawn as the session's own page
-  draws its rows. It answers while the subagent runs, after it ended and after the host started
-  again, as long as the record is still there. Every row of a record names its agent and its
-  session, so no other agent's rows and none of the session's own reach the page, and a cursor of
-  another session, of a subagent this session did not list, or a made-up one answers nothing. The
-  prompt the parent wrote opens a record and shows as a row of Claude Code, not of a person, since
-  the runtime records no person behind it. The parent links in a record name rows that are in
-  neither the record nor the session's transcript, so the page keeps the rows between them in the
-  order the record holds. Where a subagent's call has no result yet, as with a foreground Agent
-  call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the subagent to its call,
-  so its row opens and takes its state from its own record while it runs; the call's result stays
-  the second way. The plugin writes nothing in a subagent record and keeps no row-identity index of
-  one. Three limits: a page of a subagent says that the sessions its rows come from are unknown,
-  since nothing reads a subagent record's own chain; a subagent of a subagent gets no row of its
-  own, so only the subagents a session lists open; and a record that is not beside the session's
-  transcript, as after a resume that moved the session to another file, gives its row no cursor.
+  cursor answers with pages of that record alone, in file order, newest page first, drawn as the
+  session's own page draws its rows. It answers while the subagent runs, after it ended and after
+  the host started again, as long as the record is still there. Every row of a record names its
+  agent and its session, so no other agent's rows and none of the session's own reach the page, and
+  a cursor of another session, of a subagent this session did not list, or a made-up one answers
+  nothing. The prompt the parent wrote opens a record and shows as a row of Claude Code, not of a
+  person, since the runtime records no person behind it. Where a subagent's call has no result yet,
+  as with a foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json`
+  joins the subagent to its call, so its row opens and takes its state from its own record while it
+  runs; the call's result stays the second way. Three limits: a page of a subagent says that the
+  sessions its rows come from are unknown, since nothing reads a subagent record's own chain; a
+  subagent of a subagent gets no row of its own, so only the subagents a session lists open; and a
+  record that is not beside the session's transcript, as after a resume that moved the session,
+  gives its row no cursor.
 time: 2026-12-29T20:17:10Z
 custom:
   Issue: LINUX-2501

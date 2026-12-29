@@ -1190,17 +1190,13 @@ short gets no page, and the plugin says why on its standard error.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. The row carries a
-cursor once that record has given a row, and the page of it pages that record alone, drawn as the
-session's own page draws its rows. Every row of a record names its agent and its session, so no
-other agent's rows and none of the session's own reach the page. The prompt the parent wrote opens
-a record and shows as a row of Claude Code, since the runtime records no person behind it. The
-parent links in a record name rows that are in neither the record nor the session's transcript, so
-the page keeps the rows between them in the order the record holds. A page says that the sessions
-its rows come from are unknown, since nothing reads a subagent record's own chain. Where a
-subagent's call has no result yet, as with a foreground Agent call, the `toolUseId` in the record's
-`agent-<agent id>.meta.json` joins the subagent to its call, which the plugin reads when it finds
-the session's transcript and on each control message a watching view sends. The plugin writes
-nothing in a subagent record and keeps no row-identity index of one.
+cursor once that record has given a row, and its page holds that record alone, in file order, drawn
+as the session's own page draws its rows. A page says that the sessions its rows come from are
+unknown. The prompt the parent wrote opens a record and shows as a row of Claude Code, since the
+runtime records no person behind it. Where a subagent's call has no result yet, as with a
+foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the
+subagent to its call; the plugin reads the meta files it has not read before when it finds the
+session's transcript and on each watch or replay message. It writes nothing in a subagent record.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
