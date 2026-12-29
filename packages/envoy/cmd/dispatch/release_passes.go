@@ -44,6 +44,7 @@ const (
 	issueLastEventReleasePass
 	versionCountsReleasePass
 	personAnswersReleasePass
+	workflowStepOrderReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -94,6 +95,12 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
 	decisionsReleasePass: {

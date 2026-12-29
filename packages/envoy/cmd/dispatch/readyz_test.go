@@ -157,7 +157,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassWorkflowStepOrderFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
