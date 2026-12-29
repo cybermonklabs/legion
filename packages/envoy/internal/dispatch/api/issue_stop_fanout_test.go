@@ -332,7 +332,10 @@ func TestAWriteThatStopsNothingFansOutNothing(t *testing.T) {
 	// The acceptance counterpart of the refusals above: the same rig and the same chain, with
 	// writes that are not stops. A producer that fanned out on every write fails here; one that
 	// fanned out on none fails the case above.
-	rig.moveAsPerson(t, chain.root, "needs_review")
+	const architect = "ses-architect-of-the-fan-out-root"
+	rig.publishRoles(t, chain.root, architectOf(architect))
+	requireTaken(t, "the root's architect moves it to needs_review", rig.provenSession(t, architect).send(t, http.MethodPatch,
+		"/api/v1/issues/"+chain.root, map[string]any{"status": "needs_review"}), http.StatusOK)
 	rig.moveAsPerson(t, chain.root, "in_progress")
 	if retitled := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+chain.root,
 		map[string]any{"title": "Renamed without stopping"}); retitled.Code != http.StatusOK {

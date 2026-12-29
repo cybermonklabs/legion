@@ -13,10 +13,17 @@
 --
 -- The release before names each column of pod_replacements it writes and reads none of this one,
 -- so a rollback to that release needs nothing of this migration. A rollback past 20261125023100,
--- whose way back drops pod_replacements, runs this way back first. The grouped transaction and
--- partial-crossing rules are in docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+-- whose way back drops pod_replacements, runs this way back first, in the grouped transaction
+-- that the header of 20261123050533_idle_release_keeps_no_workspace.up.sql gives, with its
+-- full-crossing and partial-crossing rules.
 -- It drops the column and deletes this migration's version row, so a roll forward adds the column
 -- again once 20261125023100 has made the table again.
+-- The inner comment of the way back below says "not in a rollback to contract 217". Read it as: not
+-- in a rollback to a target that holds 20261123050533 but not 20261125023041, which is how the
+-- header of 20261123050533 keys that exception, and that rule supersedes the contract label. The
+-- contract 217 merge, #4273 at 8aec7bfa3f87, holds none of these migrations, so a rollback to it
+-- drops pod_replacements and runs this block in the group. Skipping it there would leave this
+-- migration's version row recorded, and the next upgrade would not add pause_hold_id again.
 --
 -- -- Only when the rollback drops pod_replacements; not in a rollback to contract 217.
 -- alter table public.pod_replacements drop column if exists pause_hold_id;

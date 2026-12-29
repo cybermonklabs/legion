@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Twenty-seven more public views of the event store take the form of the raw lanes' public views (migration
+  `20261229030000_public_views_derived`): `events.first_starts_public`, `issue_blocked_by_edges_public`,
+  `ci_run_requests_public`, `review_rounds_public`, `pull_request_heads_public`,
+  `issue_ci_jobs_public`, `issue_ci_runs_public`, `issue_blocker_waits_public`, `issue_roots_public`,
+  `project_ci_jobs_public`, `project_ci_runs_public` and the sixteen `repository_ci_*_public` views.
+  Each returns the same columns and rows as before, except that `review_rounds_public.round` numbers the
+  reviews that the view returns, so a number can differ from before for an issue with a review that the
+  view does not return.
+time: 2026-12-29T03:00:00Z
+custom:
+    Issue: INFRA-9238
