@@ -20,10 +20,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
@@ -56,8 +56,6 @@ func readinessCheckRollup(sha, name, state, conclusion string, id int64) map[str
 				"status": state, "conclusion": conclusion, "checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}}}}}
 }
 
-// TestReadinessFenceCoversAppliedDismissal retains Bob's approval only once
-// GitHub confirms the specific dismissal of Alice's review.
 func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -89,8 +87,6 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery holds rules
-// unread until the effective rules reflect the delivered edit.
 func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -111,8 +107,6 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	}
 }
 
-// TestReadinessRecoversAnOmittedRulesetAtItsRevision rejects an older snapshot even
-// when it agrees with the effective branch rules, then accepts the delivered revision.
 func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -156,8 +150,6 @@ func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins checks
-// pins only for a ruleset that targets the default branch.
 func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -212,8 +204,6 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
-// TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
-// events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -227,7 +217,7 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
-			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
 			fake.pulls = []map[string]any{p}
 			oldRule := readinessBranchRule(tc.oldContext)
 			oldCheck := oldRule["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)
@@ -248,7 +238,7 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
 					got["rules"], got["head_checks"], err)
 			}
-			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
 			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -261,8 +251,6 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceCoversEventsBeforeTheFirstObservation applies a dismissal or
-// policy event even when it arrived before the first readiness write.
 func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"dismissal", "policy"} {
@@ -315,8 +303,6 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement keeps
-// old test-merge status evidence until the replacement's parents are verified.
 func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -345,8 +331,6 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	}
 }
 
-// TestReadinessFenceUsesChecksOfAnUnobservedTestMerge retains a check run
-// delivered before the reader knows its test merge.
 func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 	t.Parallel()
 	for _, replacement := range []bool{false, true} {
@@ -369,7 +353,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 				merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 			}
 			merge["oid"] = sha
-			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
+			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
 				"check_run": map[string]any{"id": 20, "head_sha": sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
@@ -381,7 +365,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			if got["merge_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
 				t.Errorf("unobserved test merge exposed run 10 after queued run 20: %v (sweep %v)", got["merge_checks"], err)
 			}
-			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
+			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
 			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
 				t.Fatalf("a completed read of the witnessed run did not restore test merge checks: %v", err)
 			}
@@ -389,13 +373,11 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceKeepsNewestDirectlyReadRun keeps a newer check read from
-// GitHub from being replaced by a delivery for an older run.
 func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 20)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 20)
 	fake.pulls = []map[string]any{p}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)
@@ -403,21 +385,19 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	if runs := got["contexts"].([]any); len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(20) {
 		t.Fatalf("the first read did not save queued run 20: %v", got)
 	}
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 	for range 2 {
 		err := r.sweepGitHubReadiness(t.Context())
 		if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
 			t.Errorf("a later read exposed superseded successful run 10: %v (sweep %v)", got, err)
 		}
 	}
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
 		t.Fatalf("a newer run did not restore head checks: %v", err)
 	}
 }
 
-// TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst
-// accepts a later, verified approval even if GitHub never returned the intervening denial.
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -467,8 +447,6 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 	}
 }
 
-// TestReadinessFenceReadsReplacementApprovalPages verifies an approval beyond
-// the first page without trusting a continuation for a different head.
 func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -527,8 +505,6 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceDoesNotPinBaseToOutOfOrderPush uses GitHub's target ref,
-// not an older delivered push, for the next observation.
 func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -587,27 +563,29 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 	return sink.sequence, nil
 }
 
-func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool)                   { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) error      { return nil }
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
+func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
-	return errors.New("unexpected suite event in a check-run delivery")
+func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return "", errors.New("unexpected suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, errors.New("unexpected held suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, errors.New("unexpected status in a check-run delivery")
+func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, errors.New("unexpected status in a check-run delivery")
 }
 
-// TestReadinessFenceUsesCheckRunIngressBeforeSettlement exercises the signed
-// webhook route and masks stale rollups before the combined check result settles.
 func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	headSHA := strings.Repeat("7", 40)
@@ -631,13 +609,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			p["headRefOid"] = headSHA
 			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
 			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
-			p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
+			p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
 			merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": headSHA}}}
-			merge["readinessMerge"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
+			merge["statusCheckRollup"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
 			if tc.alreadyObserved {
-				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
+				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
@@ -645,10 +623,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			entered, release := make(chan struct{}), make(chan struct{})
 			done := make(chan struct{})
-			join := sync.OnceFunc(func() {
-				close(release)
-				testwait.Receive(t, "the census to finish", done)
-			})
+			var joinOnce sync.Once
+			join := func() {
+				joinOnce.Do(func() {
+					close(release)
+					testwait.Receive(t, "the census to finish", done)
+				})
+			}
 			defer join()
 			var held atomic.Bool
 			fake.beforeList = func() {
@@ -676,7 +657,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := &readinessWebhookSink{in: in}
 			response := httptest.NewRecorder()
-			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true, func() int64 { return 1 }, nil), webhook.WithStatusApp("99"))(response, req)
+			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }), webhooktest.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
@@ -693,7 +674,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			}
 			if tc.alreadyObserved {
 				join()
-				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
+				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
 				}
@@ -708,9 +689,9 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			join()
 			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
 			if tc.field == "head_checks" {
-				p["readinessHead"] = newRun
+				p["statusCheckRollup"] = newRun
 			} else {
-				merge["readinessMerge"] = newRun
+				merge["statusCheckRollup"] = newRun
 			}
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
@@ -724,8 +705,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceSkipsCheckTrafficOnNonCandidates keeps check events for
-// non-candidates from scheduling a targeted readiness read.
 func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -766,8 +745,6 @@ func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 	}
 }
 
-// TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair retains
-// check evidence while the rules are unread without waking another repair.
 func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -820,8 +797,6 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 	}
 }
 
-// TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation filters check
-// deliveries by the repository's already-read rules until the first observation.
 func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -852,8 +827,6 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
-// TestIntakeAcceptsReadinessOnItsOwnRepositoryLane verifies that the durable
-// consumer accepts the readiness subject for its configured repository.
 func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
 	t.Parallel()
 	e := readinessQueuedRun(t, 31, "pr-title", 15368)

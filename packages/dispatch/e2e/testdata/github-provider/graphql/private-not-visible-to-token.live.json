@@ -22,7 +22,7 @@
             "column": 84
           }
         ],
-        "message": "Could not resolve to a Repository with the name 'sjawhar/legion-smoke'."
+        "message": "Could not resolve to a Repository with the name 'example/private-fixture'."
       }
     ]
   }

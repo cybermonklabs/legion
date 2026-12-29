@@ -283,7 +283,7 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != "" || projects != nil || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
-	if projects, ok := set.registry.ProjectsForAccount(workerAccount); projects != nil || !ok {
+	if projects, ok := set.registry.ProjectsForAccount(workerAccount, ""); projects != nil || !ok {
 		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
 	}
 }

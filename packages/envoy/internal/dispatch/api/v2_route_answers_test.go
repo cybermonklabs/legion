@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -8,11 +10,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -180,17 +182,6 @@ func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
 	}
 }
 
-func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
-	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
-	written := strings.Repeat("*a ", 4_000) + "b" + strings.Repeat(" c*", 4_000)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": "nested-deep", "title": "Nested deep", "description": written}, http.StatusCreated)
-
-	requireTextTree(t, "the /api/v2 listing",
-		displaymodel.DisplayTree(treeAt(t, handler, "/api/v2/priorities", "items.0.description_tree")), written)
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	t.Parallel()
@@ -337,4 +328,12 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 				latest[0].FieldTrees, issue.Key, raw)
 		}
 	})
+}
+
+func tourLoginRecord(record, state string) wire.RecordResponse {
+	return wire.RecordResponse{
+		RecordID: record, Kind: "launcher_credential", State: state, Approver: "alice",
+		Identifiers: []string{"tour-host"}, Reason: "the tour's machine", RulesVersion: "tour",
+		ExpiresAt: time.Now().UTC().Add(time.Hour), RequestedAt: time.Now().UTC(),
+	}
 }

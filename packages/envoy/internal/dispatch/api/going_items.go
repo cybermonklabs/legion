@@ -26,7 +26,7 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
        null::text, null::text, null::int, null::text[], null::text, null::text, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
-  join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
+  join lateral (select b.text from document_block_history b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,
@@ -55,9 +55,6 @@ select 'issue', i.key, null, i.status, i.assignee,
   ) children
  where w.kind = 'issue'`
 
-// goingItemText is the text of each hit that the model is given, and the keys of the issues of
-// other projects that an issue's count of open children counts. viewer is the asking reader's: a
-// child that they may not read is not counted.
 func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, err error) {
 	texts = map[string]going.Body{}
 	var kinds, ids, blocks []string

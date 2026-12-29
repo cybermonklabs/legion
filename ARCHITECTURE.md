@@ -1,9 +1,9 @@
 # Legion architecture
 
-Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
+Legion runs coding agents on issues tracked in Dispatch and delivers the tasks' changes in one or more pull requests.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
-Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
-`AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.
+Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
+`AGENTS.md` says how to work in the code.
 
 ## Design principles
 
@@ -40,26 +40,34 @@ A measurement outranks any line here.
 ## Components
 
 Legion has three parts, and each one writes its own kind of fact.
-The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
+The daemon admits issues, reconciles ready tasks, runs workers, manages their processes and credentials, and drives the workflow of a plan that still lists steps.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records the issues, the specs, the asks and each decision a person makes.
+Dispatch records issues, specs, asks, people's decisions, selected plans, task custody, attempts, results, delivery and approvals.
+For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again.
+The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
-  Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
+  Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
-  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
-  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
-  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
+  Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
+  Different issues reconcile independently.
+  The daemon recovers its own launches from runtime records.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
+
+- [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
+- [`packages/design/ARCHITECTURE.md`](packages/design/ARCHITECTURE.md) covers the shared theme, React components and design checks used by the Dispatch web app.
+
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
+
+- `packages/design/ARCHITECTURE.md`: the theme, controls and checks of Dispatch's web app.
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
@@ -69,18 +77,21 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
+- `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
+
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
 
 - `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
 
-- `packages/pi-shared/ARCHITECTURE.md`: the private package both Oh My Pi plugins bundle, with the interface between them.
+- `packages/pi-shared/ARCHITECTURE.md`: the private package pi-envoy and pi-legion bundle, with the interface between them.
 
 - `packages/claude-envoy/ARCHITECTURE.md`: the Claude Code plugin, and the Codex CLI plugin built from the same source.
 
 - `packages/test-fixtures/ARCHITECTURE.md`: the private helpers that the Bun tests of the other packages share.
 
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
-  `scripts/pi-plugin-prepack.sh` puts each skill in exactly one Oh My Pi plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`; a Legion pane installs both plugins, and any other session has only the skills of `@sjawhar/pi-envoy`.
+  A skill's front matter names the plugins that ship it in `metadata.plugins` (`pi-envoy`, `pi-cipher`, `pi-dispatch`, `pi-legion`, `claude-envoy`, `claude-code-dispatch`, `claude-code-cipher`, `codex-envoy`, `codex-dispatch` or `codex-cipher`), and `scripts/plugin-skills.ts` reads it for each plugin's pack and build; the links in `packages/claude-envoy/skills/` hold the other skills.
+  A skill can ship in more than one plugin, as the Dispatch skills ship in both `@sjawhar/pi-envoy` and `@sjawhar/pi-dispatch`; a Legion pane installs `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, and any other session has the skills of `@sjawhar/pi-envoy`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
   An agent that a Legion prompt names ships in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
   A skill it names ships in `skills/`, in Oh My Pi or in a community package that `packages/pi-shared/src/role-skills.json` names and pi-legion bundles.
@@ -92,7 +103,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
 
-- An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
+- An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy build on.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
@@ -100,20 +111,23 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
-- `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages but `packages/design` depends on it for its tests alone.
+- `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` depends on it for its tests alone.
 
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The root `go.work` binds the Go modules (`packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
+  `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
-  `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
-  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job freezes the six automatic-version plans and a dependency-free job reserves their exact source tags.
-  Builds run concurrently outside that shared lock; each versioned publisher reacquires it and revalidates its exact tag and public-release coverage before its first public write.
+  `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
+  A run whose source `release.yaml`'s `admission` job finds to be a strict ancestor of a newer main push with a non-completed run ends in that job, outside every queue; `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job checks that again and freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
+  Builds run concurrently outside that lock.
+  Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
+  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.

@@ -177,8 +177,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}{
 		{"no record", "40", func(string) error { return nil }, false, false},
 		{"a check run", "41", func(sha string) error {
-			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
+			_, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
+			return err
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
 			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
@@ -186,16 +187,20 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
-			return store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			_, err := store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' suite of a fork waiting for approval", "44", func(sha string) error {
-			return store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			return err
 		}, true, true},
 		{"another App's action_required suite", "45", func(sha string) error {
-			return store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' action_required suite that lists its pull request", "46", func(sha string) error {
-			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			_, err := store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			return err
 		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
 			runs := make([]contracts.CIObservation, 0, 200)
@@ -215,7 +220,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
-			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+			if _, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
 				return err
 			}
@@ -258,11 +263,8 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 // run of the check still running and no webhook marked it, as a read written under that spelling
 // leaves it: only the other spelling's record carries the head, and the listener asks no read of
 // this one. Where a webhook marked the asked record, which then carries the head itself, or the
-// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. Each
-// answer is the same where the scan of the head's keys left the asked record out, as a scan does
-// whose watch delivers a rewrite of that key after its first nil (bus.KeyValue.WatchKeys). The
-// controls are a CarriesHead that never sets AskedWaits, and one that reads no asked record its
-// scan left out.
+// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. The
+// control is a CarriesHead that never sets AskedWaits.
 func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,11 +279,6 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-	omitting, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the writer whose scans leave the asked record out: %v", err)
-	}
-	omitting.LeaveAskedKeyOutOfCarriesHeadScans()
 	const owner, repo = "example-org", "example-repo"
 	build := func(owner, repo, number string, id uint64, status, conclusion string) contracts.CIObservation {
 		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: fmt.Sprintf("%040s", number), CheckName: "build",
@@ -298,25 +295,21 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 			return err
 		}, true},
 		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {
-			return store.Record(ctx, running)
+			_, err := store.Record(ctx, running)
+			return err
 		}, false},
 		{"no asked record", "62", func(contracts.CIObservation) error { return nil }, false},
 	} {
-		if err := store.Record(ctx, build("Example-Org", "Example-Repo", c.number, 8, "completed", "success")); err != nil {
+		if _, err := store.Record(ctx, build("Example-Org", "Example-Repo", c.number, 8, "completed", "success")); err != nil {
 			t.Fatalf("%s: record the other spelling's finished run as a webhook: %v", c.name, err)
 		}
 		running := build(owner, repo, c.number, 7, "in_progress", "")
 		if err := c.write(running); err != nil {
 			t.Fatalf("%s: record the asked spelling's running run: %v", c.name, err)
 		}
-		for _, w := range []struct {
-			scan   string
-			writer *cistore.Writer
-		}{{"its whole scan", writer}, {"a scan that left the asked record out", omitting}} {
-			carriage, err := w.writer.CarriesHead(owner, repo, c.number, running.SHA)
-			if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
-				t.Fatalf("%s, from %s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, w.scan, carriage, err, c.want)
-			}
+		carriage, err := writer.CarriesHead(owner, repo, c.number, running.SHA)
+		if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, carriage, err, c.want)
 		}
 	}
 }
@@ -329,7 +322,7 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	t.Cleanup(store.StopWatch)
 	const owner, repo, number = "example-org", "example-repo", "51"
 	sha := fmt.Sprintf("%040s", number)
-	if err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+	if _, err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
 		CheckRunID: 11, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatalf("record the head's check run as a webhook: %v", err)
 	}

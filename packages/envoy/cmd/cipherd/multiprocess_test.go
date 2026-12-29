@@ -325,17 +325,6 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 	return connectToBroker(t, f.DatabaseURL)
 }
 
-func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
-	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	var n int
-	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	return n
-}
-
 func countMigrations(t *testing.T) int {
 	t.Helper()
 	const dir = "../../internal/cipher/store/migrations"

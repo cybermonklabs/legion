@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -35,7 +36,7 @@ func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeO
 		return nil, errors.New("NATS URLs, the operator's token and the operator's inbox prefix are required")
 	}
 	refused, refuse := context.WithCancelCause(context.Background())
-	conn, err := nats.Connect(strings.Join(urls, ","),
+	conn, err := natsconn.Connect(strings.Join(urls, ","),
 		nats.UserInfo(natscred.ServiceUser, token), nats.CustomInboxPrefix(inboxPrefix),
 		nats.Name("envoy-dispatch-ci-purge"), nats.NoReconnect(), nats.Timeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {

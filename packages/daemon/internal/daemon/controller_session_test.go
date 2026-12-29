@@ -52,7 +52,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), c); err != nil {
 		t.Fatalf("create the controller's claim: %v", err)
 	}
-	k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 90*time.Minute, log)
+	k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, log)
 	return k, sup, rt, logs
 }
 
@@ -137,74 +137,24 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 	return lines
 }
 
-func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
+func TestTheKeeperEndsNoControllerTurnForItsLength(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	working := func(turnStart time.Time, run supervise.SessionRun) supervise.Claim {
-		return supervise.Claim{State: supervise.StateWorking, Session: "ses_controller", LastTurnStart: turnStart,
-			LastTurnEnd: turnStart.Add(-time.Minute), SessionRun: run,
-			Step: supervise.StepRecord{At: now.Add(-time.Minute), TurnStartedAt: turnStart, Tool: "bash", CallID: "toolu_1"}}
+	for _, open := range []time.Duration{91 * time.Minute, 10 * time.Hour} {
+		t.Run(open.String(), func(t *testing.T) {
+			start := now.Add(-open)
+			k, sup, rt, _ := keptController(t, supervise.Claim{State: supervise.StateWorking, Session: "ses_controller",
+				LastTurnStart: start, LastTurnEnd: start.Add(-time.Minute), SessionRun: supervise.SessionRun{TurnFinished: true},
+				Step: supervise.StepRecord{At: start, TurnStartedAt: start, Tool: "bash", CallID: "toolu_1"}})
+			keepOnce(t, k)
+			keepOnce(t, k)
+			wantUntouched(t, sup, rt, supervise.StateWorking, "ses_controller")
+			c := controllerOf(t, sup)
+			if _, inTurn := c.OpenTurn(); c.SessionRun.Ends != 0 || !inTurn {
+				t.Fatalf("the controller's run is %+v with its turn open %t, want no end counted and the turn still open", c.SessionRun, inTurn)
+			}
+		})
 	}
-
-	t.Run("a: a turn open one minute past the bound is ended, and the session resumed", func(t *testing.T) {
-		k, sup, rt, _ := keptController(t, working(now.Add(-91*time.Minute), supervise.SessionRun{TurnFinished: true}))
-		keepOnce(t, k)
-		resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn")
-		if len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.ResumeSessionFile != controllerSessionFile {
-			t.Fatalf("the keeper's end started %d resumes (%+v) and %d spawns, want the one resume of %s", len(resumes), resumes, len(spawns), controllerSessionFile)
-		}
-		c := controllerOf(t, sup)
-		if c.Session != "ses_controller" || c.SessionRun.Ends != 1 || c.Generation != 2 {
-			t.Fatalf("the controller is on %q at generation %d with the run %+v, want ses_controller relaunched at 2 with one end counted",
-				c.Session, c.Generation, c.SessionRun)
-		}
-	})
-
-	t.Run("b: a second such end in a row makes the next launch fresh", func(t *testing.T) {
-		k, sup, rt, _ := keptController(t, working(now.Add(-91*time.Minute), supervise.SessionRun{Ends: 1, TurnFinished: true,
-			Endings: []string{"its turn stayed open longer than 1h30m0s"}}))
-		keepOnce(t, k)
-		if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 0 || len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {
-			t.Fatalf("the keeper's end started %d resumes and %d spawns (%+v), want one fresh spawn", len(resumes), len(spawns), spawns)
-		}
-		if c := controllerOf(t, sup); c.Session != "" || c.Abandoned.Session != "ses_controller" {
-			t.Fatalf("the controller records %q and abandoned %q, want ses_controller left behind", c.Session, c.Abandoned.Session)
-		}
-	})
-
-	t.Run("c: a turn that ends one minute before the bound changes nothing", func(t *testing.T) {
-		k, sup, rt, _ := keptController(t, working(now.Add(-89*time.Minute), supervise.SessionRun{TurnFinished: true}))
-		keepOnce(t, k)
-		m, _ := sup.Machine(claim.ControllerToken("legion"))
-		if err := m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: m.Claim().Token}); err != nil {
-			t.Fatalf("end the turn: %v", err)
-		}
-		k.now = func() time.Time { return now.Add(2 * time.Minute) }
-		keepOnce(t, k)
-		wantUntouched(t, sup, rt, supervise.StateIdle, "ses_controller")
-		if c := controllerOf(t, sup); c.SessionRun.Ends != 0 || !c.SessionRun.TurnFinished {
-			t.Fatalf("the controller's run is %+v, want no end counted and the turn finished", c.SessionRun)
-		}
-	})
-
-	t.Run("d: with controller_turn_bound_minutes 0 a turn open for ten hours changes nothing", func(t *testing.T) {
-		k, sup, rt, _ := keptController(t, working(now.Add(-10*time.Hour), supervise.SessionRun{TurnFinished: true}))
-		k.turnBound = 0
-		keepOnce(t, k)
-		wantUntouched(t, sup, rt, supervise.StateWorking, "ses_controller")
-	})
-
-	t.Run("a compaction with no turn under it, its last turn begun past the bound, is asked nothing at each look", func(t *testing.T) {
-		c := working(now.Add(-3*time.Hour), supervise.SessionRun{TurnFinished: true})
-		c.LastTurnEnd = now.Add(-2 * time.Hour)
-		k, sup, rt, logs := keptController(t, c)
-		keepOnce(t, k)
-		keepOnce(t, k)
-		wantUntouched(t, sup, rt, supervise.StateWorking, "ses_controller")
-		if lines := linesOf(t, logs, "supervise: the controller turn the keeper read open past its bound has ended, or another began; it is left alone"); len(lines) != 0 {
-			t.Fatalf("the machine was asked about the compaction %d times, want never", len(lines))
-		}
-	})
 }
 
 func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {

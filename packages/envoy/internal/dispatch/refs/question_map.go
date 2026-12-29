@@ -151,6 +151,31 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, me
 	return copiedQuestions(ctx, q, &who, meta)
 }
 
+func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache)
+	if !send {
+		*meta = QuestionMapMeta{}
+		return
+	}
+	b.Queue(read.sql, read.args...).QueryRow(func(row pgx.Row) error {
+		var err error
+		*meta, err = read.scan(row)
+		return err
+	})
+}
+
+func QueueQuestionMapCopies(b *pgx.Batch, who model.Actor, meta *QuestionMapMeta) {
+	read, send := copiedQuestionsStatement(context.Background(), nil, &who, *meta)
+	if !send {
+		return
+	}
+	b.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*meta, err = enterCopiedQuestions(*meta, rows, nil)
+		return err
+	})
+}
+
 func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	meta, err := documentQuestions(ctx, q, who, doc, cache)
 	if err != nil {
@@ -160,23 +185,49 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache)
+	if !send {
+		return QuestionMapMeta{}, nil
+	}
+	return read.scan(read.row)
+}
+
+type documentQuestionsRead struct {
+	who           *model.Actor
+	doc, cacheKey string
+	cache         *QuestionBlocksCache
+	pending       Pending
+	queued        bool
+	blocks        []pmdoc.QuestionBlock
+	cachedByNum   map[int32]cachedVersionBlocks
+	sql           string
+	args          []any
+	row           pgx.Row
+}
+
+func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	r.sql, r.args = sql, args
+	if q != nil {
+		r.row = q.QueryRow(ctx, sql, args...)
+	}
+}
+
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
-	cacheKey := doc
+	read := documentQuestionsRead{who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
 	if canonical, ok := canonicalUUID(doc); ok {
-		cacheKey = canonical
+		read.cacheKey = canonical
 	}
-	pending := pendingOf(ctx)
-	markdown, queued := "", false
-	if pending != nil {
-		markdown, queued = pending.PendingMarkdown(doc)
+	markdown := ""
+	if read.pending != nil {
+		markdown, read.queued = read.pending.PendingMarkdown(doc)
 	}
-	var blocks []pmdoc.QuestionBlock
-	if queued {
+	if read.queued {
 		cache.recordParse()
-		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
-			return QuestionMapMeta{}, nil
+		if read.blocks = pmdoc.QuestionBlocks(markdown); len(read.blocks) == 0 {
+			return documentQuestionsRead{}, false
 		}
 	}
 	var args queryArgs
@@ -184,14 +235,13 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	var (
 		cachedNumbers []int32
 		cachedStamps  []int64
-		cachedByNum   map[int32]cachedVersionBlocks
 		latestSelect  string
 		latestJoin    string
 	)
-	if queued {
+	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
+		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey)
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`
@@ -223,22 +273,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
-	var (
-		visible, stored              bool
-		project, docIssueKey         *string
-		slug, name                   string
-		deletedAt                    *time.Time
-		deletedBy                    []byte
-		docRev, ownerRev, projectRev int64
-		versionNumber                *int32
-		versionStamp                 int64
-		versionOwn                   bool
-		storedMarkdown               *string
-		blockIDs, askIDs             []string
-		issueKeys                    []*string
-		copiedBlockIDs, copiedAskIDs []string
-	)
-	if err := q.QueryRow(ctx, `
+	read.query(ctx, q, `
 		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       `+documentRevisionSQL(`d.id`)+`,
@@ -264,13 +299,33 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			from document_blocks db
 			`+copiedFromTupleJoin("db")+`
 			where db.artifact_id = d.id and db.node_address is not null and c.asserted
-		) cp`, args.values...).Scan(
+		) cp`, args.values)
+	return read, true
+}
+
+func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
+	var (
+		visible, stored              bool
+		project, docIssueKey         *string
+		slug, name                   string
+		deletedAt                    *time.Time
+		deletedBy                    []byte
+		docRev, ownerRev, projectRev int64
+		versionNumber                *int32
+		versionStamp                 int64
+		versionOwn                   bool
+		storedMarkdown               *string
+		blockIDs, askIDs             []string
+		issueKeys                    []*string
+		copiedBlockIDs, copiedAskIDs []string
+	)
+	if err := row.Scan(
 		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
 	); err != nil {
-		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", doc, err)
+		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", r.doc, err)
 	}
 	meta := QuestionMapMeta{
 		Stored:      stored,
@@ -280,32 +335,33 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		DocumentRev: docRev,
 		OwnerRev:    ownerRev,
 		ProjectRev:  projectRev,
-		document:    doc,
+		document:    r.doc,
 	}
 	var err error
 	if meta.DeletedAt, meta.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-		return QuestionMapMeta{}, fmt.Errorf("decode the deleted mark of document %s: %w", doc, err)
+		return QuestionMapMeta{}, fmt.Errorf("decode the deleted mark of document %s: %w", r.doc, err)
 	}
 	if docIssueKey != nil {
 		meta.OwnerIssueKey = *docIssueKey
 	} else if stored {
-		meta.OwnerArtifactID = cacheKey
+		meta.OwnerArtifactID = r.cacheKey
 	}
 	if project != nil {
 		meta.ProjectKey = *project
 	}
 	if !stored {
-		cache.dropDocument(cacheKey)
+		r.cache.dropDocument(r.cacheKey)
 	}
-	if who != nil && (!stored || !visible || meta.deleted()) {
+	if r.who != nil && (!stored || !visible || meta.deleted()) {
 		return meta, nil
 	}
-	if !queued {
+	blocks := r.blocks
+	if !r.queued {
 		if versionNumber == nil {
 			return meta, nil
 		}
 		var err error
-		if blocks, err = cache.versionBlocks(cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, cachedByNum); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {
@@ -323,8 +379,8 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
 			}
 		}
-		if pending != nil {
-			for _, ask := range pending.PendingBlockAsks(doc) {
+		if r.pending != nil {
+			for _, ask := range r.pending.PendingBlockAsks(r.doc) {
 				if _, isDeclared := declared[ask.BlockID]; isDeclared {
 					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
 				}
@@ -344,7 +400,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			continue
 		}
 		source := block.CopiedFrom
-		if copied, held := stated[block.ID]; held && (!queued || source == "") {
+		if copied, held := stated[block.ID]; held && (!r.queued || source == "") {
 			source = copied
 		} else if source != "" {
 			meta.NoTagOpeningLineOnly = true
@@ -372,8 +428,30 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 var copySourceDocument = `coalesce(` + askDocuments("k") + `)`
 
 func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
-	if len(meta.pendingCopies) == 0 {
+	read, send := copiedQuestionsStatement(ctx, q, who, meta)
+	if !send {
 		return meta, nil
+	}
+	return enterCopiedQuestions(meta, read.rows, read.err)
+}
+
+type copiedQuestionsRead struct {
+	sql  string
+	args []any
+	rows pgx.Rows
+	err  error
+}
+
+func (r *copiedQuestionsRead) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	r.sql, r.args = sql, args
+	if q != nil {
+		r.rows, r.err = q.Query(ctx, sql, args...)
+	}
+}
+
+func copiedQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (copiedQuestionsRead, bool) {
+	if len(meta.pendingCopies) == 0 {
+		return copiedQuestionsRead{}, false
 	}
 	sources := make([]string, len(meta.pendingCopies))
 	for index, copied := range meta.pendingCopies {
@@ -383,7 +461,8 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	askVisible := args.visible(who, "ask", `k.id::text`)
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	sourceIDs := args.param(sources)
-	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(q.Query(ctx, `
+	var read copiedQuestionsRead
+	read.query(ctx, q, `
 		select k.id::text,
 		       k.issue_key,
 		       a.id::text,
@@ -394,11 +473,16 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       `+docVisible+`
 		from asks k
 		left join artifacts a on a.id = `+copySourceDocument+`
-		where k.id = any(`+sourceIDs+`::uuid[])`, args.values...))
+		where k.id = any(`+sourceIDs+`::uuid[])`, args.values)
+	return read, true
+}
+
+func enterCopiedQuestions(meta QuestionMapMeta, rows pgx.Rows, err error) (QuestionMapMeta, error) {
+	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(rows, err)
 	if err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", meta.document, err)
 	}
-	if unbacked || found < len(sources) {
+	if unbacked || found < len(meta.pendingCopies) {
 		meta.NoTagUnbackedCopy = true
 	}
 	if len(copyDocs) > 0 {

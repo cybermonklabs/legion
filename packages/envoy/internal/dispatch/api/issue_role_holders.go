@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -166,6 +165,7 @@ const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 type issueActorRole struct {
 	role, project, unprovenRole string
 	unproven                    bool
+	daemonProven                bool
 }
 
 func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor model.Actor) (issueActorRole, error) {
@@ -176,12 +176,12 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	var held issueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible)
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible, &held.daemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueActorRole{}, nil
 	}
@@ -429,13 +429,14 @@ func putIssueRoleHoldersFrom[A any](
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `
 		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeRoleHoldersIssueNotFound(w, r, key)
-			return
-		}
+	`, &issue, &project, &provenSessions, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeRoleHoldersIssueNotFound(w, r, key)
+		return
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
