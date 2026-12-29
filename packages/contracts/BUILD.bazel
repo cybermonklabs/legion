@@ -45,6 +45,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
+    "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
@@ -428,6 +429,12 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/legion-wake-report/delivery-ready.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
