@@ -81,6 +81,16 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(actions(ROOT))
         self.assertEqual([], findings(ROOT), RULES)
 
+    def test_stalled_checkouts_return_to_the_action_for_retry(self):
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            for job, settings in workflow["jobs"].items():
+                for step in settings["steps"]:
+                    if step.get("uses", "").startswith("actions/checkout@"):
+                        with self.subTest(filename=filename, job=job, path=step["with"].get("path")):
+                            self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                            self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
     def test_an_unpinned_use_is_refused(self):
         for uses in (
             "docker/login-action@master",

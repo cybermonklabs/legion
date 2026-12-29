@@ -115,10 +115,16 @@ func asTheReleaseBefore(t *testing.T, rig *waitRig, dropped bool) {
 		t.Fatalf("no embedded migration %d with a way back", verifyingOverVersion)
 	}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "drop view retained_tasks"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, chain[i].Block); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, chain[i].SQL); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "create view retained_tasks as select tasks.*, (progress).* from plan_tasks tasks"); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", verifyingOverVersion)
