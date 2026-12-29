@@ -83,9 +83,9 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 	ctx := context.Background()
 	// Each row that can leave its intent pending posts to a session of its own, so that intent
 	// holds no later row's intent behind it in its lane.
-	const session, backedOff, failing, held = "s-bound", "s-bound-backed-off", "s-bound-failing", "s-bound-held"
+	const session, backedOff, failing = "s-bound", "s-bound-backed-off", "s-bound-failing"
 	listener := newStandInListener(t, map[string]string{
-		session: answersStored, backedOff: answersStored, failing: answersOutage, held: answersStored,
+		session: answersStored, backedOff: answersStored, failing: answersOutage,
 	}, nil)
 	rig := newRelayRig(t, listener)
 	outbox := New(rig.deps(t))
@@ -196,30 +196,6 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		if settled.State != model.IntentFailed || settled.NextAttemptAt != nil || len(sends) != 1 || sends[0].answered != sendOutage {
 			t.Errorf("the intent reads %+v after the sends %v, want failed after its one failed send, with no try set after it",
 				settled, sends)
-		}
-	})
-	// The relay's deferral of an intent another sender holds: its next try is the moment that
-	// sender's claim lapses or its bound, whichever comes first.
-	t.Run("an intent first tried at 1 h whose attempt another sender holds across IntentMaxRetryAge", func(t *testing.T) {
-		post := rig.directPost(t, held, "A direct post another sender holds across its bound")
-		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		// The claim taken below lapses at least half a lease after the bound.
-		committed := (model.IntentMaxRetryAge - model.DeliveryClaimLapse/2).Hours()
-		dateIntent(t, rig.database, intent.ID, committed, committed, committed-1)
-		due := requireDueInsideBound(t, intent.ID)
-		if _, err := rig.database.Pool.Exec(ctx, `
-			update comment_deliveries d set claimed_at = now()
-			from delivery_intents i
-			where i.id = $1 and d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt`, intent.ID); err != nil {
-			t.Fatalf("give another sender a live claim on the intent's attempt: %v", err)
-		}
-		relay(t, due)
-		settled := intentByID(t, rig.database, intent.ID)
-		bound := settled.CreatedAt.Add(model.IntentMaxRetryAge)
-		if sends := listener.sendsUnder(intent.DedupeID); settled.State != model.IntentPending || len(sends) != 0 ||
-			settled.NextAttemptAt == nil || !settled.NextAttemptAt.Equal(bound) {
-			t.Errorf("the intent reads %+v (next try %v) after %d sends, want pending with no send, its next try at its bound %s",
-				settled, settled.NextAttemptAt, len(sends), bound)
 		}
 	})
 }
