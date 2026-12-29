@@ -154,6 +154,7 @@ go_library(
         "copy_probe.go",
         "copy_rename.go",
         "copy_rules.go",
+        "copy_schema.go",
         "copy_scrub.go",
         "copy_version_forms.go",
         "copy_vocabulary.go",
@@ -384,6 +385,8 @@ go_library(
         "open-docs-2026-11-30.json",
         "pr-subscriptions-2026-11-30.json",
         "copy_vocabulary.txt",
+        "copy-ledger-084016198.json",
+        "copy-ledger-e157848f.json",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
@@ -883,9 +886,12 @@ go_test(
 
 # gazelle:exclude copy_complete_test.go
 # gazelle:exclude copy_guard_test.go
+# gazelle:exclude copy_image_migrated_test.go
 # gazelle:exclude recall_guard_test.go
 # gazelle:exclude copy_refusals_test.go
 # gazelle:exclude copy_remap_test.go
+# gazelle:exclude copy_schema_contract_test.go
+# gazelle:exclude copy_search_counts_test.go
 # keep
 go_test(
     name = "loadtest_copy_complete_test",
@@ -893,13 +899,17 @@ go_test(
     srcs = [
         "copy_complete_test.go",
         "copy_guard_test.go",
+        "copy_image_migrated_test.go",
         "copy_refusals_test.go",
         "copy_remap_test.go",
+        "copy_schema_contract_test.go",
+        "copy_search_counts_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "recall_guard_test.go",
         "testmain_test.go",
     ],
+    data = ["testdata/newer-schema/20261218171510_priority_members_event_hour.up.sql"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
