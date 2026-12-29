@@ -605,6 +605,38 @@ fn a_path_is_followed_once_for_each_question_where_nothing_changed() {
     assert_eq!((engine.compared(), engine.followed()), (FILES, FOLLOWED), "{FILES} files");
 }
 
+/// After a run of one unit the engine asks whether the others were still decided in the right order. It follows for that only
+/// the paths of what ran, and not each path of the project once more.
+#[test]
+fn after_a_run_of_one_unit_only_its_own_paths_are_followed_again() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let mut units = vec![unit("changed")];
+    for no in 0..100 {
+        scratch.write(&format!("lib/{no}"), "same");
+        units.push(unit(&no.to_string()));
+    }
+    let run = |name: &str| {
+        let of = if name == "changed" { "in".to_owned() } else { format!("lib/{name}") };
+        let to = format!("out/{name}");
+        scratch.write(&to, &scratch.read(&of));
+        with_path(done(name, vec![Asked::Alone(file(&of))]), "out", &to)
+    };
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut followed = || {
+        let mut engine = scratch.engine(&mut plugin);
+        let ran = drive(&mut engine, &[], 4).unwrap().values().filter(|end| matches!(end, End::Ran(..))).count();
+        (ran, engine.followed())
+    };
+    let (ran, before) = followed();
+    assert_eq!(ran, 0);
+    scratch.write("in", "2");
+    let (ran, after) = followed();
+    assert_eq!(ran, 1);
+    assert!(before >= 200 && after <= before + 10, "{before} paths with nothing changed, and {after} with one run");
+}
+
 /// What [`incremental::reads::Reads`] keeps from one listing to the next gives what a comparison of each path with each
 /// output gives, also where a later listing brings outputs at other paths.
 #[test]
