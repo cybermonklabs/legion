@@ -27,6 +27,9 @@
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
