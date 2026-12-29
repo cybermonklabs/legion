@@ -44,6 +44,7 @@ export class StartRefusedError extends Error {
   }
 }
 
+export type CompletionFacts = Pick<CompletionPayload, "messageId" | "logStoredAt" | "owes">;
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;
@@ -63,6 +64,7 @@ export type DeliveryRequest<Outcome> = {
    * release without records. The attempt is recorded after it, and later deliveries do not wait.
    */
   readonly tellHidden?: () => Promise<unknown>;
+  readonly facts?: () => CompletionFacts;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
@@ -162,7 +164,7 @@ function aborted(signal: AbortSignal): Error {
   return error;
 }
 
-function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) {
     void promise.catch(() => undefined);
@@ -330,7 +332,12 @@ export function createDeliveryCoordinator(
           id: recordId(),
           recordedAt: now(),
           kind: "completion",
-          payload: { identity, confirmation: records.capability, outcome } as CompletionPayload,
+          payload: {
+            identity,
+            confirmation: records.capability,
+            outcome,
+            ...request.facts?.(),
+          } as CompletionPayload,
         });
         await storeAnswers();
         return outcome;

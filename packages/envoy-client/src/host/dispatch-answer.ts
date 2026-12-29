@@ -38,11 +38,18 @@ interface DispatchAnswerSend {
   readonly signal: AbortSignal;
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly pause?: ((ms: number, signal: AbortSignal) => Promise<unknown>) | undefined;
 }
 
 export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
+
+export function answerId({ resource, id, attempt, replyFields }: DispatchDelivery): string {
+  const { target } = replyFields;
+  return `${resource} ${id}${target === undefined ? "" : `:${target}`}:${attempt}`;
+}
 
 export async function sendDispatchAnswer({
   delivery,
@@ -51,14 +58,15 @@ export async function sendDispatchAnswer({
   signal,
   tell,
   log,
+  now = Date.now,
+  pause = (ms, signal) => delay(ms, undefined, { signal }),
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let signInLostAt: number | undefined;
   let waitTold = false;
   let unsettled: unknown;
-  const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
-  const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
+  const attempt = answerId(delivery);
   const tellWaiting = async (reason: string): Promise<void> => {
     const text = waitingAnswerNotice(delivery, result, reason);
     if (text === undefined) return;
@@ -88,14 +96,14 @@ export async function sendDispatchAnswer({
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );
       if (signInNotAccepted(error)) {
-        signInLostAt ??= Date.now();
-        if (!waitTold && Date.now() - signInLostAt >= SIGN_IN_NOTICE_MS) {
+        signInLostAt ??= now();
+        if (!waitTold && now() - signInLostAt >= SIGN_IN_NOTICE_MS) {
           waitTold = true;
           void tellWaiting(messageFor(error));
         }
       }
     }
-    await delay(wait, undefined, { signal });
+    await pause(wait, signal);
     wait = Math.min(wait * 2, LONGEST_WAIT_MS);
   }
 }

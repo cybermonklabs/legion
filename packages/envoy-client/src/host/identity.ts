@@ -218,6 +218,10 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
       readonly command?: CommandPayload;
     };
 
+export const MAY_BE_A_REPEAT =
+  "This may be a repeat: the session ended before it could tell whether you had this message. " +
+  "Check first what was already done about it.";
+
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,
   identity: HandledIdentity,
