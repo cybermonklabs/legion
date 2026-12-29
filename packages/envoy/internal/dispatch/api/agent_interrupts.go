@@ -138,7 +138,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)

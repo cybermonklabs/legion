@@ -256,8 +256,9 @@ func TestAFullQueueDoesNotNameAParentThatTheCallerMayNotSee(t *testing.T) {
 		if code, _ := refusalOf(t, test.refused); code != "EDIT_QUEUE_FULL" || !strings.Contains(body, test.says) {
 			t.Errorf("%s is told %s, want EDIT_QUEUE_FULL and %q", test.caller, body, test.says)
 		}
-		if strings.HasPrefix(test.says, "an item") && strings.Contains(body, "HIDE") {
-			t.Errorf("%s is told %s, which names what it may not see", test.caller, body)
+		told := fmt.Sprint(body, test.refused.Header())
+		if strings.HasPrefix(test.says, "an item") && (strings.Contains(told, "HIDE") || strings.Contains(told, "Unseen archive")) {
+			t.Errorf("%s is told %s, which names what it may not see", test.caller, told)
 		}
 	}
 	hold.Release()

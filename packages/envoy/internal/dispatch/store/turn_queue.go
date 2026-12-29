@@ -512,9 +512,13 @@ func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 
 func (q *turnQueue) requestsFor(lock turnLock) int {
 	waiting := 0
-	for _, t := range q.byLock[lock] {
-		if t.waits[lock] && t.state != turnWorking && t.request.limited() {
-			waiting++
+	seen := map[*turn]bool{}
+	for _, turns := range q.byLock {
+		for _, t := range turns {
+			if !seen[t] && t.wants[lock] != 0 && t.state != turnWorking && t.request.limited() {
+				seen[t] = true
+				waiting++
+			}
 		}
 	}
 	return waiting
