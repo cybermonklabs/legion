@@ -216,7 +216,7 @@ func goingSignInCurrent(ctx context.Context, q queryer, sessions auth.SessionSto
 	}
 	generation, found, err := read(ctx, grant.login)
 	if err != nil {
-		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
+		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
 	if !found || generation != *grant.generation {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
