@@ -1098,13 +1098,13 @@ def capture_bazel_result(output, request, status, spawn_log, execution_root):
 
 
 def canonical_comparison_bases(command_line):
-    bases = []
+    bases = set()
     for section in command_line["sections"]:
         for option in section.get("optionList", {}).get("option", []):
             if option.get("optionName") == "repo_env":
                 name, _, value = option["optionValue"].partition("=")
                 if name == "LEGION_BASE_SHA":
-                    bases.append(value)
+                    bases.add(value)
     return bases
 
 
@@ -1118,7 +1118,10 @@ def archived_step_outcome(output, request):
         raise ValueError("archived proof must be an object")
     if "bazel_step_outcome" not in proof:
         return None, not request.get("requires_bazel_step_outcome")
-    if any(proof.get(key) != request.get(key) for key in ("workflow_sha", "tested_sha", "base_sha", "request_id", "labels", "evidence")):
+    request_fields = ("workflow_sha", "tested_sha", "request_id", "labels", "evidence")
+    if "base_sha" in proof:
+        request_fields += ("base_sha",)
+    if any(proof.get(key) != request.get(key) for key in request_fields):
         raise ValueError("archived proof belongs to a different request")
     outcome = proof["bazel_step_outcome"]
     raw_outcome = proof.get("bazel_step_outcome_raw", outcome)
@@ -1293,7 +1296,7 @@ def collect(args):
             command_line, = canonical_commands
             base_matches = (
                 command_line.get("commandLineLabel") == "canonical"
-                and canonical_comparison_bases(command_line) == [request["base_sha"]]
+                and canonical_comparison_bases(command_line) == {request["base_sha"]}
             )
         except (AttributeError, KeyError, TypeError, ValueError):
             base_matches = False

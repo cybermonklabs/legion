@@ -418,6 +418,7 @@ esac
             ("substituted first parent", second, [first], False),
             ("explicit second parent", second, [second], True),
             ("explicit first parent", first, [first], True),
+            ("repeated matching base", second, [second, second], True),
             ("missing base", second, [], False),
             ("ambiguous base", second, [first, second], False),
         ):
@@ -452,6 +453,9 @@ esac
                     continue
                 self.command_line(*command, "--replay", bazel_step_outcome=None)
                 proof_path = self.output / "proof.json"
+                del proof["base_sha"]
+                proof_path.write_text(json.dumps(proof))
+                self.command_line(*command, "--replay", bazel_step_outcome=None)
                 proof["base_sha"] = second if requested == first else first
                 proof_path.write_text(json.dumps(proof))
                 result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
