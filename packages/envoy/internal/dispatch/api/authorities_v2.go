@@ -25,7 +25,9 @@ func bodyTypes(body requestBody) []reflect.Type {
 }
 
 func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
+	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool {
+		return typ.Implements(sessionAddressingType) || reflect.PointerTo(typ).Implements(sessionAddressingType)
+	})
 }
 
 // sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
@@ -38,7 +40,6 @@ func sessionsAddressedBy(body any, r *http.Request) []string {
 	return nil
 }
 
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
 	method, pattern := route.Method, route.Pattern

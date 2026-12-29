@@ -238,6 +238,13 @@ func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 		{"no body", requestBody{Kind: bodyNone, Type: widgetSessionWrite{}}, false},
 		{"raw bytes", requestBody{Kind: BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
 		{"undecoded row", requestBody{Kind: bodyJSON, Type: widgetSessionWrite{}}, true},
+		{"pointer upload", requestBody{Kind: bodyUpload, Type: &widgetSessionWrite{}}, false},
+		{"pointer sensitive JSON", requestBody{Kind: bodyJSON, Type: &widgetSessionWrite{}, Sensitive: true}, false},
+		{"pointer sensitive state union", requestBody{Kind: bodyStateUnion, Arms: map[string]any{"written": &widgetSessionWrite{}}, Sensitive: true}, false},
+		{"pointer sensitive kind union", requestBody{Kind: bodyKindUnion, Arms: map[string]any{"session": &widgetSessionWrite{}}, Sensitive: true}, false},
+		{"pointer no body", requestBody{Kind: bodyNone, Type: &widgetSessionWrite{}}, false},
+		{"pointer raw bytes", requestBody{Kind: BodyBytes, Type: &widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"pointer undecoded row", requestBody{Kind: bodyJSON, Type: &widgetSessionWrite{}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refusal := registration(t, test.body, test.unread)
@@ -292,5 +299,52 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	}
 	if runs.Load() != 2 {
 		t.Errorf("the handler ran %d times, want twice", runs.Load())
+	}
+}
+
+func TestTheV2AuthorityGateHoldsAPointerReceiversNamedSession(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-for-one-session"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	for _, test := range []struct {
+		name string
+		body requestBody
+	}{
+		{"JSON", requestBody{Kind: bodyJSON, Type: widgetSessionWrite{}}},
+		{"optional JSON", requestBody{Kind: bodyJSON, Type: widgetSessionWrite{}, Optional: true}},
+		{"state union", requestBody{Kind: bodyStateUnion, Arms: map[string]any{"written": widgetSessionWrite{}}}},
+		{"kind union", requestBody{Kind: bodyKindUnion, Arms: map[string]any{"session": widgetSessionWrite{}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := madeUpRow()
+			row.Versions, row.Method, row.Pattern, row.Kind = onlyV2, http.MethodPost, "/widget-session-writes/{kind}", kindItem
+			row.Scope, row.Body = scopeSession, test.body
+			var runs atomic.Int32
+			handler := mountMadeUpRows(rig.served, &runs, row)
+			send := func(session string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				body := map[string]any{"session": session, "state": "written"}
+				handler.ServeHTTP(response, caller.presenting(t, http.MethodPost, "/api/v2/widget-session-writes/session", token, body))
+				return response
+			}
+			refused := send("session-someone-else")
+			if refused.Code != http.StatusForbidden {
+				t.Fatalf("a write naming another session: answered %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body.String())
+			}
+			if code, _ := refusalOf(t, refused); code != "SESSION_SCOPE" {
+				t.Errorf("a write naming another session: refused %s, want SESSION_SCOPE", code)
+			}
+			if runs.Load() != 0 {
+				t.Fatal("the handler ran behind the session refusal")
+			}
+			if own := send(brokerTestSession); own.Code != http.StatusOK {
+				t.Errorf("a write naming the proved session: answered %d %s, want 200", own.Code, own.Body.String())
+			}
+			if runs.Load() != 1 {
+				t.Errorf("the handler ran %d times, want once", runs.Load())
+			}
+		})
 	}
 }
