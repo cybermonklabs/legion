@@ -966,6 +966,11 @@ func TestPendingBasisOnTreesThatRun(t *testing.T) {
 	}
 	r.basisEndedTold(own.basisRun, own.ask, "user:smoke")
 	t.Logf("the person's approval of %s's own document opened its step and sent design-approved and basis-ended", own.root.Key)
+}
+
+func TestPendingBasisOnATreeWhoseCheckRuns(t *testing.T) {
+	t.Parallel()
+	r := newPendingBasisRig(t, nil)
 
 	before := r.pendingWorld([]string{"Bridge cable tensioner", "Estuary crossing works"}, pendingOptions{place: ancestorLive, openedBefore: true})
 	r.registerOn(before.basisRun)

@@ -119,8 +119,6 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
-// drainForms ticks duty until it asks for the interval, as the server does: a tick ends
-// once the one source work has run for oneSourceTickBudget, which a loaded machine can spend on one row.
 func drainForms(t *testing.T, service *Service, duty *formsDuty) {
 	t.Helper()
 	const most = 64
