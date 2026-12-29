@@ -258,7 +258,7 @@ func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
 	}()
 	defer func() {
 		writer.Rollback(ctx)
-		testwait.Receive(t, "the repair to end", ended)
+		testwait.ReceiveInCleanup(t, "the repair to end", ended)
 	}()
 	repairErr, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), repairPID, repaired)
 	if early {
