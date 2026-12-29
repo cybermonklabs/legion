@@ -5,11 +5,15 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A reply is stored in one form for words that a hidden item holds and for words it does not, so
@@ -74,5 +78,46 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 				t.Errorf("for a reader who does not, the item's words are stored as %q, want %q", held, want)
 			}
 		})
+	}
+}
+
+func TestAStepStoresItsReplyAsThePersonWhoAskedReadsTheLink(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	private := rig.issue(t, privateTestProject, "Rotate the harbour keys", nil)
+	rig.makePrivate(t)
+	listener, err := rig.served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	for login, want := range map[string]string{
+		brokerTestPerson: "See [harbour keys](dispatch://" + private + ").",
+		unlistedPerson:   "See harbour keys ([" + private + "](dispatch://" + private + ")).",
+	} {
+		run := startCommandBarRun(t, rig.handler, login)
+		claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "links-of-" + login})
+		if err != nil || claim.Run == nil || claim.Run.ID != run {
+			t.Fatalf("claim %s's run: %+v, %v", login, claim.Run, err)
+		}
+		reply, err := json.Marshal(map[string]string{"text": "See [harbour keys](dispatch://" + private + ")."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Step(t.Context(), agentwire.StepRequest{
+			Run: run, LeaseToken: claim.Run.LeaseToken, Step: 1, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`),
+			Frames: []agentwire.Frame{{Name: goingReplyFrame, Data: reply}},
+		}); err != nil {
+			t.Fatalf("store the reply of %s's run: %v", login, err)
+		}
+		var stored string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select data->>'text' from going_run_events where run_id = $1 and name = $2`, run, goingReplyFrame).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != want {
+			t.Errorf("the reply of %s's run is stored as %q, want %q", login, stored, want)
+		}
 	}
 }

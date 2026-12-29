@@ -783,8 +783,8 @@
 // as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
 // grant, and passes from its token case), so the analyzer does not see that row lock, and no
 // lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
+// projects, revocation and expiry, in a materialized with) under the role's default, as the exempt
+// row locks do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
 // lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
