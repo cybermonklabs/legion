@@ -27,8 +27,6 @@ const (
 	ciBindFailedLine       = "dispatch ci intake: bind the durable"
 )
 
-// dispatchGrantedServer starts a NATS server whose one user holds Dispatch's grant, the grant
-// production's Dispatch user holds, so a call the grant does not admit is refused here too.
 func dispatchGrantedServer(t *testing.T) (*testnats.Granted, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -40,8 +38,6 @@ func dispatchGrantedServer(t *testing.T) (*testnats.Granted, string) {
 	return server, seed
 }
 
-// startLaneAs runs the dedicated lane of durable as the granted user seed, as startLane does as
-// the administrator.
 func (r *ciRig) startLaneAs(url, seed, durable string) (*CIIntake, func()) {
 	r.t.Helper()
 	for _, lane := range dedicatedCILanes {
@@ -84,7 +80,6 @@ func topologyRowOf(t *testing.T, stream string) topology.Store {
 	return topology.Store{}
 }
 
-// provisionFromRow makes the durable of stream's topology row as the topology Job makes it.
 func provisionFromRow(t *testing.T, js natsgo.JetStreamContext, stream string) *natsgo.ConsumerInfo {
 	t.Helper()
 	config := topologyRowOf(t, stream).Consumers[0].Config

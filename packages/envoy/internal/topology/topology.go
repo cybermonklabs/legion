@@ -177,7 +177,9 @@ func consumerInfoSubject(stream, durable string) string {
 	return jsAPI + "CONSUMER.INFO." + stream + "." + durable
 }
 
-func consumerCreateSubject(stream, durable string, config nats.ConsumerConfig) string {
+// ConsumerCreateSubject is the subject CreateOnly and Apply send a consumer's create on: the
+// filter is part of it when the config names one filter subject other than ">".
+func ConsumerCreateSubject(stream, durable string, config nats.ConsumerConfig) string {
 	subject := jsAPI + "CONSUMER.CREATE." + stream + "." + durable
 	if len(config.FilterSubjects) == 0 && config.FilterSubject != "" && config.FilterSubject != ">" {
 		subject += "." + config.FilterSubject
