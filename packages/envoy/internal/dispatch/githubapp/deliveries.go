@@ -254,7 +254,7 @@ func limitText(body []byte) []byte {
 		var syntax *json.SyntaxError
 		switch {
 		case errors.As(err, &syntax):
-			return body
+			return text
 		case err != nil:
 			return append(text, unfinishedString(body[reader.InputOffset():])...)
 		}
