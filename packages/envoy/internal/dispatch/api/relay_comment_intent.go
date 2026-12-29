@@ -170,15 +170,8 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	var target ResolvedMention
-	var resolveError *string
-	if c.queuesUnknownSession {
-		target, resolveError = c.s.mentionResolutionFor(ctx,
-			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom)
-	} else {
-		target, resolveError = c.s.commentMentionResolution(ctx,
-			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
-	}
+	target, resolveError := c.s.commentMentionResolution(ctx,
+		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
 	if delivered, untried, err := c.deliveredLater(ctx); err != nil {
 		return resolvedDelivery{}, nil, err
 	} else if delivered {

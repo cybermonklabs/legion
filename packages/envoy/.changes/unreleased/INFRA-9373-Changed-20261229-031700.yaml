@@ -42,7 +42,8 @@ body: |-
   `dispatch comment --reply-to <id>`, and `dispatch read`, `edit-comment` and `delete-comment` with
   `--comment <id>`, find no message by its id before release 1 has run, and after a rollback none that
   went to an agent on no issue. A command that fails ends with an error and changes nothing.
-  `dispatch message` and `dispatch read --message` keep working.
+  `dispatch message` and `dispatch read --message` keep working, except on a post of release 1 to an
+  agent on no issue. The page's post to such an agent fails there until the page is loaded again.
 time: 2026-12-29T03:17:00Z
 custom:
   Issue: INFRA-9373

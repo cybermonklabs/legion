@@ -773,6 +773,7 @@ test.each([
     );
     reads.comments.push(
       commentRecord("comment-3", ALICE, "Run the relay checks", {
+        addressed_to: target,
         mentions: [{ delivery: "aside", session_id: PLANNER.id, target }],
       }),
       commentRecord("comment-4", ALICE, "The slow ones too", {
