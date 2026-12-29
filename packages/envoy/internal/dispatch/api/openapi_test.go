@@ -406,13 +406,13 @@ func committedOpenAPIAt(t testing.TB, path string) []byte {
 // If this test fails because it is brittle, delete it.
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
+	const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+	workspaceSeen := false
 	eachOpenAPIDocument(t, func(t *testing.T, tree any, _ openAPIDocumentForTest) {
 		read := 0
 		var misplaced []string
-		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
-		workspaceSeen := false
 		walkOpenAPI(tree, "", func(path string, node map[string]any) {
-			if version == apiV2 && path == workspacePath {
+			if path == workspacePath {
 				workspaceSeen = true
 				want := []any{"issue", "worktree", "pod"}
 				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
@@ -433,9 +433,6 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
-		if version == apiV2 && !workspaceSeen {
-			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
-		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)
@@ -444,6 +441,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 			t.Fatal("the document declares no enum at all, so this test proves nothing")
 		}
 	})
+	if !workspaceSeen {
+		t.Errorf("no document has the workflow attempt's workspace at %s", workspacePath)
+	}
 }
 
 // JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a

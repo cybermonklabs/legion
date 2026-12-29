@@ -58,7 +58,7 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
-				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+				tour.agentStream.(*agentstream.Memory).SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
 				return tourRequest{
 					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
