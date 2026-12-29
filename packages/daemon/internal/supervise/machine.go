@@ -430,10 +430,6 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
-	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
-	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
-	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
-	TaskStartDue            func(c Claim)
 	HeldRefreshPending      func(context.Context, string) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
@@ -1112,18 +1108,31 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
+// TaskStartTurn is the turn of a task process start the wake pacing holds. Ask must ask for the start again without
+// waiting on the machine. Every start that finds the claim's start waiting adds its turn, and the place's turn calls
+// Ask once for each Key: a pod slot's claim serves an outside team's tasks from more than one source
+// (daemon outsideTaskPodSlot). A turn whose Ask is nil leaves the start unpaced.
+type TaskStartTurn struct {
+	Key string
+	Ask func()
 }
 
-// StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, matches func(Claim) bool,
+// StartTaskProcess starts the exact task claim's process. A turn takes the start through the wake pacing: when the
+// pacing holds it, the start returns ErrTaskStartPaced and the claim keeps its place, and at the place's turn the
+// machine calls the turn's Ask.
+func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, turn TaskStartTurn, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, startBinding, turn, nil, nil, prepare)
+}
+
+// StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end. Its turn
+// is StartTaskProcess's.
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, turn TaskStartTurn, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, startBinding, turn, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, turn TaskStartTurn, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1163,7 +1172,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 			return err
 		}
 	}
-	if err := m.paceTaskStart(); err != nil {
+	if err := m.paceTaskStart(turn); err != nil {
 		return err
 	}
 	var prebuilt *runtime.SpawnSpec
@@ -2466,7 +2475,7 @@ type launchTry struct {
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
 // ErrTaskStartPaced says the wake pacing holds the task process start: the claim keeps its place as a waiting
-// launch wake, and at its turn the wake asks the roster (Deps.TaskStartDue) to start it.
+// launch wake, and at its turn the wake calls the start's turn, which asks for the start again.
 var ErrTaskStartPaced = wait.New("the task process start waits for its turn in the wake pacing")
 
 var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
