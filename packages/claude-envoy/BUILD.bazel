@@ -2,7 +2,10 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-_CODEX_README = "codex/README.md"
+_CODEX_STAGED = [
+    "codex/README.md",
+    "codex/bin/dispatch",
+]
 
 _CODE = glob(
     [
@@ -11,24 +14,28 @@ _CODE = glob(
         "bin/**",
         "codex/**",
         "hooks/**",
-        "scripts/**",
         "skills/**",
         "src/**",
     ],
-    exclude = [
-        "**/*.test.ts",
-        _CODEX_README,
-    ],
+    exclude = ["**/*.test.ts"] + _CODEX_STAGED,
 ) + [
     ".mcp.json",
     "bunfig.toml",
     "package.json",
+    "scripts/build.ts",
     "tsconfig.json",
 ]
 
 _BUILD_SCRIPT = "tests/built.sh"
 
 _PACK_SCRIPT = "tests/pack-check.sh"
+
+_PACK_SKILLS = "scripts/pack-skills.sh"
+
+_PACKED_SCRIPTS = glob(
+    ["scripts/**"],
+    exclude = ["scripts/build.ts"],
+)
 
 _TEST_FILES = glob(
     ["tests/**"],
@@ -147,7 +154,7 @@ bun_script_test(
 bun_script_test(
     name = "verify_build",
     bun_args = ["../../../claude-envoy-built.tar"],
-    data = _BUILD_DATA,
+    data = _BUILD_DATA + ["scripts/verify-build.sh"],
     script = "verify-build",
     tools = ["tar"],
 )
@@ -281,19 +288,19 @@ bun_test(
         size = "small",
         srcs = srcs,
         before = _UNPACK_BUILT,
-        data = _TEST_DATA + _PACKS + codex_readme + [":built"],
+        data = _TEST_DATA + _PACKS + reads + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
-    for name, srcs, codex_readme in [
-        ("bun_test_artifacts", _ARTIFACT_TESTS, []),
+    for name, srcs, reads in [
         (
-            "bun_test_codex_artifacts",
-            _CODEX_ARTIFACT_TESTS,
-            [_CODEX_README],
+            "bun_test_artifacts",
+            _ARTIFACT_TESTS,
+            [_PACK_SKILLS],
         ),
+        ("bun_test_codex_artifacts", _CODEX_ARTIFACT_TESTS, _CODEX_STAGED),
     ]
 ]
 
@@ -311,7 +318,7 @@ bun_test(
     name = "bun_test_codex",
     size = "small",
     srcs = _CODEX_TESTS,
-    data = _TEST_DATA + [_CODEX_README],
+    data = _TEST_DATA + _CODEX_STAGED,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -397,7 +404,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
-    data = _TEST_DATA + [_CODEX_README],
+    data = _TEST_DATA + _CODEX_STAGED,
     script = "test:alone",
     services = ["nats"],
     tags = [
@@ -417,8 +424,7 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _GUIDES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
-        _CODEX_README,
+    data = _BUILD_SOURCES + _GUIDES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
@@ -480,9 +486,8 @@ filegroup(
 
 filegroup(
     name = "callout_plugin",
-    srcs = [
+    srcs = _CODEX_STAGED + [
         ":channel_server",
-        _CODEX_README,
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
