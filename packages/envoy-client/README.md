@@ -274,6 +274,34 @@ topic nothing captures yet in the session's row and its consumer's filter, with 
 check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
 (`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
 
+## Token-selected transport
+
+`@legion/envoy-client/host/transport-path` owns one session's path choice. It reads
+`BrokerToken.path`, `pathProblem` and `authority` from `@legion/cipher-client`; it does not
+parse token responses. `tokenPathRequest` supplies that client's `paths` and `replaces`
+options. The broker client writes the wire fields `envoy_paths` and `envoy_replaces`.
+Replacement records arrive newest first; answered entries are left out and at most sixteen
+are named until the first connection stands.
+
+The controller starts relay without a broker, or when the answer names neither a path nor
+a reason. A failed trade starts nothing. A reason without a path, or native without rights,
+starts nothing, tells the agent once and requests another answer. An incomplete renewal
+leaves a running transport alone. Each reconnect requests a fresh answer. A path change
+waits for the old connection's `close()` before it starts the new one.
+
+Hosts inject the existing session and role state, a broker adapter, the listener client and
+lazy connection factories. A factory returns a handle before sign-in stands; its `ready`
+promise marks the first established connection, and `closed` marks its end. Token updates
+reach that same handle. With `fresh` true the broker adapter must discard a held answer
+before reading; it passes the controller's abort signal through to the trade. Only known
+delivery modes reach a native factory. Pending modes start no native connection and refuse
+no mode. No plugin uses this controller or advertises native yet.
+
+Live-view frames and orders use the selected connection. The unchanged listener remains
+available for sends. Session lists also come from the listener; the host supplies the
+predicate that recognizes a native session in that list. Where it finds none, the result
+warns that a missing session can still be live on native delivery.
+
 ## Durable host records
 
 No plugin keeps these records yet. Each still answers a repeated frame from the delivery ledger of
