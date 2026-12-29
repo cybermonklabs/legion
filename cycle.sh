@@ -62,7 +62,7 @@ do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ]
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
     for try in $(seq ${TRIES:-6}); do
-      MIX=$MIX python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json $F $try 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
+      REACH_SCALE=$([ $N = Rs ] && echo 0.02 || echo 1) python3 $L/plant3.py "$(dsn)" $RP $O/planted-$N-f$F.json $F $L/postings.tsv $L/deep.tsv 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break
       [ $try -ge 3 ] && cmp -s $O/$T-tally$try.txt $O/$T-tally$((try - 1)).txt && { echo "NAMED LOAD $T: try $try found what try $((try - 1)) did, so no further try"; break; }; done
@@ -103,7 +103,10 @@ do_hand() { plans
   tr '\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
   q z_kept_$N -F ' ' -c "select 'NAMED COMPARED $N', kind, model, count(*), count(distinct project_key), min(embedded_at), max(embedded_at) from public.embeddings where kind in ('ask_part', 'issue', 'message_block') and embedding is not null and embedded_at <= clock_timestamp() group by 2, 3 order by 2" -c "select 'NAMED KEYWORD TEXTS $N', kind, count(*) from public.search_text_versions group by 2 order by 2"
   echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv *-steps.jsonl 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
+do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N.txt 2> $O/tables-$N.err || { head -c 600 $O/tables-$N.err; echo 'PROVES NOTHING: the tables could not be hashed'; return 1; }
+  emit $O/tables-$N.txt; for f in replay-$N.json replay-$N-f$F.json planted-$N-f$F.json places-$N.json; do [ -s $O/$f ] && emit $O/$f; done
+  echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$2} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in load five eight one same matrix lanes slow hand; do stage $s; done
+for s in load five eight one same matrix lanes slow hand base; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
