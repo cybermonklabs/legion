@@ -209,6 +209,32 @@ func TestAQuestionAboutAnIssueReadsWhatItsWordsAsk(t *testing.T) {
 	}
 }
 
+func TestATimeIsWrittenAsAPersonWritesItWithTheYearOnlyWhenItIsAnotherYear(t *testing.T) {
+	for _, row := range []struct {
+		now  time.Time
+		want string
+	}{
+		{time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), "by ana@example.com at 2 November, 09:00 UTC:"},
+		{time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC), "by ana@example.com at 2 November 2026, 09:00 UTC:"},
+	} {
+		run := ferryRun("[FERRY-7](1).")
+		run.yes = map[string]bool{aspectDiscussion: true}
+		if _, err := Answer(t.Context(), run, Request{Words: "summarise the thread on FERRY-7", Now: row.now}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(run.inputs[0], row.want) || strings.Contains(run.inputs[0], "2026-11-02T09:00:00Z") {
+			t.Errorf("on %s the model was not given the comment's time as %q:\n%s", row.now.Format(time.DateOnly), row.want, run.inputs[0])
+		}
+	}
+}
+
+func TestAWeekInABlocksRowsIsGivenAsTheDayAPersonWrites(t *testing.T) {
+	rows := []map[string]any{{"week": "2026-09-28", "issues": 2}}
+	if got, want := rowsText(rows, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)), "issues 2, week 28 September"; got != want {
+		t.Fatalf("the rows read %q, want %q", got, want)
+	}
+}
+
 func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 	l := &linker{refs: map[string]string{"1": "dispatch://FERRY-7"}, hrefs: map[string]bool{"dispatch://FERRY-7": true}}
 	for _, row := range []struct{ written, shown string }{

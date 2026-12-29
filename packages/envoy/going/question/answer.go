@@ -183,33 +183,33 @@ func (a *answer) readRoster(ctx context.Context) error {
 	}
 	var roster []rosterRow
 	if read.Status != 200 || decode(read.Body, &roster) != nil {
-		a.facts = append(a.facts, fmt.Sprintf("The agent roster could not be read (status %d), so whether a session is live, unresponsive or gone is not known here. Say that the session's state could not be read, and answer from the records.", read.Status))
+		a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
 		return nil
 	}
 	a.read = append(a.read, string(read.Body))
 	on := map[string]bool{}
 	for _, row := range roster {
 		on[row.SessionID] = true
-		line := fmt.Sprintf("Agent roster: the session %q (%s) is %s, last seen %s", row.Title, row.SessionID, row.State, seenAt(row.LastSeen))
+		line := fmt.Sprintf("The agent session %q (%s) is %s, last seen %s", row.Title, row.SessionID, row.State, seenAt(row.LastSeen, a.request.Now))
 		if row.LastActivity != nil && *row.LastActivity != "" {
-			line += ", last active " + *row.LastActivity
+			line += ", last active " + when(*row.LastActivity, a.request.Now)
 		}
 		a.facts = append(a.facts, line+".")
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
 		issue := a.issues[key]
 		if issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
-			a.facts = append(a.facts, fmt.Sprintf("The session %s, which holds the claim of %s, is not on the agent roster: it is gone.", issue.Claim.Actor.ID, key))
+			a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds the claim of %s, but it is gone: it no longer runs.", issue.Claim.Actor.ID, key))
 		}
 	}
 	return nil
 }
 
-func seenAt(at int64) string {
+func seenAt(at int64, now time.Time) string {
 	if at > 1e12 {
-		return time.UnixMilli(at).UTC().Format(time.RFC3339)
+		return when(time.UnixMilli(at).UTC().Format(time.RFC3339), now)
 	}
-	return time.Unix(at, 0).UTC().Format(time.RFC3339)
+	return when(time.Unix(at, 0).UTC().Format(time.RFC3339), now)
 }
 
 func (a *answer) judgeFirst(ctx context.Context) error {
@@ -341,7 +341,7 @@ func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
 	if err != nil || !found {
 		return err
 	}
-	a.citeIssue(issue, issue.whole())
+	a.citeIssue(issue, issue.whole(a.request.Now))
 	path := "/api/v2/issues/" + escapedPath(key)
 	look := a.look
 	general := !look.children && !look.discussion && !look.document && !look.asks && !look.history && !look.blockers && !look.work
@@ -404,7 +404,7 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 			continue
 		}
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key), itemChars))
+			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key, a.request.Now), itemChars))
 	}
 	return nil
 }
@@ -417,7 +417,7 @@ func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) err
 	}
 	for _, ask := range asks.Items {
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key), itemChars))
+			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.request.Now), itemChars))
 	}
 	return nil
 }
@@ -430,7 +430,7 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 	}
 	for _, message := range messages.Items {
 		a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/message/" + message.ID}, cut(message.whole(issue.Key), itemChars))
+			Href: "dispatch://" + issue.Key + "/message/" + message.ID}, cut(message.whole(issue.Key, a.request.Now), itemChars))
 	}
 	return nil
 }
@@ -513,7 +513,7 @@ func (a *answer) readEvents(ctx context.Context, issue issueRead, path string) e
 	}
 	lines := make([]string, 0, len(events.Items))
 	for _, event := range events.Items {
-		lines = append(lines, event.whole())
+		lines = append(lines, event.whole(a.request.Now))
 	}
 	if len(lines) > 0 {
 		a.citeIssue(issue, "history of "+issue.Key+":\n"+strings.Join(lines, "\n"))
@@ -575,11 +575,11 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		switch {
 		case found.Kind == "issue":
 			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
-				fmt.Sprintf("issue %s · %s · %s (found by search)", owner, statusWords(found.Owner.Status), found.Owner.Title))
+				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
 			a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner,
 				Href: "dispatch://" + owner + "/" + found.Kind + "/" + found.ID},
-				fmt.Sprintf("%s on %s (%s), found by search, in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+				fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
 		case found.Kind == "document":
 			if err := a.readHitDocument(ctx, found, snippet, kept); err != nil {
 				return err
@@ -607,7 +607,7 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 		return a.readArtifact(ctx, artifact)
 	}
 	a.cite(Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()},
-		fmt.Sprintf("document %q of %s, found by search, in part: %s", artifact.Name, artifact.owner(), cut(snippet, itemChars)))
+		fmt.Sprintf("document %q of %s, in part: %s", artifact.Name, artifact.owner(), cut(snippet, itemChars)))
 	return nil
 }
 
@@ -629,7 +629,7 @@ func (a *answer) readWork(ctx context.Context) error {
 		if _, held := a.issues[issue.Key]; !held {
 			a.issues[issue.Key] = issue
 		}
-		a.citeIssue(issue, issue.whole())
+		a.citeIssue(issue, issue.whole(a.request.Now))
 		if kept++; kept <= workIssuesKept {
 			if err := a.readMessages(ctx, issue, "/api/v2/issues/"+escapedPath(issue.Key)); err != nil {
 				return err
