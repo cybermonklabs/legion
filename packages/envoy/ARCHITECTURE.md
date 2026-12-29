@@ -554,6 +554,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
   The id form checks shape, not the writer, since a listener's or a host's NATS user may still publish on the lanes until their grants close them.
 
+- The secrets broker writes the wake it owes a session in the transaction that ends the session's request, before the wake's first send, and the row holds everything a repeat must keep: three random ids that no session can know before the wake is stored, and the path of the first send (`internal/cipher/wake`, the table `session_wakes`).
+  A repeat takes the row's path and never the broker's present setting, since the lane and the agent subject know a message by different ids and a wake sent on both would reach its session twice.
+  The broker cannot look at the stream, so its setting names the lane only where the deployment has seen the stream store it.
+
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
   Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
@@ -809,6 +813,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
+
+- Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
+  A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
+  One exception is the close of a deleted document's room: once begun, it runs to its end and may outlive the document's lock, and it closes only the room that it took.
+  Another is a write that computes the edits of a document, which no limit ends: a second after it began its edits, its session may sit idle for 75 seconds, and if the session still ends first, nothing is stored, because the edits run on a copy.
+  The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
+  A lock that a session holds outside a transaction has no such limit.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
   The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.
