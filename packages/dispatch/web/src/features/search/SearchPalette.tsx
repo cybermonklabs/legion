@@ -116,6 +116,7 @@ const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
 const RESULTS_ID = "search-results";
+const ALL_HITS_ID = "search-option-all-hits";
 const BOX_PLACEHOLDER = "Search, ask, or say what to change";
 const NEXT_STEP_ID = "search-next-step";
 const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
@@ -148,7 +149,12 @@ interface RecentRow {
   kind: "recent";
 }
 
-type PaletteRow = ActionRow | OfferRow | ProjectRow | RecentRow | ResultRow;
+interface AllHitsRow {
+  id: string;
+  kind: "all-hits";
+}
+
+type PaletteRow = ActionRow | AllHitsRow | OfferRow | ProjectRow | RecentRow | ResultRow;
 
 const STEP_DOING: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "to ask",
@@ -159,6 +165,7 @@ const STEP_DOING: Readonly<Record<string, string>> = {
 
 function doingOf(row: PaletteRow): string {
   if (row.kind === "action") return "to run";
+  if (row.kind === "all-hits") return "to show them";
   if (row.kind === "offer") return STEP_DOING[row.id] ?? "to open";
   return "to open";
 }
@@ -696,6 +703,8 @@ function PaletteDialog({
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const [allHits, setAllHits] = useState(false);
+  const compact = phone && !allHits;
   useKeymap(DIALOG_SCOPE, [
     {
       effect: "moves the reader",
@@ -815,7 +824,7 @@ function PaletteDialog({
                   name: owner.name,
                   status: undefined,
                 },
-          rows: (phone ? ownerResults.slice(0, 1) : ownerResults).map(
+          rows: (compact ? ownerResults.slice(0, 1) : ownerResults).map(
             (result): ResultRow => ({
               id: optionId(result),
               kind: "result",
@@ -825,6 +834,12 @@ function PaletteDialog({
             })
           ),
         }));
+  const firstHidden =
+    shown === undefined || !compact
+      ? undefined
+      : groups.find((group) => group.results.length > 1)?.results[1];
+  const allHitsRows: AllHitsRow[] =
+    firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
   const newIssue = useNewIssueOffer({
     firstMessage: !answerCard,
     offered: showHits && results.length === 0,
@@ -892,6 +907,7 @@ function PaletteDialog({
     ...leadRows,
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
     ...hitGroups.flatMap((group) => group.rows),
+    ...allHitsRows,
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
     ...footDoRows,
   ];
@@ -950,6 +966,13 @@ function PaletteDialog({
   const selectRow = (row: PaletteRow) => {
     if (row.kind === "offer") {
       row.select();
+      return;
+    }
+    if (row.kind === "all-hits") {
+      setAllHits(true);
+      if (firstHidden !== undefined) {
+        setActive({ hits: listedQuery, id: optionId(firstHidden), picked: true });
+      }
       return;
     }
     if (row.kind === "action") {
@@ -1096,6 +1119,7 @@ function PaletteDialog({
                 changeBar.box?.onChange ??
                 ((value) => {
                   setQuery(value);
+                  setAllHits(false);
                   setActive({ hits: "", id: null, picked: false });
                 })
               }
@@ -1174,6 +1198,24 @@ function PaletteDialog({
                       </fieldset>
                     );
                   })}
+                  {allHitsRows.map((row) => (
+                    <fieldset
+                      aria-label="All hits"
+                      className={`min-w-0 border-t ${borderDefault}`}
+                      key={row.id}
+                    >
+                      <PaletteOption
+                        active={activeRow?.id === row.id}
+                        id={row.id}
+                        layout="flex items-center"
+                        onSelect={() => selectRow(row)}
+                      >
+                        <span className={`text-sm ${textPrimaryOnSurface}`}>
+                          Show all {results.length} hits
+                        </span>
+                      </PaletteOption>
+                    </fieldset>
+                  ))}
                   {footSections.map((section) => (
                     <CommandGroup
                       activeId={activeRow?.id}
