@@ -1085,6 +1085,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 	}
+	if reopening && status == "todo" && before.Parent != nil && call.writer.credential.IsPerson() {
+		if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
+			where issue_key = $1 and attempt is null and result_attempt is not null`, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if err := writeReopenedAbove(ctx, tx, above); err != nil {
 		return issueWriteResult{}, err
 	}
