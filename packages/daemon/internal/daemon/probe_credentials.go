@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchcode"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -36,14 +37,14 @@ import (
 // set or a number. The clients it runs log nothing. Printed, which withholds every credential the
 // probe presented, is a backstop for a probe-owned value that happens to equal one.
 type CredentialProbe struct {
-	sent *presentedCredentials
-	now  func() time.Time
+	sent  *presentedCredentials
+	clock bootprobe.Clock
 }
 
-// NewCredentialProbe is a probe whose broker client reads the time from now, or from the system's
-// clock when now is nil.
-func NewCredentialProbe(now func() time.Time) CredentialProbe {
-	return CredentialProbe{sent: &presentedCredentials{}, now: now}
+// NewCredentialProbe is a probe that reads the time from clock, as its broker client's clock, and
+// waits on clock before it runs a check again; a nil clock is the system's.
+func NewCredentialProbe(clock bootprobe.Clock) CredentialProbe {
+	return CredentialProbe{sent: &presentedCredentials{}, clock: clock}
 }
 
 // Printed is w with each credential the probe holds withheld from what is written to it, in each
@@ -54,7 +55,7 @@ func (p CredentialProbe) Printed(w io.Writer) io.Writer { return withheldWriter{
 // Run checks the credentials once. Each failure the probe retries is written to warnings as a line
 // of ProbeFault.WriteTransient; a nil fault means every check passed.
 func (p CredentialProbe) Run(ctx context.Context, cfg config.Config, getenv func(string) string, release string, warnings io.Writer) (CredentialProbeReport, *ProbeFault) {
-	run := &probeRun{sent: p.sent, now: p.now, warnings: warnings}
+	run := &probeRun{sent: p.sent, clock: p.clock, warnings: warnings}
 	ctx = context.WithValue(ctx, probeRunKey{}, run)
 	report, err := probeCredentials(ctx, cfg, getenv, release)
 	if err != nil {
@@ -489,10 +490,10 @@ var settings = [...]string{
 func (s ProbeSetting) String() string { return settings[s] }
 
 // probeRun is one run of the probe, which the context of its checks carries: the credentials it
-// presented, where it writes the failures it retries, and the last of them.
+// presented, its clock, where it writes the failures it retries, and the last of them.
 type probeRun struct {
 	sent     *presentedCredentials
-	now      func() time.Time
+	clock    bootprobe.Clock
 	warnings io.Writer
 
 	mu      sync.Mutex
@@ -507,12 +508,21 @@ func probeRunIn(ctx context.Context) *probeRun {
 	return run
 }
 
-// clock is the broker client's clock in the probe: nil, the system's, outside it.
-func (r *probeRun) clock() func() time.Time {
-	if r == nil {
+// now is the broker client's clock in the probe: nil, the system's, outside it or for a nil clock.
+func (r *probeRun) now() func() time.Time {
+	if r == nil || r.clock == nil {
 		return nil
 	}
-	return r.now
+	return r.clock.Now
+}
+
+// waits is the clock a check waits on before it runs again: the probe's, or the system's outside
+// the probe or for a nil clock.
+func (r *probeRun) waits() bootprobe.Clock {
+	if r == nil || r.clock == nil {
+		return bootprobe.WallClock{}
+	}
+	return r.clock
 }
 
 // presentedIn is the credentials the probe in ctx presented; nil, which records nothing, outside

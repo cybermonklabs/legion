@@ -95,12 +95,12 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 	if why == "" {
 		return nil, nil, nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx), probeRunIn(ctx).clock())
+	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx), probeRunIn(ctx).now())
 	if err != nil {
 		return nil, nil, err
 	}
 	var held *cipherclient.Token
-	err = bootprobe.Run(ctx, brokerCredentialProbe, readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), brokerCredentialProbe, readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		held, err = client.Token(ctx)
 		return stepped(StepTrade, err)
@@ -131,7 +131,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 // project with it, running each request again while unreachable says Dispatch was not reached.
 func checkDispatchCredential(ctx context.Context, cfg config.Config, daemonDispatch *dispatch.HTTPClient, log *slog.Logger, unreachable func(error) bool) error {
 	var caller dispatch.Caller
-	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err := bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return stepped(StepWhoami, err)
@@ -142,7 +142,7 @@ func checkDispatchCredential(ctx context.Context, cfg config.Config, daemonDispa
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
 		return stepped(StepWhoami, err)
 	}
-	if err := bootprobe.Run(ctx, "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	if err := bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		return stepped(StepProjectRead, daemonDispatch.CheckProjectRead(ctx, cfg.Project))
 	}, bootTimeoutOf(ctx), reportedTransient(ctx, unreachable))); err != nil {
 		var refusal *dispatch.Error
@@ -200,7 +200,7 @@ func lookUpListener(ctx context.Context, cfg config.Config, envoyToken string, b
 	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(ServiceEnvoyListener, http.DefaultTransport))}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	var found listenerLookup
-	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		holder, err := lookup(ctx, string(claim.ControllerToken(project)))
 		found = listenerLookup{held: holder.Session != "", state: holder.State}
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {

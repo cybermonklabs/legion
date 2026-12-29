@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",

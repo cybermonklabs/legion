@@ -8,17 +8,18 @@ import (
 	"log"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 )
 
-// probeCredentialsNow is the clock of the probe's broker client.
-var probeCredentialsNow = time.Now
+// probeCredentialsClock is the probe's clock: its broker client's time, and what it waits on before
+// it runs a check again. Nil is the system's.
+var probeCredentialsClock bootprobe.Clock
 
 // newProbeCredentialsCommand runs daemon.CredentialProbe. Each line it writes is one of the
 // probe's own (daemon.ProbeFault, daemon.CredentialProbeReport), built from facts of fixed sets:
@@ -33,7 +34,7 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 	path := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer quietProcessLogs()()
-		probe := daemon.NewCredentialProbe(probeCredentialsNow)
+		probe := daemon.NewCredentialProbe(probeCredentialsClock)
 		stdout, stderr := probe.Printed(stdout), probe.Printed(stderr)
 		cfg, err := config.LoadForValidation(*path, nil)
 		if err != nil {

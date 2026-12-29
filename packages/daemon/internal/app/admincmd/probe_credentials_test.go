@@ -394,12 +394,13 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			bodies := map[int]string{}
 			var dials int
 			token := cmp.Or(tc.issued, probeBrokerToken)
-			// The broker client's clock moves only when a late answer moves it, so no row depends on
-			// how fast the test runs.
+			// The probe's clock, its broker client's time and what it waits on before it runs a check
+			// again, moves only when the probe waits on it or a late answer moves it, so no row depends
+			// on how fast the test runs, and no row waits in real time.
 			clock := &probeClock{now: time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)}
-			priorNow := probeCredentialsNow
-			probeCredentialsNow = clock.Now
-			t.Cleanup(func() { probeCredentialsNow = priorNow })
+			priorClock := probeCredentialsClock
+			probeCredentialsClock = clock
+			t.Cleanup(func() { probeCredentialsClock = priorClock })
 			// presentedBy is the credential request r presents: the subject token of a trade, and the
 			// broker token otherwise.
 			presentedBy := func(r *http.Request) string {
@@ -576,6 +577,10 @@ runtime:
 
 			refusals := probeLines(t, "stderr", stderr.String(), refusalLine)
 			report := probeLines(t, "stdout", stdout.String(), reportLine)
+			// Each failure the probe says and runs again is one wait, on the probe's own clock.
+			if transient := len(slices.DeleteFunc(slices.Clone(refusals), func(line probeLine) bool { return line.verb != "transient" })); clock.waited() != transient {
+				t.Errorf("the probe waited %d times on its clock and said %d failures it ran again, want one wait for each:\n%s", clock.waited(), transient, stderr.String())
+			}
 			first, final := maps.Clone(tc.first), maps.Clone(tc.final)
 			if tc.decodedAs != nil {
 				mu.Lock()
@@ -644,17 +649,36 @@ runtime:
 	}
 }
 
-// probeClock is the broker client's clock in TestProbeCredentialsCommand, which moves only when
-// the test moves it.
+// probeClock is the probe's clock in TestProbeCredentialsCommand, which moves only when the test
+// moves it or the probe waits on it.
 type probeClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu    sync.Mutex
+	now   time.Time
+	waits int
 }
 
 func (c *probeClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
+}
+
+// Sleep is a wait of the probe before it runs a check again: it moves the clock by d at once.
+func (c *probeClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	c.waits++
+	return nil
+}
+
+func (c *probeClock) waited() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.waits
 }
 
 func (c *probeClock) advance(d time.Duration) {
