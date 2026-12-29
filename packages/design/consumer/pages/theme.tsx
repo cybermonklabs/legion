@@ -19,6 +19,7 @@ const ROLES = [
   ["success", "bg-success"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
+  ["surface-recessed", "bg-surface-recessed"],
 ] as const;
 
 export const title = "Colour roles";
