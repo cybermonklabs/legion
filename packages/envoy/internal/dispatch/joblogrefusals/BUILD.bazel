@@ -24,6 +24,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "agent_infra_paths_test.go",
         "main_test.go",
         "queue_test.go",
         "reader_test.go",
