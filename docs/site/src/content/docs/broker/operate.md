@@ -2424,6 +2424,15 @@ migrate the database behind them on its way to ending a session. The person's ne
 request's page signs them in again, if the provider still lets them; to stop that, take them out
 of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
+### Counting old agent sessions
+
+`envoy-broker old-sessions` reads `sessions_before_token_facts`, the sessions the broker knew before it recorded what each session's tokens were issued for.
+It prints `old sessions`, `no principal` and `several principals, each counted below`, then the count for each kind of principal and each service account.
+A session with several principals counts under each of them; no line names a session.
+It reads only `BROKER_DATABASE_URL`, binds no listener and applies no migration.
+It exits 0 after printing the counts, 2 for a usage error or a database setting that `config.LoadDatabase` refuses, and 3 for a failure to open or read the database.
+[Running a subcommand](#running-a-subcommand) says where to run it.
+
 ### Running a subcommand
 
 The broker takes the subcommands `end-sessions`, `versions` ([A migration recorded under
