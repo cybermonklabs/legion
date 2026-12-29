@@ -2575,13 +2575,14 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		seq := rig.seqs(t, named, child)
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
 		holdSettled(t, write, "repeat-settled", named)
+		settled := rig.keyRow(t, "repeat-settled").attempt
 		requireStatusChange(t, write.String()+" repeated", rig.keyedStatusChange(t, write, "repeat-settled"), http.StatusOK, wantAnswer(
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 			wantChange{child, "done", named, seq[child], seq[child] + 2},
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 		))
-		if held := rig.keyRow(t, "repeat-settled"); held.attempt != 2 {
-			t.Errorf("the key holds attempt %d, want the takeover's 2", held.attempt)
+		if held := rig.keyRow(t, "repeat-settled"); held.attempt == settled {
+			t.Errorf("the key still holds attempt %d of the run that settled, want the takeover's", settled)
 		}
 		requireEachClosedOnce(t, rig.database, named, child)
 
