@@ -43,6 +43,10 @@ A client must require `Dispatch-As-Of` when it asks for a cut, because a build w
 
 ## Search at a cut
 
+While a transaction that may write an event is open, a search at a cut after its start answers `409 AS_OF_SEARCH_NOT_FILLED`, because that event carries the transaction's start as its time.
+An index build that Dispatch makes for a search index or for a migration can run for hours and writes no event, so a search passes over it.
+Any other session whose login may write an event counts, also one that builds an index by hand.
+
 The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
 The present-time fallback's one-second allowance cannot cover that measured keyword read.
 The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.

@@ -9,6 +9,9 @@ body: |-
   had segments to join.
   Where an operator sets the option `compaction` on a keyword index, Dispatch keeps the index.
   Before, it took the index for one of another definition and built it again.
+  A search at a past time no longer answers `409 AS_OF_SEARCH_NOT_FILLED` for as long as Dispatch
+  builds an index, for its search or for a migration. Before, it did so for each time after the start
+  of the build, which can run for hours, because it took the build for a possible writer of events.
 time: 2026-12-29T16:34:00Z
 custom:
   Issue: INFRA-7302
