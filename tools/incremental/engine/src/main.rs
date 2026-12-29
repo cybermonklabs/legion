@@ -6,7 +6,7 @@ use incremental::engine::Engine;
 use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::Load;
+use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -245,13 +245,18 @@ fn run(options: &Options) -> Result<bool> {
     let lines = engine.lines();
     let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
     let made_by: MadeBy =
-        kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+        kept.clone().filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+    let word = |unit: &String| match engine.outputs(unit)?.get("word")? {
+        Kept::Text(word) => Some((unit.clone(), word.clone())),
+        Kept::Path(..) => None,
+    };
+    let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
     }
     plugin.end()?;
-    report(&ends, &made_by, &options.maker.by);
+    report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     Ok(ends.values().all(End::is_good))
 }
@@ -449,7 +454,12 @@ fn show(options: &Options) -> Result<()> {
 /// The texts of `--by` with which records were made, for each unit.
 type MadeBy = BTreeMap<String, BTreeMap<String, String>>;
 
-fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<String, String>) {
+fn report(
+    ends: &BTreeMap<String, End>,
+    made_by: &MadeBy,
+    words: &BTreeMap<String, String>,
+    given: &BTreeMap<String, String>,
+) {
     for (unit, end) in ends {
         // Where the record was made with another text for a name given now, that text: nothing runs for it.
         let by = made_by.get(unit);
@@ -459,7 +469,8 @@ fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<Strin
         });
         let then: Vec<String> = then.collect();
         let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
-        println!("{}", line(unit, end, &from));
+        let named = words.get(unit).map_or_else(|| unit.clone(), |word| format!("{unit} ({word})"));
+        println!("{}", line(&named, end, &from));
     }
 }
 

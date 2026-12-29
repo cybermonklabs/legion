@@ -556,6 +556,11 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
+/// The file of the program that this thread is, by its real path. The kernel says so when the file is gone.
+pub fn runs(tid: i32) -> Option<Vec<u8>> {
+    link(&format!("/proc/{tid}/exe")).ok()
+}
+
 /// All processes below this one.
 pub fn below(first: i32) -> Vec<i32> {
     let all = tree();

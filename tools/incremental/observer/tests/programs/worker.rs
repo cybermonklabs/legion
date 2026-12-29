@@ -58,6 +58,28 @@ fn main() {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");
             }
+            // A program with its arguments, from its begin to its end.
+            "runs" => {
+                let mut program = std::process::Command::new(&what);
+                program.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+                program.status().expect("a program");
+            }
+            // Another program in this very process, which a second thread starts while this one looks for `<directory>/0`,
+            // `<directory>/1` and so on. That program answers in the place of this one.
+            "becomes" => {
+                let (program, rest) = (words.next().expect("a program").to_owned(), words.map(str::to_owned));
+                let rest: Vec<String> = rest.collect();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let mut program = std::process::Command::new(&program);
+                    panic!("{}", std::os::unix::process::CommandExt::exec(program.args(rest)));
+                });
+                let mut number = 0_u64;
+                loop {
+                    let _ = read(&format!("{what}/{number}"));
+                    number += 1;
+                }
+            }
             // The same program once more in this very process. It answers in the place of this one.
             "again" => {
                 let mut program = std::process::Command::new(&what);

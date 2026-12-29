@@ -875,3 +875,163 @@ fn a_gap_about_a_file_of_the_start_is_none() {
     assert_eq!(gaps("read b.txt"), Vec::<String>::new());
     assert!(gaps("read a.txt").iter().any(|gap| gap.starts_with("lock: a.txt")));
 }
+
+/// Does these orders in a unit. Gives what of `tool` only these programs used. `{d}` stands for the project.
+fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (scratch, mut settings) = ready(&format!("used-by-{number}"));
+    settings.accepted.push(observer::PLUG_IN.to_owned());
+    let at = |path: &str| scratch.at.join(path);
+    for (name, what) in [
+        ("tool/x", "x\n"),
+        ("tool/y", "y\n"),
+        ("script", "#!/bin/sh\nread x < tool/x\n"),
+        // The pipe opens for the process that it forks only once the shell itself is `cat`, and `cat` ends with that process.
+        ("forks", "(read x < tool/x) > pipe & exec /bin/cat tool/y pipe\n"),
+        ("tool/last", "ok\n"),
+        ("tool/had/in", "in\n"),
+        ("tool/had-1", "beside\n"),
+        ("helper", "while read what; do read kept < $what; echo; done\n"),
+    ] {
+        scratch.write(name, what);
+    }
+    std::fs::set_permissions(at("script"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::copy("/bin/true", at("tool/prog")).unwrap();
+    std::fs::copy("/bin/cat", at("tool/cat")).unwrap();
+    std::fs::copy("/bin/sh", at("mine")).unwrap();
+    std::os::unix::fs::symlink("/bin/cat", at("link")).unwrap();
+    let pipe = std::ffi::CString::new(at("pipe").into_os_string().into_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let here = |text: &str| text.replace("{d}", scratch.at.to_str().unwrap());
+    let mut worker = start(&settings, &scratch.at);
+    assert_eq!(worker.ask("begin one"), "ok");
+    for order in orders {
+        assert_eq!(worker.ask(&here(order)), "ok", "{order}");
+    }
+    if !orders.iter().any(|order| order.starts_with("becomes ")) {
+        assert_eq!(worker.ask("end one"), "ok");
+    }
+    let programs: Vec<PathBuf> = programs.iter().map(|program| PathBuf::from(here(program))).collect();
+    let used = worker.watched.used_by("one", &[at("tool")], &programs);
+    worker.watched.seen("one", &[], &[]);
+    let none = worker.watched.used_by("one", &[at("tool")], &programs);
+    assert_eq!(none, Vec::<String>::new(), "nobody knows it any more once the record is made");
+    worker.end();
+    used
+}
+
+const CAT: &str = "/bin/cat";
+const HEAD: &str = "/usr/bin/head";
+const CP: &str = "/bin/cp";
+const ENV: &str = "/usr/bin/env";
+const LS: &str = "/bin/ls";
+const SHELL: &str = "/bin/sh";
+
+/// A name of the case, the orders, the programs, and what of `tool` only these used.
+type ByCase = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
+fn check_used_by(cases: &[ByCase]) {
+    for (name, orders, programs, wants) in cases {
+        assert_eq!(used_by(orders, programs), *wants, "{name}");
+    }
+}
+
+#[test]
+fn a_file_is_of_its_programs_only_where_no_other_one_read_it_before_or_after() {
+    check_used_by(&[
+        ("the listed one alone", &["runs /bin/cat tool/x"], &[CAT], &["tool"]),
+        ("another one alone", &["runs /usr/bin/head tool/x"], &[CAT], &[]),
+        ("another one before", &["runs /usr/bin/head tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
+        ("another one after", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT], &["tool/y"]),
+        ("both are listed", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT, HEAD], &["tool"]),
+        ("the unit itself", &["read tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
+        ("another one below it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had/in tool/had-1"], &[LS], &[]),
+        ("another one beside it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had-1"], &[LS], &["tool/had"]),
+        ("another one lists it", &["runs /bin/cat tool/x", "list tool"], &[CAT], &["tool/x"]),
+        (
+            "used again after the start",
+            &["runs /usr/bin/head tool/x", "ready one", "runs /bin/cat tool/x"],
+            &[CAT],
+            &[],
+        ),
+    ]);
+}
+
+/// What a unit made itself is no question, so what its program found there before that is all that stands in the way.
+#[test]
+fn a_file_is_of_its_programs_only_where_no_other_one_used_what_they_did_there() {
+    const NEW: &str = "runs /bin/cp a.txt tool/new";
+    const DIR: &str = "runs /bin/mkdir tool/dir";
+    const IN_DIR: &str = "runs /bin/cp a.txt tool/dir/new";
+    check_used_by(&[
+        ("another one reads what it made", &[NEW, "runs /bin/cat tool/new"], &[CP], &[]),
+        ("another one reads what it wrote to", &["runs /bin/cp a.txt tool/x", "runs /bin/cat tool/x"], &[CP], &[]),
+        ("it reads that itself", &[NEW, "runs /bin/cp tool/new other"], &[CP], &["tool"]),
+        ("another one made it", &["runs /usr/bin/touch tool/new", "runs /bin/cat tool/new"], &[CAT], &[]),
+        ("below a new directory", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP], &[]),
+        ("all are listed", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP, CAT], &["tool"]),
+        ("another one sees that it is gone", &["runs /bin/rm tool/x", "read tool/x"], &["/bin/rm"], &[]),
+    ]);
+}
+
+#[test]
+fn a_process_that_was_only_forked_is_the_program_that_made_it_also_once_that_is_another_one() {
+    check_used_by(&[
+        ("what it became is listed", &["runs /bin/sh forks"], &[CAT], &["tool/y"]),
+        ("what it was is listed", &["runs /bin/sh forks"], &[SHELL], &["tool/x"]),
+    ]);
+}
+
+#[test]
+fn what_a_started_program_uses_is_its_own_and_its_file_is_used_by_who_starts_it() {
+    check_used_by(&[
+        ("a program", &["runs /usr/bin/env /bin/cat tool/x"], &[ENV], &[]),
+        ("that is listed too", &["runs /usr/bin/env /bin/cat tool/x"], &[ENV, CAT], &["tool"]),
+        ("a script", &["runs /usr/bin/env ./script"], &[ENV], &[]),
+        ("whose interpreter is listed too", &["runs /usr/bin/env ./script"], &[ENV, SHELL], &["tool"]),
+        ("a file among these", &["runs /usr/bin/env tool/prog"], &[ENV], &["tool"]),
+        ("which another one starts", &["runs tool/prog"], &[ENV], &[]),
+    ]);
+}
+
+#[test]
+fn a_program_counts_as_listed_only_with_its_bytes_in_the_record() {
+    check_used_by(&[
+        ("they are left out", &["runs /usr/bin/env tool/cat tool/x"], &[ENV, "{d}/tool/cat"], &["tool/cat"]),
+        ("listed by a link", &["runs /bin/cat tool/x"], &["{d}/link"], &["tool"]),
+        ("one that is not there", &["runs /bin/cat tool/x"], &[CAT, "{d}/none"], &["tool"]),
+        ("it is still there", &["starts ./mine helper", "ask tool/x"], &["{d}/mine"], &["tool"]),
+        ("it is gone", &["starts ./mine helper", "take mine", "ask tool/x"], &["{d}/mine"], &[]),
+        ("another one is there", &["starts ./mine helper", "take mine", "make mine", "ask tool/x"], &["{d}/mine"], &[]),
+    ]);
+}
+
+/// One thread starts another program while the first one looks at one path after the other.
+#[test]
+fn a_look_beside_the_start_of_another_program_is_of_the_right_one() {
+    let own = worker().canonicalize().unwrap();
+    for _ in 0..20 {
+        // It sets no handler, for which the recorder would look at everything anew.
+        let orders = ["becomes tool /bin/cat tool/last -"];
+        let of_cat = used_by(&orders, &[CAT]);
+        // The kernel ends the call in which the first thread is when the other program starts. Nobody gets an answer to it.
+        let ended: Vec<&String> = of_cat.iter().filter(|path| *path != "tool/last").collect();
+        assert!(of_cat.contains(&"tool/last".to_owned()) && ended.len() <= 1, "{of_cat:?}");
+        let of_worker = used_by(&orders, &[own.to_str().unwrap()]);
+        assert!(!of_worker.is_empty(), "it looked for some");
+        assert!(!of_worker.iter().any(|path| ["tool", "tool/last"].contains(&path.as_str())), "{of_worker:?}");
+    }
+}
+
+#[test]
+fn nothing_is_of_a_program_where_the_client_does_not_answer_for_what_one_hands_to_another() {
+    let (scratch, settings) = ready("used-by-nobody");
+    scratch.write("tool/x", "x\n");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "runs /bin/cat tool/x", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    assert_eq!(worker.watched.used_by("one", &[scratch.at.join("tool")], &[CAT.into()]), Vec::<String>::new());
+    worker.end();
+}

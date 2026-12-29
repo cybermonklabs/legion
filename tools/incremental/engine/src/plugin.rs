@@ -196,7 +196,8 @@ impl Names {
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter();
-        let parts = parts.map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start }));
+        let parts = parts
+            .map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start, by: part.by }));
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -637,6 +638,24 @@ pub fn watched(
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
         part.files = process.at_start(&ran.unit, &files);
     }
+    // The memory of some programs goes out only where no other one used it. What the record then does not have can't say
+    // which program it was.
+    let whole = |path: &String| root.join(path).components().collect::<PathBuf>();
+    let left_out: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(whole).collect();
+    let has_bytes = |program: &PathBuf| {
+        let real = program.canonicalize().unwrap_or_else(|_| program.clone());
+        !left_out.iter().any(|at| program.starts_with(at) || real.starts_with(at))
+    };
+    let mut answers_for: Vec<String> = Vec::new();
+    for part in ran.parts.iter_mut().filter(|part| !part.by.is_empty()) {
+        let files: Vec<PathBuf> = part.files.iter().map(whole).collect();
+        let programs: Vec<PathBuf> = part.by.iter().map(whole).filter(has_bytes).collect();
+        let named = part.files.join(", ");
+        part.files = process.used_by(&ran.unit, &files, &programs);
+        if !part.files.is_empty() {
+            answers_for.push(format!("what {} used of {named}", part.by.join(", ")));
+        }
+    }
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
     if matches!(ran.observed_by, Some(Observer::PlugIn | Observer::User)) && !process.is_marked(&ran.unit) {
@@ -667,8 +686,11 @@ pub fn watched(
     }
     // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
     // client has to accept that, and the record says it. What is gone by now can have been a directory.
-    for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !root.join(path).is_file()) {
-        let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
+    let alone = ran.parts.iter().filter(|part| part.by.is_empty());
+    let dirs = alone.flat_map(|part| &part.files).filter(|path| !root.join(path).is_file());
+    answers_for.extend(dirs.map(|path| format!("all below {path}")));
+    for what in answers_for {
+        let what = Question::Accepted(format!("{PLUG_IN}: it answers for {what}"));
         own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
     }
     ran.complete = match (ran.complete, seen.missing) {
