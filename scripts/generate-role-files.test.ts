@@ -3642,7 +3642,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       expect(skillMd).not.toContain("disable-model-invocation: true");
       expect(skillMd).toContain(`name: ${name}`);
       expect(skillMd).toContain("metadata:");
-      expect(skillMd).toContain("plugins: pi-legion");
+      expect(skillMd).toContain("plugins: pi-envoy pi-legion");
       const yamlPath = join(skillDir, "agents", "openai.yaml");
       expect(existsSync(yamlPath)).toBe(true);
       const yaml = readFileSync(yamlPath, "utf8");
@@ -3782,7 +3782,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
         "utf8"
       );
       expect(skillMd).toContain("metadata:");
-      expect(skillMd).toContain("plugins: pi-legion");
+      expect(skillMd).toContain("plugins: pi-envoy pi-legion");
     }
   });
 
