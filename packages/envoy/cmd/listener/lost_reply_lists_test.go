@@ -89,8 +89,10 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	listedAt := rig.deps.consumers.mark()
 	answered := make(chan int, 1)
 	var listedRun *relayRun
+	var complete bool
 	go func() {
-		listed := relays.listConsumers()
+		listed, whole := relays.listConsumers()
+		complete = whole
 		if info := listed[sessionID]; info != nil {
 			listedRun = &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: info, listedAt: listedAt}
 		}
@@ -100,8 +102,8 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	cut := client.Connection()
 	cutLife, cutReconnects := bus.CurrentLife(cut), cut.Stats().Reconnects
 	hold.Drop()
-	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil {
-		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers and not the session's, want it listed again on the new connection", n)
+	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil || !complete {
+		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers, complete %v, and the session's %v, want it listed again, whole, on the new connection", n, complete, listedRun != nil)
 	}
 
 	testwait.Until(t, "the listener's own client to read its connection back (the last read is nats.go's state of it)", func() (string, bool) {

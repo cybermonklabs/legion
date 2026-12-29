@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -327,7 +328,7 @@ func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	for {
 		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
@@ -880,7 +881,7 @@ type roleFrameResult struct {
 }
 
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
+	if m.cfg.edge != nil || strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
 		return roleFrameResult{}
 	}
 	frame, err := roleframe.Read(msg.Data)

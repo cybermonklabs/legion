@@ -29,14 +29,35 @@ export async function openPage(
   {
     hash,
     heading,
+    height = 900,
     scheme,
     width,
-  }: { hash: string; heading: string; scheme: Scheme; width?: number }
+  }: { hash: string; heading: string; height?: number; scheme: Scheme; width?: number }
 ): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
-  if (width !== undefined) await page.setViewportSize({ width, height: 900 });
+  if (width !== undefined) await page.setViewportSize({ width, height });
   await page.goto(`/#${hash}`);
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+}
+
+export async function windowOfThePage(page: Page, width: number): Promise<void> {
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  if (height > 900) await page.setViewportSize({ width, height });
+}
+
+export async function expectInsideTheWindow(
+  page: Page,
+  { x, y }: { x: number; y: number },
+  what: string
+): Promise<void> {
+  const window = await page.evaluate(() => ({
+    height: globalThis.innerHeight,
+    width: globalThis.innerWidth,
+  }));
+  expect(
+    x >= 0 && y >= 0 && x < window.width && y < window.height,
+    `the press on ${what} at ${Math.round(x)},${Math.round(y)} lies inside the ${window.width} by ${window.height} window`
+  ).toBe(true);
 }
 
 export async function seriousAxeFindings(page: Page): Promise<string[]> {
@@ -54,6 +75,7 @@ export const CONTROL_ROWS = [
   "held",
   "icons",
   "icons-more",
+  "icons-solid",
   "choices",
   "radios",
   "disclosure",
