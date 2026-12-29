@@ -1271,7 +1271,6 @@ go_test_part(
     env = {},
     env_inherit = [],
     gotags = ["basebuild"],
-    package_test_files = False,
     services = [],
     tags = ["no-test-services"],
 )
