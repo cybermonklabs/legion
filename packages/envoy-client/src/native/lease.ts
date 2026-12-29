@@ -25,8 +25,8 @@ const HOLDER_BY_MS = 5_000;
 const PLACE_MS = REPEAT_FIRST_MS;
 const NEVER = Number.NEGATIVE_INFINITY;
 
-export const TAKEN_MARGIN_MS = 5_000;
-export const END_MARGIN_MS = 10_000;
+const TAKEN_MARGIN_MS = 5_000;
+const END_MARGIN_MS = 10_000;
 
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
