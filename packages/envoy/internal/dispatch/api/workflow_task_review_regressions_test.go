@@ -422,7 +422,7 @@ func TestANewNeedOnAHiddenTaskIsRefusedAsOneOnAMissingTask(t *testing.T) {
 		})
 	}
 	wantStatus(t, "select another plan with the need that the last one holds", tour.serve(retaining.selection(t, uuid.NewString(), 3,
-		graphTask("work", hidden.need("work")), graphTask("more"))), http.StatusOK)
+		graphTask("work", hidden.need("work")))), http.StatusOK)
 	if after := held(); !slices.Equal(after, before) {
 		t.Fatalf("the stored need became %+v, want %+v", after, before)
 	}
