@@ -115,6 +115,17 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
+		testwait.Eventually(t, "/metrics of DISPATCH_ROLES="+setting.value+" to serve "+store.DBXidNextMetric, func() bool {
+			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
+		})
+		scrape := scrapeMetrics(t, p)
+		for name, want := range map[string]bool{
+			store.DBTableBytesMetric: setting.set&workerRole != 0,
+		} {
+			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			}
+		}
 		fields := roleLogFields(t, p, roleBootLog)
 		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
 		if fields["roles"] != setting.set.String() || fields["connections"] != strconv.Itoa(wantDemand) ||
@@ -172,6 +183,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }
@@ -2056,6 +2071,7 @@ var workerAloneWork = []workerAloneRow{
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
+	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2383,6 +2399,13 @@ func (r *workerAloneRig) seedLegacyReview() {
 	if err := tx.Commit(r.ctx); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+func (r *workerAloneRig) checkTableSizes() {
+	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
+		served := scrapeSizes(r.t, r.ctx, r.p)
+		return served.tables["issues"] > 0 && len(served.indexes) > 0
+	})
 }
 
 func (r *workerAloneRig) publishCICopy() {
