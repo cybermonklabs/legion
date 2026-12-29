@@ -648,3 +648,19 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 		r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "after a rerun of the newer run that nothing told of")
 	})
 }
+
+// The record holds the older run's workflow and its end, and no start of it.
+func TestARunWithNoRecordedStartIsReplacedByNothing(t *testing.T) {
+	t.Parallel()
+	const older, newer = "501", "502"
+	r, h := newMissedRig(t), missedHead(4751)
+	r.attempt(h, older, 1, "")
+	r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, "2026-11-19T15:03:00Z"))
+	r.attemptEnds(h, older, 1, "2026-11-19T15:03:00Z")
+	r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+	r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
+	r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+	if sum := r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1}, "with no start of the older run on record"); len(sum.SupersededRunIDs) > 0 {
+		t.Fatalf("runs %v are replaced, want none", sum.SupersededRunIDs)
+	}
+}
