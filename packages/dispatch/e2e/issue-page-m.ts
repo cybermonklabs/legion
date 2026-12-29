@@ -30,7 +30,7 @@ function literally(words: string): string {
 }
 
 const SHOW_MORE = new RegExp(
-  `^${literally(CONTROL_LABELS.show_more)}(?: \\(\\d+\\+? ${literally(CONTROL_LABELS.show_more_left)}\\))?$`,
+  `^${literally(CONTROL_LABELS.show_more)}(?: · \\d+\\+? ${literally(CONTROL_LABELS.show_more_left)})?$`,
   "u"
 );
 
@@ -39,7 +39,7 @@ export function historyShowMore(page: Page): Locator {
 }
 
 const READS_FIRST = new RegExp(
-  `^${literally(CONTROL_LABELS.show_more)} \\((?:${Array.from({ length: PAGE_SIZE }, (_, index) => index + 1).join("|")})\\+ ${literally(CONTROL_LABELS.show_more_left)}\\)$`,
+  `^${literally(CONTROL_LABELS.show_more)} · (?:${Array.from({ length: PAGE_SIZE }, (_, index) => index + 1).join("|")})\\+ ${literally(CONTROL_LABELS.show_more_left)}$`,
   "u"
 );
 

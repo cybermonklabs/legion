@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import {
   type ButtonCount,
   CountWords,
+  countWords,
   PressButton,
   type PressProps,
   type TextVariant,
@@ -32,18 +33,20 @@ export function TextButton({
   ...props
 }: TextButtonProps) {
   const tooltips = useTooltipsOn();
-  const cut = !wrap && typeof children === "string" ? children : undefined;
+  const label = typeof children === "string" ? children : undefined;
+  const counted = count !== undefined && label !== undefined;
+  const whole = label === undefined || count === undefined ? label : countWords(count, label);
   return (
     <PressButton {...props} square={false} variant={VARIANT[tone]}>
       <span
         className={wrap ? "min-w-0 wrap-anywhere" : "truncate"}
-        title={tooltips && props.refused === undefined ? (title ?? cut) : undefined}
+        title={
+          tooltips && props.refused === undefined
+            ? (title ?? (wrap ? undefined : whole))
+            : undefined
+        }
       >
-        {count === undefined || typeof children !== "string" ? (
-          children
-        ) : (
-          <CountWords count={count} label={children} />
-        )}
+        {counted ? <CountWords count={count} label={label} /> : children}
       </span>
     </PressButton>
   );

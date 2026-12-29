@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -14,7 +15,7 @@ import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
 import { rowDepthGuides } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
@@ -175,19 +176,19 @@ function BranchMore({
       tabIndex={-1}
     >
       {rowDepthGuides(depth)}
-      <button
-        className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
-        onClick={(event) => openInPlace(event.currentTarget, onOpen)}
-        tabIndex={-1}
-        type="button"
-        {...pageChrome}
-      >
-        {}
-        <span>
-          <span {...authorText}>{held}</span>{" "}
-          {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
-        </span>
-      </button>
+      <span className={pressLine}>
+        <PaletteScope name="page">
+          <Button
+            count={{ marks: authorText, place: "before", value: held }}
+            onClick={(event) => openInPlace(event.currentTarget, onOpen)}
+            tabIndex={-1}
+            variant="link"
+            {...pageChrome}
+          >
+            {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
+          </Button>
+        </PaletteScope>
+      </span>
     </div>
   );
 }

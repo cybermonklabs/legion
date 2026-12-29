@@ -251,6 +251,22 @@ test("a button draws a count after its label, with the unit and the marks it is 
   expect(button.querySelector("[data-history-left]")?.textContent).toBe("1,234");
 });
 
+test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="link">Show more</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show more" }).classList];
+  expect(words()).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap"]));
+  rerender(
+    <Button variant="link" wrap>
+      Show more
+    </Button>
+  );
+  expect(words()).toEqual(
+    expect.arrayContaining(["min-w-0", "text-left", "any-pointer-coarse:before:min-h-11"])
+  );
+  expect(words()).not.toContain("shrink-0");
+  expect(words()).not.toContain("whitespace-nowrap");
+});
+
 test("a button that counts what is left of more says so with a plus", () => {
   render(
     <Button count={{ atLeast: true, unit: "left", value: 12 }} variant="link">
