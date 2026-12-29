@@ -4879,6 +4879,7 @@ describe("gaps", () => {
 
     delivery.gapDisplayed();
     expect(persisted.length).toBe(countBefore);
+  });
   const answerOn = (stream: string): DeliveryAnswer => ({
     mode: "consumer",
     subject: deliverSubject(SESSION),
