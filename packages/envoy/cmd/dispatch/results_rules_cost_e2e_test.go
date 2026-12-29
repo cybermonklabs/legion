@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -324,22 +323,6 @@ func (b *costBuild) run(t *testing.T) {
 		}
 	}
 	b.ran = true
-}
-
-func awaitSavedRulesImport(t *testing.T, database *store.Store, project, repo, commit string) {
-	t.Helper()
-	testwait.Eventually(t, "the source save to import "+repo+" at "+commit, func() bool {
-		var imported bool
-		if err := database.Pool.QueryRow(testwait.Context(t), `
-			select exists (
-				select from architecture_sources
-				where project_key = $1 and repo = $2 and last_commit = $3 and last_error is null
-			)
-		`, project, repo, commit).Scan(&imported); err != nil {
-			t.Fatalf("read the saved architecture source's import: %v", err)
-		}
-		return imported
-	})
 }
 
 func (b *costBuild) fixture(t *testing.T) {
