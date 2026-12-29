@@ -49,7 +49,6 @@ type twoListed struct {
 	url               string
 	token, otherToken string
 	conn              *nats.Conn
-	finished          []string
 }
 
 func (s *cutStand) twoListed(t *testing.T, name, url string) *twoListed {
@@ -70,13 +69,9 @@ func (l *twoListed) signInAgain(t *testing.T) {
 	l.conn = l.stand.in(t, l.pathSession, l.url, l.token)
 }
 
-func (l *twoListed) note(t *testing.T) *listLook {
+func (l *twoListed) finished(t *testing.T) []string {
 	t.Helper()
-	look := l.stand.lookOf(t, l.name)
-	if look != nil && look.finished && !slices.Contains(l.finished, look.generation) {
-		l.finished = append(l.finished, look.generation)
-	}
-	return look
+	return valueOf[[]string](t, l.stand, `select coalesce(array_agg(generation), '{}') from finished_looks where session = $1`, l.name)
 }
 
 func (l *twoListed) tryOther(t *testing.T) *nats.Conn {
@@ -101,7 +96,7 @@ func (l *twoListed) requireOtherRefused(t *testing.T, when string) {
 
 func (l *twoListed) awaitLook(t *testing.T, what string, is func(*listLook) bool) {
 	t.Helper()
-	testwait.WithinPolling(t, otherListIsInWithin, 20*time.Millisecond, "the look for "+l.name+" "+what, func() bool { return is(l.note(t)) })
+	testwait.WithinPolling(t, otherListIsInWithin, 20*time.Millisecond, "the look for "+l.name+" "+what, func() bool { return is(l.stand.lookOf(t, l.name)) })
 }
 
 func (l *twoListed) requireWorks(t *testing.T, conn *nats.Conn, whose string) {
@@ -116,8 +111,8 @@ func (l *twoListed) requireOtherIn(t *testing.T, conn *nats.Conn, since, over ti
 	if !now.Before(over) {
 		t.Errorf("the other list of %s got in once the first one was over, so no look let it in", l.name)
 	}
-	if len(l.finished) != 1 {
-		t.Errorf("the finished looks for %s are %q, want the one that let its other list in", l.name, l.finished)
+	if finished := l.finished(t); len(finished) != 1 {
+		t.Errorf("the finished looks for %s are %q, want the one that let its other list in", l.name, finished)
 	}
 	stored := storedListOf(t, connectTo(t, l.stand.databaseURL), l.name)
 	if stored == nil || !slices.Equal(stored.list.Projects, []string{otherProject}) {
@@ -153,6 +148,13 @@ func newListsStand(t *testing.T) *cutStand {
 	t.Helper()
 	s := newCutStandOn(t, nativeBuild(""))
 	s.startCutting(t, s.withEntries(twoLists()...)...)
+	if _, err := s.db.Exec(t.Context(), `create table finished_looks (session text not null, generation text not null);
+		create function note_finished_look() returns trigger language plpgsql security definer set search_path from current as $$
+			begin insert into finished_looks values (new.session, new.generation::text); return null; end $$;
+		create trigger note_finished_look after update of finished_at on session_list_looks for each row
+			when (old.finished_at is null and new.finished_at is not null) execute function note_finished_look()`); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
@@ -166,10 +168,7 @@ func TestRestartedProgramChangesListAfterAbsentLook(t *testing.T) {
 			l.conn.Close()
 			began := time.Now()
 			program := l.programAt(t, url, l.clientAt(t, "http://"+s.brokers[1].Addr), nats.RetryOnFailedConnect(true))
-			testwait.WithinPolling(t, otherListIsInWithin, 10*time.Millisecond, "the program of "+l.name+" to be in with its other list", func() bool {
-				l.note(t)
-				return program.IsConnected()
-			})
+			testwait.WithinPolling(t, otherListIsInWithin, 10*time.Millisecond, "the program of "+l.name+" to be in with its other list", program.IsConnected)
 			l.requireOtherIn(t, program, began, over)
 		})
 	})
@@ -186,12 +185,12 @@ func TestPresentOrRenewedFirstListBlocksAReplacement(t *testing.T) {
 				looks := map[string]bool{}
 				for until := time.Now().Add(secondQuestionIsOver + 3*aRefusedProgramsPause); time.Now().Before(until); testwait.Pause(aRefusedProgramsPause) {
 					l.requireOtherRefused(t, "while the first one was connected")
-					if look := l.note(t); look != nil {
+					if look := s.lookOf(t, l.name); look != nil {
 						looks[look.generation] = true
 					}
 				}
-				if len(looks) < 2 || len(l.finished) != 0 {
-					t.Errorf("%d looks were stored and %q finished, want one after the other and none finished", len(looks), l.finished)
+				if finished := l.finished(t); len(looks) < 2 || len(finished) != 0 {
+					t.Errorf("%d looks were stored and %q finished, want one after the other and none finished", len(looks), finished)
 				}
 				l.requireWorks(t, l.conn, "its first list")
 			},
@@ -229,14 +228,13 @@ func TestPresentOrRenewedFirstListBlocksAReplacement(t *testing.T) {
 				var in *nats.Conn
 				var tried time.Time
 				testwait.WithinPolling(t, otherListIsInWithin, 20*time.Millisecond, "the other list of "+l.name+" to be let in", func() bool {
-					l.note(t)
 					if time.Since(tried) >= aRefusedProgramsPause {
 						tried = time.Now()
 						in = l.tryOther(t)
 					}
 					return in != nil
 				})
-				if slices.Contains(l.finished, before) {
+				if slices.Contains(l.finished(t), before) {
 					t.Errorf("the look %s for %s was finished, although its first list signed in between the two questions", before, l.name)
 				}
 				l.requireOtherIn(t, in, began, over)
