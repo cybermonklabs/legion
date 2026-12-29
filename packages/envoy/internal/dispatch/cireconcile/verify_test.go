@@ -1942,7 +1942,7 @@ func TestAGivenUpReadRequestLeavesANewerRequestOfItsHeadToBeRead(t *testing.T) {
 	h.github.answerStatus(runsOf(pull), 0)
 	h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-30T05:33:00Z")))
 	h.writeReadRequest(pull)
-	advance(ReadRequestInterval)
+	advance(VerifyInterval)
 	h.verifyPass()
 	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 2 {
 		t.Fatalf("the verify pass after the newer request read the head %d times in all, want twice: the newer request was not read", len(asked))
@@ -2018,12 +2018,8 @@ func TestAReadRequestWhoseTokenGitHubRefusedIsReadOnceTheAppIsBack(t *testing.T)
 	}
 }
 
-// A read request whose token GitHub keeps refusing has no cap of tries: the verify loop looks the
-// repository's installation up again on its backoff, 1, 3, 7 and 15 minutes after the first lookup
-// and every 8 minutes from then (verifyRetryAfter), one App-scope lookup each. It gives nothing up and
-// keeps the request; only the head closing or moving, or the request expiring with the bucket's
-// records after 7 days, ends the lookups, about 1,263 of them. A refused lookup is not cached
-// (githubapp's ttlCache keeps only an answer), so each held head of the repository pays its own.
+// Each held head keeps its own retry times for a refused installation lookup. Two heads on the
+// same repository can share an in-flight answer. A failed lookup is not cached for the next pass.
 func TestARefusedTokenIsLookedUpAgainOnTheBackoffWithNoCap(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -2035,18 +2031,31 @@ func TestARefusedTokenIsLookedUpAgainOnTheBackoffWithNoCap(t *testing.T) {
 		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
 		h.writeReadRequest(pull)
 	}
+	requests := h.readRequests()
+	if len(requests) != len(pulls) {
+		t.Fatalf("the fixture wrote %d read requests, want %d", len(requests), len(pulls))
+	}
+	due := []int{0, 1, 3, 7, 15, 23, 31, 39, 47, 55, 63}
 	from := len(h.github.received())
-	var lookups []string
+	failures := 0
 	for minute := 0; minute <= 63; minute++ {
 		before := len(h.github.sincePath(from, installation))
 		h.verifyPass()
-		if sent := len(h.github.sincePath(from, installation)) - before; sent > 0 {
-			lookups = append(lookups, fmt.Sprintf("%d:%d", minute, sent))
+		sent := len(h.github.sincePath(from, installation)) - before
+		if slices.Contains(due, minute) {
+			failures++
+			if sent < 1 || sent > len(pulls) {
+				t.Fatalf("minute %d sent %d installation lookups, want between 1 and %d", minute, sent, len(pulls))
+			}
+		} else if sent != 0 {
+			t.Fatalf("minute %d sent %d installation lookups before the next retry", minute, sent)
+		}
+		for _, request := range requests {
+			if got, held := h.reconciler.heldReadFailure(request); !held || got.failures != failures {
+				t.Fatalf("minute %d for PR %s: failure record %+v, present %t, want %d failures", minute, request.Head.Number, got, held, failures)
+			}
 		}
 		advance(time.Minute)
-	}
-	if got, want := strings.Join(lookups, " "), "0:2 1:2 3:2 7:2 15:2 23:2 31:2 39:2 47:2 55:2 63:2"; got != want {
-		t.Fatalf("the installation lookups of two held heads by minute (minute:lookups) are %s, want %s:\n%s", got, want, h.logs.String())
 	}
 	for _, pull := range pulls {
 		if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {

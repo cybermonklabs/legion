@@ -42,9 +42,10 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A short first attempt lists no jobs, since every run of a first attempt counts toward it.
 
 - **A backlog of requests.**
-  Every request to GitHub of a verify pass but the pass's first waits 500 ms (`cireconcile.RequestPace`) after the one before, whatever installation it reads and whichever request it answers, a page of a re-run's job list included.
-  One verify pass runs at a time across Dispatch processes (the CI verify lease), and each process starts a pass at most every 5 seconds, so in any 60 seconds the verify loop sends at most 121 paced requests (the first one's wait can start in the half second before) and one unpaced request for each pass that starts: at most 133 with one process, on one installation or on all of them together, and at most 12 more for each other process.
-  The token lookups of a read go to the App's own budget, not an installation's.
+  The verify loop lists requests on a 5-second interval and answers up to eight heads concurrently.
+  Its REST calls share one permit every 200 ms per Dispatch process, including token lookups and each page of a re-run's job list.
+  The permit limits starts to 300 per rolling minute per process. Response latency, other verify work and the shared GitHub budget can delay a queued read.
+  The verify loop labels these calls `ci_verify`. GitHub charges installation lookup and token mint requests to the App's own budget.
 
 - **A re-run of only the failed jobs.**
   GitHub gives each job that such a re-run keeps a new id in the new attempt and sends no webhook of it.
@@ -65,6 +66,10 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Dispatch gives up a read request only at the revision that failed, so it reads a newer request of the same head.
   Dispatch does not give up a read request whose token GitHub refused before the head read started, as when the App is not installed on the repository: no read served its due, so the request waits out the backoff and is read once the App is back.
   Those refusals spend none of the tries of a re-run's job list: only a failed job list counts toward the three tries after which the list is passed over.
+  While a refusal persists on the same request revision, the head retries its installation lookup after 1, 2 and 4 minutes, then every 8 minutes.
+  That is at most 10 lookups in its first hour and 8 in each later hour of an uninterrupted refusal for that revision.
+  Several held heads on the same repository can each incur that cost. Overlapping lookups can share an answer while it is in flight.
+  A new revision or a restart can start the backoff again.
   A check run whose end GitHub never sent is due 2 minutes after its attempt ended: the `workflow_run` completion of the attempt shows that end, or else the `check_suite` completion of the same attempt.
   Each attempt that sends no end is due 2 hours after it started, and a read before that time does not serve it, so a head whose attempts started apart asks at each of those times.
   A read writes each suite's completion with GitHub's count of the suite's runs, so a suite whose completion was lost holds the head while the read finds fewer runs than GitHub counts.
