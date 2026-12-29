@@ -881,6 +881,11 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
 // head and base whose commits' keys a write stored (storedCommitKeys).
 //
+// A read the commit-pulls budget refused (ErrCommitPullPaced) is not GitHub's answer but the
+// refusal of the reading request's own permit (ReadCommitPulls), so the memo keeps none of it: the
+// read answers its refusal and its entry goes, and each caller that waited on it reads the key
+// again under its own permit, or with none, as a merge-time refresh reads (INFRA-3663).
+//
 // Each attribution files the messages only under the head the list proves (commitHead.proves);
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
@@ -903,33 +908,58 @@ type commitMessageRead struct {
 }
 
 func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
-	if m == nil {
+	fetch := func() (githubapp.CommitList, error) {
 		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
 	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
-	m.mu.Lock()
-	held, found := m.reads[key]
-	if !found {
-		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.reads[key] = held
+	if m == nil {
+		return fetch()
 	}
-	m.mu.Unlock()
-	if found {
+	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
+	return shareCommitRead(ctx, &m.mu, &m.reads, key, fetch)
+}
+
+// shareCommitRead is the memo's one read of key in reads (CommitMessageReads): the first caller
+// fetches it, and a caller that finds its read under way or done takes that read's answer. A
+// paced fetch drops its entry before it answers, and a caller that waited on it reads key again.
+func shareCommitRead[K comparable](ctx context.Context, mu *sync.Mutex, reads *map[K]*commitMessageRead, key K, fetch func() (githubapp.CommitList, error)) (githubapp.CommitList, error) {
+	for {
+		mu.Lock()
+		held, found := (*reads)[key]
+		if !found {
+			if *reads == nil {
+				*reads = map[K]*commitMessageRead{}
+			}
+			held = &commitMessageRead{done: make(chan struct{})}
+			(*reads)[key] = held
+		}
+		mu.Unlock()
+		if !found {
+			held.list, held.err = fetch()
+			if errors.Is(held.err, ErrCommitPullPaced) {
+				mu.Lock()
+				if (*reads)[key] == held {
+					delete(*reads, key)
+				}
+				mu.Unlock()
+			}
+			close(held.done)
+			return held.answer()
+		}
 		select {
 		case <-held.done:
 		case <-ctx.Done():
 			return githubapp.CommitList{}, ctx.Err()
 		}
-	} else {
-		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
-		close(held.done)
+		if !errors.Is(held.err, ErrCommitPullPaced) {
+			return held.answer()
+		}
 	}
-	list := held.list
+}
+
+func (r *commitMessageRead) answer() (githubapp.CommitList, error) {
+	list := r.list
 	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return list, r.err
 }
 
 func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
@@ -958,29 +988,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 		return fetch()
 	}
 	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
-	m.mu.Lock()
-	held, found := m.compares[key]
-	if !found {
-		if m.compares == nil {
-			m.compares = map[comparedCommits]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.compares[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
-		}
-	} else {
-		held.list, held.err = fetch()
-		close(held.done)
-	}
-	list := held.list
-	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return shareCommitRead(ctx, &m.mu, &m.compares, key, fetch)
 }
 
 func sessionTrailers(messages []string) []string {

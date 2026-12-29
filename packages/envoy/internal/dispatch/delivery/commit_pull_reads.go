@@ -306,12 +306,18 @@ var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allo
 // every process; an advisory lock per installation orders the takes, and the minute is read once
 // the lock is held, so a take that waited charges the minute it was granted in.
 func TakeCommitPullRead(ctx context.Context, pool *store.Pool, installation int64) (bool, error) {
-	return takeCommitPullReadAt(ctx, pool, installation, time.Time{})
+	return takeCommitPullRead(ctx, pool, installation, time.Time{}, false)
 }
 
 // takeCommitPullReadAt is TakeCommitPullRead in the minute of at where at is not zero, so a test
 // can place takes either side of a clock hour.
 func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation int64, at time.Time) (bool, error) {
+	return takeCommitPullRead(ctx, pool, installation, at, false)
+}
+
+// takeCommitPullRead is TakeCommitPullRead; with sent, it records a request that has gone already
+// whatever the budget holds, so a full budget refuses the takes after it until its minutes pass.
+func takeCommitPullRead(ctx context.Context, pool *store.Pool, installation int64, at time.Time, sent bool) (bool, error) {
 	var literal any
 	if !at.IsZero() {
 		literal = at
@@ -335,7 +341,7 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 	`, installation, minute).Scan(&used); err != nil {
 		return false, fmt.Errorf("read the commit-pulls budget of installation %d: %w", installation, err)
 	}
-	if used >= CommitPullReadsPerHour {
+	if used >= CommitPullReadsPerHour && !sent {
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -358,13 +364,22 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 // commitPullPacing is one commit-pulls read's permit (githubapp.WithRESTInstallationPermit): each
 // request the read is about to send takes one permit of its token's installation. A take that
 // fails, or a request whose token names no installation, is refused as a spent budget is, so a
-// budget that cannot be read sends nothing.
+// budget that cannot be read sends nothing. A send the transport made again below the permit
+// (resent) has gone already: it is recorded whatever the budget holds, and a record that fails is
+// logged.
 type commitPullPacing struct {
 	pool    *store.Pool
 	refused atomic.Bool
 }
 
-func (p *commitPullPacing) permit(ctx context.Context, installation int64) error {
+func (p *commitPullPacing) permit(ctx context.Context, installation int64, resent bool) error {
+	if resent {
+		if _, err := takeCommitPullRead(ctx, p.pool, installation, time.Time{}, true); err != nil {
+			slog.Warn("dispatch delivery: a request the transport sent again is not in the commit-pulls budget",
+				"installation", installation, "error", err)
+		}
+		return nil
+	}
 	if installation <= 0 {
 		p.refused.Store(true)
 		return ErrCommitPullPaced

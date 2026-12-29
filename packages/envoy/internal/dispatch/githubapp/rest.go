@@ -8,8 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/go-github/v93/github"
 
@@ -105,13 +107,45 @@ type restInstallationPermitKey struct{}
 // nothing. A request sent with the App's own key (an installation lookup or a token mint) is on the
 // App's budget, not an installation's, and asks nothing; one whose token names no installation the
 // client knows asks for installation 0. A refused permit sends nothing.
-func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
+//
+// The transport below the permit can send one attempt more than once: net/http sends an idempotent
+// request again on a new connection where a reused one closed before an answer came, and HTTP/2
+// does where the server refused the stream, and GitHub may have read each send. Once the attempt
+// returns, permit is told of each send of it beyond the first (resent true), a request on the same
+// installation that has already gone: permit records it, and its error is not the attempt's. A
+// write the transport began counts as a send, a failed one included, since GitHub may have read it.
+func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64, resent bool) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
 }
 
-func restInstallationPermit(ctx context.Context) func(context.Context, int64) error {
-	permit, _ := ctx.Value(restInstallationPermitKey{}).(func(context.Context, int64) error)
+func restInstallationPermit(ctx context.Context) func(context.Context, int64, bool) error {
+	permit, _ := ctx.Value(restInstallationPermitKey{}).(func(context.Context, int64, bool) error)
 	return permit
+}
+
+// restSends counts the sends of one attempt the transport writes (httptrace's WroteRequest) and
+// tells the installation permit of each beyond the first (WithRESTInstallationPermit).
+type restSends struct {
+	writes atomic.Int32
+	resent func()
+}
+
+func (s *restSends) traced(ctx context.Context) context.Context {
+	if s == nil {
+		return ctx
+	}
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { s.writes.Add(1) },
+	})
+}
+
+func (s *restSends) tellResends() {
+	if s == nil {
+		return
+	}
+	for range s.writes.Load() - 1 {
+		s.resent()
+	}
 }
 
 // requestInstallation is the installation whose token req carries, and whether req is on an
@@ -191,9 +225,10 @@ func (c *Client) buildREST() error {
 				return nil, refused
 			}
 		}
+		var sends *restSends
 		if permit := restInstallationPermit(permitCtx); permit != nil {
 			if installation, charged := c.requestInstallation(req, call); charged {
-				if err := permit(permitCtx, installation); err != nil {
+				if err := permit(permitCtx, installation, false); err != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
@@ -203,10 +238,17 @@ func (c *Client) buildREST() error {
 					}
 					return nil, refused
 				}
+				told := context.WithoutCancel(permitCtx)
+				sends = &restSends{resent: func() { _ = permit(told, installation, true) }}
 			}
 		}
 		if call == nil {
-			return counted.RoundTrip(req)
+			if sends != nil {
+				req = req.WithContext(sends.traced(req.Context()))
+			}
+			response, err := counted.RoundTrip(req)
+			sends.tellResends()
+			return response, err
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
 			if req.Body != nil {
@@ -223,7 +265,8 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(sends.traced(bounded)))
+		sends.tellResends()
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)

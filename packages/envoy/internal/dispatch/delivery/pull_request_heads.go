@@ -1673,10 +1673,19 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 
 // headStoredAtQuery also counts a former head of a stored pull request at the commit: that pull
 // request held the commit as its head, which is the answer a read of GitHub would give (INFRA-3663).
+// It counts one only as the pull request's current row, open or merged, would count at the commit:
+// a row an incomplete write left, crediting another issue or none, may be issueKey's pull request,
+// so its former heads count for nothing and the results read reads the commit through, as it reads
+// past such a row at the commit itself. The current row is read with the request's answers laid on
+// (headStoredAtAnswers keeps the answers of the pull requests that held the commit).
 const headStoredAtQuery = `
 	select count(*) > 0 or exists (
 			select from public.pull_request_former_heads former
+			join pull_request_heads pull
+				on lower(pull.repo) = lower(former.repo) and pull.number = former.number
 			where lower(former.repo) = lower($1) and former.head_sha = $2
+				and pull.state in ('open', 'merged')
+				and (pull.attribution_complete or pull.issue_key is not distinct from $3::text)
 		),
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
@@ -1687,9 +1696,12 @@ const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
 var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headStoredAtAnswers) + "\n" + headStoredAtQuery
 
 const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
-	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
+	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)
+	or (lower(answer.repo), answer.number) in (` + formerHeadsAtCommit + `)`
 
 const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+
+const formerHeadsAtCommit = `select lower(repo), number from public.pull_request_former_heads where lower(repo) = lower($1) and head_sha = $2`
 
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200
@@ -2244,6 +2256,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
+		}
+		if errors.Is(readErr, ErrCommitPullPaced) {
+			return headAttributionResult{source: string(sourceNone)}, readErr
 		}
 		logger.Debug("dispatch delivery: a pull request head is attributed without its commit messages",
 			"repo", pullRepo, "number", number, "error", readErr)
@@ -2829,15 +2844,20 @@ type CommitPulls struct {
 //
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
-// commits once (CommitMessageReads); the record-time read-through passes nil.
+// commits once (CommitMessageReads); the record-time read-through passes nil. A refusal of the
+// budget is the refusing read's own and the memo keeps none of it, so a read that waited on it
+// reads under its own permit.
 //
 // Each request the read is about to send with an installation token takes one permit of that
 // installation's commit-pulls budget (TakeCommitPullRead): each page, each retry, the read of a
 // fork's parent and the reads of a parent's pull request on the parent's token. A request the
 // budget refuses, or whose permit could not be taken, is not sent, and the read answers no pull
-// request and an error that wraps ErrCommitPullPaced, whatever it had read before; a request a
-// held rate limit stops, or one answered from a cache, takes no permit. The App's own requests (an
-// installation lookup, a token mint) are on the App's budget and take none.
+// request and an error that wraps ErrCommitPullPaced, whatever it had read before: a refused read
+// of a pull request's commits too, which the attribution does not take for missing commit
+// messages. A request a held rate limit stops, or one answered from a cache, takes no permit. A
+// send the transport makes again below the permit (githubapp.WithRESTInstallationPermit) is
+// recorded once it has gone, whatever the budget holds. The App's own requests (an installation
+// lookup, a token mint) are on the App's budget and take none.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
