@@ -151,7 +151,7 @@ grep -qx 'stub-embed-bm' "$fake/runner-stops" || fail "the stub embedder was not
 
 FAKE_RC_FAIL_JOB=background-start-bs run_cluster replay-mix --namespace "$ns" bs --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour day --duration 1m
-{ ((RC == 0)) && grep -qF 'so the report has no start count' "$tmp/out"; } || fail "a count at multiple 1 that failed stopped the run: $(cat "$tmp/out")"
+{ ((RC == 0)) && grep -qF 'so the report has no start count: fake runner log (see ' "$tmp/out"; } || fail "a count at multiple 1 that failed stopped the run, or its log's last lines are not printed: $(cat "$tmp/out")"
 
 for bad in "--background-multiple 0 --embed-no-record none --stub-embed-latency 1s|--background-multiple '0' is not a whole number from 1 to 100" \
   "--embed-no-record none --stub-embed-latency fast|--stub-embed-latency 'fast' is not a whole number of ms or s above 0"; do
