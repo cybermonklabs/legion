@@ -26,6 +26,9 @@
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
 //packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
+//packages/envoy/internal/dispatch/api:api_round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47
+//packages/envoy/internal/dispatch/api:api_round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
+//packages/envoy/internal/dispatch/api:api_round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	no repair named yet
