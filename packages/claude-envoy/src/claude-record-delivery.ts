@@ -1341,7 +1341,6 @@ export interface ClaudeRecordLifetime {
   readonly retireRecords: (active: ClaudeRecordRuntime | undefined) => void
   readonly recordsEnd: AbortController
   readonly closeRecords: () => Promise<unknown>
-  readonly recordsClosed: Promise<void>
   /**
    * Saves and closes the records by `settleBy`, or once an answer on its way is posted and recorded,
    * at most by `answersBy`. An answer that is due after that holds back only the close.
@@ -1365,15 +1364,12 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       .catch(() => undefined)
   }
   const recordsEnd = new AbortController()
-  const recordsClosed = Promise.withResolvers<void>()
   const closeRecords = (): Promise<unknown> => {
     recordsEnd.abort()
-    const closed = Promise.all([
+    return Promise.all([
       ...Array.from(recordRuntimes, (active) => active.close()),
       recordSteps.end(),
     ])
-    void closed.then(() => undefined).then(recordsClosed.resolve, recordsClosed.resolve)
-    return closed
   }
   const endRecords = async (
     saves: readonly unknown[],
@@ -1405,7 +1401,6 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
     retireRecords,
     recordsEnd,
     closeRecords,
-    recordsClosed: recordsClosed.promise,
     endRecords,
   }
 }

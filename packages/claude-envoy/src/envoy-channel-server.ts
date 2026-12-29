@@ -1053,8 +1053,6 @@ interface ChannelSessionOf<Event> {
   observe(event: Event): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
-  /** Settles once a stopped session's host records are closed, which an answer still to come holds back. */
-  readonly recordsClosed?: Promise<void>
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -2480,7 +2478,6 @@ function installChannelSetup<Host extends object, Mod>(
     retireRecords,
     recordsEnd,
     closeRecords,
-    recordsClosed,
     endRecords,
   } = claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
@@ -2638,7 +2635,6 @@ function installChannelSetup<Host extends object, Mod>(
     retireRecords,
     recordsEnd,
     closeRecords,
-    recordsClosed,
     endRecords,
     delivery,
     turnStopLifetime,
@@ -4117,7 +4113,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     landing,
     routers,
     closeRecords,
-    recordsClosed,
     endRecords,
     delivery,
     turnStopLifetime,
@@ -4490,7 +4485,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     stopping() {
       return vars.shuttingDown
     },
-    recordsClosed,
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true

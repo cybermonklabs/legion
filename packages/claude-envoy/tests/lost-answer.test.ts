@@ -70,7 +70,7 @@ const { machineOf, machineWithoutRecords, pass, passThrough, passUntil, start } 
 type Session = Awaited<ReturnType<typeof start>>
 
 const ENDINGS = [
-  ["shut down", (session) => void session.end()],
+  ["shut down", (session) => void session.end({ processLives: true })],
   ["moved to another id", ({ identity }) => identity.set("ses_after_clear")],
 ] as const satisfies readonly (readonly [string, (session: Session) => void])[]
 

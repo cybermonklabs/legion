@@ -440,7 +440,10 @@ export function useAnsweringSessions() {
     const end = async ({ processLives = false } = {}): Promise<unknown> => {
       ending ??= Promise.all([session.shutdown(), codex.stop()])
       const ended = await ending
-      hasEnded ||= !processLives
+      if (!processLives) {
+        hasEnded = true
+        await turnsUntil("the last post of the ended process to reach Dispatch", clockMayMove)
+      }
       return ended
     }
     stops.push(async () => void (await end()))

@@ -260,6 +260,19 @@ const REPLIES_PATH = "/direct-replies"
 /** A store that finds its file locked by another session of the process tries again after 5 ms. */
 const throughTheLock = { each: () => jest.advanceTimersByTime(5) }
 
+async function recordOf(
+  machine: Awaited<ReturnType<typeof machineOf>>,
+  kind: string,
+): Promise<void> {
+  let isRecorded = false
+  const reading = (async () => {
+    while (!(await machine.completions()).includes(kind)) await turn()
+    isRecorded = true
+  })()
+  await turnsUntil(`the record of ${kind}`, () => isRecorded, throughTheLock)
+  await reading
+}
+
 for (const { answer, body, mode, recorded } of [
   {
     answer: "the refusal of a command",
@@ -312,6 +325,7 @@ for (const { answer, body, mode, recorded } of [
 
     const second = heldResponses(standIn, REPLIES_PATH)
     second.release()
+    jest.useRealTimers()
     const next = await start(machine, second.standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -345,15 +359,10 @@ test.each([
     const answered = async () => {
       asking.resolve(ANSWER)
       await turnsUntil("the late answer", () => standIn.tries.length === 1, throughTheLock)
-      let isRecorded = false
-      const reading = (async () => {
-        while (!(await machine.completions()).includes("answered-side-question")) await turn()
-        isRecorded = true
-      })()
-      await turnsUntil("the record of the late answer", () => isRecorded, throughTheLock)
-      await reading
+      await recordOf(machine, "answered-side-question")
     }
     if (order === "before") await answered()
+    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -396,9 +405,10 @@ test.each([
     if (by === "the stopped session") {
       held.release()
       await passUntil("the late refusal", () => standIn.tries.length === 1)
-      await pass(1_000)
+      await recordOf(machine, "refused")
     }
 
+    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(post("/compact"), 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
