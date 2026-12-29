@@ -354,7 +354,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			"summary": "Implementing is done; reporting it again.", "report": r.report("implement")}, true)
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
 		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
-			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, true)
+			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, false)
 		r.testerChangedCall = r.testerRepeatCall.then(map[string]any{"op": "handoff_complete",
 			"summary": "Testing is done; reporting it changed.", "verdict": "pass", "report": r.changedReport()}, true)
 	}
