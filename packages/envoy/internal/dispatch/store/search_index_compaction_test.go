@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,16 +62,71 @@ func takeStepLease(t *testing.T, tx pgx.Tx) (took bool) {
 	return took
 }
 
+// An index whose segments cannot be counted hides the counts of no other: the read answers its error
+// beside the counts of the rest, in the order of their names. An index that the caller leaves out is
+// not counted. A stand-in for bm25_level_counts, first on the store's search_path, fails for one
+// index and counts the others.
+//
+// Negative controls: a read of one statement alone answers an error and no counts; a read that does
+// not leave the named index out answers its error again.
+func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
+	})
+	oweAJoin(t, s, 0)
+	whole, err := s.SearchIndexLevels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const broken = "search_items_bm25_comment"
+	at := slices.IndexFunc(whole, func(l SearchIndexLevels) bool { return l.Index == broken })
+	if at < 1 || at == len(whole)-1 {
+		t.Fatalf("%s is at place %d of %+v, want indexes before and after it", broken, at, whole)
+	}
+	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
+	seedSearchItemsExec(t, s, "the stand-in", `create function stand_in.bm25_level_counts(index regclass) returns integer[]
+		language plpgsql as $$ begin
+			if index = 'public.`+broken+`'::regclass then raise exception 'its first page is broken'; end if;
+			return public.bm25_level_counts(index);
+		end $$`)
+
+	read, err := s.SearchIndexLevels(ctx)
+	if err != nil || len(read) != len(whole) {
+		t.Fatalf("beside a broken index the read answers %+v, %v; want all %d indexes", read, err, len(whole))
+	}
+	for n, index := range read {
+		want := whole[n]
+		if n == at {
+			want.Levels = nil
+		}
+		if index.Index != want.Index || !slices.Equal(index.Levels, want.Levels) || (index.Err != nil) != (n == at) {
+			t.Errorf("place %d of the read is %+v, want %+v and an error for %s alone", n, index, want, broken)
+		}
+	}
+	if err := read[at].Err; err == nil || !strings.Contains(err.Error(), "its first page is broken") || !strings.Contains(err.Error(), broken) {
+		t.Errorf("the broken index answers %v, want its name and what PostgreSQL said of it", err)
+	}
+
+	rest, err := s.SearchIndexLevels(ctx, broken)
+	if want := slices.Delete(slices.Clone(whole), at, at+1); err != nil || !slices.EqualFunc(rest, want, func(a, b SearchIndexLevels) bool {
+		return a.Index == b.Index && slices.Equal(a.Levels, b.Levels) && a.Err == nil
+	}) {
+		t.Errorf("without the broken index the read answers %+v, %v; want %+v", rest, err, want)
+	}
+}
+
 // The two limits of a step hold only between two others. A step that waits less long than the
-// longest write gives the lock up before a write that holds it ends, and a step that runs longer
+// longest write gives the lock up before a write that holds it ends, and a join that runs longer
 // than a concurrent index build waits makes that build fail.
-func TestAStepOutwaitsTheLongestWriteAndEndsBeforeAConcurrentBuildGivesUp(t *testing.T) {
+func TestAStepOutwaitsTheLongestWriteAndItsLimitIsShorterThanAConcurrentBuildWaits(t *testing.T) {
 	t.Parallel()
 	if SearchIndexStepLockTimeout <= RoleStatementTimeout {
 		t.Errorf("a step waits %s for a lock that a write can hold for %s", SearchIndexStepLockTimeout, RoleStatementTimeout)
 	}
 	if room := pgmigrate.IndexBuildLockTimeout - SearchIndexStepTimeout; room < 30*time.Second {
-		t.Errorf("a step runs up to %s, and a concurrent index build that waits for it gives up after %s: %s is no room for a cut-off step's clean-up",
+		t.Errorf("a step's join runs up to %s, and a concurrent index build that waits for it gives up after %s: %s is no room for a cut-off step's clean-up",
 			SearchIndexStepTimeout, pgmigrate.IndexBuildLockTimeout, room)
 	}
 }
@@ -285,11 +341,11 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 // A search at a past time is answered for a time after a running step began, since a step writes no
 // event. Any other open transaction of the same role still ends the reach at its own start, since it
 // may write an event that carries that time, and so does one that has the name of a step without the
-// lease of the steps, or the lease without the name.
+// lease of the steps, or with that lease in shared mode, or the lease without the name.
 //
 // Negative controls: a query that does not leave the step out ends the reach at the step's start; a
-// query that asks for the name alone, or for the lease alone, answers a reach after the start of the
-// transaction that has it.
+// query that asks for the name alone, for the lease alone, or for the lease in any mode, answers a
+// reach after the start of the transaction that has it.
 func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -331,12 +387,13 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	}
 
 	for _, other := range []struct {
-		what        string
-		name, lease bool
+		what                string
+		name, lease, shared bool
 	}{
 		{what: "another transaction"},
 		{what: "a transaction with the name of a step and no lease", name: true},
 		{what: "a transaction with the lease of the steps and another name", lease: true},
+		{what: "a transaction with the name of a step and its lease in shared mode", name: true, shared: true},
 	} {
 		writer, err := connectForTest(t, ctx, s).Begin(ctx)
 		if err != nil {
@@ -349,6 +406,11 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		}
 		if other.lease && !takeStepLease(t, writer) {
 			t.Fatalf("%s did not get the free lease", other.what)
+		}
+		if other.shared {
+			if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, duty.LeaseNamespace, searchIndexCompactionLease); err != nil {
+				t.Fatal(err)
+			}
 		}
 		start, _ := justAfter(writer)
 		if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(start) {

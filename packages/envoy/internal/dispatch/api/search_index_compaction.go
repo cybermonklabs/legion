@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	searchIndexCompactionInterval = 5 * time.Second
-	searchIndexCompactionRetryMax = time.Minute
-	searchIndexCompactionAskAgain = 10 * time.Minute
-	searchIndexCompactionPause    = time.Hour
-	searchIndexCompactionCuts     = 2
-	searchIndexStepSlow           = 5 * time.Second
+	searchIndexCompactionInterval    = 5 * time.Second
+	searchIndexCompactionRetryMax    = time.Minute
+	searchIndexCompactionAskAgain    = 10 * time.Minute
+	searchIndexCompactionFailedPause = time.Minute
+	searchIndexCompactionPause       = time.Hour
+	searchIndexCompactionCuts        = 2
+	searchIndexStepSlow              = 5 * time.Second
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 )
 
 type searchIndexCompactor interface {
-	SearchIndexLevels(ctx context.Context) ([]store.SearchIndexLevels, error)
+	SearchIndexLevels(ctx context.Context, except ...string) ([]store.SearchIndexLevels, error)
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 }

@@ -67,10 +67,11 @@ var ErrSearchIndexStepBusy = errors.New("a search index compaction step waited f
 var ErrSearchIndexStepCut = errors.New("a search index compaction step was cut off and lost its join")
 
 // SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level (nil
-// for an index that is not valid, ready and live).
+// for an index that is not valid, ready and live), or the error for which they could not be counted.
 type SearchIndexLevels struct {
 	Index  string
 	Levels []int32
+	Err    error `db:"-"`
 }
 
 const searchIndexLevelsQuery = `
@@ -84,7 +85,7 @@ const searchIndexLevelsQuery = `
 
 // SearchIndexLevels reads every bm25 index of search_items, in the order of their names. It reads one
 // page of each. It needs the extension pg_textsearch (RankerBM25).
-func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, error) {
+func (s *Store) SearchIndexLevels(ctx context.Context, except ...string) ([]SearchIndexLevels, error) {
 	rows, err := s.Pool.Query(ctx, searchIndexLevelsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
