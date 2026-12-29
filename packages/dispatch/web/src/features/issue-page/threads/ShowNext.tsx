@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
 import { ownRead, useReadButton } from "../../../components/read-button";
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
-import { authorText, pageChrome } from "../page-structure";
+import { PageButton } from "../PageButton";
+import { authorText } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
 
 export function ShowNext({
@@ -23,19 +23,13 @@ export function ShowNext({
   });
   if (left <= 0) return null;
   return (
-    <button
-      aria-busy={busy || undefined}
-      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
+    <PageButton
       {...next.props}
-      type="button"
-      {...pageChrome}
+      count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
+      pending={next.out}
+      variant="secondary"
     >
-      {}
-      <span>
-        {`${next.label} · `}
-        <span {...authorText}>{left}</span>
-        {` ${DASHBOARD_WORDS.left}`}
-      </span>
-    </button>
+      {next.label}
+    </PageButton>
   );
 }

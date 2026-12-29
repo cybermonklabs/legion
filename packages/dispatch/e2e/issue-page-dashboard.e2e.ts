@@ -33,11 +33,20 @@ import {
   PHASE_WORDS,
   PRESET_NAMES,
   type Preset,
+  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
-import { getComment, getIssue } from "./api";
+import {
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getComment,
+  getIssue,
+  patchIssue,
+} from "./api";
 import {
   ASK_TODAY,
   type DashboardSeed,
@@ -78,9 +87,11 @@ import {
 } from "./dashboard-support";
 import {
   contentsPane,
+  detailsClose,
   gotoIssue,
   issuePage,
   marginShell,
+  openDetails,
   openMenu,
   PRESET_CHOOSER,
   phase,
@@ -94,11 +105,12 @@ import {
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
 import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
-import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
+import { expectThreadsDrawn, openedRecord, threadsPath } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -916,8 +928,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
-function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
-  const region = issuePage(page).locator("[data-dashboard]");
+function offPalette(region: Locator): Promise<{ items: string[]; off: string[] }> {
   return region.evaluate((root, tokens) => {
     const probe = document.createElement("i");
     root.append(probe);
@@ -946,12 +957,27 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
       for (const [what, value] of Object.entries(colours)) {
         if (palette.has(value) || /^rgba\(\d+, \d+, \d+, 0\)$|\/ 0\)$/.test(value)) continue;
         off.push(
-          `${item?.getAttribute("data-testid") ?? "Dashboard"} <${element.localName}> "${words}": ${what} ${value}`
+          `${item?.getAttribute("data-testid") ?? "outside an item"} <${element.localName}> "${words}": ${what} ${value}`
         );
       }
     }
     return { items: items.map((item) => item.getAttribute("data-testid") ?? ""), off };
   }, Object.keys(PAGE_COLORS));
+}
+
+async function expectPageColours(
+  region: Locator,
+  where: string,
+  items: readonly string[] = []
+): Promise<void> {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await region.page().emulateMedia({ colorScheme });
+    await expect
+      .poll(() => offPalette(region), {
+        message: `in ${colorScheme} ${where} draws a colour off the page's palette`,
+      })
+      .toEqual({ items, off: [] });
+  }
 }
 
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
@@ -960,7 +986,12 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     await page.emulateMedia({ colorScheme: "light" });
     await gotoIssue(page, `/issues/${seed.key}`);
     await expectDashboard(page, "the bare address");
+    const dashboard = issuePage(page).locator("[data-dashboard]");
     const waiting = waitingOf(issuePage(page));
+    const items = seed.items.map(testIdOf);
+    await expectItemsDrawn(waiting, seed.items.slice(0, 5), "the first five");
+    await expect(nextFive(waiting)).toBeVisible();
+    await expectPageColours(dashboard, "Dashboard with items left", items.slice(0, 5));
     await drawEveryItem(waiting, seed);
     await expectItemsDrawn(waiting, seed.items, "every item");
 
@@ -989,14 +1020,57 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
       await expect(drawn).toBeVisible();
     }
 
-    const read = seed.items.map(testIdOf);
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expect
-        .poll(() => offPalette(page), {
-          message: `in ${colorScheme} Dashboard draws a colour off the page's palette`,
-        })
-        .toEqual({ items: read, off: [] });
+    await expectPageColours(dashboard, "Dashboard", items);
+  });
+});
+
+async function seedLongLists(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: "The words the threads are about.",
+    title: "Lists longer than one page",
+  });
+  await createIssueArtifact(key, {
+    content: ":::plan_task{#t1}\nDraw the bars\n:::\n",
+    name: "plan.md",
+  });
+  for (let index = 0; index <= 20; index += 1) {
+    const child = await createIssue({ parent: key, project: "CORE", title: `Part ${index}` });
+    await patchIssue(child.key, { status: "done" });
+    await createComment(key, {
+      anchor: { artifact: "spec", quote: "words" },
+      body: `Thread ${index}`,
+    });
+  }
+  return key;
+}
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then one load of each of three views.
+test("the buttons that show more rows, New thread, Close in Details and the switch of the Plan view draw only the page's colours, in light and in dark", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    const view = issuePage(page);
+    const showMore = view.getByRole("button", { name: /^Show the next 20 · 1 left$/ });
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    await expectPageColours(showMore, "the button for more entries of a tile");
+    await openDetails(page);
+    await expectPageColours(detailsClose(page), "Close in Details");
+
+    await gotoIssue(page, threadsPath(key));
+    await expectPageColours(showMore, "the button for more threads");
+    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    await expectPageColours(newThread, "New thread");
+
+    await gotoIssue(page, presetPath(key, "plan"));
+    for (const pressed of ["chart", "steps"] as const) {
+      await planView(page, pressed).click();
+      await expect(planView(page, pressed)).toHaveAttribute("aria-pressed", "true");
+      for (const button of ["chart", "steps"] as const) {
+        await expectPageColours(planView(page, button), `${button} of Plan with ${pressed} on`);
+      }
     }
   });
 });
