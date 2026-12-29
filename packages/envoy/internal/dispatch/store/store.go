@@ -33,14 +33,15 @@ type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
-	SearchIndexStepTimeout         time.Duration
-	SearchIndexStepLockTimeout     time.Duration
 	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	beforeStep                     func(ctx context.Context, migration pgmigrate.Migration) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexStepTimeout         time.Duration
+	searchIndexStepLockTimeout     time.Duration
+	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
@@ -388,8 +389,6 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		Pool:                           s.Pool,
 		TextVersionsReachMargin:        s.TextVersionsReachMargin,
 		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
-		SearchIndexStepTimeout:         s.SearchIndexStepTimeout,
-		SearchIndexStepLockTimeout:     s.SearchIndexStepLockTimeout,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
 		inBaseline:                     s.inBaseline,
