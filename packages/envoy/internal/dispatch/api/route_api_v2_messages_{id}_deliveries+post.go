@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathMessage,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
 		},
 	}
 })

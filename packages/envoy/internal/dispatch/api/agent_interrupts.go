@@ -138,7 +138,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
@@ -303,26 +303,28 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
+		if err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
+		}
+		owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
+			var event model.Event
+			err := row.Scan(&event.IssueKey)
+			return event, err
+		})
+		if err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
+		}
+		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+			return fmt.Errorf("lock withdrawal owners: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
 	defer tx.Rollback(ctx)
-	ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
-		var event model.Event
-		err := row.Scan(&event.IssueKey)
-		return event, err
-	})
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
-	}
 	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
