@@ -52,7 +52,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: issueRoleHolderSet{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
