@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,13 +94,13 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+var closedIssueHoldingOpenAsk = `i.closed_at is not null
+	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = i.key and a.row_open)`
 
-const openIssueHoldingWithdrawnAsk = `i.closed_at is null
-	and exists (select 1 from asks a where a.issue_key = i.key and ` + restorableAsk + `)`
+var openIssueHoldingWithdrawnAsk = `i.closed_at is null
+	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.Restorable) + ` a where a.issue_key = i.key and a.restorable)`
 
-const issueAskRepairCandidates = `
+var issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
@@ -122,7 +123,7 @@ const issueAskRepairCandidates = `
 	)
 `
 
-const issueAsksOwed = `
+var issueAsksOwed = `
 	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
 	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
 `
@@ -179,21 +180,22 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	defer ledger.Discard()
 	var closed, owesSettlement bool
 	var open, withdrawn int
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+	lock, err := store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
 		select closed_at is not null from issues where key = $1
-	`, []any{issueKey}, &closed); err != nil {
+	`, []any{issueKey}, &closed)
+	if err != nil {
 		return repair, fmt.Errorf("lock the issue: %w", err)
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+restorableAsk+`),
+			count(*) filter (where a.row_open),
+			count(*) filter (where a.restorable),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
-		from asks a where a.issue_key = $1
+		from `+askrows.Unchecked(askrows.IssueKey, askrows.RowOpen, askrows.Restorable)+` a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
@@ -212,26 +214,20 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
+		ended, err := s.askReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
 		if err != nil {
 			return repair, err
 		}
-		unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
+		withdrawal, unindexed, err := s.askUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
 		if err != nil {
 			return repair, err
 		}
 		// kept for one release: roll-window-attributes
 		repair.Swept = len(unindexed)
-		planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
-		if err != nil {
+		if _, events, err = withdrawal.Write(documentCtx, ledger); err != nil {
 			return repair, err
 		}
-		var asks []model.Ask
-		asks, events, err = s.recordWithdrawnAsksTx(ledger, issueKey, planned, closer)
-		if err != nil {
-			return repair, err
-		}
-		repair.Withdrawn = len(asks)
+		repair.Withdrawn = len(events)
 	case !closed && withdrawn > 0:
 		reopener, found, err := latestIssueEventActor(ctx, tx, `
 			select e.actor from events e
@@ -247,18 +243,12 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				"issue", issueKey, "withdrawn_asks", withdrawn)
 			return repair, nil
 		}
-		restore, err := s.prepareRestoration(documentCtx, tx, issueKey, reopener)
+		restoration, err := s.askUses().RestoreOfIssue(documentCtx, tx, ledger, lock, issueKey, reopener)
 		if err != nil {
 			return repair, err
 		}
-		if events, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, issueKey, restore, reopener); err != nil {
-			return repair, err
-		}
-		repair.Restored = len(restore.restored)
-		repair.LeftResolved = len(restore.leftResolved)
-		if opened != nil {
-			restored = scopedAskIDs(restore.restored)
-		}
+		events, restored = restoration.Events, restoration.Restored
+		repair.Restored, repair.LeftResolved = len(restored), len(restoration.LeftResolved)
 	default:
 		return repair, nil
 	}

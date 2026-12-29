@@ -72,7 +72,7 @@ type scopeDependency struct {
 const (
 	scopeOwnerFirst = "a project document's comment is owned by that document, and refs.ScopeOf takes the owner before an " +
 		"anchor-less comment's answered ask, its parent and its issue's spec (ScopeOf: anchored, else owner, else ...)"
-	scopeCommentsOnly = "a comment list answers comments alone (shapedComment); an ask's or a message's text reaches no comment list"
+	scopeCommentsOnly = "a comment list answers comments alone (displaymodel.ShapedComment); an ask's or a message's text reaches no comment list"
 	scopeAskEntry     = "a comment with an ask_id is an entry of its ask's thread and of no comment thread (commentThreadsWith), so " +
 		"a page of comment threads answers no reply to an ask"
 )
@@ -104,7 +104,7 @@ var scopeDependencies = []scopeDependency{
 		artifactNode: "tPA", artifactText: "tPA", artifactPrimary: "tPAb", itself: true, threadsReason: scopeAskEntry,
 		eventsReason: "an event's quoted block (payload.reply_block, reply_body) is drawn by no page, so no event names its holder's document"},
 	{name: "the ask a reply answers, quoted by its event", nodeKind: graphstore.KindAsk, issueNode: "tQ", issueText: "tQ", issuePrimary: "tQr",
-		field: scopedReadAskField, listReason: "a comment list carries no ask_question of the ask a reply answers (shapedComment); " +
+		field: scopedReadAskField, listReason: "a comment list carries no ask_question of the ask a reply answers (displaymodel.ShapedComment); " +
 			"only a comment.created event quotes it"},
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -147,7 +148,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
@@ -343,7 +344,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	after := goingResumeFrom(r)
 	var answer *goingAnswerTree
 	read := after
-	if wantsDisplayTrees(r) {
+	if texttrees.Wanted(r) {
 		answer, read = &goingAnswerTree{}, 0
 	}
 

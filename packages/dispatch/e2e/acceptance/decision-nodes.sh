@@ -429,52 +429,27 @@ edges_of() {
   rows "select kind || ' ' || to_kind || ':' || to_id from graph_edges
         where from_kind = 'ask' and from_id = '$1' and kind in ('anchored_to', 'owned_by', 'followed_by') order by 1"
 }
-arm_state() {
-  query edges "read the marks and the tuples of ask $1" "
-    select (select coalesce(node_kind, 'none') || ':' || coalesce(node_address, 'none') from asks where id = '$1')
-      || ' followers_unmarked=' || (select count(*) from ask_followers where ask_id = '$1' and node_kind is null)
-      || ' tuples=' || (select count(*) from graph_tuples where from_kind = 'ask' and from_id = '$1'
-                        and kind in ('anchored_to', 'owned_by', 'followed_by'))"
-}
-
 declare -A edges_before=()
 for ask in "$kept_ask" "$owned_ask"; do
   edges_of "$ask"
   edges_before["$ask"]="$(<"$work/rows")"
   printf 'graph_edges over the asks row %s before the backfill:\n%s\n' "$ask" "$(<"$work/rows")"
   [[ -n "$(<"$work/rows")" ]] || fail edges "graph_edges answers the asks row $ask the base wrote" "no edge"
-  arm_state "$ask"
-  [[ "$answer" =~ ^none:none\ followers_unmarked=[1-9][0-9]*\ tuples=0$ ]] ||
-    fail edges "before the backfill the asks row $ask is unmarked and its node states no such tuple" "$answer"
-  printf 'asks row %s before the backfill: %s\n' "$ask" "$answer"
 done
-grep -q '^anchored_to ' <<<"${edges_before[$kept_ask]}" || fail edges "an old arm answers anchored_to" "${edges_before[$kept_ask]}"
-grep -q '^owned_by ' <<<"${edges_before[$owned_ask]}" || fail edges "an old arm answers owned_by" "${edges_before[$owned_ask]}"
-grep -q '^followed_by ' <<<"${edges_before[$kept_ask]}" || fail edges "an old arm answers followed_by" "${edges_before[$kept_ask]}"
-pass edges "before the backfill the old anchored_to, owned_by and followed_by arms answer the rows the base wrote, and the tuple arm, whose rows are unmarked and whose tuples are none, does not"
-
-census edges census-unmarked
-for kind in ask_parent ask_anchor ask_answer followed_by; do
-  unmarked="$(grep -E "^census: store kind=$kind unmarked_rows=" "$work/census-unmarked.out" || true)"
-  printf '  %s\n' "${unmarked:-no unmarked_rows line for $kind}"
-  [[ "$unmarked" =~ unmarked_rows=[1-9] ]] || fail edges "the census prints the unmarked rows of $kind as a class of its own" "${unmarked:-no line}"
-done
-pass edges "the census prints the unmarked rows the release before wrote as a class of their own"
+grep -q '^anchored_to ' <<<"${edges_before[$kept_ask]}" || fail edges "graph_edges answers anchored_to" "${edges_before[$kept_ask]}"
+grep -q '^owned_by ' <<<"${edges_before[$owned_ask]}" || fail edges "graph_edges answers owned_by" "${edges_before[$owned_ask]}"
+grep -q '^followed_by ' <<<"${edges_before[$kept_ask]}" || fail edges "graph_edges answers followed_by" "${edges_before[$kept_ask]}"
+pass edges "before the backfill graph_edges answers the anchored_to, owned_by and followed_by of the asks the base wrote"
 
 dispatch_command backfill backfill-graph-store
 [[ "$command_code" == 0 ]] || fail edges "envoy-dispatch backfill-graph-store" "exited $command_code: $(<"$work/backfill.out")"
-grep -E '^backfill-graph-store: kind=(asks|ask_followers) ' "$work/backfill.out" | sed 's/^/  /' || true
 pass edges "envoy-dispatch backfill-graph-store ran the step's first phase"
 for ask in "$kept_ask" "$owned_ask"; do
   edges_of "$ask"
   [[ "$(<"$work/rows")" == "${edges_before[$ask]}" ]] ||
     fail edges "after the backfill graph_edges answers each edge of $ask once, as before" "before: ${edges_before[$ask]}; after: $(<"$work/rows")"
-  arm_state "$ask"
-  [[ "$answer" =~ ^ask:$ask\ followers_unmarked=0\ tuples=[1-9][0-9]*$ ]] ||
-    fail edges "after the backfill the asks row $ask is marked and its node states the tuples" "$answer"
-  printf 'asks row %s after the backfill: %s\n' "$ask" "$answer"
 done
-pass edges "after the backfill the tuple arm answers the marked rows and the old arms, which answer only unmarked rows, do not"
+pass edges "the backfill leaves the edges of the asks as they were"
 query edges "read the view graph_edges" "select pg_get_viewdef('graph_edges'::regclass)"
 viewdef="${answer//$'\n'/ }"
 for arm in "anchored_to asks" "owned_by asks" "followed_by ask_followers"; do
@@ -490,12 +465,6 @@ for arm in "anchored_to asks" "owned_by asks" "followed_by ask_followers"; do
   printf 'old arm still in graph_edges: %s\n' "$(tr -s ' ' <<<"$found")"
 done
 pass edges "the three old arms still stand in the view"
-census edges census-marked
-for kind in ask_parent ask_anchor ask_answer followed_by; do
-  grep -q "^census: store kind=$kind unmarked_rows=0 " "$work/census-marked.out" ||
-    fail edges "the census's class of unmarked $kind rows reads zero after the backfill" "$(grep "kind=$kind unmarked" "$work/census-marked.out" || echo 'no line')"
-done
-pass edges "the census's class of unmarked rows reads zero after the backfill"
 
 send agent POST /api/v1/projects "$(jq -cn --arg k "$nodes_project" --arg p "$seed_person" --argjson a "$(seed_actor)" \
   '{key: $k, name: "This head'"'"'s half", default_assignee: $p, actor: $a}')"

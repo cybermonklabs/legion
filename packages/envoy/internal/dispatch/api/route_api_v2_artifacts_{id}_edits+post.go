@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -28,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: editArtifactResponse{}, Advice: writeAdvice{},
+			Status: http.StatusOK, Response: editArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{documentWriteAdvice{}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: editPreconditionError{}},

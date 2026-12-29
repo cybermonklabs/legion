@@ -1,6 +1,8 @@
 package api
 
 import (
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -18,12 +20,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.createArtifactAskV2,
+		Handler:  s.openDocumentAskV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
+		Body: requestBody{Kind: bodyJSON, Type: askroutes.CreateAskInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: askWriteV2{}, Advice: writeAdvice{},
-			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
+			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),

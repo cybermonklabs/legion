@@ -136,7 +136,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 		failed = fmt.Sprintf("Dispatch could not obtain a GitHub installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
 	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
-	refusal.retryAfter = retryAfter
+	refusal.RetryAfter = retryAfter
 	return refusal
 }
 

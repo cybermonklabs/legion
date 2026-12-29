@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
@@ -240,7 +241,7 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 				t.Helper()
 				sending := tour.request(t, route, read.request, "")
 				if trees {
-					sending.Header.Set(displayTreesHeader, "1")
+					sending.Header.Set(texttrees.Header, "1")
 				}
 				response := tour.serve(sending)
 				if response.Code != http.StatusOK {
@@ -293,7 +294,7 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 		list := func(query url.Values) []listedHandoff {
 			t.Helper()
 			sending := tour.request(t, route, tourRequest{Path: map[string]string{"key": issue.Key}, Query: query, As: alice}, "")
-			sending.Header.Set(displayTreesHeader, "1")
+			sending.Header.Set(texttrees.Header, "1")
 			response := tour.serve(sending)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s?%s answered %d %s, want 200", route.Pattern, query.Encode(), response.Code, response.Body.String())

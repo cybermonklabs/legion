@@ -13,7 +13,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for " +
 			"any session; a bearer that holds no person scope names its session in actor, and acting on another session is " +
 			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
-		Handler:  s.unfollowAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.askRoutes().UnfollowV2(w, r, v2Body[actorInput](r).Actor)
+		},
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},

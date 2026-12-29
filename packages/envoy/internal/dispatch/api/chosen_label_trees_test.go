@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -39,7 +40,7 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	answerSearchAsk(t, handler, askID, map[string]any{
 		"selected":           []string{chosenBrass, chosenCopper},
 		"text":               "Both, **checked** against each other.",
-		"expected_answer_at": timestampValue(first.At),
+		"expected_answer_at": apiform.Timestamp(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
@@ -126,7 +127,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	askID := decodeBody[model.Ask](t, created).ID
 	first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{chosenBronze, chosenCopper}})
 	answerSearchAsk(t, handler, askID, map[string]any{
-		"selected": []string{chosenBrass}, "expected_answer_at": timestampValue(first.At),
+		"selected": []string{chosenBrass}, "expected_answer_at": apiform.Timestamp(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,

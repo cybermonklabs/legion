@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -18,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testwait"
+
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 func newStoredTextWorld(t *testing.T) *driveWorld {
@@ -156,7 +160,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, ask)
-	answered := decodeBody[askRead](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
+	answered := decodeBody[askroutes.AskRead](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
 	}, http.StatusOK)
@@ -239,7 +243,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, guideAsk.ID)
-	guideEdited := decodeBody[askRead](t, write("the guide's ask read before it is answered", http.MethodGet,
+	guideEdited := decodeBody[askroutes.AskRead](t, write("the guide's ask read before it is answered", http.MethodGet,
 		"/api/v1/asks/"+guideAsk.ID, nil, http.StatusOK))
 	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
 		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": guideEdited.Ask.EditedAt,
@@ -364,13 +368,13 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 
 func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	t.Helper()
-	ask, err := w.rig.served.loadAsk(t.Context(), w.raw.Pool, id)
+	ask, err := asks.NewReads(w.raw.Pool, asks.Settings{RewriteBound: askRewriteBound()}).AskUnchecked(t.Context(), id)
 	if err != nil {
 		t.Fatalf("load the ask before its seeded rewrite: %v", err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	run := askRewriteRun{askID: id, run: uuid.NewString(), person: person}
-	original, err := encodeJSON(askWordingRead(ask))
+	run := uuid.NewString()
+	original, err := encodeJSON(asks.WordingOf(ask))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +384,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	if _, err := w.raw.Pool.Exec(t.Context(), `
 		insert into ask_rewrites (ask_id, run, state, asked_by, original)
-		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
+		values ($1, $2, 'rewriting', $3, $4)`, id, run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
 	tx, err := w.rig.served.begin(t.Context())
@@ -393,7 +397,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{
 				State: model.RewriteRewriting, By: model.RewriteByPerson,
-				At: time.Now().UTC(), Original: askWordingRead(ask),
+				At: time.Now().UTC(), Original: asks.WordingOf(ask),
 			},
 		}))
 	if err != nil {
@@ -408,7 +412,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := w.rig.served.applyAskRewrite(t.Context(), run, subject.Text, rewritten,
+	_, refusal, err := w.rig.served.applyAskRewrite(t.Context(), askRewriteRun{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

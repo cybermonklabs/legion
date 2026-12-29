@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -39,16 +41,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
 			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
-		Handler:  s.putAskStateV2,
+		Handler:  func(w http.ResponseWriter, r *http.Request) { s.askRoutes().PutStateV2(w, r, v2BodyArm(r)) },
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
-			"answered":  answerAskStateInput{},
-			"resolved":  resolveAskStateInput{},
-			"retracted": resolveAskStateInput{},
-			"declined":  declineAskStateInput{},
+			"answered":  askroutes.AnswerAskStateInput{},
+			"resolved":  askroutes.ResolveAskStateInput{},
+			"retracted": askroutes.ResolveAskStateInput{},
+			"declined":  askroutes.DeclineAskStateInput{},
 		}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: askWriteV2{},
+			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},

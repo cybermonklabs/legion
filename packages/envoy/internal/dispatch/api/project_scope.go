@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -138,7 +138,7 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 }
 
 func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
-	if _, ok := postgresUUID(id); !ok {
+	if _, ok := access.CanonicalID(id); !ok {
 		return "", false, nil
 	}
 	return scanProjectKey(q.QueryRow(ctx, `
@@ -147,30 +147,6 @@ func artifactProject(ctx context.Context, q queryer, id string) (string, bool, e
 		left join public.projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
-}
-
-func postgresUUID(value string) (string, bool) {
-	if strings.HasPrefix(value, "{") {
-		if !strings.HasSuffix(value, "}") {
-			return "", false
-		}
-		value = value[1 : len(value)-1]
-	}
-	digits := make([]byte, 0, 32)
-	for index := range len(value) {
-		c := value[index]
-		switch {
-		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
-		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
-			digits = append(digits, c|0x20)
-		default:
-			return "", false
-		}
-	}
-	if len(digits) != 32 || strings.HasSuffix(value, "-") {
-		return "", false
-	}
-	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
 }
 
 func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
@@ -186,8 +162,9 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (
 
 func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+inboxsql.AskedOfPersonJoins+`
+		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
+		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
+		left join projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
 }
@@ -201,7 +178,7 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+askrows.OwnerProjectJoin+`
 		where c.id = $1
 	`, id))
 }
@@ -316,11 +293,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
+			if belongsTo == "" || access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
+			if (route.HidesRow != nil || namesDocumentByID && private) && !viewer.Reads(belongsTo) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
@@ -331,7 +308,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					return
 				}
 				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-					route.HidesRow != nil && !viewerReads(viewer, checkProject) {
+					route.HidesRow != nil && !viewer.Reads(checkProject) {
 					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 					return
 				}
@@ -361,7 +338,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
-func outsideProjectScopeError(covers string) *apiError {
+func outsideProjectScopeError(covers string) *apicode.Refused {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }

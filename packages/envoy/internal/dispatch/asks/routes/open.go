@@ -1,0 +1,181 @@
+package routes
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+)
+
+const MaxOptions = 8
+
+// Urgencies are the urgencies of an ask.
+var Urgencies = []string{"low", "med", "high", "blocking"}
+
+// Owner is the issue or the document that a route opens an ask on, or lists the asks of.
+type Owner struct {
+	asking.Owner
+	// Missing refuses an owner that is not there before the write begins. It may be nil.
+	Missing func(ctx context.Context) error
+	// Held refuses an owner that is not there or that the caller may not see, for a list that reads the
+	// asks in the same round trip.
+	Held asking.Held
+}
+
+// CreateAskInput is a new ask.
+type CreateAskInput struct {
+	Question string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
+	Kind     string             `json:"kind"`
+	Options  []model.AskOption  `json:"options"`
+	Multiple *bool              `json:"multiple"`
+	Urgency  string             `json:"urgency"`
+	Anchor   *model.AnchorInput `json:"anchor"`
+	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Actor    *model.Actor       `json:"actor"`
+}
+
+// Create opens an ask on /api/v1.
+func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
+	var input CreateAskInput
+	if !h.decode(w, r, &input) {
+		return
+	}
+	opened, suggestions, ok := h.open(w, r, owner, input, nil)
+	if !ok {
+		return
+	}
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
+		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People,
+	}, opened.Advice, suggestions))
+}
+
+// CreateV2 opens an ask on /api/v2.
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
+	written := h.NewWritten(r)
+	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack)
+	if !ok {
+		return
+	}
+	written.people = opened.People
+	row, err := written.Row(r)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(row, opened.Advice, suggestions))
+}
+
+func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
+	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
+		h.Kit.Refuse(w, r, err)
+		return asking.Written{}, nil, false
+	}
+	actor, err := h.Kit.Writer(r, input.Actor)
+	if err != nil {
+		return refused(err)
+	}
+	ask := asking.NewAsk{Owner: owner.Owner, Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Quote: input.Anchor}
+	if ask.Kind, err = askKind(input.Kind); err != nil {
+		return refused(err)
+	}
+	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+		return refused(err)
+	}
+	if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
+		return refused(err)
+	}
+	if err := refuseOptions(ask.Options); err != nil {
+		return refused(err)
+	}
+	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
+		return refused(err)
+	}
+	ask.Multiple = input.Multiple != nil && *input.Multiple
+	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
+		return refused(err)
+	}
+	if input.AskedOf != nil {
+		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
+			if access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key")) {
+				return "", nil
+			}
+			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
+		})
+		if err != nil {
+			return refused(err)
+		}
+		ask.AskedOf = &login
+	}
+	if owner.Missing != nil {
+		if err := owner.Missing(r.Context()); err != nil {
+			return refused(err)
+		}
+	}
+	opened, err := h.Asks.Open(r.Context(), ask, actor, read)
+	if err != nil {
+		return refused(err)
+	}
+	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
+	return opened, h.Kit.Offer(r, opened.Ask), true
+}
+
+func linedOptions(options []model.AskOption) []model.AskOption {
+	lined := make([]model.AskOption, len(options))
+	for index, option := range options {
+		option.Label, option.Description = pmdoc.LineFeeds(option.Label), pmdoc.LineFeeds(option.Description)
+		lined[index] = option
+	}
+	return lined
+}
+
+func refuseOptions(options []model.AskOption) error {
+	if len(options) > MaxOptions {
+		return apiform.CountExceeded(apicode.CapExceeded, "options", len(options), MaxOptions)
+	}
+	seen := make(map[string]struct{}, len(options))
+	for index := range options {
+		label := strings.TrimSpace(options[index].Label)
+		if label == "" {
+			return apicode.Refuse(apicode.InvalidAsk, "ask option labels are required")
+		}
+		if _, duplicate := seen[label]; duplicate {
+			return apicode.Refuse(apicode.InvalidAsk, "ask option labels must be unique")
+		}
+		seen[label] = struct{}{}
+		options[index].Label = label
+		options[index].ID = ""
+	}
+	return nil
+}
+
+func askUrgency(value string) (string, error) {
+	switch urgency := strings.TrimSpace(value); {
+	case urgency == "":
+		return "med", nil
+	case slices.Contains(Urgencies, urgency):
+		return urgency, nil
+	}
+	return "", apicode.Refuse(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
+}
+
+func askKind(value string) (string, error) {
+	switch strings.TrimSpace(value) {
+	case "", "question":
+		return "question", nil
+	case "approval":
+		return "", apicode.Refuse(apicode.AskKindInput, "approval asks are server-created only")
+	case "action":
+		return "", apicode.Refuse(apicode.AskKindInput, "the action ask kind was removed; open a question with the options you want, such as Done / Can't")
+	}
+	return "", apicode.Refuse(apicode.AskKindInput, "ask kind must be question")
+}

@@ -1,23 +1,18 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
-)
 
-func outsideAskOfBlock(t *testing.T, asks []outsideAsk, block string) outsideAsk {
-	t.Helper()
-	for _, ask := range asks {
-		if ask.BlockID == block {
-			return ask
-		}
-	}
-	t.Fatalf("no ask of the question block %s among %s", block, asJSON(t, asks))
-	return outsideAsk{}
-}
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
 
 func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *testing.T) {
 	t.Parallel()
@@ -54,6 +49,51 @@ func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *tes
 				t.Fatalf("the events of the write = %q, want %q", lines, want)
 			}
 		})
+	}
+}
+
+func TestAQuestionBlockPutBackInOtherWordsHasTheLinksOfANewOne(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	session := outsideSession("session-puts-it-back")
+	named := createOutsideIssue(t, rig.handler, "BACK", "The issue that the words name", "Named.\n")
+	reworded := outsideAskBlock("way", "Does dispatch://"+named.Key+" come first?")
+	links := func(t *testing.T, title string, write func(issue outsideIssue)) []string {
+		t.Helper()
+		issue := createOutsideIssue(t, rig.handler, "BACK", title, "A spec.\n")
+		write(issue)
+		asks := outsideAsksOf(t, rig.handler, issue.Key, "open")
+		if len(asks) != 1 || !strings.Contains(asks[0].Question, named.Key) {
+			t.Fatalf("%s: the open asks are %s, want one that names %s", title, asJSON(t, asks), named.Key)
+		}
+		var links []string
+		for _, edge := range graphEdges(t, rig.handler, url.Values{"to": {"dispatch://" + named.Key}}).Edges {
+			if edge.Node.ID == asks[0].ID || strings.HasPrefix(edge.Node.Ref, "dispatch://"+issue.Key+"/") {
+				links = append(links, edge.Kind+" from "+edge.Node.Kind)
+			}
+		}
+		slices.Sort(links)
+		return links
+	}
+	insert := func(issue outsideIssue, block string) {
+		session.must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", outsideInsert(block), http.StatusOK)
+		rig.settle(t, issue.Spec)
+	}
+
+	fresh := links(t, "A new block", func(issue outsideIssue) { insert(issue, reworded) })
+	back := links(t, "A block put back", func(issue outsideIssue) {
+		insert(issue, outsideAskBlock("way", "Which way?"))
+		removeBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
+		rig.settle(t, issue.Spec)
+		peer := connectBrowserPeer(t, rig.documents, issue.Spec)
+		peer.appendParagraph(t, reworded)
+		peer.barrier(t)
+		peer.closeAndWait(t)
+		rig.settle(t, issue.Spec)
+	})
+
+	if len(fresh) == 0 || !slices.Equal(back, fresh) {
+		t.Fatalf("the question put back in other words links to the issue by %q, want %q, as a new question does", back, fresh)
 	}
 }
 
@@ -174,6 +214,66 @@ func TestAQuestionBlockThatCannotBeAnAskKeepsItsReasonAndOpensOnceRepaired(t *te
 	if len(asks) != 1 || asks[0].State != "open" || asks[0].Question != "Which path?" ||
 		asJSON(t, asks[0].Options) != `[{"label":"Ship","description":"Release it."},{"label":"Hold","description":"Wait."}]` {
 		t.Fatalf("the repaired block opened %s, want one open ask with both options", asJSON(t, asks))
+	}
+}
+
+func TestAnAskWhoseBlockCannotBeReadStatesEachReasonOnceInTheGraph(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	const noQuestion, noLabel = `ask block "path" has an empty question`, `ask block "path" has an option without a label`
+	issue := createOutsideIssue(t, rig.handler, "REASONS", "A block that a browser breaks", "A spec.\n\n"+outsideAskBlock("path", "Which path?\n\n- Ship: Release it."))
+	rig.settle(t, issue.Spec)
+	ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "all"), "path").ID
+	write := func(question, option string) func(*pmdoc.Node) error {
+		return func(tree *pmdoc.Node) error {
+			for _, block := range tree.Children {
+				if block.ID() != "path" {
+					continue
+				}
+				block.Children[0].Children = nil
+				if question != "" {
+					block.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: question}}
+				}
+				block.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: option}}
+				return nil
+			}
+			return errors.New("the document holds no block path")
+		}
+	}
+
+	for _, step := range []struct {
+		name   string
+		change func(*pmdoc.Node) error
+		want   []string
+	}{
+		{"the question taken out", write("", "Ship: Release it."), []string{"states " + noQuestion}},
+		{"a save elsewhere", func(tree *pmdoc.Node) error {
+			tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Typed elsewhere."}}})
+			return nil
+		}, []string{"states " + noQuestion}},
+		{"the question back and the label taken out", write("Which path?", ": Release it."), []string{"states " + noQuestion, "states " + noLabel}},
+		{"the label back", write("Which path?", "Ship: Release it."), []string{"states " + noQuestion, "states " + noLabel, "takes back " + noLabel}},
+	} {
+		peer := connectBrowserPeer(t, rig.documents, issue.Spec)
+		peer.edit(t, step.change)
+		peer.barrier(t)
+		peer.closeAndWait(t)
+		rig.settle(t, issue.Spec)
+
+		rows, err := rig.database.Pool.Query(t.Context(), `
+			select case when asserted then 'states ' else 'takes back ' end || to_id
+			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'invalid' order by seq
+		`, ask)
+		if err != nil {
+			t.Fatalf("after %s read the reasons in the graph: %v", step.name, err)
+		}
+		reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("after %s read the reasons in the graph: %v", step.name, err)
+		}
+		if !slices.Equal(reasons, step.want) {
+			t.Fatalf("after %s the graph has the reasons %q, want %q", step.name, reasons, step.want)
+		}
 	}
 }
 
@@ -326,6 +426,112 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 	for _, document := range []string{notes, design.ID} {
 		if versions := len(documentVersions(t, rig.handler, document)); versions != 1 {
 			t.Errorf("the refused asks left the retired document %s at %d versions, want 1", document, versions)
+		}
+	}
+}
+
+func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		roll  bool
+		shows string
+	}{
+		{name: "one build serves", shows: "copied_from="},
+		{name: "two builds serve", roll: true, shows: `state="open"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutsideRig(t)
+			if test.roll {
+				registerTwoBuilds(t, rig.database)
+			}
+			alice := outsidePerson("alice")
+			issue := createOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+outsideAskBlock("way", "Which way?"))
+			rig.settle(t, issue.Spec)
+			copied := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+outsideAskBlock("way", "Which way?")).Artifact.ID
+			rig.settle(t, copied)
+			alice.must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
+			rig.settle(t, issue.Spec)
+			shown := func() string {
+				t.Helper()
+				return askDirective(t, liveTree(t, rig.documents, copied), "way")
+			}
+			before := shown()
+			if !strings.Contains(before, test.shows) {
+				t.Fatalf("the copy reads %s before the close, want %s in it", before, test.shows)
+			}
+
+			for _, status := range []string{"done", "todo"} {
+				alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
+			}
+
+			if after := shown(); after != before {
+				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			}
+		})
+	}
+}
+
+func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice, session := outsidePerson("alice"), outsideSession("session-asks")
+	// Asks open again in the order of their ids, which are random. An issue shows the turn only
+	// where the request's id stands between those of its questions, as in half of all issues.
+	const issues = 20
+	var issue outsideIssue
+	var request string
+	var asks []string
+	for tried := 0; request == "" || slices.Max(asks) == request || slices.Min(asks) == request; tried++ {
+		if tried == issues {
+			t.Fatalf("none of %d issues has its request between its questions", issues)
+		}
+		issue = createOutsideIssue(t, rig.handler, "TURN", fmt.Sprintf("A request between questions, %d", tried), "A spec.\n")
+		request = decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)).Ask.ID
+		asks = []string{request}
+		for _, question := range []string{"Which way?", "Which day?", "Which crew?"} {
+			asks = append(asks, decodeBody[outsideAsk](t, session.must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks",
+				map[string]any{"question": question}, http.StatusCreated)).ID)
+		}
+	}
+	slices.Sort(asks)
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
+	closed := len(outsideEventsOf(t, rig.handler, issue.Key))
+
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "todo"}, http.StatusOK)
+
+	var opened []string
+	for _, event := range outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key)[closed:], "ask.opened") {
+		opened = append(opened, event.Payload.ID)
+	}
+	if !slices.Equal(opened, asks) {
+		t.Errorf("the reopening opened %v, want %v: the request %s between the questions", opened, asks, request)
+	}
+}
+
+// While an older build serves, the close of an issue shows in its documents how each question ended.
+// It takes that from the question's row, which an older build reads too, and not from the graph.
+func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice := outsidePerson("alice")
+	issue := createOutsideIssue(t, rig.handler, "SWEEP", "Closed beside an older build",
+		"A spec.\n\n"+outsideAskBlock("way", "Which way?")+"\n\n"+outsideAskBlock("day", "Which day?"))
+	rig.settle(t, issue.Spec)
+	asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
+	answered, open := outsideAskOfBlock(t, asks, "way").ID, outsideAskOfBlock(t, asks, "day").ID
+	alice.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+answered+"/state",
+		map[string]any{"state": "answered", "text": "North.", "expected_edited_at": nil}, http.StatusOK)
+	putAsksAtOdds(t, rig.database, answered, open)
+	registerTwoBuilds(t, rig.database)
+
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
+
+	for block, state := range map[string]string{"way": `state="answered"`, "day": `state="resolved"`} {
+		if shown := askDirective(t, liveTree(t, rig.documents, issue.Spec), block); !strings.Contains(shown, state) {
+			t.Errorf("the closed issue's document shows %s, want %s in it, as the question's row says", shown, state)
 		}
 	}
 }

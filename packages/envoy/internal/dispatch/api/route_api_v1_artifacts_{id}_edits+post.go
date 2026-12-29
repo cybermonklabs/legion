@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -33,7 +34,7 @@ var routePostV1ArtifactsIdEdits = declareRoute(routeDecl{
 	WritesContent: true,
 	ID:            &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: writeAdvice{},
+		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: editPreconditionError{}},
 			{Status: http.StatusConflict, Body: editLostError{}},

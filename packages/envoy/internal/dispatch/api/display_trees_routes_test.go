@@ -22,9 +22,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -57,7 +59,7 @@ func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 }
 
 func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
-	return texttrees.ModeOfKind(string(replyBlockOwner(memberString(holder, "node"))))
+	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(memberString(holder, "node"))))
 }
 
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
@@ -138,8 +140,8 @@ var storedTextRegistry = []storedTextField{
 	{model.AskAnswer{}, "Selected", treeSiblingList, nil, "every read that answers an ask's answer", nil},
 	{model.AskResolution{}, "Reason", treeSibling, nil, "every read that answers an ask's resolution", nil},
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
-	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
-	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
+	{displaymodel.RewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
+	{askroutes.OpenAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
 	{displaymodel.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
@@ -635,11 +637,11 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 		var varies bool
 		for _, line := range response.Header().Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
-				varies = varies || strings.EqualFold(strings.TrimSpace(field), displayTreesHeader)
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), texttrees.Header)
 			}
 		}
 		if !varies {
-			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), displayTreesHeader)
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), texttrees.Header)
 		}
 	}
 	plain := decodeBody[map[string]any](t, bare)
@@ -681,7 +683,7 @@ func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target strin
 		request = newDispatchRequest(t, route.Method, target, body, drivePerson)
 	}
 	if trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if route.Method != http.MethodGet {
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("stored-text-%d", storedTextReadings.Add(1)))
@@ -719,9 +721,9 @@ const (
 	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
 		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
-		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
+		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
@@ -873,7 +875,7 @@ var pieceFields = map[reflect.Type]pieceField{
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
-		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
+		return refs.ItemBodyBlock(refs.ReplyBlockOwner(memberString(holder, "node")))
 	}},
 }
 

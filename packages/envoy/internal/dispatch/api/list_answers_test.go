@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type listReadOptions struct {
@@ -37,7 +38,7 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", cmp.Or(options.login, "alice"))
 	if options.trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if options.gzip {
 		request.Header.Set("Accept-Encoding", "gzip")
@@ -89,7 +90,7 @@ func requireListVary(t *testing.T, response *httptest.ResponseRecorder, what str
 			named[http.CanonicalHeaderKey(strings.TrimSpace(field))] = true
 		}
 	}
-	for _, want := range []string{displayTreesHeader, "Accept-Encoding"} {
+	for _, want := range []string{texttrees.Header, "Accept-Encoding"} {
 		if !named[http.CanonicalHeaderKey(want)] {
 			t.Errorf("%s: Vary = %q, want %s named in it", what, response.Header().Values("Vary"), want)
 		}

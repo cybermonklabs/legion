@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -57,13 +58,13 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	maxChars, limited, valid := parseQueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
+	maxChars, limited, valid := apiform.QueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
 	if limited && !valid {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
 		return
 	}
-	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
 	if declared && !valid {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
@@ -91,7 +92,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				leaveOut(r.Context(), "/items", "/total")
+				asof.LeaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
@@ -106,28 +107,28 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	response := displaymodel.SessionAnswersResponse{
 		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within), Cursor: cursor,
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, response.Items)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
-func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
+func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
 	if reader == nil {
 		return
 	}
 	for index := range items {
 		item := &items[index]
-		reader.textIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
+		reader.TextIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
 		if item.Ask != nil {
-			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
+			reader.Text(&item.Ask.QuestionTree, item.Ask.Question)
 		}
-		registerSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+		texttrees.RegisterSelectedLabels(reader, item.Selected, &item.SelectedTrees)
 	}
 }
 
@@ -149,7 +150,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
 		return
 	}
-	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
 	if declared && !valid {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
@@ -183,9 +184,9 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 

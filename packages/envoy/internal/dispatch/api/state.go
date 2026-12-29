@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -94,7 +95,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Dismissed != nil {
-		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+		apiform.WarnLoneCR(r.Context(), "dismissed", (*input.Dismissed)...)
 	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
@@ -253,9 +254,9 @@ func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionI
 		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
 			return nil, err
 		}
-		state.ClearedBefore = timestampPtr(clearedBefore)
-		state.ReadThrough = timestampPtr(readThrough)
-		state.PinnedAt = timestampPtr(pinnedAt)
+		state.ClearedBefore = apiform.TimestampPtr(clearedBefore)
+		state.ReadThrough = apiform.TimestampPtr(readThrough)
+		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
 		states[session] = state
 	}
 	return states, rows.Err()
