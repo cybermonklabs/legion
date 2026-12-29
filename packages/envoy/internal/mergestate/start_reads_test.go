@@ -3,6 +3,7 @@ package mergestate
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -346,7 +347,8 @@ func TestASessionThatReturnsAfterItsTopicExpiredIsReadAgain(t *testing.T) {
 
 // hookBucket is the listener's merge-state bucket with Dispatch's reader and a lost connection
 // acting between the listener's steps: it runs wrote after each write it stores and listed after
-// each listing, refuses the next refuse[key] updates of a key, and refuses everything while down.
+// each listing, refuses the next refuse[key] writes of a key, a create or an update, and refuses
+// everything while down.
 type hookBucket struct {
 	Bucket
 	wrote  func(key string)
@@ -363,7 +365,10 @@ func (b *hookBucket) Get(key string) ([]byte, uint64, error) {
 }
 
 func (b *hookBucket) Create(key string, value []byte) (uint64, error) {
-	if b.down {
+	if b.down || b.refuse[key] > 0 {
+		if !b.down {
+			b.refuse[key]--
+		}
 		return 0, errLost
 	}
 	revision, err := b.Bucket.Create(key, value)
@@ -419,6 +424,22 @@ func (s topicSubscribers) Sessions(p PullRequest) []string {
 	return nil
 }
 
+// gapSubscribers is topicSubscribers whose lookup of a record's sessions finds none the next miss
+// times, as a lookup that reads the interest cache in a gap can, while the listing of the
+// subscriptions and the lookup of the topic record's sessions still find them.
+type gapSubscribers struct {
+	topicSubscribers
+	miss int
+}
+
+func (s *gapSubscribers) Sessions(p PullRequest) []string {
+	if !p.TopicOnly && s.miss > 0 {
+		s.miss--
+		return nil
+	}
+	return s.topicSubscribers.Sessions(p)
+}
+
 func (s topicSubscribers) Subscriptions() ([]Subscription, error) {
 	topic := s.subject
 	topic.TopicOnly = true
@@ -464,26 +485,30 @@ func startedListener(t *testing.T, r *pacedRig, canonical PullRequest, lookups *
 	return listener, hooked, scansUntil
 }
 
-// A scan writes each record of a topic before the topic record, and writes the topic record only
-// when each of those writes succeeded. Discovery, which Dispatch runs once the topic record owes
-// it, changes neither the sessions nor the lease of a record that exists, so it cannot hide from
-// a scan that a session joined or returned, also when the session joined between the scan of the
-// record and the scan of its topic, which read the interest cache apart. A session that joins is
-// read once; a session that returns after its topic record expired is read once again, also when
-// the first write of its record failed and the next scan retried it.
+// A scan writes each record of a topic, then the topic record. Discovery, which Dispatch runs once
+// the topic record owes it, changes neither the sessions nor the lease of a record that exists, so
+// it cannot hide from a scan that a session joined or returned, also when the session joined
+// between the scan of the record and the scan of its topic, which read the interest cache apart. A
+// session that joins is read once; a session that returns after its topic record expired is read
+// once again, also when the first write of its record failed and the next scan retried it, and
+// also when the scan's lookup of the record's sessions missed the session once while the listing
+// and the topic record's lookup found it, with no topic record or with one that already holds the
+// record's return from a failed write. The topic record then holds no return still owed.
 func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	topic := canonical
 	topic.TopicOnly = true
 	for _, tc := range []struct {
-		name                      string
-		returns, refused, between bool
+		name                           string
+		returns, refused, between, gap bool
 	}{
-		{"a session joins and discovery runs right after the topic record is written", false, false, false},
-		{"a session returns and discovery runs right after the topic record is written", true, false, false},
-		{"a session returns and the first write of its record fails", true, true, false},
-		{"a session joins between the scan of the record and the scan of its topic, and discovery runs right after the topic record is written", false, false, true},
+		{"a session joins and discovery runs right after the topic record is written", false, false, false, false},
+		{"a session returns and discovery runs right after the topic record is written", true, false, false, false},
+		{"a session returns and the first write of its record fails", true, true, false, false},
+		{"a session joins between the scan of the record and the scan of its topic, and discovery runs right after the topic record is written", false, false, true, false},
+		{"a session returns and the record's lookup misses it once, with no topic record", true, false, false, true},
+		{"a session returns, the first write of its record fails, and the record's lookup then misses it once", true, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,7 +535,22 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 				if err := listener.Scan(); err == nil {
 					t.Fatal("control: the bucket refused no write, so the scan did not fail")
 				}
-			} else {
+			}
+			switch {
+			case tc.gap:
+				if tc.refused && !slices.Contains(r.record(topic).Returned, Key(canonical)) {
+					t.Fatalf("control: the topic record %+v does not hold the return of %s/%s#%s after its write failed", r.record(topic), canonical.Owner, canonical.Repo, canonical.Number)
+				}
+				listener.Subscribers = &gapSubscribers{topicSubscribers: *live, miss: 1}
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := r.bucket.Get(Key(topic)); err != nil {
+					t.Fatalf("control: the scan whose lookup of the record missed the session wrote no topic record: %v", err)
+				}
+				listener.Subscribers = live
+			case tc.refused:
+			default:
 				hooked.wrote = func(key string) {
 					if tc.between && key == Key(canonical) {
 						live.sessions = []string{"s1", "s2"}
@@ -535,6 +575,9 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 			if reads := queriesNaming(r, canonical); reads != 2 {
 				t.Errorf("a start and a session that %s read %s/%s#%s %d times in all, want 2",
 					came, canonical.Owner, canonical.Repo, canonical.Number, reads)
+			}
+			if left := r.record(topic).Returned; len(left) != 0 {
+				t.Errorf("after the return was read, the topic record still holds the returns %v", left)
 			}
 		})
 	}
@@ -731,37 +774,63 @@ func TestAStartFindsARepositoryAnOlderDiscoveryMissed(t *testing.T) {
 // the record the start read has lapsed (for example after a NATS cut), reads the record a second
 // time with no change of session: a missing topic record and a lapsed lease are what a session
 // that returned shows. This is a named limit of the change, and the test pins its count at 2 so
-// that a change in it is seen.
+// that a change in it is seen. When the bucket refuses to make the topic record in that scan and
+// in the next, which also runs only after the record's lease lapsed, the listener remembers that
+// it owed the record's return and does not owe it again: still 2 reads, and the topic is
+// discovered once the topic record is made.
 func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	topic := canonical
 	topic.TopicOnly = true
-	r := newPacedRig(t)
-	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
-		return []PullRequest{canonical}, nil
-	})
-	holdRecords(t, r.bucket, Record{PullRequest: canonical, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
-	listener, _, _ := newTestListener(nil)
-	listener.Bucket, listener.Now = r.bucket, func() time.Time { return r.now }
-	listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
-	if err := listener.RefreshSubscribed(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	r.runResolving(4*ScanInterval, nil)
-	if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
-		t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
-			canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
-	}
-	for range 4 {
-		if err := listener.Scan(); err != nil {
-			t.Fatal(err)
-		}
-		r.runResolving(r.at()+ScanInterval, nil)
-	}
-	if reads := queriesNaming(r, canonical); reads != 2 {
-		t.Errorf("a first scan delayed past the lease after a start with no topic record left %s/%s#%s read %d times in all, want 2: the start read and the delayed scan's read",
-			canonical.Owner, canonical.Repo, canonical.Number, reads)
+	for _, tc := range []struct {
+		name    string
+		refused int
+	}{
+		{"the first scan makes the topic record", 0},
+		{"the bucket refuses to make the topic record in two scans that each run after the lease lapsed", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPacedRig(t)
+			lookups := 0
+			r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+				lookups++
+				return []PullRequest{canonical}, nil
+			})
+			holdRecords(t, r.bucket, Record{PullRequest: canonical, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
+			hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{Key(topic): tc.refused}}
+			listener, _, _ := newTestListener(nil)
+			listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+			listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+			if err := listener.RefreshSubscribed(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			r.runResolving(4*ScanInterval, nil)
+			if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
+				t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
+					canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
+			}
+			for range tc.refused {
+				if err := listener.Scan(); err == nil {
+					t.Fatal("control: the bucket made the topic record")
+				}
+				r.runResolving(r.at()+3*ScanInterval+PassInterval, nil)
+				if r.record(canonical).Owed {
+					t.Fatalf("control: the read of %s/%s#%s did not settle before the next scan", canonical.Owner, canonical.Repo, canonical.Number)
+				}
+			}
+			for range 4 {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				r.runResolving(r.at()+ScanInterval, nil)
+			}
+			if reads := queriesNaming(r, canonical); reads != 2 || lookups != 1 || !r.record(topic).Resolved {
+				t.Errorf("a first scan delayed past the lease after a start with no topic record left %s/%s#%s read %d times in all and its topic resolved %d times (resolved=%t), want 2 reads, the start's and the delayed scan's, and 1 discovery",
+					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, r.record(topic).Resolved)
+			}
+		})
 	}
 }
 
