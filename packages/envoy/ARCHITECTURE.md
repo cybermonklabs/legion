@@ -730,9 +730,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
 
-- A close's read of its checks (`readVerifiedCloseChecks`, `internal/dispatch/api/issue_close.go`) writes through the pool alone, each write in a transaction that it commits before it returns, and takes no transaction of its caller.
-  Otherwise the lock of its event append would still be held when `closeIssue` takes the copy lock, and the two would deadlock.
-
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
