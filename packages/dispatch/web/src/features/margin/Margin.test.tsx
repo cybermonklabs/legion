@@ -4262,19 +4262,35 @@ const PINNED_EVENT = {
   type: "issue.status_changed",
 } as unknown as DispatchEvent;
 
+const unpin = async (user: UserEvent) => {
+  await user.click(screen.getByRole("tab", { name: "Pinned" }));
+  return screen.findByRole("button", { name: "Unpin" });
+};
+
 const MARGIN_LISTS = {
-  "pinned items": {
-    control: async (user) => {
-      await user.click(screen.getByRole("tab", { name: "Pinned" }));
-      return screen.findByRole("button", { name: "Unpin" });
-    },
+  "pinned comments": {
+    control: unpin,
     message: "Could not load the pinned items.",
+    pin: `comment:${comment.id}`,
+    read: "comments",
+  },
+  "pinned events": {
+    control: unpin,
+    message: "Could not load the pinned items.",
+    pin: "event:7",
     read: "events",
+  },
+  "pinned questions": {
+    control: unpin,
+    message: "Could not load the pinned items.",
+    pin: `ask:${anchoredAsk.id}`,
+    read: "asks",
   },
   questions: {
     control: async () =>
       within(await marginAskCard(anchoredAsk.id, "needs-you")).getAllByRole("button")[0],
     message: "Could not load this document's asks.",
+    pin: "event:7",
     read: "asks",
   },
 } satisfies Record<
@@ -4282,6 +4298,7 @@ const MARGIN_LISTS = {
   {
     readonly control: (user: UserEvent) => Promise<HTMLElement | undefined>;
     readonly message: string;
+    readonly pin: string;
     readonly read: string;
   }
 >;
@@ -4290,16 +4307,22 @@ test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
   "the margin's %s, refused after a save while the reader is on one of them, hand the focus to their error's Retry, and that to the error of the page refused next",
   async (list) => {
     const user = userEvent.setup();
-    const { control, message, read } = MARGIN_LISTS[list];
+    const { control, message, pin, read } = MARGIN_LISTS[list];
     const whole = openWholePage("the old issue page", {
       address: buildIssuePath({ key: issue.key, kind: "spec" }),
       asks: [anchoredAsk],
+      comments: [comment],
     });
+    const dismissed = [`pinned_items:${pin}`];
     spyOn(api, "getMyState").mockResolvedValue({
-      [issue.key]: { dismissed: ["pinned_items:event:7"], last_read_seq: 0, pinned: false, seq: 0 },
+      [issue.key]: { dismissed, last_read_seq: 0, pinned: false, seq: 0 },
     });
+    const ownRead = spyOn(api, "getComment");
     const reads = [
+      ownRead,
       spyOn(api, "getIssueEvents").mockResolvedValue([PINNED_EVENT]),
+      spyOn(api, "listComments"),
+      spyOn(api, "listCommentThreads"),
       spyOn(api, "listIssueAsks"),
     ];
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -4329,6 +4352,7 @@ test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
       expect(focusAt(back, "Back to inbox")).toBe("Back to inbox");
     } finally {
       whole.restore();
+      ownRead.mockRestore();
       stopFocusFixup();
     }
   }

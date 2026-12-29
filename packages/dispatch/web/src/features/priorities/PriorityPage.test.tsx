@@ -631,6 +631,18 @@ test("the title, saved again at the next rest while its first press lasts, hands
   expectReplaced("Could not load the priority.");
 });
 
+test("the title, emptied after its save, which saves nothing at the pause, hands no focus on when Dispatch refuses the read after that save", async () => {
+  await refuseReadAfter("the title, its typing at rest,", {
+    goesOn: async ({ user, view }) => {
+      const saves = view.patch.mock.calls.length;
+      await user.clear(document.activeElement as HTMLTextAreaElement);
+      await act(() => new Promise((rested) => setTimeout(rested, SAVE_AFTER_MS + 100)));
+      expect(view.patch).toHaveBeenCalledTimes(saves);
+    },
+  });
+  expect(document.activeElement).toBe(document.body);
+});
+
 async function refuseReadAfter(
   name: keyof typeof PRIORITY_PRESSES,
   {

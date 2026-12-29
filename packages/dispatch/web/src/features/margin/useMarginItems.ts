@@ -733,6 +733,8 @@ export function useMarginItems(
     },
   });
 
+  const pins = (kind: ConversationPinKind) => pinnedMarkers.some((marker) => marker.kind === kind);
+
   return {
     actionFailure,
     answeredAsksFailure: answeredAsks.error,
@@ -758,9 +760,13 @@ export function useMarginItems(
     pendingActionIds,
     pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
-    pinnedFailure: [pinnedEventsRead, pinnedMessagesRead, ...pinnedCommentReads].find(
-      (read) => read.replaced
-    ),
+    pinnedFailure: [
+      pinnedEventsRead,
+      pinnedMessagesRead,
+      ...(pins("ask") ? [answeredAsks.error] : []),
+      ...(pins("comment") && commentsRead.kind === "refused" ? [commentsRead] : []),
+      ...pinnedCommentReads,
+    ].find((read) => read?.replaced === true),
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,

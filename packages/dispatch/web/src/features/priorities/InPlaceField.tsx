@@ -186,9 +186,10 @@ export function InPlaceField({
       sent.current = answered(sent.current, entry, answer);
     });
   };
+  const typed = () => heldText(currentDraft.current, base.current, latest.current.required);
   const save = () => {
     stopTimer(timer);
-    const text = heldText(currentDraft.current, base.current, latest.current.required);
+    const text = typed();
     if (text !== base.current) write(text);
   };
   const saveNow = useRef(save);
@@ -272,7 +273,9 @@ export function InPlaceField({
     stopTimer(timer);
     timer.current = window.setTimeout(() => {
       const typing = box.current;
-      if (typing !== null && typing === document.activeElement) armAcceptedPress(typing);
+      if (typing !== null && typing === document.activeElement && typed() !== base.current) {
+        armAcceptedPress(typing);
+      }
       save();
     }, SAVE_AFTER_MS);
   };
