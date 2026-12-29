@@ -25,9 +25,6 @@ type keptLaneIndex struct {
 	published bool
 	found     map[keptLane]keptFound
 	leader    bus.StreamLeader
-	// retired is set where a pass keeps the index for the drains while it carries names: the index
-	// takes no search progress until it is published again.
-	retired bool
 }
 
 type keptFound struct {
@@ -117,7 +114,7 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, through
 		x.found = nil
 	}
 	applyFound(&copied, x.found)
-	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.leader, x.retired = true, stream, base, through, throughAt, copied, leader, false
+	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.leader = true, stream, base, through, throughAt, copied, leader
 }
 
 func applyFound(walk *keptCopyWalk, found map[keptLane]keptFound) {
@@ -151,7 +148,7 @@ func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.Stored
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	open, ok := x.walk.open[lane]
-	if !x.published || x.retired || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
+	if !x.published || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
 		return
 	}
 	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
@@ -198,17 +195,15 @@ func (x *keptLaneIndex) foundIn(stream string, lane keptLane) (keptFound, bool) 
 	return keptFound{copies: slices.Clone(noted.copies), from: noted.from}, ok
 }
 
-// forgetFound drops the search progress drains noted under the index, and the index takes none
-// until it is published again: progress a former leader's reads made can pass over a message
-// damaged on that leader's disk alone, and a drain that read under that leader can note its
-// progress after the pass that keeps the index began.
+// forgetFound drops the search progress drains noted under the index: progress a former leader's
+// reads made can pass over a message damaged on that leader's disk alone.
 func (x *keptLaneIndex) forgetFound() {
 	if x == nil {
 		return
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.found, x.retired = nil, true
+	x.found = nil
 }
 
 // namedOfAnotherLeader is the copies the index names, with the message its reads rested on, where
@@ -235,7 +230,7 @@ func (x *keptLaneIndex) clear() {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found, x.leader, x.retired = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil, bus.StreamLeader{}, false
+	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found, x.leader = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil, bus.StreamLeader{}
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
