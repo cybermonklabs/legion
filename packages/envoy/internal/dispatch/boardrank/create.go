@@ -8,17 +8,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
-// ErrMadeLater refuses a new issue that would take the rank of an issue made after its create
-// began: the board orders issues of one rank by creation time, a create's begins with its
-// transaction, and the new issue would stand before the issue it goes after. The caller retries.
-var ErrMadeLater = errors.New("an issue of the rank a new issue would take was made after its create began")
+// ErrMadeLater refuses a new issue that would take the rank of an issue of its project made after
+// its create began: the board orders issues of one rank by creation time, a create's begins with
+// its transaction, and the new issue would stand before the issue it goes after. An issue of
+// another project of that rank stands after that issue either way, so it refuses nothing. The
+// caller runs the create again in a new transaction.
+var ErrMadeLater = errors.New("an issue of the project and of the rank a new issue would take was made after its create began")
 
 // NewIssueRank answers the rank of a new issue of project: after the project's last issue, or with
 // parent, after whichever of the parent and its open descendants of the project stands last, and
 // before the project's next rank above them. Where no key fits between those two ranks (rank.Fits),
 // the new issue takes the rank it goes after: the board orders issues of one rank by their
 // creation, so it still stands after them and before the next rank, and no other issue's rank
-// changes; where an issue of that rank was made after the create began, it answers ErrMadeLater.
+// changes; where an issue of the project and of that rank was made after the create began, it
+// answers ErrMadeLater.
 func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (string, error) {
 	if parent == "" {
 		last, err := readRank(q.QueryRow(ctx, lastStatement, project, ""), "")
@@ -52,7 +55,7 @@ func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (strin
 	}
 	if !rank.Fits(after, next) {
 		var later bool
-		if err := q.QueryRow(ctx, `select exists (select from issues where rank = $1 and created_at >= now())`, after).Scan(&later); err != nil {
+		if err := q.QueryRow(ctx, `select exists (select from issues where project_key = $2 and rank = $1 and created_at >= now())`, after, project).Scan(&later); err != nil {
 			return "", fmt.Errorf("read whether an issue of rank %q was made after this create began: %w", after, err)
 		}
 		if later {

@@ -29,6 +29,7 @@ type crossRankTrace struct {
 	arrived    chan crossRankStatement
 	released   chan struct{}
 	release    sync.Once
+	each       func(crossRankStatement)
 }
 
 type crossRankStatement struct {
@@ -58,6 +59,9 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, s)
+	if r.each != nil {
+		r.each(s)
+	}
 	if r.pause != nil && !r.paused && r.pause(s) {
 		r.paused = true
 		return context.WithValue(ctx, crossRankPaused{}, s)

@@ -414,7 +414,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	var verifiedRead *verifiedCloseCheckRead
 	if closes && fold == nil {
-		if err := s.probeEqualMove(ctx, call); err != nil {
+		if err := s.probeRenumberingMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
 		}
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {

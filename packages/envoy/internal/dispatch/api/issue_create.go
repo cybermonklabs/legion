@@ -125,10 +125,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Title = create.title
-	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
-	parentKey, labels, priority := create.parentKey, create.labels, create.priority
-	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
-	callerProject, external := caller.callerProject, create.external
+	parentKey, repo, external := create.parentKey, create.repo, create.external
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -200,6 +197,38 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
+	write := issueCreateWrite{
+		input: input, outage: outage, caller: caller, create: create,
+		outcome: outcome, nearCopyRecord: nearCopyRecord, recordInTx: recordInTx, opening: opening,
+	}
+	for attempt := 1; ; attempt++ {
+		if !s.writeIssueCreate(w, r, write, attempt == createRankAttempts) {
+			return
+		}
+	}
+}
+
+const createRankAttempts = 3
+
+type issueCreateWrite struct {
+	input          createIssueInput
+	outage         *outageCreate
+	caller         issueWriter
+	create         issueCreate
+	outcome        nearCopyOutcome
+	nearCopyRecord nearCopyCheckRow
+	recordInTx     bool
+	opening        *model.OpeningGitHubReference
+}
+
+func (s *server) writeIssueCreate(w http.ResponseWriter, r *http.Request, c issueCreateWrite, last bool) (again bool) {
+	input, outage, caller, create := c.input, c.outage, c.caller, c.create
+	outcome, nearCopyRecord, recordInTx, opening := c.outcome, c.nearCopyRecord, c.recordInTx, c.opening
+	actor := caller.actor
+	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
+	parentKey, labels, priority := create.parentKey, create.labels, create.priority
+	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
+	callerProject, external := caller.callerProject, create.external
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -442,6 +471,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
+	if errors.Is(err, boardrank.ErrMadeLater) && !last {
+		return true
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, refuseBoardRank(err))
 		return
@@ -628,6 +660,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
+	return false
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

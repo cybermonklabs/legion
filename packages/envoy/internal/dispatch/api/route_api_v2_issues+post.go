@@ -63,7 +63,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers that issue and sets no priority. needs and blocked_by name the issue keys it waits on; "+
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
-			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT. "+
+			"A new child of a parent in its own project takes the rank immediately after whichever of the parent and "+
+			"its open descendants in that project stands last on the board. Where no rank fits right after that issue, "+
+			"the child takes its rank and stands after it by creation time, and where an issue of its project and of "+
+			"that rank was made after the create began, the server runs the create again from its start; after three tries that each met "+
+			"such an issue, the create is 409 RANK_CONTENDED, changes nothing, and can be retried.", contracts.IssueTitleMax),
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},

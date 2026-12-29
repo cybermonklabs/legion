@@ -304,6 +304,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
   Take the renumber key alone, without waiting, in a move that gives other issues new ranks, and take it shared in every other write of a board rank (an issue create, a move that renumbers nothing, a restored rank), so that no write of any project takes a rank inside the run such a move reads and rewrites.
+  When the try fails, the move rolls back, waits 20 to 40 milliseconds with no lock request, and tries again; after 5 seconds it answers 409 `RANK_CONTENDED`. A queued request for the key would stop every other write of a board rank until the key is free.
   A build that changes these keys registers a higher rank lock order (`processes.RankLockOrder`); its renumbering moves answer 409 `RANK_CONTENDED` while a process of a lower order serves.
 
 - **Retiring the owner lock gate.**

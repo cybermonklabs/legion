@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 )
 
 const rankMoveAttempts = 3
+
+const renumberRetryWindow = 5 * time.Second
+const renumberRetryDelay = 20 * time.Millisecond
 
 const closeCheckAttempts = 3
 
@@ -83,10 +87,26 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 		return issueWriteResult{}, err
 	}
 	changed := 0
+	var renumberBy time.Time
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		switch {
+		case errors.As(err, &contended) && contended.Renumber:
+			now := s.clock().Now()
+			if renumberBy.IsZero() {
+				renumberBy = now.Add(renumberRetryWindow)
+			}
+			if !now.Before(renumberBy) {
+				return issueWriteResult{}, renumberKeyBusy()
+			}
+			delay := s.clock().NewTimer(renumberRetryDelay + rand.N(renumberRetryDelay))
+			select {
+			case <-delay.C():
+			case <-ctx.Done():
+				delay.Stop()
+				return issueWriteResult{}, ctx.Err()
+			}
 		case errors.As(err, &contended):
 			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
 				return issueWriteResult{}, err
@@ -101,7 +121,7 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	}
 }
 
-func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error {
+func (s *server) probeRenumberingMove(ctx context.Context, call issueWriteCall) error {
 	move := call.fields.Rank
 	if move == nil {
 		return nil

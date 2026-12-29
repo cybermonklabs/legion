@@ -66,7 +66,11 @@ export const issueFieldWrites = ({
           ),
         parent: z
           .string()
-          .describe(`Parent issue key, in any project. ${CREATE_INHERITED_P0_RULE}`)
+          .describe(
+            `Parent issue key, in any project. ${CREATE_INHERITED_P0_RULE} ` +
+              "A child of a parent in its own project goes right after the parent's last open descendant on the board. " +
+              "On RANK_CONTENDED, other issues took that place during each of Dispatch's three tries; retry the create."
+          )
           .optional(),
         blocked_by: z
           .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })

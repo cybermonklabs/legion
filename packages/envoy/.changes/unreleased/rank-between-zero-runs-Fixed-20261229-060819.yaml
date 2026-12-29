@@ -4,10 +4,13 @@ body: |-
   where it was asked to. Before, the new rank could sort after the next issue. Where no rank fits between two issues, a
   move gives the issues of the rank above new ranks that keep their order, as a move between two issues of one rank
   does, and a new issue takes the rank of the issue it goes after. A new child goes after its parent where a child of
-  it was moved above it. A create that would take the rank of an issue made after the create began answers 409
-  RANK_CONTENDED and changes nothing, so the caller retries. A create or a move of any project no longer takes a rank
-  among the ranks that a move giving other issues new ranks rewrites: it waits for that move. While a process of the
-  release before this one serves, such a move answers 409 RANK_CONTENDED.
+  it was moved above it. A create that would take the rank of an issue of its project made after the create began
+  runs again from its start, up to three tries, and only then answers 409 RANK_CONTENDED, which changes nothing. A
+  create or a move of any project no longer takes a rank among the ranks that a move giving other issues new ranks
+  rewrites: it waits for that move. Such a move waits for the board's renumber key without a queued lock request, so
+  it stops no other write, and answers 409 RANK_CONTENDED when other writes hold the key for 5 seconds, or while a
+  process of the release before this one serves. A keyed write refused with RANK_CONTENDED runs again when sent again
+  under its Idempotency-Key, as one refused with PARENT_CONTENDED does.
 time: 2026-12-29T06:08:19Z
 custom:
   Issue: rank-between-zero-runs

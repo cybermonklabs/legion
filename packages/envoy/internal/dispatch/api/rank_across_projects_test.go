@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,6 +57,9 @@ func TestRankAcrossProjects(t *testing.T) {
 		testCrossRankRenumberVersusRankWrite(t, "append")
 	})
 	run("a create that would share the rank of an issue made after it began", testCrossRankCreateBeforeALaterIssueOfItsRank)
+	run("a create that meets an issue of its rank made after each of its tries began", testCrossRankCreateAfterEveryTry)
+	run("children of one parent with no room after it, made at once", testCrossRankChildrenAtOnce)
+	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -311,9 +316,12 @@ func testCrossRankEarlierProcessRegistered(t *testing.T, registered bool) {
 			earlier, processes.RankLockOrder-1)
 	}
 	untouched := r.written()
-	refused := dispatchRequest(t, r.h, http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b), "alice")
-	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "RANK_CONTENDED" {
-		t.Fatalf("equal move beside an earlier release: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
+	keyed := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, r.h, http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b), "alice", "earlier-release-"+moved)
+	}
+	refused := keyed()
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "RANK_CONTENDED" || replayed(refused) {
+		t.Fatalf("equal move beside an earlier release: %d replayed=%v %s, want 409 RANK_CONTENDED", refused.Code, replayed(refused), refused.Body)
 	}
 	if now := r.written(); now != untouched {
 		t.Fatal("the refused move changed issues or events")
@@ -322,7 +330,9 @@ func testCrossRankEarlierProcessRegistered(t *testing.T, registered bool) {
 	seedExec(t, r.db, "the earlier process's heartbeat lapses", `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
 		earlier, (processes.LiveWindow + time.Second).Seconds())
 	before := r.snapshot()
-	r.move(moved, a, b)
+	if retried := keyed(); retried.Code != http.StatusOK || replayed(retried) {
+		t.Fatalf("the move again under its key once the earlier release stopped: %d replayed=%v %s, want it run again", retried.Code, replayed(retried), retried.Body)
+	}
 	r.between(moved, a, b, true)
 	r.keepsOthers(before, moved)
 }
@@ -465,23 +475,151 @@ func testCrossRankCreateBeforeALaterIssueOfItsRank(t *testing.T) {
 		t.Fatalf("move TEST-3 after %s: %d %s", anchor, moved.Code, moved.Body)
 	}
 	trace.Release()
-	refused := requireCrossRank(t, "child", first, http.StatusConflict)
+	created := requireCrossRank(t, "child", first, http.StatusCreated)
+	if tries := crossRankTries(trace); tries != 2 {
+		t.Fatalf("the child's create ran its rank's check %d times, want 2: the first try met TEST-3 and the server ran it again", tries)
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	if order := crossRankKeys(r.snapshot().cards); slices.Index(order, key) < slices.Index(order, "TEST-3") {
+		t.Fatalf("the child %s stands before its parent TEST-3: %v", key, order)
+	}
+}
+
+func testCrossRankCreateAfterEveryTry(t *testing.T) {
+	for _, project := range []string{"TEST", "ZZ"} {
+		t.Run(project, func(t *testing.T) { testCrossRankCreateAfterEveryTryIn(t, project) })
+	}
+}
+
+func testCrossRankCreateAfterEveryTryIn(t *testing.T, project string) {
+	trace := newCrossRankTrace(nil)
+	r := newCrossRankRig(t, trace)
+	const one = "0000000000000000001"
+	parent := r.issue("TEST", one, 1)
+	r.issue("TEST", one+"0", 2)
+	later := r.issue(project, "9", 3)
+	var failed error
+	trace.each = func(s crossRankStatement) {
+		if s.Request != "child" || !strings.Contains(s.SQL, "created_at >= now()") || failed != nil {
+			return
+		}
+		_, failed = r.db.Pool.Exec(context.Background(), `update issues set rank = $2, created_at = clock_timestamp() where key = $1`, later, one)
+	}
+	before := r.snapshot()
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	child := map[string]any{"project": "TEST", "title": "Child of " + parent, "parent": parent, "force": true}
+	if project != "TEST" {
+		created := requireCrossRank(t, "child", r.send(ctx, "child", http.MethodPost, "/api/v1/issues", child), http.StatusCreated)
+		if tries := crossRankTries(trace); tries != 1 || failed != nil {
+			t.Fatalf("the child's create ran its rank's check %d times (%v), want once: %s of another project does not hold it back", tries, failed, later)
+		}
+		key := decodeBody[model.Issue](t, created).Key
+		if order := crossRankKeys(r.snapshot().cards); slices.Index(order, key) < slices.Index(order, parent) || slices.Index(order, key) > slices.Index(order, later) {
+			t.Fatalf("the child %s stands outside its parent %s and %s, made after it: %v", key, parent, later, order)
+		}
+		return
+	}
+	refused := requireCrossRank(t, "child", r.send(ctx, "child", http.MethodPost, "/api/v1/issues", child), http.StatusConflict)
+	if failed != nil {
+		t.Fatalf("make %s anew at the rank of %s: %v", later, parent, failed)
+	}
 	if code, _ := refusalOf(t, refused); code != "RANK_CONTENDED" {
 		t.Fatalf("the child's create: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
 	}
-	var children int
-	if err := r.db.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = 'TEST-3'`).Scan(&children); err != nil {
+	if tries := crossRankTries(trace); tries != createRankAttempts {
+		t.Fatalf("the child's create ran its rank's check %d times, want %d", tries, createRankAttempts)
+	}
+	if got, want := crossRankKeys(r.snapshot().cards, later), crossRankKeys(before.cards, later); !slices.Equal(got, want) {
+		t.Fatalf("the refused create changed the board: got %v, want %v", got, want)
+	}
+}
+
+func testCrossRankChildrenAtOnce(t *testing.T) {
+	r := newCrossRankRig(t, nil)
+	const one = "0000000000000000001"
+	parent := r.issue("TEST", one, 1)
+	next := r.issue("TEST", one+"0", 2)
+	r.issue("ZZ", one, 3)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	answers := make([]<-chan *httptest.ResponseRecorder, 24)
+	for i := range answers {
+		answers[i] = r.send(ctx, fmt.Sprintf("child %d", i), http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": "TEST", "title": fmt.Sprintf("Child %d of %s", i, parent), "parent": parent, "force": true})
+	}
+	children := make([]string, len(answers))
+	for i, answer := range answers {
+		children[i] = decodeBody[model.Issue](t, requireCrossRank(t, fmt.Sprintf("child %d", i), answer, http.StatusCreated)).Key
+	}
+	order := crossRankKeys(r.snapshot().cards)
+	for _, child := range children {
+		if at := slices.Index(order, child); at < slices.Index(order, parent) || at > slices.Index(order, next) {
+			t.Fatalf("child %s stands outside %s and %s: %v", child, parent, next, order)
+		}
+	}
+	if got := order[slices.Index(order, parent) : slices.Index(order, next)+1]; len(got) != len(children)+3 {
+		t.Fatalf("between %s and %s stand %v, want the %d children and the ZZ issue of the parent's rank", parent, next, got, len(children))
+	}
+}
+
+func testCrossRankRenumberWaits(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		t.Run(fmt.Sprintf("released %t", release), func(t *testing.T) { testCrossRankRenumberWaitsFor(t, release) })
+	}
+}
+
+func testCrossRankRenumberWaitsFor(t *testing.T, release bool) {
+	trace := newCrossRankTrace(nil)
+	r := newCrossRankRig(t, trace)
+	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+	r.issue("QQ", "a", 4)
+	holder, err := r.db.Pool.Begin(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if children != 0 {
-		t.Fatalf("the refused create wrote %d children of TEST-3", children)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := boardrank.LockRankWrite(context.Background(), holder); err != nil {
+		t.Fatal(err)
 	}
-	retried := dispatchRequest(t, r.h, http.MethodPost, "/api/v1/issues", child, "alice")
-	if retried.Code != http.StatusCreated {
-		t.Fatalf("retry the child's create: %d %s", retried.Code, retried.Body)
+	before := r.snapshot()
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	move := r.send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
+	testwait.Until(t, "the move to try the renumber key", func() (struct{}, bool) {
+		for _, s := range trace.of("move") {
+			if strings.Contains(s.SQL, "issue-rank-renumber") && strings.Contains(s.SQL, "pg_try_advisory_xact_lock") {
+				return struct{}{}, true
+			}
+		}
+		return struct{}{}, false
+	})
+	created := requireCrossRank(t, "a create of another project while the move waits", r.send(ctx, "create",
+		http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "Made while a move waits", "force": true}), http.StatusCreated)
+	made := decodeBody[model.Issue](t, created).Key
+	if !release {
+		refused := requireCrossRank(t, "move", move, http.StatusConflict)
+		if code, _ := refusalOf(t, refused); code != "RANK_CONTENDED" {
+			t.Fatalf("a move kept from the renumber key: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
+		}
+		if got, want := crossRankKeys(r.snapshot().cards, made), crossRankKeys(before.cards); !slices.Equal(got, want) {
+			t.Fatalf("the refused move changed the board: got %v, want %v", got, want)
+		}
+		return
 	}
-	key := decodeBody[model.Issue](t, retried).Key
-	if order := crossRankKeys(r.snapshot().cards); slices.Index(order, key) < slices.Index(order, "TEST-3") {
-		t.Fatalf("the retried child %s stands before its parent TEST-3: %v", key, order)
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	requireCrossRank(t, "move", move, http.StatusOK)
+	r.between(moved, a, b, true)
+}
+
+func crossRankTries(trace *crossRankTrace) int {
+	tries := 0
+	for _, s := range trace.of("child") {
+		if strings.Contains(s.SQL, "created_at >= now()") {
+			tries++
+		}
+	}
+	return tries
 }

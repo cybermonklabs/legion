@@ -21,9 +21,11 @@ const issueRankText = "rank is {before, after}: the issues this one lands direct
 	"place, and so does a move to a place where too few ranks fit below the next rank: it gives the issues of that rank, " +
 	"and of each rank above it until enough fit, new ranks that keep every issue's place. Each issue it gives a new rank " +
 	"gets an issue.updated naming the moved issue as its cause; while a process of an earlier release still serves, such " +
-	"a move is 409 RANK_CONTENDED, and so is any move whose place changed three times under it; neither changes anything."
+	"a move is 409 RANK_CONTENDED, and so is such a move that other writes of the board keep from its renumber key for " +
+	"5 seconds, and any move whose place changed three times under it; none of these changes anything."
 
-// refuseBoardRank answers a boardrank refusal with the code and the text the issue board's move
+// refuseBoardRank answers a boardrank refusal with the code and the text of a board move's or an
+// issue create's answer.
 func refuseBoardRank(err error) error {
 	switch {
 	case errors.Is(err, boardrank.ErrSelfNeighbour):
@@ -34,12 +36,17 @@ func refuseBoardRank(err error) error {
 		return errorf(apicode.RankInput, "rank neighbors are not ordered")
 	case errors.Is(err, boardrank.ErrMadeLater):
 		return errorf(apicode.RankContended,
-			"an issue of the rank this new issue would take was made after this create began; nothing changed, so retry")
+			"on each of this create's three tries, an issue of its project and of the rank it would take was made after the try began; nothing changed, so retry")
 	case errors.Is(err, boardrank.ErrOlderRelease):
 		return errorf(apicode.RankContended,
 			"a move that gives other issues new ranks waits while a process of an earlier release of Dispatch serves; nothing changed, so retry")
 	}
 	return err
+}
+
+func renumberKeyBusy() error {
+	return errorf(apicode.RankContended,
+		"other writes of the board held its renumber key for 5 seconds while this move waited to give other issues new ranks; nothing changed, so retry")
 }
 
 func rankPlacementChanged() error {
