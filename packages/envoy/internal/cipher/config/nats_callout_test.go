@@ -196,6 +196,9 @@ func TestNATSCalloutSettings(t *testing.T) {
 		edit  func(map[string]string)
 		names string
 	}{
+		{"a broker wake with a machine id", func(e map[string]string) {
+			e[NATSServicesVariable] = "broker-wake/host-a/*=system:serviceaccount:example-ns:broker"
+		}, NATSServicesVariable},
 		{"no URLs", func(e map[string]string) { delete(e, "BROKER_NATS_URLS") }, "BROKER_NATS_URLS"},
 		{"no seed file", func(e map[string]string) { delete(e, "BROKER_NATS_SEED_FILE") }, "BROKER_NATS_SEED_FILE"},
 		{"no issuer seed file", func(e map[string]string) { delete(e, "BROKER_NATS_ISSUER_SEED_FILE") }, "BROKER_NATS_ISSUER_SEED_FILE"},
