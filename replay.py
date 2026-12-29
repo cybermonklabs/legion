@@ -17,7 +17,7 @@ if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <ou
         mid = lambda v: sorted(v)[len(v) // 2]
         print(f'STEPS {server}, {len(some)} rows by meaning, median and p95 of the rows: ' + ', '.join(f"{k} {mid([mid(o[k]) for o in some if k in o]):.0f}/{sorted(mid(o[k]) for o in some if k in o)[max(0, math.ceil(sum(k in o for o in some) * .95) - 1)]:.0f}" for k, _ in names.most_common()))
     sys.exit(0)
-mode, rows, out = sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3], 'a'); servers = [a.split('=') for a in sys.argv[4:]]
+mode, rows, out = sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3], 'a'); ports = {a.split('=')[0]: a.split('=')[1].split('+') for a in sys.argv[4:]}; servers = [[n, p[0]] for n, p in ports.items()]  # name=port+port: one build in two processes, which take the requests in turns
 extra = lambda row: int(row['n']) > 1000  # a supplementary row: read as the others, and in no percentile of production's rows
 DEADLINE = 10
 def get(port, path, timeout=900, headers={}):
@@ -82,11 +82,12 @@ def report(last):
         for ms, row, *_ in held: by[row['n']].append(ms)
         for n, ms in sorted(by.items(), key=lambda kv: -at(kv[1], .5))[:12]:
             row = next(r for r in rows if r['n'] == n); print(f"SLOWEST {name} row {n}: median {at(ms, .5)} ms, embedding {row['embedding_ms']} of it | {row['mode']} {row['project']} {row['kinds']}, {row['words']} words, {row['matching']} matches in production, there {row['production_ms']} ms")
+for n, p in ports.items(): print(f'PROCESSES {n}: {len(p)}')
 turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER', 1)); shas, pages = collections.defaultdict(dict), collections.defaultdict(dict)
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
-        with concurrent.futures.ThreadPoolExecutor(together) as pool: answers = list(pool.map(lambda row: ask(name, port, row['target'], row), rows))
+        with concurrent.futures.ThreadPoolExecutor(together) as pool: answers = list(pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), enumerate(rows)))
         for row, (ms, status, body) in zip(rows, answers):
             if turn: took[name].append((ms, row, turn, status))
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1

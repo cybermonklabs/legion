@@ -52,11 +52,13 @@ do_load() { local try c; export Z_RAISE=$O/raise-$N.json; for try in 1 2 3 4 5 6
   python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $O/replay-$N.json $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
 lane() { local k=$1 name=$2 turns=$3; shift 3; TOGETHER=$k TURNS=$turns again $name time $O/replay-$N.json $O/$name.jsonl "$@"; emit $O/$name.jsonl; }
 judge() { local side=$1 name=$2; shift 2; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$side" "$@" 2>&1 | grep -v '^SHORT' | say "$name verdict"; return ${PIPESTATUS[0]}; }
-decided() { local side=$1 port=$2 name=$3; shift 3; serve $side $side $port $R "$@" || return 1; lane 8 $name-at8 3 $side=$port; if ! judge $side $name-at8 8:$O/$name-at8.jsonl; then
-    grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$port; judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
+twice() { local side=$1 port=$2; shift 2; serve $side $side $port $R "$@" || return 1; [ ! -e $L/TWO ] || serve $side-2 $side $((port + 10)) $R "$@"; }
+ports() { [ -e $L/TWO ] && echo "$1+$(($1 + 10))" || echo $1; }
+decided() { local side=$1 port=$2 name=$3; shift 3; twice $side $port "$@" || return 1; lane 8 $name-at8 3 $side=$(ports $port); if ! judge $side $name-at8 8:$O/$name-at8.jsonl; then
+    grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$(ports $port); judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
 do_eight() { decided rank 18203 $T || return 1; [ -z "$P" ] || decided par 18202 $T-par; }
-do_one() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 $R || return 1; }; mkdir -p $O/explain-$T; serve main base 18201 $R && serve rank rank 18203 $R || return 1
-  FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=18201 $two rank=18203; down
+do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 || return 1
+  FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203); down
   q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-records.tsv
   python3 $L/replay.py steps $O/replay-$N.json $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
 do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || return 1; }; serve main base 18201 && serve rank rank 18203 && serve exact exact 18204 || return 1
@@ -64,7 +66,7 @@ do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || r
 do_ask() { [ -e $S/ask-$N ] && return 0; serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/askfix.py "$(dsn)" 18203 $([ $N = Rf ] && echo 329061 || echo 9000) 2>&1 | say $T-ask; [ ${PIPESTATUS[0]} = 0 ] && touch $S/ask-$N || rc=1; down; }
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
   tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
-do_lanes() { local k; serve rank rank 18203 $R || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=18203; done; down; }
+do_lanes() { local k; twice rank 18203 || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=$(ports 18203); done; down; }
 do_slow() { decided rank 18203 $T-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $S/$T-$s; done; exit 0; }

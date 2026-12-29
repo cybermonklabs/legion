@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,21 +71,23 @@ type zTrace struct {
 	words, page zKept
 }
 
+// zMeaningStatement is the statement of a search by meaning, whatever kinds it reads.
+var zMeaningStatement = regexp.MustCompile(`meaning_[a-z]+_candidates as`)
+
 func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "meaning_message_candidates as") || strings.Contains(data.SQL, "meaning_ask_candidates as") {
-		if !strings.HasPrefix(data.SQL, "explain") {
-			z.mu.Lock()
-			z.sql, z.args = data.SQL, data.Args
-			z.page = zKept{data.SQL, data.Args}
-			z.mu.Unlock()
-			if wait, _ := strconv.Atoi(os.Getenv("Z_SLOW_MEANING")); wait > 0 {
-				time.Sleep(time.Duration(wait) * time.Millisecond)
-			}
-		}
-	} else if strings.Contains(data.SQL, "'standing', (select") && !strings.HasPrefix(data.SQL, "explain") {
+	if strings.HasPrefix(data.SQL, "explain") {
+	} else if strings.Contains(data.SQL, "'standing', (select") {
 		z.mu.Lock()
 		z.words = zKept{data.SQL, data.Args}
 		z.mu.Unlock()
+	} else if zMeaningStatement.MatchString(data.SQL) {
+		z.mu.Lock()
+		z.sql, z.args = data.SQL, data.Args
+		z.page = zKept{data.SQL, data.Args}
+		z.mu.Unlock()
+		if wait, _ := strconv.Atoi(os.Getenv("Z_SLOW_MEANING")); wait > 0 {
+			time.Sleep(time.Duration(wait) * time.Millisecond)
+		}
 	}
 	name := data.SQL
 	if strings.Contains(name, "_candidates as") {
