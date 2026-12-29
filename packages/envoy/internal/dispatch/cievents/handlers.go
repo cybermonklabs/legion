@@ -189,9 +189,9 @@ func replayBackoff(attempts int) time.Duration {
 	return min(time.Minute<<attempts, time.Hour)
 }
 
-// Replayer replays the parked no_handler rows of the kinds its registry handles (D6, "Projection
-// versions, and replay at every bind"), whatever version parked them: in (stream_epoch,
-// stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
+// Replayer replays the parked no_handler and lock_conflict rows of the kinds its registry handles
+// (D6, "Projection versions, and replay at every bind"), whatever version parked them: in
+// (stream_epoch, stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
 // savepoint with its claims. A replayed row has no JetStream message behind it, so it cannot be
 // held: a handler finishes it inline and the row is deleted, or answers RetryLater, which leaves
 // it parked with attempts + 1 and not_before its backoff on, or NeedsMessage, which publishes the

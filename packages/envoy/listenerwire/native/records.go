@@ -74,8 +74,12 @@ func (r *recordReader) keys(required []string, optional ...string) {
 	if found && !r.ignoreUnknown {
 		r.fail("unknown field %s", unknown)
 	}
-	for _, key := range required {
-		if _, ok := r.fields[key]; !ok {
+	r.required(required...)
+}
+
+func (r *recordReader) required(keys ...string) {
+	for _, key := range keys {
+		if !r.has(key) {
 			r.fail("missing field %s", key)
 		}
 	}
@@ -84,6 +88,24 @@ func (r *recordReader) keys(required []string, optional ...string) {
 func (r *recordReader) has(key string) bool {
 	_, ok := r.fields[key]
 	return ok
+}
+
+func (r *recordReader) form(what string, forms ...string) string {
+	var present []string
+	for _, form := range forms {
+		if r.has(form) {
+			present = append(present, form)
+		}
+	}
+	switch len(present) {
+	case 1:
+		return present[0]
+	case 0:
+		r.fail("%s of no form", what)
+	default:
+		r.fail("%s of more than one form", what)
+	}
+	return ""
 }
 
 func (r *recordReader) decode(key string, v any, what string) bool {

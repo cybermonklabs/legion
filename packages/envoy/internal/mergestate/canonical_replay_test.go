@@ -58,7 +58,7 @@ func (s canonicalReplaySubscribers) Subscriptions() ([]Subscription, error) {
 
 type canonicalReplayGitHub struct{ reads map[string]string }
 
-func (g *canonicalReplayGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *canonicalReplayGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	if err := CheckPulls(pulls); err != nil {
 		return Read{}, err
 	}
@@ -133,7 +133,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	now := time.Unix(100, 0)
 	listener := &Listener{Bucket: bucket, Subscribers: canonicalReplaySubscribers{subject}, Publisher: client, Now: func() time.Time { return now }}
 	github := &canonicalReplayGitHub{reads: map[string]string{}}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() RepositoryResolver {
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now, NewResolver: func() RepositoryResolver {
 		return NewRepositoryResolver(&mergeCatalog{repositories: repositories})
 	}}
 	consumer, err := client.JS().PullSubscribe(contracts.LegacyAgentSubject("s1"), "canonical-replay", nats.DeliverNew(), nats.ManualAck())
@@ -148,7 +148,9 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		switch state.Action {
 		case "requestNamespace":
 			err = listener.Scan()
-		case "discoverNamespace", "readPass":
+		case "discoverNamespace":
+			reader.ResolveTopics(t.Context())
+		case "readPass":
 			clear(reader.rest)
 			reader.Pass(t.Context())
 		case "applyPass":
