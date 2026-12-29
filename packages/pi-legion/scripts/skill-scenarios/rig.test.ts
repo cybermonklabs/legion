@@ -557,6 +557,7 @@ describe("safe_url", () => {
         "postgresql://u@127.0.0.1:5433/d?sslpassword=p",
         "postgres://u:p@127.0.0.1:5433/d?password=p&sslmode=disable",
         "postgres://u@127.0.0.1:5433/d?%70assword=p&sslmode=disable",
+        "postgresql://u%40name:p@[::1]:5433/d%2Fname?password=p",
       ])
     ).toEqual({
       code: 0,
@@ -567,7 +568,8 @@ describe("safe_url", () => {
         "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x\n" +
         "<a Postgres URL pg-url.sh refuses>\n" +
         "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n",
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
+        "postgresql://u%40name@[::1]:5433/d%2Fname\n",
       stderr:
         "-: refused a Postgres URL: a host holds a raw @ (the URL is not printed)\n" +
         "-: refused a Postgres URL: sslpassword cannot be passed separately from the URL (the URL is not printed)\n",

@@ -273,6 +273,10 @@
       "fault": "a URL password and a service cannot be used together"
     },
     {
+      "url": "postgres://127.0.0.1/postgres?service=fixture&password=",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
       "url": "postgres://127.0.0.1/postgres?password=not-a-secret&service=",
       "fault": "a URL password and a service cannot be used together"
     },
