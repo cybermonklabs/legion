@@ -106,10 +106,10 @@ const serverEnv = Object.fromEntries(
 );
 const options = {
   ...env,
-  DISPATCH_E2E_PG_CONNECTIONS: env.DISPATCH_E2E_PG_CONNECTIONS ?? "139",
+  DISPATCH_E2E_PG_CONNECTIONS: process.env.DISPATCH_E2E_PG_CONNECTIONS ?? "139",
   [supervisedStackVariable]: mode === "two-builds" ? "web" : undefined,
 };
-const prepare = (url: string) => {
+const prepare = async (url: string): Promise<void> => {
   execFileSync("bash", [join(process.cwd(), "e2e/migrate-database.sh"), server, url, web], {
     cwd: join(process.cwd(), "../envoy"),
     env: serverEnv,
@@ -267,16 +267,25 @@ function compareSnapshot(freshUrl: string, restoredUrl: string, name: string) {
     psql(restoredUrl, sequenceState)
   );
 }
+const stack = (
+  options: Parameters<typeof stackPostgres>[0]
+): NonNullable<ReturnType<typeof stackPostgres>> => {
+  const provider = stackPostgres(options);
+  if (provider === undefined) {
+    throw new Error(`${mode}: this run has no Postgres for its stacks; set DISPATCH_E2E_PG_BIN`);
+  }
+  return provider;
+};
 try {
-  const fresh = await stackPostgres({
+  const fresh = await stack({
     dir: join(dir, "fresh"),
     run: "fresh",
     env: options,
     prepare: mode === "layout" ? prepare : undefined,
   }).start(0);
-  if (mode === "two-builds") prepare(fresh.url);
+  if (mode === "two-builds") await prepare(fresh.url);
   try {
-    const restored = await stackPostgres({
+    const restored = await stack({
       dir: join(dir, "archive"),
       run: "archive",
       env: options,
