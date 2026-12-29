@@ -26,7 +26,8 @@ import { scopedHourPieces } from "./scoped-hours";
  * A read without a project predates `experiment.011` and cannot supply a window's facts.
  *
  * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
- * `segment` key (the JSON array of `repository_id`, `repo`, `registration_version` and `measure`),
+ * `segment` key (a JSON array of `repository_id`, `repo`, `registration_version` and `measure`
+ * in which a missing measure and the empty string share the unnamed key),
  * those four fields, the covered period `covered_from` to `covered_until`, `extended_at`,
  * `state` and `reason`. A consistent answer with no row at all names no source, and a merge or
  * commit of a segment with no coverage row has no coverage recorded.
@@ -155,6 +156,31 @@ export const mergeFactsMigrations: readonly Migration[] = [
   {
     id: "experiment.017",
     sql: "ALTER TABLE experiment_merge_facts ADD COLUMN comparison TEXT;",
+  },
+  {
+    id: "experiment.018",
+    sql: `
+      CREATE TEMP TABLE merge_answers_with_unnamed_duplicates AS
+        SELECT DISTINCT absent.experiment_id, absent.requested_since
+        FROM experiment_merge_coverage AS absent
+        JOIN experiment_merge_coverage AS empty USING (experiment_id, requested_since)
+        WHERE json_type(absent.segment, '$[3]') = 'null'
+          AND json_extract(empty.segment, '$[3]') = ''
+          AND json_extract(absent.segment, '$[0]') = json_extract(empty.segment, '$[0]')
+          AND json_extract(absent.segment, '$[1]') = json_extract(empty.segment, '$[1]')
+          AND json_extract(absent.segment, '$[2]') IS json_extract(empty.segment, '$[2]');
+
+      UPDATE experiment_merge_reads
+        SET consistent = 0, run_key = NULL, version = NULL, run_at = NULL
+        WHERE (experiment_id, requested_since) IN (SELECT * FROM merge_answers_with_unnamed_duplicates);
+      DELETE FROM experiment_merge_coverage
+        WHERE (experiment_id, requested_since) IN (SELECT * FROM merge_answers_with_unnamed_duplicates);
+      DELETE FROM experiment_merge_facts
+        WHERE (experiment_id, requested_since) IN (SELECT * FROM merge_answers_with_unnamed_duplicates);
+      DELETE FROM experiment_merge_files
+        WHERE (experiment_id, requested_since) IN (SELECT * FROM merge_answers_with_unnamed_duplicates);
+      DROP TABLE temp.merge_answers_with_unnamed_duplicates;
+    `,
   },
 ];
 
@@ -321,7 +347,7 @@ interface Answer {
 }
 
 const segmentOf = (row: FactRow) =>
-  JSON.stringify([row.repositoryId, row.repo, row.registrationVersion, row.measure ?? null]);
+  JSON.stringify([row.repositoryId, row.repo, row.registrationVersion, row.measure ?? ""]);
 
 const byCommit = (rows: readonly FactRow[]) => {
   const commits = new Map<string, FactRow[]>();

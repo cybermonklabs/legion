@@ -764,7 +764,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   </span>
                   {commit.changedPaths === null ? (
                     <span className={`col-start-2 text-xs ${textSecondaryOnSurface}`}>
-                      The facts hold no file of this commit
+                      {commit.changedPathsReason === undefined
+                        ? "No changed file paths are available for this commit."
+                        : sentence(commit.changedPathsReason)}
                     </span>
                   ) : (
                     <ChangedFiles files={commit.changedPaths} />

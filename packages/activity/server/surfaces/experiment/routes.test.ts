@@ -128,6 +128,27 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
+  test.each(["2026-11-17T09:00:00+24:00", "2026-11-17T09:00:00+00:60", "2026-11-17T9:00:00Z"])(
+    "both routes reject the malformed RFC 3339 bound %s",
+    async (value) => {
+      const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
+      using model = experimentModel({
+        from: Date.parse("2026-11-15T00:00:00Z"),
+        to: Date.parse("2026-11-19T00:00:00Z"),
+      });
+      for (const name of ["item", "list"] as const) {
+        const read = routesByName[name];
+        const valid = await read(model, bounds);
+        expect([valid.status, windowOf(name, valid)]).toEqual([200, bounds]);
+        for (const field of ["from", "to"] as const) {
+          const invalid = await read(model, { ...bounds, [field]: value });
+          expect(refusal(invalid)).toEqual({ status: 400, code: "invalid_selection", field });
+          expect(invalid.body.error?.message.length).toBeGreaterThan(0);
+        }
+      }
+    }
+  );
+
   test("the fractional upper bound includes the stored millisecond just inside it", async () => {
     using model = experimentModel();
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");

@@ -284,10 +284,11 @@ export const experimentSchema = z.strictObject({
         /**
          * Unread paths and paths with a complete read that found a proof declaration. Earlier
          * facts identify proof files by path. Conflicting observations of one repository name
-         * and registration contribute no paths. An agreeing complete read of a listed path
-         * gives a null reason. Otherwise the path uses the smallest nonempty provider reason in
-         * UTF-8 byte order or `the merge facts give no reason for this file`. The list is null
-         * without paths.
+         * and registration contribute no paths. Multiple saved observations of a revision
+         * contribute no paths when their declaration evidence needs a fresh comparison.
+         * An agreeing complete read of a listed path gives a null reason. Otherwise the path
+         * uses the smallest nonempty provider reason in UTF-8 byte order or
+         * `the merge facts give no reason for this file`. The list is null without paths.
          */
         changedPaths: z.array(changedPathSchema).nullable(),
       })
@@ -307,6 +308,8 @@ export const experimentSchema = z.strictObject({
         kind: z.enum(mergeKinds),
         /** The changed paths and reasons, with the same rule as `pulls`. */
         changedPaths: z.array(changedPathSchema).nullable(),
+        /** Why a fresh read is needed before the saved file paths can be shown. */
+        changedPathsReason: z.string().min(1).optional(),
       })
     ),
   }),

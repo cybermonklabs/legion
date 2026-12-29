@@ -941,6 +941,39 @@ test("each pull and direct push file shows only its own reason, after its path",
   view.unmount();
 });
 
+test("a direct push with withheld paths shows its own reason", () => {
+  const reason = "The fixture did not verify these push paths.";
+  const push = {
+    repo,
+    repositoryId,
+    runKey,
+    committedAt: "2026-12-22T08:30:00.000Z",
+    kind: "unknown",
+    changedPaths: null,
+  } as const;
+  const experiment = fixture({
+    commits: [
+      { ...push, sha: sha("c"), changedPathsReason: reason },
+      { ...push, sha: sha("d") },
+    ],
+  });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  try {
+    const rows = [...view.container.querySelectorAll("#experiment-direct-pushes ~ ol li")];
+    expect(
+      rows.map((row) => {
+        const text = row.textContent ?? "";
+        return [text.includes("cccccccc"), text.includes("dddddddd"), text.includes(reason)];
+      })
+    ).toEqual([
+      [true, false, true],
+      [false, true, false],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("fresh sources show no age", () => {
   const shown = [...besides(fixture()).values()].join("\n");
   for (const name of sourceNames) expect(shown).not.toContain(reasons[name]);

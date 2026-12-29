@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { routeRunner } from "../../http";
-import { surfaceStepBudgetMs } from "../../model";
+import { type Model, surfaceStepBudgetMs } from "../../model";
+import { migrate } from "../../model/schema";
 import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { type Experiment, experimentSchema } from "./contract";
-import { routes } from "./index";
+import { migrations, routes } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
 import { answering, commitRow, coverage, mergeRow, type Raw } from "./merge-facts.fixture";
 import { day, experimentModel, fixtureProject } from "./read.fixture";
@@ -17,6 +18,7 @@ const earlierName = "example/Alpha";
 const laterName = "example/Zed";
 const revisionTime = "2026-12-26 01:00:00.000";
 const experiment = "linux-exp-a";
+const secondExperiment = "linux-exp-b";
 const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 
 function proof(before: number, path = readPath, name = "Sample.read") {
@@ -69,6 +71,7 @@ interface Observation {
   files: Raw[];
   evidence?: string;
   measure?: string | null;
+  coverageMeasure?: string | null;
   repo?: string;
   registrationVersion?: string;
   uncovered?: boolean;
@@ -82,6 +85,8 @@ type Expected = {
   repo?: string;
   reason: boolean;
   sourceReason?: boolean;
+  noPublication?: boolean;
+  repositories?: string[];
 } & (
   | { kind: null; counts: [null, null, null, null] }
   | { kind: "proof" | "unknown" | "other"; counts: [number, number | null, number | null, number] }
@@ -107,6 +112,7 @@ const unknownWindow: Expected = {
   reason: true,
   sourceReason: true,
 };
+const rejected: Expected = { ...unknownWindow, noPublication: true, repositories: [] };
 
 const dispatchCases: [name: string, observations: Observation[], expected: Expected][] = [
   ["one proof with one placeholder", [complete()], proved],
@@ -205,14 +211,14 @@ const dispatchCases: [name: string, observations: Observation[], expected: Expec
   ],
 ];
 
-function rowsOf(observations: Observation[]) {
+function rowsOf(observations: Observation[], experimentId = experiment) {
   return observations.flatMap((observation, index) => {
     const source = {
       measure:
         observation.measure === undefined
           ? ["proofs", "reviews", "changes"][index]
           : observation.measure,
-      experimentId: experiment,
+      experimentId,
       runAt: "2026-12-27 00:02:00.000",
       repo: observation.repo ?? repo,
       registrationVersion: observation.registrationVersion ?? "3",
@@ -228,6 +234,9 @@ function rowsOf(observations: Observation[]) {
         : [
             coverage({
               ...source,
+              ...(observation.coverageMeasure === undefined
+                ? {}
+                : { measure: observation.coverageMeasure }),
               ...(observation.coveredUntil === undefined
                 ? {}
                 : { coveredUntil: observation.coveredUntil }),
@@ -239,24 +248,30 @@ function rowsOf(observations: Observation[]) {
   });
 }
 
-async function checkItem(
-  observations: Observation[],
-  expected: Expected,
-  mode: "listed" | "reversed" | "saved" | "legacy"
-) {
-  const rows = rowsOf(observations);
-  using model = experimentModel();
-  const { store } = answering({ [experiment]: mode === "reversed" ? rows.toReversed() : rows });
-  const signal = new AbortController().signal;
+async function refresh(model: Model, answers: Record<string, Raw[]>) {
+  const { store, reads } = answering(answers);
   const cut = { ...day, previous: null, observedAt: day.to + 300_000 };
   const prepared = await prepareSurfaces(
     model.db,
     [mergeFactsRefresh(store, fixtureProject)],
     cut,
-    signal,
+    new AbortController().signal,
     surfaceStepBudgetMs
   );
   writeSurfaces(model.db, prepared, "g", cut.observedAt, surfaceStepBudgetMs);
+  expect(reads.map(({ params }) => params.experiment_id).sort()).toEqual(
+    Object.keys(answers).sort()
+  );
+}
+
+async function checkItem(
+  observations: Observation[],
+  expected: Expected,
+  mode: "listed" | "reversed" | "saved" | "legacy"
+) {
+  using model = experimentModel();
+  const rows = rowsOf(observations);
+  await refresh(model, { [experiment]: mode === "reversed" ? rows.toReversed() : rows });
   if (mode === "saved" || mode === "legacy") {
     if (
       model.db
@@ -272,19 +287,37 @@ async function checkItem(
       model.db.run("UPDATE experiment_merge_coverage SET segment = json_remove(segment, '$[3]')");
     }
   }
+  await expectItem(model, expected, [experiment], mode === "saved" && expected.kind === "unknown");
+}
+
+async function readItem(model: Model, ids: string[]) {
   const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
     routeRunner(routes({ model } as unknown as SurfaceDependencies))
   );
-  const query = new URLSearchParams({ experiment, ...window });
+  const query = new URLSearchParams(window);
+  for (const id of ids) query.append("experiment", id);
   const response = await runner.run(
     new Request(`http://activity.test/api/experiment?${query}`),
     "tester",
-    signal
+    new AbortController().signal
   );
   expect(response.status).toBe(200);
-  const { delivered, sources, receipt } = experimentSchema.parse(JSON.parse(response.body));
-  const source = sources.merges;
+  const item = experimentSchema.parse(JSON.parse(response.body));
+  const { receipt } = item;
   expect(receipt.window).toEqual(window);
+  const selected = receipt.scope.kind === "experiments" ? receipt.scope.ids.toSorted() : null;
+  expect(selected).toEqual(ids.toSorted());
+  return item;
+}
+
+async function expectItem(
+  model: Model,
+  expected: Expected,
+  ids = [experiment],
+  pushNeedsRefresh = false
+) {
+  const { delivered, sources } = await readItem(model, ids);
+  const source = sources.merges;
   const {
     merges,
     proofs,
@@ -317,8 +350,8 @@ async function checkItem(
     reason: expected.reason,
     source: {
       reason: expected.sourceReason ?? false,
-      version: "v1",
-      publishedAt: "2026-12-27T00:02:00.000Z",
+      version: expected.noPublication ? null : "v1",
+      publishedAt: expected.noPublication ? null : "2026-12-27T00:02:00.000Z",
     },
     days:
       expected.kind === null
@@ -352,10 +385,15 @@ async function checkItem(
               kind: expected.kind,
               sha: "push-a",
               committedAt: "2026-12-26T01:00:00.000Z",
+              ...(pushNeedsRefresh ? { changedPathsReason: expect.any(String) } : {}),
             },
           ],
   });
-  if (expected.sourceReason) expect(source.reason).toBe(delivered.reason);
+  if (expected.sourceReason && !expected.noPublication)
+    expect(source.reason).toBe(delivered.reason);
+  if (expected.repositories !== undefined)
+    expect(delivered.repositories.map(({ repo }) => repo)).toEqual(expected.repositories);
+  return delivered;
 }
 
 for (const [name, observations, expected] of dispatchCases) {
@@ -383,7 +421,7 @@ const beforeComparison: typeof dispatchCases = [
       { ...complete(), repo: laterName },
       { ...complete(), repo: earlierName },
     ],
-    { ...proved, repo: "example/Alpha" },
+    { ...unknown, repo: "example/Alpha" },
   ],
 ];
 for (const [name, observations, expected] of beforeComparison)
@@ -409,3 +447,227 @@ test("earlier saved segment keys keep their filename-based verdict and paths", (
     },
     "legacy"
   ));
+
+const legacyRead = "Sample/Read/Proof.lean";
+const legacyWrite = "Sample/Write/Proof.lean";
+const pooledCases: [
+  name: string,
+  first: Observation,
+  second: Observation,
+  before: Expected,
+  after: Expected,
+  singleton: [Expected, Expected],
+][] = [
+  [
+    "different declaration counts",
+    complete(withDefinition(1)),
+    complete(withDefinition(2)),
+    unknown,
+    unknown,
+    [proved, proved],
+  ],
+  ["agreeing declarations", complete(), complete(), unknown, proved, [proved, proved]],
+  [
+    "different repository names and registrations",
+    { ...complete(), repo: laterName },
+    { ...complete(proof(1, survivorPath)), repo: earlierName, registrationVersion: "4" },
+    { ...unknown, repo: earlierName, repositories: [earlierName, laterName] },
+    {
+      ...proved,
+      repo: earlierName,
+      repositories: [earlierName, laterName],
+      changedPaths: [
+        { path: readPath, reason: null },
+        { path: survivorPath, reason: null },
+      ],
+    },
+    [
+      { ...proved, repo: laterName },
+      { ...proved, repo: earlierName, changedPaths: [{ path: survivorPath, reason: null }] },
+    ],
+  ],
+  [
+    "legacy filenames",
+    { files: [proof(1, legacyRead)], evidence: "complete" },
+    { files: [proof(1, legacyWrite)], evidence: "complete" },
+    {
+      ...proved,
+      changedPaths: [
+        { path: legacyRead, reason: null },
+        { path: legacyWrite, reason: null },
+      ],
+    },
+    {
+      ...proved,
+      changedPaths: [
+        { path: legacyRead, reason: null },
+        { path: legacyWrite, reason: null },
+      ],
+    },
+    [
+      { ...proved, changedPaths: [{ path: legacyRead, reason: null }] },
+      { ...proved, changedPaths: [{ path: legacyWrite, reason: null }] },
+    ],
+  ],
+];
+
+function launchSecondExperiment(model: Model) {
+  model.db.run("UPDATE experiment_memberships SET evidence = ? WHERE experiment_id = ?", [
+    '["experiment_path"]',
+    secondExperiment,
+  ]);
+}
+
+for (const [name, first, second, before, after, singleton] of pooledCases) {
+  for (const reverse of [false, true]) {
+    test(`${name} across saved experiments, ${reverse ? "reversed" : "listed"} selection`, async () => {
+      using model = experimentModel();
+      launchSecondExperiment(model);
+      const selection = reverse ? [secondExperiment, experiment] : [experiment, secondExperiment];
+      const single = [reverse ? secondExperiment : experiment];
+      const expectedSingle = singleton[reverse ? 1 : 0];
+      const answers = {
+        [experiment]: rowsOf([first]),
+        [secondExperiment]: rowsOf([second], secondExperiment),
+      };
+      await refresh(model, answers);
+      model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
+      await expectItem(model, expectedSingle, single);
+      await expectItem(model, before, selection, before.kind === "unknown");
+      await refresh(model, answers);
+      await expectItem(model, expectedSingle, single);
+      await expectItem(model, after, selection);
+    });
+  }
+}
+
+test("an unknown saved direct push explains withheld paths without affecting merge totals", async () => {
+  using model = experimentModel();
+  launchSecondExperiment(model);
+  const answers = {
+    [experiment]: rowsOf([complete()]).filter(({ kind }) => kind !== "merge"),
+    [secondExperiment]: rowsOf([complete()], secondExperiment).filter(
+      ({ kind }) => kind !== "merge"
+    ),
+  };
+  const selection = [experiment, secondExperiment];
+  await refresh(model, answers);
+  model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
+  const before = await readItem(model, selection);
+  expect(before.delivered).toMatchObject({
+    merges: 0,
+    proofs: 0,
+    proofChanges: 0,
+    unknown: 0,
+    reason: null,
+    pulls: [],
+    commits: [
+      {
+        sha: "push-a",
+        committedAt: "2026-12-26T01:00:00.000Z",
+        kind: "unknown",
+        changedPaths: null,
+        changedPathsReason: expect.any(String),
+      },
+    ],
+  });
+  expect(before.sources.merges.reason).toBeNull();
+  await refresh(model, answers);
+  const after = await readItem(model, selection);
+  expect(after.delivered.commits).toEqual([
+    {
+      repo: "example/current",
+      repositoryId: 4001,
+      runKey: "one-launch-1",
+      sha: "push-a",
+      committedAt: "2026-12-26T01:00:00.000Z",
+      kind: "proof",
+      changedPaths: [{ path: readPath, reason: null }],
+    },
+  ]);
+});
+
+const unnamedCases: typeof dispatchCases = [
+  [
+    "two spellings of unnamed coverage",
+    [
+      { ...complete(), measure: null },
+      { ...complete(), measure: "" },
+    ],
+    rejected,
+  ],
+  ["named and unnamed coverage", [complete(), { ...complete(), measure: null }], proved],
+  ["only null coverage", [{ ...complete(), measure: null }], proved],
+  ["only empty coverage", [{ ...complete(), measure: "" }], proved],
+  [
+    "null coverage for empty revision measure",
+    [{ ...complete(), measure: "", coverageMeasure: null }],
+    proved,
+  ],
+  [
+    "empty coverage for null revision measure",
+    [{ ...complete(), measure: null, coverageMeasure: "" }],
+    proved,
+  ],
+];
+
+for (const [name, observations, expected] of unnamedCases) {
+  for (const order of ["listed", "reversed"] as const)
+    test(`${name}, ${order} provider rows`, () => checkItem(observations, expected, order));
+}
+
+test("upgrading an old unnamed duplicate invalidates only its saved answer", async () => {
+  using model = experimentModel();
+  launchSecondExperiment(model);
+  await refresh(model, {
+    [experiment]: rowsOf([complete(), { ...complete(), measure: "" }]),
+    [secondExperiment]: rowsOf([{ ...complete(), measure: null }], secondExperiment),
+  });
+
+  for (const table of [
+    "experiment_merge_coverage",
+    "experiment_merge_facts",
+    "experiment_merge_files",
+  ])
+    model.db.run(
+      `UPDATE ${table} SET segment = json_set(segment, '$[3]', NULL)
+      WHERE (experiment_id = ? AND json_extract(segment, '$[3]') = 'proofs')
+        OR experiment_id = ?`,
+      [experiment, secondExperiment]
+    );
+  model.db.run(
+    `UPDATE experiment_merge_coverage SET measure = NULL
+    WHERE experiment_id = ? AND measure = 'proofs'`,
+    [experiment]
+  );
+  await expectItem(model, proved);
+  model.db.run("DELETE FROM schema_migrations WHERE id = 'experiment.018'");
+  migrate(model.db, migrations);
+
+  await expectItem(model, proved, [secondExperiment]);
+  await expectItem(model, rejected);
+});
+
+for (const reverse of [false, true]) {
+  test(`two covered merge commits of one pull, ${reverse ? "reversed" : "listed"} rows`, async () => {
+    using model = experimentModel();
+    const rows = rowsOf([complete()]);
+    rows.push(
+      mergeRow("merge-b", 31, "2026-12-26 02:00:00.000", {
+        experimentId: experiment,
+        runAt: "2026-12-27 00:02:00.000",
+        repo,
+        registrationVersion: "3",
+        evidence: "declarations_complete",
+        files: [proofFile],
+      })
+    );
+    await refresh(model, { [experiment]: reverse ? rows.toReversed() : rows });
+    const result = await expectItem(model, {
+      ...unknownWindow,
+      sourceReason: false,
+      repositories: [repo],
+    });
+    expect(result.reason).toContain("example/current#31");
+  });
+}

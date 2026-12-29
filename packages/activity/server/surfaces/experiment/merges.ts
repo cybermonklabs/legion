@@ -157,7 +157,7 @@ const gapWords = {
   fit: (n: number) =>
     `the status, paths and evidence of the files of ${mergeCount(n)} do not fit together`,
   saved: (n: number) =>
-    `the saved facts of ${mergeCount(n)} need a fresh read to verify whether the measures agree`,
+    `a fresh read is needed to compare the saved file observations of ${mergeCount(n)}`,
   unresolved: (n: number) =>
     `${plural(n, "commit", "commits")} whose pull request is not resolved touch${n === 1 ? "es" : ""} a proof file, or may`,
 };
@@ -199,6 +199,8 @@ function agreeingEvidence(group: readonly FactRow[]): {
 } {
   if (group.length === 1 || !group.some(usesDeclarationEvidence))
     return { agreeing: group, gap: null };
+  if (group.some((fact) => fact.comparison === null && fact.evidence !== "disagree"))
+    return { agreeing: [], gap: "saved" };
 
   const sources = new Map<string, FactRow[]>();
   for (const fact of group) {
@@ -209,16 +211,11 @@ function agreeingEvidence(group: readonly FactRow[]): {
   }
 
   const agreeing: FactRow[] = [];
-  let gap: "fit" | "saved" | null = null;
+  let gap: "fit" | null = null;
   for (const observations of sources.values()) {
     const comparisons = new Set(observations.map((fact) => fact.comparison));
-    const missingComparison = comparisons.delete(null);
     if (comparisons.size > 1 || observations.some((fact) => fact.evidence === "disagree")) {
       gap = "fit";
-      continue;
-    }
-    if (missingComparison && new Set(observations.map(({ segment }) => segment)).size > 1) {
-      gap ??= "saved";
       continue;
     }
     agreeing.push(...observations);
@@ -829,6 +826,12 @@ export function readMerges(
           committedAt: at === null ? null : iso(at),
           kind,
           changedPaths: changedPaths(agreeing, files),
+          ...(gap === "saved"
+            ? {
+                changedPathsReason:
+                  "a fresh read is needed to compare this commit's saved file evidence",
+              }
+            : {}),
         });
     } else if (touches || (!declared && group.some((each) => each.evidence !== "no_proof_path"))) {
       counted("unresolved");

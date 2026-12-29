@@ -1833,6 +1833,7 @@ describe("a read model at experiment.010", () => {
             "experiment.015",
             "experiment.016",
             "experiment.017",
+            "experiment.018",
           ].includes(id)
       )
     );
