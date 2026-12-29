@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -55,12 +56,22 @@ type deployStop struct {
 	triggers map[string]bool
 }
 
+const eventRecipientsMigration = "20261223090100_event_recipients"
+
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration)
 	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
+	}
+	// The broker needs these tables; their migration changes none of this stop's tables or triggers.
+	recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
+	if err != nil {
+		t.Fatalf("read %s: %v", eventRecipientsMigration, err)
+	}
+	if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+		t.Fatalf("apply %s at the stop %d: %v", eventRecipientsMigration, stop, err)
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname

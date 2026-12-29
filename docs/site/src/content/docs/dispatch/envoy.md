@@ -472,9 +472,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets every reply until it releases the
-  claim, and a session the issue is routed to gets them while the route names it. A later comment
-  of the session in the thread rejoins it,
+  mention. The session that holds the issue's claim when a reply is written still gets the reply,
+  and so does the session the issue is routed to then: the write records both at its commit. A
+  later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -483,9 +483,10 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
-  the claim when it publishes the event, so a retry after the claim changed hands reaches the new
-  holder.
+  that issue. A message a person sends to one session reaches only that session. The write records
+  the claim's holder at the event's commit, as it records the route, so a copy sent after the claim
+  or the route changed hands still reaches the session the write recorded; a role route's copy
+  reaches whoever holds the role when the copy is delivered.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
@@ -500,8 +501,9 @@ the session still gets the comment on its own inbox topic, as the route, a follo
 the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
 has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
 records it as failed though it may have landed, so the session can get the comment twice, once as
-the mention and once on its inbox topic. A session treats the second copy as the same comment. A
-comment's edit reaches every one
+the mention and once on its inbox topic. A Retry of a mention also sends the comment again,
+with a higher attempt number, as a new request. A session treats every other further copy as the
+same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
 not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
@@ -729,6 +731,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention or a message to that role stays `queued`.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
 message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other
@@ -871,7 +874,8 @@ copy for the role's first holder. Dispatch chooses no stopped session itself, an
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
+a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -886,6 +890,7 @@ instead. If the third keep also ends with no session taking it, Dispatch stops a
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
 kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
 last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
 It is on the event's issue, or on the issue of the document the event is about, or on the project
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the

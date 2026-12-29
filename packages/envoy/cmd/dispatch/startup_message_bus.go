@@ -12,18 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
-	closeStream = func() {}
-	closeNATS = func() {}
+func (state *startupState) connectMessageBus() (closeNATS func()) {
+	var clients []natsExitClient
+	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
 	returned := false
 	defer func() {
 		if !returned {
-			defer closeNATS()
-			defer closeStream()
+			closeNATS()
 		}
 	}()
 
@@ -51,7 +51,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
+		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 	}
@@ -79,9 +79,24 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
+			clients = append(clients, natsExitClient{"agent-stream", streamConn.Close})
 			agentStream = agentstream.NewNATS(streamConn)
 		}
+	}
+
+	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
+		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup)
+		if err != nil {
+			slog.Error("dispatch: connect the role service", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"role-service", client.Close})
+		clk, logger := clock.Real(), slog.Default()
+		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		access.awaitStart(state.ctx, clk)
+		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
+		state.natsAccess = access
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher api.AgentPublisher
@@ -99,7 +114,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeStream, closeNATS
+	return closeNATS
 }
 
 func serverBus() []bus.DialOption {
