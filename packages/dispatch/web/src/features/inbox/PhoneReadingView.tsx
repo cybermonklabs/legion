@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import type { OpenAskOwner } from "../../api/types";
 import { canvasText } from "../../theme/shell-classes";
 import { putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
@@ -24,7 +25,13 @@ interface ReadingViewSteps {
   readonly previous: ((event: Event) => void) | undefined;
 }
 
-function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
+export interface ReadingItem {
+  readonly id: string;
+  readonly kind: "item";
+  readonly owner: OpenAskOwner;
+}
+
+function ReadingViewTitle({ row }: { row: InboxListRow | ReadingItem }): ReactNode {
   return (
     <div
       className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
@@ -38,12 +45,12 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
           fitStrip
           rowOwner={false}
         />
-      ) : row.kind === "answered" ? (
+      ) : row.kind === "answered" || row.kind === "item" ? (
         <AskOwnerLink
           cardTitle
           elementTiming="inbox-content"
           fitStrip
-          owner={row.answered.entries[0].owner}
+          owner={row.kind === "item" ? row.owner : row.answered.entries[0].owner}
         />
       ) : (
         <ThreadOwnerLine
@@ -90,13 +97,13 @@ export function PhoneReadingView({
   children: ReactNode;
   itemControlsHost: HTMLSpanElement | null;
   onBack?: () => void;
-  row: InboxListRow;
+  row: InboxListRow | ReadingItem;
   selectionShown: boolean;
   strip?: boolean;
   steps: ReadingViewSteps;
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
-  const id = rowId(row);
+  const id = row.kind === "item" ? row.id : rowId(row);
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
