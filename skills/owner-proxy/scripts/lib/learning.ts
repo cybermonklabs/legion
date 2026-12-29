@@ -1,0 +1,175 @@
+import type { ProxyConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { type DirectReceipt, publishDirect } from "./learning-direct.ts";
+import { checkGitHub, type GitHubReceipt, publishGitHub } from "./learning-github.ts";
+import {
+  actorFields,
+  latestPublication,
+  reconcileLearning,
+  requireLearningLive,
+} from "./learning-ledger.ts";
+import { draftLearning, learningDestination, sourceIssue } from "./learning-plan.ts";
+import { activePrincipleLines, answerText, learningAnswer } from "./learning-records.ts";
+import type { Destination, Lesson } from "./learning-types.ts";
+import type { Ledger } from "./ledger.ts";
+
+function matchingLine(answer: ProxyEntry, line: ProxyEntry) {
+  return line.project === answer.project && line.answer_kind === answer.kind;
+}
+
+async function recordLesson(
+  config: ProxyConfig,
+  ledger: Ledger,
+  records: ProxyEntry[],
+  answer: ProxyEntry
+) {
+  const scope = { project: answer.project, answer_kind: answer.kind };
+  const live = { ...answer, ...scope };
+  const active = activePrincipleLines(records).filter((entry) => matchingLine(answer, entry));
+  const sameAnswer = (entry: ProxyEntry) =>
+    (Array.isArray(entry.answer_links) && entry.answer_links.includes(answer.link)) ||
+    (answer.trigger === "correction" &&
+      entry.trigger === answer.trigger &&
+      entry.answer_text === answer.answer);
+  const rejected = records.find(
+    (entry) =>
+      entry.type === "principle_line" &&
+      matchingLine(answer, entry) &&
+      sameAnswer(entry) &&
+      records.some(
+        (retired) =>
+          retired.type === "principle_retired" &&
+          retired.principle_id === entry.id &&
+          retired.reason !== "replaced"
+      )
+  );
+  if (rejected) {
+    await requireLearningLive(config, ledger, live);
+    return ledger.append(
+      newEntry({
+        ...actorFields(),
+        type: "learning_skipped",
+        answer_id: answer.id,
+        reason: "owner_rejected_lesson",
+        principle_id: rejected.id,
+      })
+    );
+  }
+  const { target, architecture } = await learningDestination(config, answer);
+  const draft = await draftLearning(config, answer, active, architecture);
+  const destination: Destination =
+    target.kind === "github" && architecture.length && draft.path
+      ? { ...target, path: draft.path }
+      : target;
+  const previous = active.find((entry) => entry.id === draft.replaces || entry.line === draft.line);
+  const review = previous && latestPublication(records, previous.id);
+  const sameDestination =
+    previous && JSON.stringify(previous.target) === JSON.stringify(destination);
+  let publicationId = answer.id;
+  if (sameDestination && review?.destination === "github" && review.receipt) {
+    const state = await checkGitHub(review.receipt as GitHubReceipt, config.owner);
+    if (state.state === "active" && state.open) publicationId = String(previous.publication_id);
+  }
+  const earlierLinks =
+    sameDestination && Array.isArray(previous.answer_links) ? previous.answer_links : [];
+  const answerLinks = [...new Set([...earlierLinks, answer.link])];
+  const priorLine =
+    sameDestination && review?.receipt
+      ? answerText((review.receipt as GitHubReceipt | DirectReceipt).publishedLine)
+      : undefined;
+  await requireLearningLive(config, ledger, live);
+  return ledger.append(
+    newEntry({
+      ...actorFields(),
+      ...scope,
+      type: "principle_line",
+      line: draft.line,
+      answer_id: answer.id,
+      answer_link: answer.link,
+      answer_links: answerLinks,
+      answer_text: answer.answer,
+      trigger: answer.trigger,
+      publication_id: publicationId,
+      destination: destination.kind,
+      target: destination,
+      replaces: previous?.id,
+      previous_line: priorLine,
+    })
+  );
+}
+
+export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string) {
+  const records = await requireLearningLive(config, ledger);
+  const answer = records.find((entry) => entry.id === id);
+  if (!answer || !learningAnswer(answer, config.owner.email))
+    throw new Error(`Entry ${id} is not a teaching answer of the owner`);
+  const link = String(answer.link);
+  if (
+    !/^(?:dispatch:\/\/[A-Za-z0-9_.@/#-]+|https:\/\/github\.com\/[A-Za-z0-9_.@/#?=&%-]+)$/.test(
+      link
+    )
+  ) {
+    throw new Error("The owner answer has no supported source link");
+  }
+  const live = { ...answer, answer_kind: answer.kind };
+  await reconcileLearning(config, ledger, records, answer.project);
+  await requireLearningLive(config, ledger, live);
+  const existing = records.find(
+    (entry) => ["principle_line", "learning_skipped"].includes(entry.type) && entry.answer_id === id
+  );
+  const line = existing ?? (await recordLesson(config, ledger, records, answer));
+  if (line.type === "learning_skipped")
+    return { skipped: true, reason: line.reason, principle: line.principle_id };
+  const stop = async () => {
+    await requireLearningLive(config, ledger, line);
+  };
+  if (
+    line.replaces &&
+    !records.some(
+      (entry) => entry.type === "principle_retired" && entry.principle_id === line.replaces
+    )
+  ) {
+    await stop();
+    await ledger.append(
+      newEntry({
+        ...actorFields(),
+        type: "principle_retired",
+        project: line.project,
+        principle_id: line.replaces,
+        replaced_by: line.id,
+        reason: "replaced",
+        link,
+      })
+    );
+  }
+  const target = line.target as Destination;
+  if (target.kind === "report") return { principle: line.id, destination: "report" };
+  const prior = latestPublication(records, line.id);
+  if (prior) return { principle: line.id, destination: prior.destination, link: prior.link };
+  const lesson: Lesson = {
+    id: String(line.publication_id),
+    project: String(answer.project),
+    issue: sourceIssue(config, answer),
+    owner: config.owner,
+    line: String(line.line),
+    previousLine: answerText(line.previous_line),
+    answerLinks: line.answer_links as string[],
+  };
+  const receipt =
+    target.kind === "github"
+      ? await publishGitHub(target, lesson, stop)
+      : await publishDirect(target, lesson, stop);
+  await ledger.append(
+    newEntry({
+      ...actorFields(),
+      project: answer.project,
+      type: "principle_update",
+      principle_id: line.id,
+      destination: target.kind,
+      receipt,
+      link: receipt.link,
+      review_ask: "reviewAsk" in receipt ? receipt.reviewAsk : undefined,
+    })
+  );
+  return { principle: line.id, destination: target.kind, link: receipt.link };
+}

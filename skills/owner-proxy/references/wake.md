@@ -8,9 +8,9 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 
 3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped` and `error` before using its work. A stopped result ends this wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
-4. **Start or resume the eligible judges.** Use the returned work order. An item with a `slot` is ready to start. Give its complete JSON work row to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. Keep each in-flight session on its own item. Act recovery and follow-through work use their owning commands and ledger entries.
+4. **Record lessons.** For a `teach` row, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learn --config <path> --entry <entry_id>` in a fresh learning agent. Let it record the lesson before starting later judges in its project.
 
-5. **Route the other work.** A `review` row uses `owner-proxy review` and `owner-proxy report`. A `teach` row uses the learning command. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.
+5. **Route the remaining work.** Use the returned work order. Give the complete work row with a `slot` to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. A `review` row uses `owner-proxy review` and `owner-proxy report`. An `intent` row uses the act command for its kind and phase.
 
 6. **Route a GitHub delivery.** Subscribe to `notifications.github.<org>.*.pr.>` for each organization with live code-owner reviews. For a review request or change of head, pipe `{repository, number, at, action}` for the named pull request into `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path> --github-event-json -`. Use the returned work in order. Keep the ordinary wake for recovering items without a delivery.
 

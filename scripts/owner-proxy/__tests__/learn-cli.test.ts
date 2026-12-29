@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+
+const argv = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
+  .pathname;
+
+test("learn records an owner correction once and leaves report-only principles in the config untouched", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-cli-"));
+  try {
+    const ledgerPath = join(dir, "record.md");
+    const config = join(dir, "owner-proxy.yaml");
+    const configText = `owner:
+  email: owner@example.test
+  github: example-owner
+model: example/model
+ledger: ${ledgerPath}
+principles:
+  text: Choose a consistent timeout.
+kinds:
+  approvals: off
+  questions: shadow
+  code_owner_reviews: off
+  deployments: off
+`;
+    await writeFile(config, configText);
+    const runner = join(dir, "omp");
+    const line = "Report migration progress after the second replica catches up.";
+    await writeFile(
+      runner,
+      `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${JSON.stringify({ line })}'\n`
+    );
+    await chmod(runner, 0o700);
+    const ledger = openLedger(ledgerPath);
+    const item = "dispatch://EX-7/ask/891c55f0-a8ad-4da7-a7de-e42f4af12594";
+    const timing = new Date().toISOString();
+    const link = "dispatch://EX-7/comment/615e6586-8e40-43f4-a341-a5a74e14b663";
+    const answer = await ledger.append(
+      newEntry({
+        type: "owner_answer",
+        kind: "questions",
+        item,
+        project: "EX",
+        revision: null,
+        mode: "shadow",
+        session: "observed-source",
+        actor: "person:owner@example.test",
+        trigger: "correction",
+        answer: "The lagging replica still needs to catch up.",
+        link,
+        answered_at: timing,
+        source: "daily_review",
+      })
+    );
+    const command = () =>
+      Bun.spawnSync([process.execPath, argv, "learn", "--config", config, "--entry", answer.id], {
+        env: {
+          ...process.env,
+          OMP_SESSION_ID: "test-learn",
+          XDG_STATE_HOME: dir,
+          PATH: `${dir}:${process.env.PATH ?? ""}`,
+        },
+      });
+    const first = command();
+    expect(first.stdout.toString()).not.toContain('"error"');
+    expect(first.exitCode).toBe(0);
+    const second = command();
+    expect(second.exitCode).toBe(0);
+    expect(JSON.parse(second.stdout.toString())).toEqual(JSON.parse(first.stdout.toString()));
+    const records = await ledger.readDays();
+    expect(
+      reportablePrinciples(records).map((entry) => ({
+        text: entry.line,
+        source: entry.answer_link,
+      }))
+    ).toEqual([{ text: line, source: link }]);
+    expect(await readFile(config, "utf8")).toBe(configText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
