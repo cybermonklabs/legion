@@ -7,14 +7,17 @@ Every open pull request then crosses the move with one local command, `legion-ca
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+
 Workers use these tools from their pinned image when its source commit includes the required operation.
 The presence of `legion-carry` alone does not prove that.
 `legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit.
 Check it with `git merge-base --is-ancestor <operation-commit> <sha>`, where `<operation-commit>` added the required operation.
+
 The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the image's pinned Bazel and is not writable by workers.
 Another Bazel version cannot be downloaded there.
 If the checkout's `.bazelversion` names another version, select a private writable cache with `export BAZELISK_HOME="$(mktemp -d "$TMPDIR/bazelisk.XXXXXXXX")"` before running the carry.
 An environment setting of `BAZELISK_HOME` overrides the file; if the pod already sets a writable cache, keep it.
+
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 
 For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
@@ -67,6 +70,9 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `writes` names every path the whole map changes, those of its patches included; the map test refuses a change outside it.
+  In `writes` and `non_go_targets`, a pattern with `*`, `?` or `[` is a Git `:(glob)` pathspec, and any other pattern is a path that covers everything under it.
+
 ### A `module_merge` map
 
 ```json
@@ -109,8 +115,7 @@ In the root `BUILD.bazel` it sets the `srcs` of `//:go_work` to `["go.mod", "go.
 
 - `non_go_targets` selects the other files whose text names a folded module, such as the `importpath` of a BUILD file.
 
-- `writes` names every path the whole map changes, those of its patches included; the map test refuses a change outside it.
-  In `writes` and `non_go_targets`, a pattern with `*`, `?` or `[` is a Git `:(glob)` pathspec, and any other pattern is a path that covers everything under it.
+- `writes` must cover the deleted and written module and workspace files, the rewritten Go and Bazel files, and every path its patches change.
 
 The fold deletes the module and workspace files of each source and the root `go.work` and `go.work.sum`.
 It then writes the root `go.mod` and `go.sum` with `go mod edit` and `go mod tidy`, which use the module cache and proxy settings of your environment.
@@ -127,7 +132,9 @@ A map of any kind may add `patches` and `patches_base`, for edits that its kind 
   The map test refuses a commit that `main` does not reach, such as one of the move's own branch, and the carry refuses one that its target does not reach.
 
 The kind transform runs first, then each patch in order, then `bazel_format`.
-Each file section of a diff needs exactly one `index` line with full object IDs, so make the diffs with `git diff --full-index`.
+Each file section of a diff needs exactly one `index` line with full object IDs.
+Record the diffs with `git diff --full-index --binary` so binary sections include their content.
+Without `--binary`, a map that patches a binary file can apply in your checkout, which still holds the content, and be refused in a fresh clone.
 
 Make the diffs in a Git checkout, against a temporary map with its kind fields alone: no `patches`, `patches_base`, `bazel_format` or `bazel_renames`.
 Run these commands from the repository root:
@@ -141,7 +148,7 @@ kind_tree=$(git write-tree)
 mkdir -p tools/moves/registry/<id>/diffs
 # Edit, add or delete the files that the kind cannot express.
 git add -- <changed-paths>
-git diff --cached --full-index "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
+git diff --cached --full-index --binary "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
 ```
 
 Stage edited, new and deleted files before you record the diff, which holds only what is staged.
@@ -165,9 +172,8 @@ Leave the diff files unstaged until after the restore, which deletes a new file 
 The restore takes the checkout back to the kind-only map's commit, so this one `apply` runs the kind, the patches and `bazel_format` once each.
 Commit its result as "Make a move", below, says.
 
-A patch that does not apply cleanly to its kind-transformed `patches_base` makes the map invalid (`bad-move-map`): make the diff again.
+A patch that does not apply cleanly to its kind-transformed `patches_base` makes the map invalid (`bad-move-map`): make the diff again with `git diff --full-index --binary`.
 A conflict with the transformed merge base also stops the carry before it writes anything.
-A conflict with the carried branch is yours to resolve: the carry exits 2 with Git's conflict stages, or a conflicted jj commit, and keeps the clean hunks.
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
 In Git, stage the real file with `git add` (or its intended deletion with `git rm`), remove only the named companion with `git rm`, and commit with `git commit --no-edit`.
@@ -285,9 +291,6 @@ CI runs it as three Bazel targets, and exactly one of them checks each map:
 - `//tools/moves/registry:registry_fold_test` checks every other `module_merge` map.
 
 - `//tools/moves/registry:registry_test` checks all remaining maps, and that no map `main` has merged was edited.
-
-On a pull request, each comparison applies its map to the head's merge base with the target branch and compares the result with the head, outside the map's own registry directory.
-The build action `//tools/moves/registry:format_report` makes the expensive comparison of the maps with `bazel_format`, and `registry_format_test` reads its report.
 
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
