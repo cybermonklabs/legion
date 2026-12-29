@@ -220,11 +220,11 @@ test("feedback attributes the owner, the cover and each paired proxy sender", as
     .filter((row) => row.kind === "agreement")
     .map((row) => [row.originalAnswerEventId, row.original.actor, row.actor]);
   expect(labels).toContainEqual([11, "proxy", "other"]);
-  expect(labels).toContainEqual([12, "other", "owner"]);
-  expect(labels).toContainEqual([13, "other", "owner"]);
+  expect(labels).toContainEqual([12, "owner", "owner"]);
+  expect(labels).toContainEqual([13, "owner", "owner"]);
   expect(labels).toContainEqual([14, "proxy", "owner"]);
-  expect(labels).toContainEqual([15, "other", "owner"]);
-  expect(labels).toContainEqual([16, "other", "owner"]);
+  expect(labels).toContainEqual([15, "owner", "owner"]);
+  expect(labels).toContainEqual([16, "owner", "owner"]);
   expect(labels).toContainEqual([17, "other", "owner"]);
   expect(labels).toContainEqual([18, "cover", "owner"]);
   expect(labels).toContainEqual([19, "other", "owner"]);
@@ -263,6 +263,59 @@ test("both feedback reads require the confirmed source receipt as well as the se
       { kind: "agreement", originalAnswerEventId: 42, original: { actor: "other" } },
       { kind: "agreement", originalAnswerEventId: 43, original: { actor: "proxy" } },
     ]);
+  }
+});
+
+test.each([
+  { token_id: "approver-token" },
+  { token_id: "proxy-token", session: "owner-api-session" },
+])("both readers count the owner's API feedback through %p", async (ownerAct) => {
+  const original = answer(1, proxyAct);
+  const change = changeEvent(25, 3, original);
+  change.actor.act = ownerAct;
+  change.payload.answer.act = ownerAct;
+  const agreements = [
+    { ask_id: askId, answer_event_id: 11, agreed_at: at(2), through_token: ownerAct },
+  ];
+  for (const getFeedback of [
+    (read: DispatchRead) => readDispatchFeedback(read, sources),
+    (read: DispatchRead) => readDispatchAskFeedback(read, sources, [askId]),
+  ]) {
+    expect(
+      await getFeedback(reader({ answers: [answerRow(11, original)], agreements }))
+    ).toMatchObject([
+      {
+        kind: "agreement",
+        originalAnswerEventId: 11,
+        original: { actor: "proxy" },
+        actor: "owner",
+      },
+    ]);
+    expect(
+      await getFeedback(
+        reader({
+          answers: [answerRow(11, original), answerRow(25, change.payload.answer)],
+          events: [change],
+        })
+      )
+    ).toMatchObject([
+      {
+        kind: "disagreement",
+        originalAnswerEventId: 11,
+        changedAnswerEventId: 25,
+        original: { actor: "proxy" },
+        actor: "owner",
+        act: ownerAct,
+      },
+    ]);
+    expect(
+      await getFeedback(
+        reader({
+          answers: [answerRow(11, original)],
+          agreements: [{ ...agreements[0], through_token: proxyAct }],
+        })
+      )
+    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "other" }]);
   }
 });
 

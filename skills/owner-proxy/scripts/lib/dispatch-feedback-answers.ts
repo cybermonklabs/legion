@@ -86,11 +86,11 @@ function answerKey(askId: string, time: string): string {
   return `${askId}/${time}`;
 }
 
-function agreementStamp(row: JsonObject): DispatchFeedbackStamp {
+function agreementStamp(row: JsonObject, sources: DispatchFeedbackSources): DispatchFeedbackStamp {
   const act = readAct(row.through_token);
   return {
     at: text(row.agreed_at, "agreement time"),
-    actor: act === null ? "owner" : "other",
+    actor: feedbackActor(sources.owner, act, sources, {}),
     act,
   };
 }
@@ -113,7 +113,7 @@ export async function readAnswerFeedback(
     const eventId = integer(row.answer_event_id, "agreement answer_event_id");
     const answer = answers.get(eventId);
     if (answer?.askId === text(row.ask_id, "agreement ask_id")) {
-      agreements.set(eventId, agreementStamp(row));
+      agreements.set(eventId, agreementStamp(row, sources));
     }
   }
 
@@ -126,7 +126,8 @@ export async function readAnswerFeedback(
   for (const answer of ordered) {
     const latest = latestByAsk.get(answer.askId);
     if (
-      (answer.stamp.act === null && (latest !== undefined || agreements.has(answer.eventId))) ||
+      ((answer.stamp.act === null || answer.stamp.actor === "owner") &&
+        (latest !== undefined || agreements.has(answer.eventId))) ||
       (latest !== undefined && sameAnswer(answer.answer, latest.answer))
     ) {
       needEvents.push(answer);
