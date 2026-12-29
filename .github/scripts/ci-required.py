@@ -60,8 +60,6 @@ KNOWN_FAILURES = {
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//scripts:bun_test_e2e_guide_links',
-    '//scripts:delivery_rank_admission_test',
-    '//scripts:delivery_rank_cross_project_test',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
     '//scripts:parent_waits_held_retry_test',
