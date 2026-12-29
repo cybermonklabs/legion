@@ -129,8 +129,8 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 				t.Fatalf("reconnect: %v", err)
 			}
 			awaitHook(t, hooked)
-			if client.SubOK() {
-				t.Fatal("SubOK reports a subscription bound after it was drained")
+			if client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 			}
 			publishReleaseProbe(t, client, "notifications.github.test.released")
 			info := awaitPendingForTheNextBind(t, client, consumer)
@@ -147,8 +147,8 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 				handed := fresh.Load()
 				return handed, handed == 1
 			})
-			if !client.SubOK() {
-				t.Fatal("SubOK reports the fresh subscription unbound")
+			if !client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports the fresh subscription unbound")
 			}
 			if got := stopped.Load(); got != 0 {
 				t.Fatalf("the drained subscription's handler was handed %d message(s)", got)
@@ -179,7 +179,7 @@ func TestDrainSubscriptionEndsWhatARestoreBoundAfterTheSubscriptionEnded(t *test
 		t.Fatalf("reconnect in place: %v", err)
 	}
 	awaitHook(t, hooked)
-	if !client.SubOK() {
+	if !client.SubOKForTest() {
 		t.Fatal("the reconnect did not bind the drained registration again; the test proves nothing")
 	}
 	awaitPushBound(t, client, consumer, true, "the durable to take the restore's binding")
@@ -191,8 +191,8 @@ func TestDrainSubscriptionEndsWhatARestoreBoundAfterTheSubscriptionEnded(t *test
 	if drained == nil || drained == sub {
 		t.Fatalf("DrainSubscription drained %p, want the handle the restore bound, not the one Subscribe returned (%p)", drained, sub)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after it was drained")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 	}
 	awaitPushBound(t, client, consumer, false, "the durable to lose its subscriber")
 	publishReleaseProbe(t, client, "notifications.github.test.released")
@@ -244,8 +244,8 @@ func TestDrainSubscriptionWhileTheConnectionIsDownLeavesNoPushBindingBehind(t *t
 	relay.refuse.Store(false)
 	awaitHook(t, hooked)
 	awaitPushBound(t, direct, consumer, false, "the durable to be left free by the give-up")
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after it was given up")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after it was given up")
 	}
 	if got := stopped.Load(); got != 0 {
 		t.Fatalf("the given-up subscription's handler was handed %d message(s) after the reconnect", got)
@@ -322,8 +322,8 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 	relay.refuse.Store(false)
 	awaitHook(t, hooked)
 	awaitPushBound(t, direct, consumer, false, "the durable to be left free by the give-up")
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after it was given up")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after it was given up")
 	}
 
 	letGo()
@@ -398,8 +398,8 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 	if !slices.Contains(got, first) || !slices.Contains(got, second) {
 		t.Fatalf("the drained subscription's handler was handed stream sequences %v, want %d, which it held as the drain began, and %d, which the client held buffered behind it", got, first, second)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after it was drained")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 	}
 }
 
@@ -420,12 +420,12 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 	if drained, err := client.DrainSubscription(replaced); drained != nil || err != nil {
 		t.Fatalf("DrainSubscription of a replaced handle = %p, %v; want nothing drained", drained, err)
 	}
-	if !client.SubOK() {
+	if !client.SubOKForTest() {
 		t.Fatal("draining a replaced handle gave up its replacement")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the recovery to bind the replacement again", client.SubOK)
+	waitFor(t, "the recovery to bind the replacement again", client.SubOKForTest)
 	publishReleaseProbe(t, client, "notifications.github.test.replaced")
 	waitFor(t, "the replacement to be handed the message", func() bool { return second.Load() == 1 })
 	if got := first.Load(); got != 0 {
@@ -479,8 +479,8 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 				t.Fatalf("reconnect: %v", err)
 			}
 			awaitHook(t, hooked)
-			if client.SubOK() {
-				t.Fatal("SubOK reports a subscription bound after its failed registration was released")
+			if client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports a subscription bound after its failed registration was released")
 			}
 			publishReleaseProbe(t, client, "notifications.github.test.failed")
 			info := awaitPendingForTheNextBind(t, client, consumer)
@@ -494,8 +494,8 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 			var fresh atomic.Int32
 			bindCounting(t, client, consumer, &fresh)
 			waitFor(t, "the fresh subscription to be handed the message", func() bool { return fresh.Load() == 1 })
-			if !client.SubOK() {
-				t.Fatal("SubOK reports the fresh subscription unbound")
+			if !client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports the fresh subscription unbound")
 			}
 			if got := failed.Load(); got != 0 {
 				t.Fatalf("the failed subscription's handler was handed %d message(s)", got)
@@ -525,14 +525,14 @@ func TestReleaseFailedUnsubscribesWhatARestoreBound(t *testing.T) {
 		t.Fatalf("reconnect in place: %v", err)
 	}
 	awaitHook(t, hooked)
-	if !client.SubOK() {
+	if !client.SubOKForTest() {
 		t.Fatal("the reconnect did not bind the failed registration; the test proves nothing")
 	}
 	awaitPushBound(t, client, consumer, true, "the durable to take the restore's binding")
 
 	client.ReleaseFailed("")
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after its failed registration was released")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after its failed registration was released")
 	}
 	awaitPushBound(t, client, consumer, false, "the durable to lose its subscriber")
 	publishReleaseProbe(t, client, "notifications.github.test.failed")
@@ -560,7 +560,7 @@ func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 	consumer := releaseDurable(t, client, "later")
 	bindCounting(t, client, consumer, &bound)
 	client.ReleaseFailed("")
-	if !client.SubOK() {
+	if !client.SubOKForTest() {
 		t.Fatal("ReleaseFailed gave up a later Subscribe's bound subscription")
 	}
 	const other = "notifications.github.test.other"
@@ -568,12 +568,12 @@ func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 		t.Fatalf("subscribe on another subject: %v, want %v", err, bus.ErrSubscriptionHeld)
 	}
 	client.ReleaseFailed(other)
-	if !client.SubOK() {
+	if !client.SubOKForTest() {
 		t.Fatal("ReleaseFailed of a refused subject gave up the held subscription")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the recovery to bind the kept subscription again", client.SubOK)
+	waitFor(t, "the recovery to bind the kept subscription again", client.SubOKForTest)
 	publishReleaseProbe(t, client, "notifications.github.test.later")
 	waitFor(t, "the kept subscription to be handed the message", func() bool { return bound.Load() == 1 })
 	if got := failed.Load(); got != 0 {
@@ -600,7 +600,7 @@ func TestDrainSubscriptionDrainsTheHandleARestoreBound(t *testing.T) {
 
 	client.Conn.Close()
 	awaitHook(t, hooked)
-	waitFor(t, "the recovery to bind the registration again", client.SubOK)
+	waitFor(t, "the recovery to bind the registration again", client.SubOKForTest)
 	if sub.IsValid() {
 		t.Fatal("the handle Subscribe returned is still valid after its connection closed; the test proves nothing")
 	}
@@ -618,8 +618,8 @@ func TestDrainSubscriptionDrainsTheHandleARestoreBound(t *testing.T) {
 
 	client.Conn.Close()
 	awaitHook(t, hooked)
-	if client.SubOK() {
-		t.Fatal("SubOK reports a subscription bound after it was drained")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 	}
 	publishReleaseProbe(t, client, "notifications.github.test.drained")
 	info := awaitPendingForTheNextBind(t, client, consumer)
