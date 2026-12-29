@@ -249,13 +249,13 @@ func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
 		cut, none bool
 	}{
 		{name: "a room for the full store", free: 1 << 40, want: 9600},
-		{name: "a room for less than the full store", free: 450 * gib, want: 7110, cut: true},
+		{name: "a room for less than the full store", free: 564 * gib, want: 7182, cut: true},
 		{name: "a room under the least store", free: 300 * gib, none: true},
-		{name: "a queued run's least store beside the full store", free: 1000 * gib, others: []*campaignJob{run("r2", jobQueued, nil)}, want: 9600},
-		{name: "a queued run's least store left no room for the full store", free: 850 * gib, others: []*campaignJob{run("r2", jobQueued, nil)}, cut: true, want: 8118},
-		{name: "a running copy's hub", free: 540 * gib, others: []*campaignJob{{Name: "c-copy", Role: campaignRolePrepare, State: jobRunning}}, cut: true, want: 8550},
-		{name: "a running run's claims counted once", free: 1000*gib - 504*gib, others: []*campaignJob{run("r3", jobRunning, held)},
-			bound: map[string]campaignClaims{"r3": {Bytes: 504 * gib, Count: 3}}, cut: true, want: 9270},
+		{name: "a queued run's least store beside the full store", free: 1200 * gib, others: []*campaignJob{run("r2", jobQueued, nil)}, want: 9600},
+		{name: "a queued run's least store left no room for the full store", free: 1074 * gib, others: []*campaignJob{run("r2", jobQueued, nil)}, cut: true, want: 8046},
+		{name: "a running copy's hub", free: 660 * gib, others: []*campaignJob{{Name: "c-copy", Role: campaignRolePrepare, State: jobRunning}}, cut: true, want: 8910},
+		{name: "a running run's claims counted once", free: 1100*gib - 504*gib, others: []*campaignJob{run("r3", jobRunning, held)},
+			bound: map[string]campaignClaims{"r3": {Bytes: 504 * gib, Count: 3}}, cut: true, want: 8622},
 		{name: "no claim left", free: 1 << 40, claims: 2, none: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -418,9 +418,9 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 		}
 	}
 	prod := stores.First[0]
-	least := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 16290 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
-	full := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 19090 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
-	leastBytes, fullBytes := 106.5*testGiB, 10*testGiB+float64(testHubGrowth)*19090/3600+6*testGiB
+	least := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 21690 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
+	full := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 24490 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
+	leastBytes, fullBytes := 136.5*testGiB, 10*testGiB+float64(testHubGrowth)*24490/3600+6*testGiB
 	if prod.Shape != "prod-32" || !slices.Equal(prod.Least, least) || !slices.Equal(prod.Full, full) ||
 		prod.LeastBytes != leastBytes || prod.FullBytes < fullBytes-1 || prod.FullBytes > fullBytes+1 {
 		t.Errorf("the dry run posted prod-32's first run's stores as %+v, want the least %v (%.0f bytes) and the full %v (%.0f bytes)",
@@ -441,16 +441,16 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 		full  float64
 		bytes float64
 	}{
-		{"prod-32", 9600, 10*testGiB + float64(testHubGrowth)*22290/3600 + 6*testGiB},
-		{"large-48", 3600, 106.5 * testGiB},
+		{"prod-32", 9600, 10*testGiB + float64(testHubGrowth)*27690/3600 + 6*testGiB},
+		{"large-48", 3600, 136.5 * testGiB},
 	} {
 		j := jobOfState(countedState, want.shape, shapeKindFirst)
 		if j == nil || j.Store == nil {
 			t.Fatalf("the campaign recorded no first-run store for %s; it printed:\n%s", want.shape, &counted.out)
 		}
-		if s := j.Store; s.BeforeStep4S != 12690 || s.FullS != want.full || s.Step4S != want.full ||
+		if s := j.Store; s.BeforeStep4S != 18090 || s.FullS != want.full || s.Step4S != want.full ||
 			s.Bytes < want.bytes-1 || s.Bytes > want.bytes+1 || s.FullBytes < want.bytes-1 || s.FullBytes > want.bytes+1 {
-			t.Errorf("%s's first run takes %+v, want 12,690 s before step 4 and its full %.0f s, %.0f bytes from measured growth, not the dry run's 1 TiB sent",
+			t.Errorf("%s's first run takes %+v, want 18,090 s before step 4 and its full %.0f s, %.0f bytes from measured growth, not the dry run's 1 TiB sent",
 				want.shape, s, want.full, want.bytes)
 		}
 		if want.shape == "large-48" && (j.Step4 == nil || j.Step4.StepOneSessions != 1 || j.Step4.Sessions != 3 || j.Step4.Rate != 2.25e9) {
