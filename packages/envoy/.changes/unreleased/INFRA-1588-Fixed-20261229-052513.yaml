@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A review that empties the words of a comment or message is refused at approval, and a comment row lists the people it mentions beside the agents and roles it reaches."
+time: 2026-12-29T05:25:13Z
+custom:
+  Issue: INFRA-1588

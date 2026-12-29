@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar no longer offers an agent that another session replaced in its role on the issue, even while the old session is still live."
+time: 2026-12-29T05:25:07Z
+custom:
+  Issue: INFRA-1588

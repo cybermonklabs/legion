@@ -1,7 +1,9 @@
 package goingplan
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -66,6 +68,36 @@ func TestAReviewChangesTheWordsOfAPostButNotWhereItGoes(t *testing.T) {
 			t.Errorf("%s: the review was refused: %v", name, err)
 		case tc.refused == "" && !strings.Contains(string(edited.Arguments), `"body":"$`):
 			t.Errorf("%s: the row reads %s", name, edited.Arguments)
+		}
+	}
+}
+
+// A saved comment or message is checked again before it is written: a post whose issue the person
+// can no longer see, as after losing the project, or whose words now resolve to another issue, is
+// refused; one the person still sees passes.
+func TestAPostIsCheckedAgainBeforeItIsWritten(t *testing.T) {
+	t.Parallel()
+	hidden := Refusal{Reason: "the issue does not exist or is not available to this person"}
+	for _, row := range []Row{
+		{Tool: "dispatch_send_to_agent", Class: "send", Item: "DSP-2", Issue: "DSP-2", Arguments: json.RawMessage(`{"issue":"DSP-2","session":"s1","delivery":"aside","body":"Hi."}`)},
+		{Tool: "dispatch_comment", Class: "text", Item: "DSP-2", Issue: "DSP-2", Arguments: json.RawMessage(`{"issue":"DSP-2","body":"Hi."}`)},
+	} {
+		for name, tc := range map[string]struct {
+			words   Words
+			err     error
+			refused bool
+		}{
+			"still seen":          {Words{Item: "DSP-2", Issue: "DSP-2"}, nil, false},
+			"the project is lost": {Words{}, hidden, true},
+			"now another issue":   {Words{Item: "DSP-3", Issue: "DSP-3"}, nil, true},
+		} {
+			lookups := Lookups{Person: Holder{Kind: "user", ID: "owner@example.test"},
+				Words: func(context.Context, string, map[string]any) (Words, error) { return tc.words, tc.err }}
+			err := CheckVisibility(t.Context(), lookups, row)
+			var refused Refusal
+			if errors.As(err, &refused) != tc.refused || err != nil && !tc.refused {
+				t.Errorf("%s, %s: the check gave %v; want a refusal: %t", row.Tool, name, err, tc.refused)
+			}
 		}
 	}
 }

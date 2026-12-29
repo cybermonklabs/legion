@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,13 +30,14 @@ func noted(notes []string, prefix string) bool {
 // The bar asks when the request means more than one of them, or when the judgment is unsure.
 func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 	t.Parallel()
-	worker := func(keys ...string) map[string][]Agent {
+	titled := func(title string, keys ...string) map[string][]Agent {
 		agents := map[string][]Agent{}
 		for _, key := range keys {
-			agents[key] = []Agent{{ID: "session-impl-01", Title: "Implementer", Role: "implementer", Issues: []string{key}}}
+			agents[key] = []Agent{{ID: "session-impl-01", Title: title, Role: "implementer", Issues: []string{key}}}
 		}
 		return agents
 	}
+	worker := func(keys ...string) map[string][]Agent { return titled("Implementer", keys...) }
 	on := func(scores ...any) map[string]float64 {
 		scored := map[string]float64{}
 		for at := 0; at < len(scores); at += 2 {
@@ -44,7 +46,7 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 		return scored
 	}
 	source := func(agents map[string][]Agent, scores map[string]float64) scripted {
-		return scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil)), agents: agents, scores: scores,
+		return scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil), demo("DEMO-9", nil)), agents: agents, scores: scores,
 			yes: yesTo("op:send", "pick:send:session-impl-01"), choices: map[string]string{"val:send:session-impl-01:delivery": "steer"},
 			bodies: `{"items":[{"id":"send:session-impl-01","body":"Rebase first."}]}`}
 	}
@@ -56,12 +58,23 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 	}
 	question := "Implementer works on DEMO-2 and DEMO-3. Which issue should the message go on?"
 	news := "tell the implementer of this issue that DEMO-2 landed, so rebase"
+	lines := map[string]string{"an answer that still means both": "The message to Implementer goes on DEMO-2 only, since a message goes on one issue"}
+	both := Request{Words: "both", Issue: "DEMO-1", Project: "DEMO", Earlier: []Turn{{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Reply: question}}}
 	for name, tc := range map[string]struct {
 		agents  map[string][]Agent
 		scores  map[string]float64
 		request Request
 		want    string
 	}{
+		"an issue that is only news, as in the review": {worker("DEMO-1", "DEMO-9"), on("DEMO-1", 1.0, "DEMO-9", 0.1),
+			Request{Words: "tell the implementer of this issue that DEMO-9 landed, so rebase", Issue: "DEMO-1", Project: "DEMO"}, sent("DEMO-1")},
+		"an agent with no title": {titled(" ", "DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0),
+			Request{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Issue: "DEMO-1", Project: "DEMO"},
+			"session-impl-01 works on DEMO-2 and DEMO-3. Which issue should the message go on?"},
+		"an answer that still means both": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0), both, sent("DEMO-2")},
+		"an answer to another question that still means both": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0),
+			Request{Words: "both", Issue: "DEMO-1", Project: "DEMO", Earlier: []Turn{{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Reply: "Which agent do you mean?"}}},
+			question},
 		"the named issue before the page's": {worker("DEMO-1", "DEMO-2"), on("DEMO-2", 1.0), Request{Words: "tell the agent on DEMO-2 to rebase first", Issue: "DEMO-1", Project: "DEMO"},
 			sent("DEMO-2")},
 		"the page's issue when none is named": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0), Request{Words: "tell the implementer to rebase first", Issue: "DEMO-1", Project: "DEMO"},
@@ -81,9 +94,24 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 		"no issue the request means": {worker("DEMO-2", "DEMO-3"), nil, Request{Words: "message the implementer: DEMO-2 and DEMO-3 are done, rebase first", Project: "DEMO"},
 			sent("")},
 	} {
-		if got := calls(t, source(tc.agents, tc.scores), tc.request); !slices.Equal(got, []string{tc.want}) {
+		var notes []string
+		planned := source(tc.agents, tc.scores)
+		planned.notes = &notes
+		if got := calls(t, planned, tc.request); !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("%s: plan = %q, want %q", name, got, tc.want)
 		}
+		if note := lines[name]; note != "" && !slices.Contains(notes, note) {
+			t.Errorf("%s: notes = %q; want %q", name, notes, note)
+		}
+	}
+	// The words name the agent by one of its issues and post a comment on the other: the message
+	// goes on the first, and the bar asks nothing.
+	planned := source(worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 0.1))
+	planned.yes["op:comment"], planned.yes["only:comment"], planned.yes["pick:comment:DEMO-3"] = true, true, true
+	planned.bodies = `{"items":[{"id":"send:session-impl-01","body":"Rebase first."},{"id":"comment:DEMO-3","body":"Stopped."}]}`
+	got := calls(t, planned, Request{Words: "tell the agent on DEMO-2 to stop and comment on DEMO-3", Project: "DEMO"})
+	if !slices.Contains(got, sent("DEMO-2")) || !slices.Contains(got, `dispatch_comment {"body":"Stopped.","issue":"DEMO-3"}`) {
+		t.Errorf("a message by one issue and a comment on the other: plan = %q; want the message on DEMO-2 and the comment on DEMO-3", got)
 	}
 }
 
@@ -399,6 +427,79 @@ func TestManyAgentsAreWeighedABatchAtATimeTheClosestFirst(t *testing.T) {
 		}
 		if noted(notes, "Weighed only the 80 of 500 agents closest to your words") != tc.weighed {
 			t.Errorf("%s: notes = %q; want the line that only the closest were weighed: %t", name, notes, tc.weighed)
+		}
+	}
+}
+
+// An agent that the issue's role holders replaced is not offered, even though the whole list of
+// agents still holds it; one that works on another of the request's issues still is.
+func TestAReplacedAgentIsNotOfferedFromTheWholeList(t *testing.T) {
+	t.Parallel()
+	old := Agent{ID: "session-old", Title: "reviewer", Role: "reviewer", State: "live"}
+	current := Agent{ID: "session-new", Title: "reviewer", Role: "reviewer", State: "live"}
+	replaced := Agent{ID: old.ID, Title: old.Title, Role: old.Role, Issues: []string{"DEMO-3"}, Replaced: true}
+	holder := Agent{ID: current.ID, Title: current.Title, Role: current.Role, Issues: []string{"DEMO-3"}}
+	for name, tc := range map[string]struct {
+		agents  map[string][]Agent
+		words   string
+		offered bool
+	}{
+		"replaced on the request's issue": {map[string][]Agent{"DEMO-3": {replaced, holder}, "": {old, current}},
+			"tell the reviewer of DEMO-3 to rebase", false},
+		"replaced there, but working on another of its issues": {map[string][]Agent{"DEMO-3": {replaced, holder},
+			"DEMO-4": {{ID: old.ID, Title: old.Title, Role: old.Role, Issues: []string{"DEMO-4"}}}, "": {old, current}},
+			"tell the reviewers of DEMO-3 and DEMO-4 to rebase", true},
+	} {
+		var batches [][]string
+		source := recording{scripted{issues: board(demo("DEMO-3", nil), demo("DEMO-4", nil)), agents: tc.agents,
+			yes:     yesTo("op:send", "pick:send:session-new", "on:send:session-new:DEMO-3"),
+			choices: map[string]string{"val:send:session-new:delivery": "aside"},
+			bodies:  `{"items":[{"id":"send:session-new","body":"Rebase."}]}`}, &batches}
+		got := calls(t, source, Request{Words: tc.words, Project: "DEMO"})
+		if !slices.Equal(got, []string{`dispatch_send_to_agent {"body":"Rebase.","delivery":"aside","issue":"DEMO-3","session":"session-new"}`}) {
+			t.Errorf("%s: plan = %q; want the message to the current reviewer", name, got)
+		}
+		asked := slices.ContainsFunc(batches, func(batch []string) bool { return slices.Contains(batch, "pick:send:session-old") })
+		if asked != tc.offered {
+			t.Errorf("%s: the replaced reviewer was offered: %t; want %t", name, asked, tc.offered)
+		}
+	}
+}
+
+// Past maxNeedQuestions questions of what waits for what, the bar asks none of them: every comment
+// and message waits for every change row and for each comment or message before it.
+func TestPastTheQuestionLimitEachItemWaitsForEveryRow(t *testing.T) {
+	t.Parallel()
+	var issues []Issue
+	var keys, items []string
+	yes := []string{"op:priority", "only:priority", "op:comment", "only:comment"}
+	choices := map[string]string{}
+	for n := 1; n <= 12; n++ {
+		key := fmt.Sprintf("DEMO-%d", n)
+		issues, keys = append(issues, demo(key, nil)), append(keys, key)
+		yes = append(yes, "pick:comment:"+key)
+		choices["priority:"+key] = "1"
+		items = append(items, `{"id":"comment:`+key+`","body":"This is P1 now."}`)
+	}
+	var batches [][]string
+	source := recording{scripted{issues: board(issues...), yes: yesTo(yes...), choices: choices,
+		bodies: `{"items":[` + strings.Join(items, ",") + `]}`}, &batches}
+	got := changes(t, source, Request{Words: "make " + strings.Join(keys, ", ") + " P1 and comment on each that it is P1 now", Project: "DEMO"})
+	if len(got) != 24 {
+		t.Fatalf("plan = %q; want 12 priority changes and 12 comments", got)
+	}
+	for at := range 12 {
+		var waits []string
+		for row := range 12 + at {
+			waits = append(waits, strconv.Itoa(row))
+		}
+		if want := "needs [" + strings.Join(waits, ",") + "]"; !strings.HasSuffix(got[12+at], want) {
+			t.Errorf("comment %d is %q; want it to wait for every row before it: %s", at+1, got[12+at], want)
+		}
+	}
+	for _, batch := range batches {
+		if slices.ContainsFunc(batch, func(id string) bool { return strings.HasPrefix(id, "needs:") || strings.HasPrefix(id, "after:") }) {
+			t.Errorf("a decision asked what waits for what past the limit: %q", batch)
 		}
 	}
 }

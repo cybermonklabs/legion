@@ -32,6 +32,9 @@ type goingRouteMutation struct {
 	post          string
 	target        string
 	deletes       string
+	// delivered reads, under the comment's lock and before the delete stops them, the delivery
+	// attempts of a comment that an Undo deletes.
+	delivered func([]model.CommentDelivery)
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {

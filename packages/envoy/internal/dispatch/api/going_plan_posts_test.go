@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +156,47 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		}
 	})
 
+	t.Run("a_review_may_not_blank_the_words", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		path, _ := w.propose(t, "comment and tell the agent", comment(t, issue, "The ramp stays shut."), send(t, issue, "session-ferry-01", "Look."))
+		plan := w.readPlan(t, path)
+		for row, says := range []string{"the comment has no words", "the message has no words"} {
+			res := w.review(t, path, plan, commandTick{Row: row, Tick: true, Values: map[string]string{"body": " \n\t "}})
+			if res.Code < 400 || !strings.Contains(res.Body.String(), says) {
+				t.Fatalf("a review that blanks row %d's words gave HTTP %d %s; want it refused: %s", row, res.Code, res.Body, says)
+			}
+		}
+		if again := w.readPlan(t, path); again.State != "waiting" || again.Version != plan.Version {
+			t.Fatalf("a refused review changed the plan: %+v", again)
+		}
+		requireCommandStatus(t, "approve the words as they were", w.review(t, path, plan,
+			commandTick{Row: 0, Tick: true, Values: map[string]string{"body": "The ramp stays shut."}}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	})
+
+	t.Run("a_comment_row_names_each_person_it_mentions", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		for name, tc := range map[string]struct {
+			said, delivery string
+			reaches        []string
+		}{
+			"a person":            {"[@Bob](dispatch://person/" + commandWitnessBob + ") please check the ramp.", "", []string{"person:" + commandWitnessBob}},
+			"a role and a person": {"[reviewer](dispatch://role/reviewer) and [@Bob](dispatch://person/" + commandWitnessBob + ") please check.", "steer", []string{"role:reviewer", "person:" + commandWitnessBob}},
+			"a cited person":      {"As [Bob](dispatch://person/" + commandWitnessBob + ") said, the ramp stays shut.", "", nil},
+		} {
+			path, _ := w.propose(t, "comment on the ramp", comment(t, issue, tc.said))
+			plan := w.readPlan(t, path)
+			var after struct {
+				Delivery string
+				Reaches  []string
+			}
+			if json.Unmarshal(plan.Rows[0].After, &after) != nil || after.Delivery != tc.delivery || !slices.Equal(after.Reaches, tc.reaches) {
+				t.Errorf("%s: the comment row reaches %q by %q; want %q by %q (%s)", name, after.Reaches, after.Delivery, tc.reaches, tc.delivery, plan.Rows[0].After)
+			}
+		}
+	})
+
 	t.Run("a_text_too_long_for_its_route_is_refused_before_approval", func(t *testing.T) {
 		w := newCommandWitness(t)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
@@ -180,36 +223,93 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		}
 	})
 
-	t.Run("a_comment_that_links_a_role_names_it_and_undo_says_it_was_sent", func(t *testing.T) {
+	t.Run("a_comment_that_links_a_role_names_it_and_undo_says_what_it_reached", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			state, says, result string
+		}{
+			"still pending":      {"pending", "it was deleted before it reached role:reviewer", "undone"},
+			"taken by the agent": {"sent", "role:reviewer had already been sent it", "undone_delivered"},
+			"queued for it":      {"queued", "role:reviewer had already been sent it", "undone_delivered"},
+			"failed":             {"failed", "role:reviewer never got it", "undone"},
+			"never tried":        {"", "whether role:reviewer had it cannot be known", "undone"},
+		} {
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+			const said = "[reviewer](dispatch://role/reviewer) please check the ramp."
+			path, client := w.propose(t, "ask the reviewer in a comment to check the ramp", comment(t, issue, said))
+			plan := w.readPlan(t, path)
+			var after struct {
+				Body, Delivery string
+				Reaches        []string
+			}
+			if json.Unmarshal(plan.Rows[0].After, &after) != nil || after.Body != said || after.Delivery != "steer" ||
+				len(after.Reaches) != 1 || after.Reaches[0] != "role:reviewer" {
+				t.Fatalf("%s: the comment row does not say whom its link reaches: %s", name, plan.Rows[0].After)
+			}
+			requireCommandStatus(t, "approve the comment", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			var target, delivery string
+			if err := w.db.Pool.QueryRow(t.Context(), `select m.target, m.delivery from comment_mentions m join comments c on c.id = m.comment_id
+				where c.issue_key = $1`, issue).Scan(&target, &delivery); err != nil || target != "role:reviewer" || delivery != "steer" {
+				t.Fatalf("%s: the comment's delivery is %q %q (%v); want the reviewer role by steer", name, target, delivery, err)
+			}
+			if tc.state == "" {
+				seedExec(t, w.db, "no attempt", `delete from comment_deliveries where comment_id in (select id from comments where issue_key = $1)`, issue)
+			} else {
+				var attempts int
+				if err := w.db.Pool.QueryRow(t.Context(), `with set as (update comment_deliveries d set state = $2,
+					error = case when $2 = 'failed' then 'fixture failure' end
+					from comments c where c.id = d.comment_id and c.issue_key = $1 returning 1) select count(*) from set`, issue, tc.state).Scan(&attempts); err != nil || attempts == 0 {
+					t.Fatalf("%s: set the attempt %s: %d rows, %v", name, tc.state, attempts, err)
+				}
+			}
+			res := reverseCommand(w.alice, path)
+			requireCommandStatus(t, "Undo", res, http.StatusOK)
+			reversal := decodeBody[undone](t, res)
+			if len(reversal.Lines) != 1 || len(reversal.Lines[0].Fields) != 1 || !reversal.Lines[0].Fields[0].OK ||
+				reversal.Lines[0].Fields[0].Message != "deleted; "+tc.says {
+				t.Errorf("%s: Undo says %s; want %q", name, res.Body, "deleted; "+tc.says)
+			}
+			if result := w.readPlan(t, path).Rows[0].Result; result != tc.result {
+				t.Errorf("%s: after Undo the row reads %q, want %q", name, result, tc.result)
+			}
+		}
+	})
+
+	t.Run("a_review_that_edits_a_title_a_comment_speaks_of_holds_the_comment_back", func(t *testing.T) {
 		w := newCommandWitness(t)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
-		const said = "[reviewer](dispatch://role/reviewer) please check the ramp."
-		path, client := w.propose(t, "ask the reviewer in a comment to check the ramp", comment(t, issue, said))
+		title := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]any{"issue": issue, "title": "Ferry ramp rebuild"})}
+		said := comment(t, issue, "This is now called Ferry ramp rebuild.")
+		said.Needs = []int{0}
+		path, _ := w.propose(t, "call it Ferry ramp rebuild and comment the new name", title, said)
 		plan := w.readPlan(t, path)
-		var after struct {
-			Body, Delivery string
-			Reaches        []string
+		type tick struct {
+			Row    int                        `json:"row"`
+			Tick   bool                       `json:"tick"`
+			Values map[string]json.RawMessage `json:"values,omitempty"`
 		}
-		if json.Unmarshal(plan.Rows[0].After, &after) != nil || after.Body != said || after.Delivery != "steer" ||
-			len(after.Reaches) != 1 || after.Reaches[0] != "role:reviewer" {
-			t.Fatalf("the comment row does not say whom its link reaches: %s", plan.Rows[0].After)
+		review := func(plan goingplan.Plan, rows ...tick) *httptest.ResponseRecorder {
+			return dispatchRequest(t, w.alice, http.MethodPut, path+"/plan-review", struct {
+				Decision string `json:"decision"`
+				Plan     int    `json:"plan"`
+				Version  string `json:"version"`
+				Rows     []tick `json:"rows"`
+			}{"approve", plan.Number, plan.Version, rows}, "")
 		}
-		requireCommandStatus(t, "approve the comment", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
-		applyCommandRows(t, client, plan.Run, []int{0})
-		var target, delivery string
-		if err := w.db.Pool.QueryRow(t.Context(), `select m.target, m.delivery from comment_mentions m join comments c on c.id = m.comment_id
-			where c.issue_key = $1`, issue).Scan(&target, &delivery); err != nil || target != "role:reviewer" || delivery != "steer" {
-			t.Fatalf("the comment's delivery is %q %q (%v); want the reviewer role by steer", target, delivery, err)
+		requireCommandStatus(t, "approve with another title", review(plan, tick{0, true, map[string]json.RawMessage{"title": json.RawMessage(`"Ferry ramp refit"`)}},
+			tick{1, true, nil}), http.StatusOK)
+		back := w.readPlan(t, path)
+		if back.State != "waiting" || back.Rows[1].State != "waiting" || !strings.Contains(back.Rows[1].Changed, "you changed the title of "+issue) ||
+			!strings.Contains(string(back.Rows[0].Arguments), `"title":"Ferry ramp refit"`) {
+			t.Fatalf("a review that changed the title under the comment's words gave %+v; want it back waiting, the new title kept, the comment marked", back)
 		}
-		res := reverseCommand(w.alice, path)
-		requireCommandStatus(t, "Undo", res, http.StatusOK)
-		reversal := decodeBody[undone](t, res)
-		if len(reversal.Lines) != 1 || len(reversal.Lines[0].Fields) != 1 || !reversal.Lines[0].Fields[0].OK ||
-			!strings.Contains(reversal.Lines[0].Fields[0].Message, "role:reviewer had already been sent it") {
-			t.Fatalf("Undo does not say the reviewer already had the comment: %s", res.Body)
+		if live, _ := posted(t, w, "comments", issue); live != 0 {
+			t.Fatalf("%d comments were posted", live)
 		}
-		if result := w.readPlan(t, path).Rows[0].Result; result != "undone_delivered" {
-			t.Fatalf("after Undo the row reads %q, want undone_delivered", result)
+		requireCommandStatus(t, "approve again", review(back, tick{0, true, nil}, tick{1, true, nil}), http.StatusOK)
+		if again := w.readPlan(t, path); again.State != "approved" || again.Rows[1].Changed != "" {
+			t.Fatalf("the second review gave %+v; want it approved and unmarked", again)
 		}
 	})
 
@@ -278,8 +378,27 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 			issue).Scan(&target, &author); err != nil || target != "session:"+session || author != commandWitnessAlice {
 			t.Fatalf("after the run the message targets %q by %q (%v)", target, author, err)
 		}
-		if done := w.readPlan(t, path).Rows[0]; done.State != "done" || done.Result != "sent_not_undone" {
-			t.Fatalf("the sent row reads %+v; want done and sent_not_undone", done)
+		var message string
+		if err := w.db.Pool.QueryRow(t.Context(), `select id::text from messages where issue_key = $1`, issue).Scan(&message); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ attempts, delivered, result, reason string }{
+			{"", "waiting", "", ""},
+			{"pending", "waiting", "", ""},
+			{"failed pending", "waiting", "", ""},
+			{"failed", "refused", "", "no live session"},
+			{"queued", "queued", "sent_not_undone", ""},
+			{"failed sent", "sent", "sent_not_undone", ""},
+		} {
+			seedExec(t, w.db, "clear the attempts", `delete from message_deliveries where message_id = $1::uuid`, message)
+			for attempt, state := range strings.Fields(tc.attempts) {
+				seedExec(t, w.db, "an attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+					values ($1::uuid, $2, 'aside', $3, $4, case when $4 = 'failed' then 'no live session' end)`, message, attempt+1, session, state)
+			}
+			if done := w.readPlan(t, path).Rows[0]; done.State != "done" || done.Delivered != tc.delivered || done.Result != tc.result || done.Reason != tc.reason {
+				t.Fatalf("with the attempts %q the sent row reads delivered %q, result %q, reason %q; want %q, %q, %q",
+					tc.attempts, done.Delivered, done.Result, done.Reason, tc.delivered, tc.result, tc.reason)
+			}
 		}
 		res := reverseCommand(w.alice, path)
 		requireCommandStatus(t, "Undo", res, http.StatusOK)

@@ -151,6 +151,9 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if mutation := goingMutation(r.Context()); mutation != nil && mutation.delivered != nil {
+		mutation.delivered(answer.Deliveries)
+	}
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {

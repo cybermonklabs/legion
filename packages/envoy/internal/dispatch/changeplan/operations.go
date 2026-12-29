@@ -16,13 +16,15 @@ import (
 )
 
 // Agent is an agent session the person may message: its session id, its title, its role, whether
-// it runs, and the issues it works on.
+// it runs, and the issues it works on. Replaced marks, in the agents of an issue, a session that
+// held a role there until another session took it over.
 type Agent struct {
-	ID     string   `json:"id"`
-	Title  string   `json:"title"`
-	Role   string   `json:"role,omitempty"`
-	State  string   `json:"state,omitempty"`
-	Issues []string `json:"issues,omitempty"`
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Role     string   `json:"role,omitempty"`
+	State    string   `json:"state,omitempty"`
+	Issues   []string `json:"issues,omitempty"`
+	Replaced bool     `json:"-"`
 }
 
 // target is an issue to comment on or an agent to message. For an agent, on holds the request's
@@ -65,7 +67,7 @@ var actions = []action{
 		question: "Does `request` ask to send words to an agent, such as to tell, ask, remind, message or steer the agent that works on an issue, or an agent named by its role, such as the planner, the architect, the implementer, the reviewer, the tester, the on-call agent or the triage agent? Answer no when the words go only to a person, or only onto an issue as a comment.",
 		missing:  "I found no agent to message",
 		targets:  (*planner).agentTargets,
-		name:     func(t target) string { return "the message to " + cmpOr(t.about.(Agent).Title, t.id) },
+		name:     func(t target) string { return "the message to " + agentName(t) },
 		pick:     "Does `request` ask to send a message to agent `agents.%s`? Compare its title, its role and the issues it works on with the words of the request, such as the planner, the agent on this or the triage agent.",
 		values: func(t target) map[string]agentloop.Question {
 			return map[string]agentloop.Question{"delivery": choice(map[string]string{
@@ -113,7 +115,12 @@ func (p *planner) agentTargets() ([]target, error) {
 	p.agentsLeft = slices.Clone(issues[len(read):])
 	var order []string
 	agents := map[string]Agent{}
+	replaced := map[string]bool{}
 	add := func(agent Agent) {
+		if agent.Replaced {
+			replaced[agent.ID] = true
+			return
+		}
 		known, seen := agents[agent.ID]
 		if !seen {
 			order = append(order, agent.ID)
@@ -158,6 +165,9 @@ func (p *planner) agentTargets() ([]target, error) {
 	found := make([]target, 0, len(order))
 	for _, id := range order {
 		agent := agents[id]
+		if replaced[id] && len(agent.Issues) == 0 {
+			continue
+		}
 		t := target{id: id, about: agent}
 		for _, key := range issues {
 			if slices.Contains(agent.Issues, key) {
@@ -484,16 +494,38 @@ func (p *planner) place(picked []chosen, found answers) error {
 				meant, sure = append(meant, key), false
 			}
 		}
+		question := whichIssue(c.target)
 		switch {
 		case len(meant) == 0:
 			picked[at].target.issue = ""
 		case len(c.target.on) == 1 || len(meant) == 1 && sure:
 			picked[at].target.issue = meant[0]
+		case p.request.answering() && p.request.Earlier[len(p.request.Earlier)-1].Reply == question:
+			// The answer to this very question still means several issues, as "both" does. A
+			// message goes on one issue, so it goes on the first the person meant, with a line.
+			picked[at].target.issue = meant[0]
+			if err := p.source.Note(p.ctx, fmt.Sprintf("The message to %s goes on %s only, since a message goes on one issue", agentName(c.target), meant[0])); err != nil {
+				return err
+			}
 		default:
-			return ask("%s works on %s. Which issue should the message go on?", cmpOr(c.target.about.(Agent).Title, c.target.id), joined(c.target.on))
+			return ask("%s", question)
 		}
 	}
 	return nil
+}
+
+// whichIssue is the question the bar asks when it cannot tell which of an agent's issues its
+// message goes on.
+func whichIssue(t target) string {
+	return fmt.Sprintf("%s works on %s. Which issue should the message go on?", agentName(t), joined(t.on))
+}
+
+// agentName names an agent by its title, or by its session id when it has no title.
+func agentName(t target) string {
+	if agent, ok := t.about.(Agent); ok && strings.TrimSpace(agent.Title) != "" {
+		return strings.TrimSpace(agent.Title)
+	}
+	return t.id
 }
 
 func (p *planner) missing(a *action) string {

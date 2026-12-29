@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -89,7 +91,9 @@ func (r Row) Change() agentwire.PlanChange {
 
 // Review checks exactly the reviewed plan, keeping dependency and target identity
 // fixed. If an observation changed, it returns a fresh waiting plan without any
-// edits from the refused approval.
+// edits from the refused approval. If the review changed a row that a comment or a
+// message needs, and left the words as they were, it returns the plan waiting with
+// the review's edits and marks those words, since they were written for the old value.
 func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan, bool, error) {
 	selected := make(map[int]Tick, len(ticks))
 	for _, tick := range ticks {
@@ -105,6 +109,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 	next.Rows = append([]Row(nil), plan.Rows...)
 	next.State = "approved"
 	changed := false
+	reviewed := map[int]string{}
 	for i, row := range plan.Rows {
 		if row.State != "waiting" && row.State != "approved" {
 			continue
@@ -137,9 +142,14 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 		}
 		edited.State, edited.Observation = "approved", shown
 		next.Rows[i] = edited
+		if !SameValue(row.Arguments, edited.Arguments) {
+			reviewed[i] = reviewedWhat(row, tick.Values)
+		}
 	}
 	if changed {
 		next = fresh
+	} else if stalePosts(plan, &next, selected, reviewed) {
+		changed = true
 	}
 	if !changed {
 		next.State = "done"
@@ -153,6 +163,51 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 	var err error
 	next.Version, err = Version(next)
 	return next, changed, err
+}
+
+// stalePosts marks each approved comment or message that needs a row the review changed, unless the
+// review also rewrote its words, and then puts every row the review weighed back to waiting, with
+// the review's edits. It says whether it marked any.
+func stalePosts(plan Plan, next *Plan, selected map[int]Tick, reviewed map[int]string) bool {
+	marked := map[int]string{}
+	for i, row := range next.Rows {
+		if _, rewrote := selected[i].Values["body"]; row.State != "approved" || rewrote ||
+			row.Class != goingtools.Text && row.Class != goingtools.Send {
+			continue
+		}
+		for _, need := range row.Needs {
+			if what, changed := reviewed[need]; changed {
+				marked[i] = "its words were written before you changed " + what + "; approve it again if they still hold"
+				break
+			}
+		}
+	}
+	if len(marked) == 0 {
+		return false
+	}
+	next.State = "waiting"
+	for i := range next.Rows {
+		if was := plan.Rows[i].State; was == "waiting" || was == "approved" {
+			next.Rows[i].State = "waiting"
+		}
+		next.Rows[i].Changed = marked[i]
+	}
+	return true
+}
+
+// reviewedWhat names what a review changed on a row, such as "the priority of DSP-5".
+func reviewedWhat(row Row, values map[string]json.RawMessage) string {
+	var fields []string
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if name = strings.TrimSuffix(strings.ReplaceAll(name, "_", " "), " add"); !slices.Contains(fields, name) {
+			fields = append(fields, name)
+		}
+	}
+	what := strings.Join(fields, " and ")
+	if row.Item == "" || row.Tool == "dispatch_issue" {
+		return "the " + what + " of the new issue"
+	}
+	return "the " + what + " of " + row.Item
 }
 
 func blockedByOmitted(row Row, earlier []Row) bool {

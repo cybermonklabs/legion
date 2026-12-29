@@ -197,7 +197,13 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	return s.agentRosterVisibilityOf(ctx, s.deps.Store.Pool, viewer, ids, withPods)
+}
+
+// agentRosterVisibilityOf is agentRosterVisibility for a viewer that the request does not carry,
+// such as the person of a command-bar plan, read through q, so a transaction can use it.
+func (s *server) agentRosterVisibilityOf(ctx context.Context, q queryer, viewer model.Viewer, ids []string, withPods bool) (rosterVisibility, error) {
+	seen, err := projectVisibleSessions(ctx, q, ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
@@ -214,14 +220,14 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		return result, nil
 	}
 	if canOwn {
-		if err := s.addOwnedPodSessions(ctx, viewer, ids, result); err != nil {
+		if err := addOwnedPodSessions(ctx, q, viewer, ids, result); err != nil {
 			return rosterVisibility{}, err
 		}
 	}
 	return result, nil
 }
 
-func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+func projectVisibleSessions(ctx context.Context, q queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -229,7 +235,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
@@ -254,7 +260,7 @@ const ownedPodSessionsStatement = `select listed.id
 		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
 		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
 
-func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
+func addOwnedPodSessions(ctx context.Context, q queryer, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
 	var candidates, owners []string
 	for _, id := range ids {
 		if binding, ok := visibility.bindings[id]; ok && !visibility.seen[id] {
@@ -265,7 +271,7 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	if len(candidates) == 0 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
+	rows, err := q.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
 	if err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
 	}

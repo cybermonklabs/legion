@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,10 +46,14 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 		wantStatus(t, "the implementer posts on the issue", bearerRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "Started on the timetable.", "actor": claimActorBody(implementer, "impl-02")}), http.StatusCreated)
 	}
-	send := func(t *testing.T, w commandWitness, words, session, issue string) {
+	send := func(t *testing.T, w commandWitness, words, session, issue string) goingplan.Plan {
 		t.Helper()
+		yes := []string{"op:send", "pick:send:" + session}
+		if issue != "" {
+			yes = append(yes, "on:send:"+session+":"+issue)
+		}
 		startChangePlanner(t, w.server, &scriptedDecisions{
-			yes:   []string{"op:send", "pick:send:" + session},
+			yes:   yes,
 			picks: map[string]string{"val:send:" + session + ":delivery": "aside"},
 		}, `{"items":[{"id":"send:`+session+`","body":"`+body+`"}]}`)
 		path := w.ask(t, goingRunInput{Words: words, Line: "do"})
@@ -69,6 +74,7 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 			t.Fatalf("the message is on %q by %q through %q in run %q; want %q by %s through the command bar in %s",
 				on, author, agent, run, issue, commandWitnessAlice, path)
 		}
+		return plan
 	}
 
 	t.Run("to_the_agent_on_the_issue", func(t *testing.T) {
@@ -82,7 +88,11 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 	t.Run("to_an_agent_on_no_issue", func(t *testing.T) {
 		url, _ := sessionsListener(t, listed)
 		w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
-		send(t, w, "message the triage agent: keep the winter times", triage, "")
+		plan := send(t, w, "message the triage agent: keep the winter times", triage, "")
+		var after struct{ To string }
+		if json.Unmarshal(plan.Rows[0].After, &after) != nil || after.To != "triage" {
+			t.Errorf("the row names the agent %q (%s); want the title of the agent list, triage", after.To, plan.Rows[0].After)
+		}
 	})
 
 	t.Run("from_a_restricted_member_to_the_agent_on_their_issue", func(t *testing.T) {
@@ -99,6 +109,54 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 		working(t, w, issue)
 		send(t, w, "tell the agent on "+issue+" to keep the winter times", implementer, issue)
 	})
+}
+
+// A row names an agent as the person sees it: by the agent list's title, only for a session the
+// person may see, and with what tells it apart from another agent of the same title.
+func TestARowNamesAnAgentOnlyAsThePersonMaySeeIt(t *testing.T) {
+	t.Parallel()
+	listed := `[{"session_id":"ses-vault-01","title":"Vault breach auditor","last_seen":500},` +
+		`{"session_id":"ses-rev-a","title":"Reviewer","roles":["reviewer"],"last_seen":400},` +
+		`{"session_id":"ses-rev-b","title":"Reviewer","roles":["tester"],"last_seen":300},` +
+		`{"session_id":"ses-board-a","title":"Board worker","last_seen":200},` +
+		`{"session_id":"ses-board-b","title":"Board worker","last_seen":100}]`
+	url, _ := sessionsListener(t, listed)
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	createTestIssue(t, w.bob, "VAULT", "Vault audit")
+	seedExec(t, w.db, "the vault is private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
+	seedExec(t, w.db, "the sessions' projects", `insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-vault-01', 'VAULT'), ('ses-hidden-02', 'VAULT'),
+		('ses-rev-a', 'FERRY'), ('ses-rev-b', 'FERRY'), ('ses-board-a', 'FERRY'), ('ses-board-b', 'FERRY')`)
+	seedExec(t, w.db, "stored titles", `insert into session_titles (session_id, title, titled_at) values
+		('ses-vault-01', 'Vault breach auditor', now()), ('ses-hidden-02', 'Hidden stored title', now())`)
+	wantStatus(t, "a board worker posts on the issue", bearerRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "Started.", "actor": claimActorBody("ses-board-a", "board-a")}), http.StatusCreated)
+	send := func(session string) agentwire.PlanChange {
+		return agentwire.PlanChange{Tool: "dispatch_send_to_agent", Arguments: commandJSON(t, map[string]string{
+			"issue": issue, "session": session, "delivery": "aside", "body": "Rebase first."})}
+	}
+	ids := []string{"ses-vault-01", "ses-hidden-02", "ses-rev-a", "ses-board-a", "ses-board-b"}
+	changes := []agentwire.PlanChange{{Tool: "dispatch_comment", Arguments: commandJSON(t, map[string]string{
+		"issue": issue, "body": "[auditor](dispatch://agent/ses-vault-01) and [reviewer](dispatch://agent/ses-rev-a), look."})}}
+	for _, id := range ids {
+		changes = append(changes, send(id))
+	}
+	path, _ := w.propose(t, "tell them", changes...)
+	plan := w.readPlan(t, path)
+	var reaches struct{ Reaches []string }
+	if json.Unmarshal(plan.Rows[0].After, &reaches) != nil ||
+		!slices.Equal(reaches.Reaches, []string{"session:ses-vault-01", "Reviewer (reviewer) (session:ses-rev-a)"}) {
+		t.Errorf("the comment reaches %q; want the hidden session by its id alone and the reviewer by its title and role", reaches.Reaches)
+	}
+	want := map[string]string{"ses-vault-01": "ses-vault-01", "ses-hidden-02": "ses-hidden-02", "ses-rev-a": "Reviewer (reviewer)",
+		"ses-board-a": "Board worker (on " + issue + ")", "ses-board-b": "Board worker (ses-board-b)"}
+	for at, id := range ids {
+		var after struct{ To string }
+		if json.Unmarshal(plan.Rows[at+1].After, &after) != nil || after.To != want[id] {
+			t.Errorf("the message to %s names it %q; want %q", id, after.To, want[id])
+		}
+	}
 }
 
 // A busy issue lists its people before its agents, so the planner reads every page of them.
@@ -137,8 +195,8 @@ func claimedChange(t *testing.T, w commandWitness) *changeWork {
 	return &changeWork{a: planner, run: *claim.Run}
 }
 
-// The planner reads every page of the agent list, and an agent the issue's role holders replaced
-// is not offered.
+// The planner reads every page of the agent list, and marks an agent the issue's role holders
+// replaced, which the planner then leaves out of the whole list too.
 func TestThePlannerReadsEveryAgentAndNoReplacedOne(t *testing.T) {
 	t.Parallel()
 	url_, _ := sessionsListener(t, `[{"session_id":"ses-a","title":"a","last_seen":300},{"session_id":"ses-b","title":"b","last_seen":200},{"session_id":"ses-triage-01","title":"triage","last_seen":100}]`)
@@ -154,8 +212,9 @@ func TestThePlannerReadsEveryAgentAndNoReplacedOne(t *testing.T) {
 	awaitDatabasePast(t, w.db, oldAt)
 	publishRoleHolders(t, w.handler, issue, []issueRoleHolder{{Role: "reviewer", Session: "ses-new-reviewer"}})
 	working, err := work.Agents(t.Context(), issue)
-	if err != nil || len(working) != 1 || working[0].ID != "ses-new-reviewer" || working[0].Role != "reviewer" {
-		t.Fatalf("the agents on %s are %+v (%v); want the new reviewer alone", issue, working, err)
+	if err != nil || len(working) != 2 || slices.ContainsFunc(working, func(agent changeplan.Agent) bool { return agent.Replaced != (agent.ID == "ses-old-reviewer") }) ||
+		!slices.ContainsFunc(working, func(agent changeplan.Agent) bool { return agent.ID == "ses-new-reviewer" && agent.Role == "reviewer" }) {
+		t.Fatalf("the agents on %s are %+v (%v); want the new reviewer, and the old one marked replaced", issue, working, err)
 	}
 }
 

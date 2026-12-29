@@ -31,6 +31,7 @@ go_test(
         "plan_test.go",
         "review_test.go",
         "rules_test.go",
+        "stale_test.go",
         "translate_test.go",
     ],
     embed = [":goingplan"],
