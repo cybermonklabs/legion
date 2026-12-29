@@ -26,12 +26,21 @@ type tableWalkReport[R tableWalkRow] struct {
 	WalkDigest          string
 	OnlyInTable         int64
 	OnlyInWalk          int64
+	Missing             int64
 	ReportedOnlyInTable []R
 	ReportedOnlyInWalk  []R
 }
 
 func (r *tableWalkReport[R]) Differences() int64 {
 	return r.OnlyInTable + r.OnlyInWalk
+}
+
+func (r *tableWalkReport[R]) Differing() int64 {
+	return r.OnlyInWalk - r.Missing
+}
+
+func (r *tableWalkReport[R]) Unexpected() int64 {
+	return r.OnlyInTable - r.Differing()
 }
 
 func (r *tableWalkReport[R]) Equal() bool {
@@ -48,6 +57,8 @@ func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 		r.table, pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
 		r.TableDigest, r.WalkDigest,
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
+	_, _ = fmt.Fprintf(w, "census: %s missing=%s differing=%s unexpected=%s\n", r.table,
+		pgmigrate.Thousands(r.Missing), pgmigrate.Thousands(r.Differing()), pgmigrate.Thousands(r.Unexpected()))
 	r.writeDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
 	r.writeDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
 }
@@ -100,15 +111,19 @@ func (c tableWalkCensus) with() string {
 ` + onlyInWalkTerm + ` as (` + c.onlyIn(walkTerm, tableTerm, columns) + `)`
 }
 
-func (c tableWalkCensus) onlyIn(side, other string, columns []string) string {
+func (c tableWalkCensus) sameKey() string {
 	on := make([]string, len(c.keys))
 	for i, key := range c.keys {
 		on[i] = "o." + key + " = s." + key
 	}
+	return strings.Join(on, " and ")
+}
+
+func (c tableWalkCensus) onlyIn(side, other string, columns []string) string {
 	return `
 	select ` + qualifiedColumns("s", columns) + `
 	from ` + side + ` s
-	left join ` + other + ` o on ` + strings.Join(on, " and ") + `
+	left join ` + other + ` o on ` + c.sameKey() + `
 	where o.` + c.keys[0] + ` is null
 	   or (` + qualifiedColumns("s", c.values) + `) is distinct from (` + qualifiedColumns("o", c.values) + `)
 `
@@ -122,18 +137,30 @@ func qualifiedColumns(alias string, columns []string) string {
 	return strings.Join(qualified, ", ")
 }
 
-func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.Tx, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
+type Snapshots interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+func beginCensus(ctx context.Context, database Snapshots, table string) (pgx.Tx, error) {
+	tx, err := database.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true), set_config('jit', 'off', true)`); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("turn statement_timeout and JIT off for the %s census: %w", table, err)
+	}
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
 	return tx, nil
 }
 
-func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, census tableWalkCensus) (*tableWalkReport[R], error) {
+func censusTableWalk[R tableWalkRow](ctx context.Context, database Snapshots, census tableWalkCensus) (*tableWalkReport[R], error) {
 	tx, err := beginCensus(ctx, database, census.table)
 	if err != nil {
 		return nil, err
@@ -159,7 +186,8 @@ func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, census ta
 		       (select cnt from `+walkTerm+`_summary),
 		       (select digest from `+walkTerm+`_summary),
 		       (select count(*) from `+onlyInTableTerm+`),
-		       (select count(*) from `+onlyInWalkTerm+`)
+		       (select count(*) from `+onlyInWalkTerm+`),
+		       (select count(*) from `+onlyInWalkTerm+` s where not exists (select from `+tableTerm+` o where `+census.sameKey()+`))
 	`).Scan(
 		&report.TableCount,
 		&report.TableDigest,
@@ -167,6 +195,7 @@ func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, census ta
 		&report.WalkDigest,
 		&report.OnlyInTable,
 		&report.OnlyInWalk,
+		&report.Missing,
 	); err != nil {
 		return nil, fmt.Errorf("read %s census summary: %w", table, err)
 	}

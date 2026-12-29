@@ -1069,8 +1069,8 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		if msg := next(t, pull); msg.StreamSeq != stored[0] {
 			t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, stored[0])
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, len(stored))
+		pull.Stop()
 		publishStored(t, owner, agent, "owed 3")
 		var info *jetstream.ConsumerInfo
 		waitUntil(t, "the consumer of "+session+" to owe all three messages", func() (bool, string) {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,6 +21,15 @@ type Envoy struct {
 	URL     string
 	Account ciphertoken.Account
 	HTTP    *http.Client
+}
+
+// NewHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
+// after listenerconn.ClientIdleLimit, so a wake seldom meets a connection that the listener has just
+// closed.
+func NewHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
+	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
 }
 
 type secretRequestPayload struct {

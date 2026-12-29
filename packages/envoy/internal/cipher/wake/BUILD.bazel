@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -22,6 +23,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerwire",
     ],
 )
