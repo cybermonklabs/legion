@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
@@ -163,6 +164,35 @@ test("a command that ended with exit code 0, or with none, names no exit code", 
     ["Run the parser tests", "done", "2s"],
     ["Run the parser tests", "done", "3s"],
   ]);
+});
+
+test("a command's dimmed output keeps the output's ink at full strength, and its red output reads as danger", async () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(6_000);
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    draw([
+      callFrame(1, [BASH]),
+      resultFrame(2, {
+        endedAt: 3_000,
+        isError: true,
+        output: "\u001b[2mskipped 3\u001b[0m\n\u001b[31mfailed 1\u001b[0m",
+        status: "failed",
+        toolCallId: "bash-1",
+      }),
+    ]);
+    const row = screen.getByTestId("agent-tool-call");
+    await user.click(within(row).getByTestId("agent-tool-header"));
+    const output = within(row).getByTestId("agent-terminal-output");
+    expect(output.textContent).toBe("skipped 3\nfailed 1");
+    const spans = [...output.querySelectorAll("span")];
+    const dimmed = spans.find((span) => span.textContent === "skipped 3");
+    const red = spans.find((span) => span.textContent === "failed 1");
+    expect(dimmed?.className.split(" ").filter((name) => name.startsWith("opacity-"))).toEqual([]);
+    expect(red?.className.split(" ")).toEqual(dangerText.split(" "));
+  } finally {
+    realClock();
+  }
 });
 
 const EDIT: CallPart = {
@@ -338,6 +368,29 @@ test("an edit with no changed lines opens to the tool's own words", async () => 
   expect(within(row).getByTestId("agent-tool-result").textContent).toBe(
     "The text to replace is not in src/parser.ts"
   );
+});
+
+test("a finished edit whose diff names no file opens to the tool's own words", async () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(6_000);
+    draw([
+      callFrame(1, [EDIT]),
+      resultFrame(2, {
+        isError: false,
+        output: "No changes were needed",
+        status: "completed",
+        toolCallId: "edit-1",
+        view: { diff: { files: [] }, kind: "edit" },
+      }),
+    ]);
+    const row = screen.getByTestId("agent-tool-call");
+    expect(header(row)).toEqual(["src/parser.ts", "done"]);
+    await press().click(within(row).getByTestId("agent-tool-header"));
+    expect(within(row).getByTestId("agent-tool-result").textContent).toBe("No changes were needed");
+  } finally {
+    realClock();
+  }
 });
 
 function facts(row: HTMLElement): string[] {
