@@ -204,7 +204,6 @@ async function boxOf(locator: Locator, what: string): Promise<Box> {
   return { bottom: box.y + box.height, height: box.height, top: box.y };
 }
 
-/** The reader's place: a line of the document's text near the column's top, and where it is. */
 async function readersLine(card: Locator): Promise<{ text: string; top: number } | null> {
   return scroller(card).evaluate((column) => {
     let at = column.querySelector<HTMLElement>("[data-test-reader-line]");
@@ -246,8 +245,6 @@ async function shownReplies(card: Locator): Promise<string[]> {
   );
 }
 
-/** The form the rule gives the conversation as the item opens: open where the item and the foot
- *  (its line and box) leave at least 35 % of the pane. */
 async function formByTheRule(card: Locator): Promise<"line" | "open"> {
   return card.evaluate((frame) => {
     const column = frame.querySelector("[data-held-foot-slot]")?.parentElement;
@@ -403,8 +400,6 @@ for (const kind of ["approval", "decision", "question", "thread"] as const) {
   });
 }
 
-/** The box in the foot: its label draws the field's frame, and its bottom edge is where the
- *  reader's eye rests while typing. */
 function answerBox(card: Locator): Locator {
   return foot(card).locator("[data-whole-lines]").first();
 }
@@ -469,7 +464,6 @@ for (const config of WINDOWS) {
       "S5: asked for a reason"
     ).toBeLessThanOrEqual(1);
     const send = foot(card).getByRole("button", { name: "Send request for changes" });
-    // A refused button keeps its place and answers a press with its reason.
     await send.click({ force: true });
     await expect(head.locator("p"), "S5: the refusal stands above the box").not.toHaveCount(0);
     expect(

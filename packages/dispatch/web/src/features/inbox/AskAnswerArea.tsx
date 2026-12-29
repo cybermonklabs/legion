@@ -43,8 +43,6 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }: {
   readonly actions: (state: AskAnswerActions<Name>) => ReactNode;
   readonly draft: string;
-  /** `reasons` is set when `reasonsInField` is: the field draws the shown refusals itself, in the
-   *  row above its box, so the box's bottom stays where it is when one shows. */
   readonly field: (props: AskAnswerFieldProps, reasons?: ReactNode) => ReactNode;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;

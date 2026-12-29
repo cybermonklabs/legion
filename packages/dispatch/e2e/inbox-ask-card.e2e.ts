@@ -1124,7 +1124,6 @@ test("the note box of a held answer area starts at one line and grows upward fro
   expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
 });
 
-/** The bottom of the box's frame: the label that draws it around the field. */
 async function frameBottom(box: Locator): Promise<number> {
   return box.evaluate((field) => (field.closest("label") ?? field).getBoundingClientRect().bottom);
 }
@@ -1535,7 +1534,6 @@ async function placeAt(page: Page, selector: string, below: number): Promise<voi
 async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] }> {
   return foot.evaluate((held) => {
     const box = held.querySelector("[data-held-foot-box]") ?? held;
-    // The box's frame is the label around the field; the row above it comes and goes with text.
     const frame = box.querySelector("textarea")?.closest("label");
     return {
       box: frame?.getBoundingClientRect().bottom ?? Number.NaN,

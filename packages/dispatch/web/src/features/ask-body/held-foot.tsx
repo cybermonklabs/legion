@@ -32,9 +32,6 @@ export function ReplySent({ className }: { className: string }): ReactNode {
   );
 }
 
-/** The part of a framed item that stands under its scroller in the Inbox's pane: the item's
- *  conversation (`conversation`, edge to edge, newest reply last) and under it the box and its
- *  buttons (`children`). Outside the pane, or with `held` false, both stand in place. */
 export function HeldFoot({
   children,
   conversation,

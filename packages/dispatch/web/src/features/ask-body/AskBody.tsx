@@ -721,9 +721,6 @@ export function AskBody({
           draft={answerText}
           field={(props, reasons) => (
             <>
-              {/* In the foot the label, the refusals and who the answer reaches stand in one row
-              above the box, and the reach only while the box holds text, so the box's bottom
-              stays where it is as the reader types, sends or is refused. */}
               {inFoot &&
               (labelShown || reasons != null || replySent || props.body.trim() !== "") ? (
                 <div
@@ -1047,7 +1044,6 @@ export function AskBody({
       )}
     </form>
   );
-  // In the pane the item's conversation stands in the foot, above the box (`HeldFoot`).
   const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
     <HeldFoot conversation={footThread} held={holdsFoot} key="answer">

@@ -80,10 +80,10 @@ import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { FootConversation } from "../threads/FootConversation";
 import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { FootConversation } from "../threads/FootConversation";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -303,7 +303,6 @@ function ThreadTurns({
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
-  // In the pane's foot the newest reply is last, next to the box, for every reader.
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order: held ? "oldest" : order,

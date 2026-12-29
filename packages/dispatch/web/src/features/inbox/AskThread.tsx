@@ -49,13 +49,13 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { FootConversation } from "../threads/FootConversation";
 import {
   type QuoteRef,
   useFieldTextarea,
   useQuoteIntake,
   useQuotePlacement,
 } from "../threads/quote-reply";
-import { FootConversation } from "../threads/FootConversation";
 import { RepliesHead } from "../threads/RepliesHead";
 import { threadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
@@ -527,7 +527,6 @@ export function AskThread({
   const inFoot = useInHeldFoot();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  // In the pane's foot the newest reply is last, next to the box, for every reader.
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order: held ? "oldest" : order,
@@ -617,8 +616,6 @@ export function AskThread({
         {inFoot ? composer : null}
       </section>
     );
-    // An open ask's foot is its answer form's (`AskBody`), which draws this conversation above
-    // its box; a settled ask's foot is its reply composer's.
     return inFoot ? (
       conversation
     ) : (

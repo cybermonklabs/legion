@@ -17,7 +17,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The heights the decision reads, as a laid-out pane would give them. */
 const sizes = { foot: 80, item: 300, pane: 800, width: 900 };
 
 class FakeResizeObserver {
@@ -91,7 +90,6 @@ function client(): QueryClient {
   return queries;
 }
 
-/** A pane's column: the scroller holding the item, and the foot under it with its box. */
 function Pane({ busy = false, children }: { busy?: boolean; children: ReactNode }): ReactNode {
   return (
     <MemoryRouter>

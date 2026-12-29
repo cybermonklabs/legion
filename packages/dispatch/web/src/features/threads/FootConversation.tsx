@@ -20,13 +20,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { isViewer } from "../refs/actor";
 import { useAgentText } from "../refs/AgentName";
+import { isViewer } from "../refs/actor";
 import { PlainText } from "../refs/plain-text";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 
-/** The newest reply, as the closed line shows it. */
 export interface FootReply {
   readonly author: Actor;
   readonly body: string;
@@ -35,11 +34,8 @@ export interface FootReply {
   readonly tree?: DisplayTree | undefined;
 }
 
-/** How long after an item has drawn its own changes of size (a document's parts coming in)
- *  still decide whether the conversation stands open. */
 const OPENING_MS = 2500;
 
-/** A part of the item still on its way: a loading placeholder (`LoadingSkeleton`). */
 const DRAWING = '[aria-busy="true"]';
 
 interface FootState {
@@ -59,15 +55,6 @@ function engagedIn(foot: HTMLElement): boolean {
   );
 }
 
-/**
- * Whether the conversation stands open, decided at two moments only: when the item opens (once
- * its parts have come in, and while they draw for `OPENING_MS` after, until the reader acts in
- * the foot), and when the pane changes size (the window, the list hidden or shown), unless the
- * reader is typing in the foot. While the item still loads the conversation is one line, so a
- * long document never opens it for a moment. Typing, sending and an arriving reply change no
- * size the decision reads, so they decide nothing. A press on the line is the reader's choice;
- * it stands until the pane changes size.
- */
 function useFootOpen(
   root: HTMLElement | null,
   area: RefObject<HTMLElement | null>
@@ -130,7 +117,6 @@ function useFootOpen(
     paneSizes.observe(column);
     const itemSizes = new ResizeObserver(decideForItem);
     itemSizes.observe(drawn);
-    // A placeholder can give way to parts of its own height, which no size change tells.
     if (drawnAt === null) {
       parts = new MutationObserver(decideForItem);
       parts.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
@@ -173,14 +159,6 @@ function Chevron({ up }: { up: boolean }): ReactNode {
   );
 }
 
-/**
- * An item's conversation in the pane's foot, above the box: one line of fixed height, and over
- * it, while open, the newest replies under the app's fold for the earlier ones (`children`),
- * newest last, next to the line and the box. Closed, the line reads the newest reply: its
- * author, its age and its start, with the unread mark and the number of replies; open, it reads
- * the number. The line opens and closes the conversation, and Escape inside it closes it.
- * `children` are drawn only while open, so the newest reply is marked read only once shown.
- */
 export function FootConversation({
   children,
   count,
