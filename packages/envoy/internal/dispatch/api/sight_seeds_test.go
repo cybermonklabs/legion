@@ -125,6 +125,14 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
+	const hiddenRequirement = "HIDDEN's private requirement"
+	f.walkMarkers = append(f.walkMarkers, hiddenRequirement)
+	if written := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/issues/"+f.hidden.issue+"/node-operations", map[string]any{
+		"ops": []map[string]any{{"op": "create", "kind": "requirement", "text": hiddenRequirement,
+			"under": "dispatch://" + f.hidden.issue + "/comment/" + f.hidden.comment}},
+	}, "alice"); written.Code != http.StatusOK {
+		t.Fatalf("write HIDDEN's requirement: %d %s", written.Code, written.Body.String())
+	}
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
