@@ -1,8 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_CONVERSATION_TREE_SCALE = "TestConversationReadsATreeOf500NodesInAnIssueOf5000ItemsInTime"
+_CONVERSATION_TREE_SCALE = ["TestConversationReadsATreeOf500NodesInAnIssueOf5000ItemsInTime"]
 
-_CONVERSATION_CHAIN_SCALE = "TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"
+_CONVERSATION_CHAIN_SCALE = ["TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"]
 
 go_library(
     name = "issuetree",
@@ -42,10 +42,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([
-            _CONVERSATION_TREE_SCALE,
-            _CONVERSATION_CHAIN_SCALE,
-        ]),
+        anchored(_CONVERSATION_TREE_SCALE + _CONVERSATION_CHAIN_SCALE),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -77,7 +74,7 @@ go_test_part(
     of = "issuetree_test",
     args = [
         "-test.run",
-        anchored([_CONVERSATION_TREE_SCALE]),
+        anchored(_CONVERSATION_TREE_SCALE),
     ],
     deadline = 60,
     shared = True,
@@ -91,7 +88,7 @@ go_test_part(
     of = "issuetree_test",
     args = [
         "-test.run",
-        anchored([_CONVERSATION_CHAIN_SCALE]),
+        anchored(_CONVERSATION_CHAIN_SCALE),
     ],
     deadline = 60,
     shared = True,
