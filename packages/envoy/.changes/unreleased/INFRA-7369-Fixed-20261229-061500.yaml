@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
     With an event store configured, Dispatch now corrects a project's repositories there after two Dispatch processes stored different lists of them in the same millisecond. Before, each pass compared Dispatch's database with one of the two lists only, and stored nothing when that list was right. The event store could still use the other list, and it then showed every reader the GitHub and CI rows of a private project's repository that the other list lacks.
-    After the next pass that succeeds, the views read the project's repository list from Dispatch's database. Passes run about a minute apart, but a failed pass guarantees no correction, so the wrong list can stay for longer than a minute while passes fail. A later stale insert can require another correction.
+    After the next pass that succeeds, the views read the project's repository list from Dispatch's database, provided the clocks of the ClickHouse replicas agree. Passes run about a minute apart, but a failed pass guarantees no correction, so the wrong list can stay for longer than a minute while passes fail. A later stale insert can require another correction.
 time: 2026-12-29T06:15:00Z
 custom:
     Issue: INFRA-7369

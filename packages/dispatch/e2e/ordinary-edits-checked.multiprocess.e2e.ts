@@ -123,7 +123,7 @@ function expectNoServerClose(page: OnePage, what: string): void {
 }
 
 function expectTextOutsideCards(page: Page) {
-  return expect.poll(async () => (await documentTexts(documentEditor(page))).join(""));
+  return expect.poll(() => documentTexts(documentEditor(page)));
 }
 
 function blockIn(page: Page, blockId: string | null) {
@@ -248,7 +248,10 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         await b.page.keyboard.press("Backspace");
         await b.page.keyboard.press("Backspace");
       },
-      () => expectTextOutsideCards(a.page).not.toContain("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toEqual([
+          expect.not.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.", false)
     );
     await edit(
@@ -256,7 +259,8 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       b,
       a,
       () => b.page.keyboard.press("ControlOrMeta+z"),
-      () => expectTextOutsideCards(a.page).toContain("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toEqual([expect.stringContaining("Inserted paragraph.")]),
       markdown("Inserted paragraph.")
     );
 

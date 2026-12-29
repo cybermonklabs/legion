@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -169,21 +171,42 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 	const malformedBody = `{"action":"closed","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"closed","merged":true,"labels":"task"}}`
 	for _, row := range []struct {
-		name            string
-		windowRepo      string
-		maxDeliveries   uint64
-		githubBody      string
-		refuseEveryFact bool
-		refuseFirstFact bool
-		refuseEverySave bool
-		refuseFirstSave bool
-		refuseFirstGap  bool
-		wantSaved       int
-		wantRepairs     string
-		wantGaps        int
-		wantHeads       string
-		want            []string
+		name               string
+		windowRepo         string
+		maxDeliveries      uint64
+		githubBody         string
+		terminalTimeline   bool
+		refuseEveryFact    bool
+		refuseFirstFact    bool
+		refuseEverySave    bool
+		refuseFirstSave    bool
+		refuseFirstGap     bool
+		wantSaved          int
+		wantRepairs        string
+		wantGaps           int
+		wantHeads          string
+		wantWindowWarnings int
+		want               []string
 	}{
+		{
+			name:               "terminal timeline failure with a refused window write below the cap",
+			windowRepo:         "acme/widgets",
+			maxDeliveries:      2,
+			terminalTimeline:   true,
+			refuseEveryFact:    true,
+			wantRepairs:        "42 not_applied",
+			wantWindowWarnings: 1,
+			want:               []string{"github nak 1", "github give_up 2"},
+		},
+		{
+			name:             "terminal timeline failure with a refused window write at the cap",
+			windowRepo:       "acme/widgets",
+			maxDeliveries:    1,
+			terminalTimeline: true,
+			refuseEveryFact:  true,
+			wantRepairs:      "42 not_applied",
+			want:             []string{"github give_up 1"},
+		},
 		{
 			name:            "window still fails and envelope saved at once",
 			windowRepo:      "acme/widgets",
@@ -245,6 +268,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
 			seedDeliverySettings(t, ctx, pool)
 			seedWindowRepository(t, ctx, pool)
@@ -272,7 +296,14 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			answerGitHub(t, fake, nil)
 			var labeled atomic.Bool
 			var reads atomic.Int32
-			answerUnlabeledMergedPull(t, fake, 42, &labeled, &reads)
+			if row.terminalTimeline {
+				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+					mustEncode(t, w, map[string]string{"message": "Not Found"})
+				})
+			} else {
+				answerUnlabeledMergedPull(t, fake, 42, &labeled, &reads)
+			}
 			natsClient := intakeTestClient(t)
 			redeliverHeadWritesSoon(t)
 			tuning := tuningFor(t)
@@ -326,6 +357,39 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
 			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			if row.terminalTimeline {
+				head := readHead(t, ctx, pool, "acme/widgets", 42)
+				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
+					t.Errorf("after the merge's last delivery: the head is %s at %s, want merged at 0000000000000000000000000000000000000042", head.State, head.HeadSHA)
+				}
+				if mergeOf42Stored(t, ctx, pool) {
+					t.Error("after GitHub answered the timeline pull read with 404, the merge has a timeline row; want none")
+				}
+				handBacks := messagesOf(logs(), "dispatch delivery: the merge window's write of an event did not commit; handing the envelope back")
+				if len(handBacks) != row.wantWindowWarnings {
+					t.Errorf("the window write logged %d hand-backs, want %d: %v", len(handBacks), row.wantWindowWarnings, handBacks)
+				}
+				for _, record := range handBacks {
+					cause := fmt.Sprint(record["error"])
+					if record["level"] != "WARN" || record["subject"] != envelope.Topic ||
+						!strings.Contains(cause, "complete merged PR acme/widgets#42") ||
+						!strings.Contains(cause, "pull request not found or gone") || !strings.Contains(cause, "404") ||
+						!strings.Contains(cause, "refuse_every_fact") {
+						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the terminal timeline 404 and refused window fact", record, envelope.Topic)
+					}
+				}
+				processed := messagesOf(logs(), "dispatch delivery: process event")
+				if len(processed) != 1 || processed[0]["level"] != "WARN" || processed[0]["subject"] != envelope.Topic ||
+					!strings.Contains(fmt.Sprint(processed[0]["error"]), "complete merged PR acme/widgets#42") ||
+					!strings.Contains(fmt.Sprint(processed[0]["error"]), "pull request not found or gone") ||
+					!strings.Contains(fmt.Sprint(processed[0]["error"]), "404") {
+					t.Errorf("the final delivery's process diagnostic is %v; want one WARN for %s naming the terminal timeline 404", processed, envelope.Topic)
+				}
+				parks := messagesOf(logs(), "dispatch delivery: parked a merge window event; the repair pass reads what it names")
+				if len(parks) != 1 || !strings.Contains(fmt.Sprint(parks[0]["error"]), "refuse_every_fact") {
+					t.Errorf("the window park diagnostic is %v; want one park naming the refused window fact", parks)
+				}
+			}
 		})
 	}
 }

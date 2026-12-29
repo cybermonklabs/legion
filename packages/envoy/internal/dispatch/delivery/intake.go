@@ -473,6 +473,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	if fencedOut(handling) {
 		return
 	}
+	routeErr := err
 	var window *windowDeliveryError
 	if errors.As(err, &window) {
 		parts := []error{err}
@@ -486,7 +487,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			}
 		}
 	}
-	if window != nil && errors.Is(window, errWindowNotRecorded) && in.windowNotRecorded(msg, window) == deliverHandBack {
+	if window != nil && errors.Is(window, errWindowNotRecorded) && in.windowNotRecorded(msg, routeErr) == deliverHandBack {
 		end = deliverHandBack
 		return
 	}
@@ -563,7 +564,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
 		return
-	case window != nil && errors.Is(window, errWindowNotRecorded):
+	case err == nil && window != nil && errors.Is(window, errWindowNotRecorded):
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
