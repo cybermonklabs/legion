@@ -714,36 +714,68 @@ func (g *swapGate) inRemovalOf(name string) bool {
 	return removing != nil && *removing == name
 }
 
+// deleterStopBound bounds freeze's wait for the deleter to stop: a deleter that does not stop
+// within it gives no swap.
+const deleterStopBound = 5 * time.Second
+
+// cldStopped is CLD_STOPPED of <signal.h>, the si_code waitid gives a child stopped by a signal;
+// golang.org/x/sys/unix does not name it.
+const cldStopped = 5
+
 // freeze stops the sweep's deleter and waits until it has stopped, so the deleter takes no step
-// between the steps of a swap; thaw lets it run on. The deleter is a child of this process, so
-// waitid sees it stop, and WNOWAIT leaves its end to the remover's own wait. It stops nothing when
-// the deleter is this process or is not known.
-func (g *swapGate) freeze() (thaw func()) {
+// between the steps of a swap; thaw lets it run on. It says stopped only once waitid reports the
+// deleter stopped (CLD_STOPPED): a deleter that ended, could not be signalled or did not stop
+// within deleterStopBound is not stopped, and the swap is not made. The deleter is a child of this
+// process, so waitid sees it stop, and WNOWAIT leaves its end to the remover's own wait. When the
+// deleter is this process it cannot be stopped, and when it is not known there is none; either way
+// it says stopped and the swap is made as it was before the gate knew the deleter.
+func (g *swapGate) freeze() (thaw func(), stopped bool) {
 	pid := int(g.deleter.Load())
-	if pid <= 0 || pid == os.Getpid() || unix.Kill(pid, unix.SIGSTOP) != nil {
-		return func() {}
+	if pid <= 0 || pid == os.Getpid() {
+		return func() {}, true
 	}
-	var info unix.Siginfo
-	for unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+	if unix.Kill(pid, unix.SIGSTOP) != nil {
+		return func() {}, false
 	}
-	return func() { _ = unix.Kill(pid, unix.SIGCONT) }
+	thaw = func() { _ = unix.Kill(pid, unix.SIGCONT) }
+	for bound := time.Now().Add(deleterStopBound); time.Now().Before(bound); {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil)
+		switch {
+		case err == unix.EINTR:
+		case err != nil:
+			return thaw, false
+		case info.Signo == 0:
+			time.Sleep(50 * time.Microsecond)
+		default:
+			return thaw, info.Code == cldStopped
+		}
+	}
+	return thaw, false
 }
 
 // swapInRemoval swaps sub for a link to its target, and says whether the link stood inside its
 // victim's removal. Once the gate sees the deleter, the swap is made with the deleter stopped and
-// only while it is removing the victim: the deleter could not have ended that removal between the
-// two steps, nor before the link stood. Without a gatedRemover it swaps at once, as the poller
-// always did.
+// only while the gate names the victim, and the link counts only if, with the deleter still
+// stopped once the link stands, the gate still names the victim. The gate names the victim from
+// the sweep's request until the sweep has read the deleter's answer, so a deleter that ended the
+// removal by failing and has answered, unread, still reads as removing it; the race's removals end
+// by failing only once a link stood, which is then already counted. Without a gatedRemover it
+// swaps at once, as the poller always did.
 func (g *swapGate) swapInRemoval(sub racedSub) bool {
-	thaw := g.freeze()
-	defer thaw()
-	if g.sees.Load() && !g.inRemovalOf(filepath.Base(filepath.Dir(sub.path))) {
+	thaw, stopped := g.freeze()
+	defer func() { thaw() }()
+	victim := filepath.Base(filepath.Dir(sub.path))
+	if !stopped || g.sees.Load() && !g.inRemovalOf(victim) {
 		return false
 	}
 	if os.Rename(sub.path, sub.path+".real") != nil {
 		return false
 	}
-	return os.Symlink(sub.target, sub.path) == nil
+	if os.Symlink(sub.target, sub.path) != nil {
+		return false
+	}
+	return !g.sees.Load() || g.inRemovalOf(victim)
 }
 
 // gatedRemover is the sweep's deleter as the race sees it: it names each entry on the gate while
