@@ -662,12 +662,9 @@ func TestTheCopyStepsHoldWhenEachStepEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = writeRestoreSource(ctx, conn.Conn(), restoreRecord{
+	recordRestoreSource(t, conn.Conn(), restoreRecord{
 		copySource: copySource{Kind: copySourceDump, SnapshotTime: start.Add(-time.Hour), BuildStartedAt: start}, Stages: stages})
 	conn.Release()
-	if err != nil {
-		t.Fatal(err)
-	}
 	progress := copyProgress{pool: database.Pool, copyID: "steps"}
 	if err := progress.ensure(ctx); err != nil {
 		t.Fatal(err)

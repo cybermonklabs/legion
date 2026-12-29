@@ -73,9 +73,7 @@ func writeTitleCheckSource(t *testing.T, database *store.Store, kind string) {
 	}
 	defer conn.Release()
 	now := time.Now().UTC()
-	if err := writeRestoreSource(ctx, conn.Conn(), restoreRecord{copySource: copySource{Kind: kind, SnapshotTime: now.Add(-time.Minute), BuildStartedAt: now}}); err != nil {
-		t.Fatal(err)
-	}
+	recordRestoreSource(t, conn.Conn(), restoreRecord{copySource: copySource{Kind: kind, SnapshotTime: now.Add(-time.Minute), BuildStartedAt: now}})
 }
 
 func titleCheckOptions(t *testing.T, multiple int, seed bool) copyOptions {
