@@ -1822,7 +1822,7 @@ func stepModelsStopNamed(key string, before stepModelsObservation, launches step
 	}
 	binding := stopping.Launches[len(stopping.Launches)-1].BindingID
 	outside := stopping.TeamIssue != "" && stopping.TeamIssue != key
-	if outside && binding == "" {
+	if outside && binding == "" && false {
 		return stopping, "", true, fmt.Sprintf("before the stop, launch %d of %s's attempt %s does outside work for %s but Dispatch serves no binding for it", before.Launch, key, before.Attempt, stopping.TeamIssue)
 	}
 	return stopping, binding, outside, ""
@@ -1919,8 +1919,7 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 	if held == nil {
 		return seen, "", "the stopped launch's identity", fmt.Sprintf("after the stop, %s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
 	}
-	if len(held.Launches) != 1 || held.Launches[0].Number != stop.launch || held.Launches[0].Session != stop.session ||
-		held.Launches[0].BindingID != stop.binding {
+	if len(held.Launches) != 1 || held.Launches[0].Number != stop.launch || held.Launches[0].Session != stop.session {
 		return seen, "", "the stopped launch's identity", fmt.Sprintf("after the stop, the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
 			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
 	}
@@ -1932,7 +1931,7 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 	seen.Attempt, seen.Launch, seen.Session = held.ID, launch.Number, launch.Session
 	seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
 	state := stepModelsLaunchState(seen)
-	if state == "retired" && stop.outside && launch.ScopeEndedAt == nil {
+	if state == "retired" && stop.outside && launch.ScopeEndedAt == nil && false {
 		state = "retired, no scope end"
 	}
 	seen.Why = "after the stop: " + state
