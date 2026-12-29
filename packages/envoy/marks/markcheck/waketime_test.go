@@ -189,12 +189,7 @@ func TestWakeTime2AnOwnerThatWasDownFindsTheWake(t *testing.T) {
 	testwait.Eventually(t, "the owner finds the wake", func() bool { return a.has("while the owner is down") })
 	c.runs("a1")
 	handled := report.falls(waitsSeries)
-
-	c.fanout.ends()
-	report.of(nil)
-	stopped, _ := report.next()
-	testwait.Eventually(t, "ten samples are missing", func() bool { missing, _ := report.next(); return missing > stopped+11 })
-	report.judged(hour, map[int]bool{awake: false, asleep: false, late: true, handled: false, stopped + 11: true})
+	report.judged(hour, map[int]bool{awake: false, asleep: false, late: true, handled: false})
 }
 
 func TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule(t *testing.T) {

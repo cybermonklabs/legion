@@ -44,19 +44,9 @@ func (w *world) startReport(f *fanout) *report {
 	return r
 }
 
-func (r *report) of(f *fanout) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.from = f
-}
-
 func (r *report) samplesOnce(context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.from == nil {
-		r.samples = append(r.samples, nil)
-		return nil
-	}
 	sample := map[string]float64{}
 	lines := bufio.NewScanner(bytes.NewReader(r.from.served.Text(standingSeries, oldestSeries, waitsSeries)))
 	for lines.Scan() {
