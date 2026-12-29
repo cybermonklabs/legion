@@ -87,6 +87,16 @@ for (const [loss, kind, project] of [
           answered_at: at(-1000),
         })
       );
+      await ledger.append(
+        newEntry({
+          type: "daily_report",
+          kind: "proxy",
+          actor: session,
+          session,
+          day: new Date(clock).toISOString().slice(0, 10),
+          state: "sent",
+        })
+      );
       writeFileSync(
         config,
         JSON.stringify({
