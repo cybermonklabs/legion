@@ -499,11 +499,11 @@ describe("a new hold", () => {
       .wait(10 * SECOND)
       .on({ kind: "want" })
       .answer("claim", { ...HELD, holder_epoch: 8n });
-    rig.since();
+    expect(rig.since().slice(-2)).toEqual(["told held", "receipt 8 m2"]);
+    rig.answer("receipt", DONE);
     expect(rig.wait(9 * SECOND).since()).toEqual([]);
     expect(rig.wait(SECOND).since()).toEqual(["catchup 8 after 0"]);
-    rig.answer("catchup", page([1])).word("m1", "handled-before");
-    expect(rig.since()).toEqual(["give m1"]);
+    expect(rig.answer("catchup", page([1])).since()).toEqual([]);
     expect(rig.wait(39 * SECOND).since()).toEqual([]);
     expect(rig.wait(SECOND).since()).toEqual(["receipt 8 m1"]);
   });
@@ -595,8 +595,8 @@ describe("answers that end a hold", () => {
     rig.since();
     rig.answer("catchup", { result: "not_allowed" });
     expect(rig.since()).toEqual(["told not-allowed", "release 7"]);
-    rig.answer("release", DONE);
-    expect(rig.wait(MINUTE).since()).toEqual(["read"]);
+    expect(rig.answer("release", DONE).since()).toEqual(["read"]);
+    expect(rig.answer("read", { result: "not_allowed" }).wait(MINUTE).since()).toEqual([]);
   });
 
   test("A9: while the rights deny the role, a crashed process that holds it leads to reads alone", () => {
@@ -765,6 +765,35 @@ describe("a role that the host lets go", () => {
     }
   });
 
+  test("E3: the read that a release needs does not wait out a pause that was named for the claim", () => {
+    const rig = new Rig()
+      .holds(1)
+      .on({ kind: "who", ask: 1 })
+      .answer("read", { result: "no_lease" });
+    rig.wait(5 * SECOND).answer("claim", { result: "unavailable", retry_after_ms: MINUTE });
+    rig.since();
+    expect(letGo(rig).since()).toEqual(["read"]);
+    rig.answer("read", { result: "lease", holder: HOLDER, holder_epoch: 8n });
+    expect(rig.wait(SECOND).since()).toEqual([]);
+    expect(rig.word("m1", "handled").since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
+  });
+
+  test("rule 8: a handled message is confirmed under the new epoch, also after a superseded", () => {
+    for (const isLetGo of [true, false]) {
+      const rig = new Rig().holds(1, 2).word("m1", "handled").on({ kind: "who", ask: 1 });
+      rig.answer("read", { result: "no_lease" }).answer("receipt", { result: "superseded" });
+      rig.word("m2", "handled").since();
+      if (isLetGo) letGo(rig);
+      rig.answer("read", { result: "lease", holder: HOLDER, holder_epoch: 8n });
+      if (!isLetGo) rig.answer("claim", { ...HELD, holder_epoch: 8n });
+      const receipts = rig.since().filter((what) => what.startsWith("receipt"));
+      expect(receipts).toEqual(["receipt 8 m1", "receipt 8 m2"]);
+      rig.answer("receipt", DONE, 1).answer("receipt", DONE);
+      expect(rig.since()).toEqual(isLetGo ? ["release 8"] : []);
+    }
+  });
+
   test("an answer for the epoch before does not end the one that a read has named", () => {
     const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "who", ask: 1 });
     rig.on({ kind: "who", ask: 2 }).answer("read", { result: "no_lease" });
@@ -792,11 +821,10 @@ describe("a role that the host lets go", () => {
     expect(rig.on({ kind: "take" }).since()).toEqual(["claim hard"]);
   });
 
-  test("E3: a lease that is gone does not end the wait for the open calls", () => {
+  test("E3: a lease that is gone needs no release, also while a call is open", () => {
     const rig = letGo(new Rig().holds(1).on({ kind: "beat" }));
     expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["read"]);
-    expect(rig.wait(9_999).since()).toEqual([]);
-    expect(rig.wait(1).since()).toEqual(["release 7"]);
+    expect(rig.wait(MINUTE).word("m1", "handled").since()).toEqual([]);
   });
 
   test("E3: superseded ends a release that has no answer yet", () => {

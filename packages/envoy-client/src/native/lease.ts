@@ -78,7 +78,7 @@ export interface Lease {
 export interface LeaseChange {
   readonly lease: Lease;
   readonly tell: readonly HoldNotice[];
-  readonly mail?: "hold" | "lose";
+  readonly mail?: "hold" | "lose" | "drop";
 }
 
 export function newLease(me: Lease["me"]): Lease {
@@ -132,7 +132,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   return {
     ...lease,
     host: { kind: "none", goesBy: mode },
-    standing: lease.standing === "lost" ? "lost" : "held",
+    ...(lease.standing === "lost" ? { over: lease.epoch } : { standing: "held" }),
     leaving: lease.epoch === undefined ? undefined : mode,
     lastRelease: lease.lastRelease && { ...lease.lastRelease, mode },
     claim: undefined,
@@ -161,7 +161,13 @@ function withWish(lease: Lease, state: Wish["state"], force?: Wish["force"]): Le
 }
 
 export function isGone(lease: Lease): boolean {
-  return lease.epoch === undefined && lease.stray === undefined && lease.unansweredClaims === 0;
+  const { epoch, stray, unansweredClaims, claimedAt, readDue, open } = lease;
+  const isLooking = claimedAt !== NEVER && (readDue || open?.verb === "read");
+  return epoch === undefined && stray === undefined && unansweredClaims === 0 && !isLooking;
+}
+
+export function canStillHold(lease: Lease): boolean {
+  return !isGone(lease) || lease.claim !== undefined || lease.open !== undefined;
 }
 
 export function nextCall(
@@ -173,7 +179,7 @@ export function nextCall(
     return { call: release(lease, lease.stray) };
   }
   if (lease.leaving !== undefined && lease.epoch !== undefined) {
-    if (lease.standing === "lost" && lease.unansweredClaims > 0) return { call: { verb: "read" } };
+    if (lease.standing === "lost") return { call: { verb: "read" } };
     return settled ? { call: release(lease, lease.epoch) } : {};
   }
   const isNamed = lease.previous !== undefined && !lease.wasHeld;
@@ -233,14 +239,22 @@ function unansweredOf({ lastRelease }: Lease, epoch: bigint): number {
   return lastRelease?.epoch === epoch ? lastRelease.unanswered : 0;
 }
 
-export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
-  if (open.verb === "release") return release(lease, open.epoch);
+export function again(
+  open: LeaseCall,
+  lease: Lease,
+  now: number,
+  settled: boolean
+): LeaseCall | undefined {
   const { call } = nextCall(lease, now, settled);
+  if (open.verb === "release") {
+    return lease.standing === "lost" && call !== undefined ? call : release(lease, open.epoch);
+  }
   if (call?.verb === "release") return call;
   if (open.verb === "read") return open;
   if (dueWish(lease) !== undefined) return call ?? { verb: "read" };
   const blind = open.mode === "hard" && open.seen === undefined;
-  return mayClaim(lease) && !blind ? open : { verb: "read" };
+  if (mayClaim(lease)) return blind ? { verb: "read" } : open;
+  return lease.unansweredClaims > 0 ? { verb: "read" } : call;
 }
 
 export function claimAnswered(
@@ -273,7 +287,7 @@ export function claimAnswered(
     };
     const mail = epoch !== lease.epoch || lease.standing !== "held" ? "hold" : undefined;
     if (lease.leaving !== undefined) return change({ ...held, epoch }, undefined, mail);
-    if (lease.host.kind === "none") return change({ ...lease, wasHeld: true, stray: epoch });
+    if (lease.host.kind === "none") return turnsUp(held, epoch, lease.host.goesBy);
     return change({ ...held, epoch }, { kind: "held" }, mail);
   }
   if (answer.reason === "not_allowed") return deny(lease, true);
@@ -301,16 +315,17 @@ export function readAnswered(
   if (answer.result === "not_allowed") return deny(lease, false);
   if (answer.result === "no_lease") {
     if (isLossOpen) return toldLost(lease);
-    if (lease.epoch !== undefined) {
-      return change(lease.leaving === undefined ? reclaimed(lease, now, random) : lease);
-    }
+    if (lease.leaving !== undefined) return change(lostOnTheWayOut(lease));
+    if (lease.epoch !== undefined) return change(reclaimed(lease, now, random));
     return change(mayClaim(lease) ? claimSoon(lease, now, random) : lease);
   }
   const { holder, holder_epoch: epoch } = answer;
   if (!isHeldBy(lease.me, holder)) {
-    if (lease.epoch === undefined && !mayClaim(lease)) return change(lease);
+    if (lease.epoch === undefined && !mayClaim(lease)) {
+      return change(lease, undefined, holder === null ? undefined : "drop");
+    }
     if (dueWish(before) !== undefined && (before.holderBy === undefined || holder === null)) {
-      return change(withoutHold(lease), undefined, mailOfHold(lease));
+      return change(withoutHold(lease), undefined, holder === null ? mailOfHold(lease) : "drop");
     }
     const isFree = holder === null && !isLossOpen && (isInPlace || lease.epoch === undefined);
     if (isFree && mayClaim(lease)) {
@@ -328,11 +343,14 @@ export function readAnswered(
       mayClaim(lease) && (lease.standing !== "held" || isInPlace) && lease.claim === undefined;
     return change(isUnclaimed ? renewed : lease);
   }
-  if (lease.leaving !== undefined) {
-    return change({ ...lease, epoch, standing: "held" }, undefined, "hold");
-  }
+  if (lease.leaving !== undefined) return turnsUp(lease, epoch, lease.leaving);
+  if (lease.host.kind === "none") return turnsUp(lease, epoch, lease.host.goesBy);
   if (!mayClaim(lease)) return change({ ...lease, stray: epoch });
   return change({ ...renewed, epoch, standing: "kept" }, undefined, "hold");
+}
+
+function turnsUp(lease: Lease, epoch: bigint, leaving: RoleReleaseMode): LeaseChange {
+  return change({ ...lease, epoch, standing: "held", leaving }, undefined, "hold");
 }
 
 function granted(host: Lease["host"]): Lease["host"] {
@@ -368,24 +386,18 @@ export function kept(lease: Lease, now: number): LeaseChange | undefined {
   });
 }
 
-function isKnownLost({ standing, leaving }: Lease): boolean {
-  return leaving !== undefined && standing === "lost";
-}
-
 export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {
-  if (isKnownLost(lease)) return change(lease);
-  if (lease.leaving !== undefined) return holdOver(lease, now);
+  if (lease.leaving !== undefined) return change(lostOnTheWayOut(lease));
   return change(reclaimed(lease, now, random));
 }
 
 export function superseded(before: Lease, now: number): LeaseChange {
-  if (isKnownLost(before)) return change(before);
   const { open } = before;
   const isSoft = open?.verb === "claim" && open.mode === "soft";
   const isAsked = isSoft && outWish(before) !== undefined;
   const asked = isAsked ? { ...withWish(before, "due"), claim: renewal(before, now) } : before;
   const lease = { ...asked, over: before.epoch };
-  if (lease.leaving !== undefined) return holdOver(lease, now);
+  if (lease.leaving !== undefined) return change(lostOnTheWayOut(before));
   return {
     lease: {
       ...withoutHold(lease),
@@ -403,7 +415,11 @@ export function notAllowed(lease: Lease): LeaseChange {
   return deny(lease, true);
 }
 
-export function holderBy(lease: Lease, now: number): LeaseChange {
+export function concluded(lease: Lease, now: number): LeaseChange {
+  const { leaving, standing, unansweredClaims } = lease;
+  if (leaving !== undefined && standing === "lost" && unansweredClaims === 0) {
+    return holdOver(lease, now);
+  }
   if (lease.holderBy === undefined || now < lease.holderBy) return change(lease);
   return toldLost(lease);
 }
@@ -454,7 +470,7 @@ export function rightsChanged(before: Lease, now: number): Lease {
 function change(
   lease: Lease,
   notice?: HoldNotice,
-  mail?: "hold" | "lose",
+  mail?: LeaseChange["mail"],
   isEnd = false
 ): LeaseChange {
   const isLost = notice?.kind === "lost";
@@ -497,7 +513,7 @@ function heldByOther(
 ): LeaseChange {
   const isEnd = outWish(before) !== undefined;
   const lease = isEnd ? withWish(before, "answered") : before;
-  const mail = mailOfHold(lease);
+  const mail = holder === undefined ? mailOfHold(lease) : "drop";
   const free = { ...withoutHold(lease), claim: askedClaim(lease) };
   if (lease.host.kind === "none") return change(free, undefined, mail);
   if (holder?.session !== lease.me.session) {
@@ -526,7 +542,7 @@ function deny(lease: Lease, readDue: boolean): LeaseChange {
       isRefused: true,
       claim: undefined,
       readDue,
-      stray: lease.epoch ?? lease.stray,
+      stray: lease.standing === "lost" ? lease.stray : (lease.epoch ?? lease.stray),
     },
     lease.host.kind === "none" ? undefined : { kind: "not-allowed" },
     mailOfHold(lease)
@@ -539,6 +555,10 @@ function holdOver(lease: Lease, now: number): LeaseChange {
   const free = { ...withoutHold(lease), open: isRelease ? undefined : open };
   const isWanted = lease.host.kind === "wish";
   return change(isWanted ? { ...free, claim: renewal(lease, now) } : free, undefined, "lose");
+}
+
+function lostOnTheWayOut(lease: Lease): Lease {
+  return { ...lease, standing: "lost", over: lease.epoch };
 }
 
 function reclaimed(lease: Lease, now: number, random: () => number): Lease {

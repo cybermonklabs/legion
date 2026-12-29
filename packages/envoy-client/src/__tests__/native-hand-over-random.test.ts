@@ -4,6 +4,7 @@ import { KNOWN } from "../../test/native/envelope-text";
 import { randomFrom } from "../../test/native/random";
 import {
   cut,
+  drop,
   ended,
   giveNext,
   HOST_CALLS_MAX,
@@ -148,9 +149,9 @@ class World {
   #lose(): void {
     this.#read = undefined;
     this.#putOff.clear();
-    this.#ending.clear();
-    this.#state = lose(this.#state);
     const handledElsewhere = this.#draw() < 0.5;
+    if (handledElsewhere) this.#ending.clear();
+    this.#state = handledElsewhere ? drop(this.#state) : lose(this.#state);
     for (const stored of this.#visible())
       if (handledElsewhere && this.#draw() < 0.3) stored.gone = true;
     for (const call of [...this.#open.keys()].reverse()) {

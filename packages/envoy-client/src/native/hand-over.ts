@@ -36,6 +36,7 @@ interface Entry {
 
 export interface HandOver {
   readonly held: boolean;
+  readonly isOfOther: boolean;
   readonly row: readonly Entry[];
   readonly endings: readonly Ending[];
   readonly endedInRead: ReadonlySet<string>;
@@ -58,6 +59,7 @@ const NONE: ReadonlySet<string> = new Set();
 export function newHandOver(): HandOver {
   return {
     held: false,
+    isOfOther: false,
     row: [],
     endings: [],
     endedInRead: NONE,
@@ -91,7 +93,7 @@ export function cut(state: HandOver): HandOver {
 }
 
 export function hold(state: HandOver): HandOver {
-  return { ...cut(state), held: true };
+  return { ...cut(state), held: true, isOfOther: false };
 }
 
 export function lose(state: HandOver): HandOver {
@@ -104,9 +106,12 @@ export function lose(state: HandOver): HandOver {
       ...(place.kind === "open" && since !== undefined ? { since } : {}),
     })),
     held: false,
-    endings: [],
     toldNewer: NONE,
   };
+}
+
+export function drop(state: HandOver): HandOver {
+  return { ...lose(state), isOfOther: true, endings: [] };
 }
 
 export function pushed(state: HandOver): HandOver {
@@ -290,7 +295,7 @@ export function takeAnswer(
   if (item.kind === "gap") {
     return { state: { ...answered, row, savedGap: Math.max(state.savedGap, item.at) } };
   }
-  if (!state.held) return { state: { ...answered, row } };
+  if (state.isOfOther) return { state: { ...answered, row } };
   const { copy, seq } = item.mail;
   const end: Ending =
     typeof word === "string"
