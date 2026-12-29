@@ -57,11 +57,34 @@ func (r awaitedRig) store(guid string, object, epoch, seq int64, stream string, 
 		readerSHA, object, guid, epoch, seq, stream, age)
 }
 
-func (r awaitedRig) storeStatus(guid, sha string, seq int64, age time.Duration) {
+func (r awaitedRig) storeStatus(guid, sha string, created time.Time, seq int64, age time.Duration) {
 	r.t.Helper()
-	r.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at)
-		values ('octo-org/octo-repo', 1, $1, 'status', 91, 'ci/test', 0, $2, $3, $4, $5, now() - $6::interval)`,
-		sha, guid, awaitedStream, seq, cievidence.CopiesStream, age)
+	r.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at, status_created_at)
+		values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/test', 0, $2, $3, $4, $5, now() - $6::interval, $7)`,
+		sha, guid, awaitedStream, seq, cievidence.CopiesStream, age, created)
+}
+
+func (r awaitedRig) answerStatus(guid string) {
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.t.Context(), r.pool, func(tx pgx.Tx) error {
+		if err := SettleReceiptsByStatusVersion(r.t.Context(), tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.t.Context(), `update ci_receipt_debts set claimed_through = 1000, answered_through = raw_seq where delivery_guid = $1`, guid)
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r awaitedRig) debt(guid string) (d receiptDebt, passedOver bool) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq, delivery_guid, status_created_at, status_id, recovery_checked
+		from ci_receipt_debts where delivery_guid = $1`, guid).Scan(&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt,
+		&d.epoch, &d.rawSeq, &d.delivery, &d.statusCreated, &d.statusID, &passedOver); err != nil {
+		r.t.Fatal(err)
+	}
+	return d, passedOver
 }
 
 func (r awaitedRig) lose(phase, reason string) {
@@ -84,7 +107,8 @@ func (r awaitedRig) park(guid string, reason string) {
 // Each uncovered receipt is either in the oldest unread head's age or in the count of those set
 // aside, and one set aside hides no newer one that waits. Each one that the repair lists
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
-// count.
+// count. The claim by itself refuses each of those too, except one that the repair passed over, which
+// only the list leaves out.
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
@@ -129,16 +153,30 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.park(guid, ParkedLockConflict)
 		}, awaitedStream - 1, 150, true, false},
 		{"lost, a commit status whose object was claimed at another head", func() {
-			rig.storeStatus("earlier", strings.Repeat("a", 40), 45, 2*time.Hour)
-			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
-			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
+			rig.storeStatus("earlier", strings.Repeat("a", 40), stamp(0), 45, 2*time.Hour)
+			rig.answerStatus("earlier")
+			rig.storeStatus(guid, readerSHA, stamp(0), 50, 2*time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, true, true},
+		{"lost, a commit status newer than the one claimed at its head", func() {
+			rig.storeStatus("earlier", readerSHA, stamp(0), 45, 2*time.Hour)
+			rig.answerStatus("earlier")
+			rig.storeStatus(guid, readerSHA, stamp(60), 50, 2*time.Hour)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
+		{"from before a lost range, and the repair may read it", func() {
+			copyAt(awaitedStream, 30, 13*time.Hour)
+			rig.lose("ready", "")
+		}, awaitedStream, 30, true, true},
+		{"read past, another message parked at the place it names", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.park("another", ParkedPoison)
+		}, awaitedStream, 50, true, false},
 
-		{"lost, a commit status whose object was claimed at its head", func() {
-			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
-			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
-			rig.storeStatus(guid, readerSHA, 50, time.Hour)
+		{"lost, a commit status that was claimed at its head", func() {
+			rig.storeStatus("earlier", readerSHA, stamp(0), 45, 2*time.Hour)
+			rig.answerStatus("earlier")
+			rig.storeStatus(guid, readerSHA, stamp(0), 50, time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
 		{"lost, and passed over by the repair", func() {
@@ -170,6 +208,10 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("unknown", CIReceiptWindowIncomplete)
 		}, awaitedStream, 50, false, false},
+		{"from before a range that nothing proves", func() {
+			copyAt(awaitedStream, 30, 2*time.Hour)
+			rig.lose("unknown", CIReceiptWindowIncomplete)
+		}, awaitedStream, 30, false, false},
 		{"read past, its message gone from the stream", func() { copyAt(awaitedStream, 50, 13*time.Hour) }, awaitedStream, 50, false, false},
 		{"parked, its message not lost", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
@@ -220,7 +262,34 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			if claimed != row.claimed {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
+			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
+				}
+			}
 		})
+	}
+}
+
+// A claim is of one version of a commit status, so a receipt that names a newer one is still awaited.
+func TestAReceiptOfANewerStatusVersionIsAwaited(t *testing.T) {
+	t.Parallel()
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	rig.lose("ready", "")
+	rig.storeStatus("first", readerSHA, stamp(0), 45, 2*time.Hour)
+	rig.storeStatus("newer", readerSHA, stamp(60), 50, 2*time.Hour)
+	for i, guid := range []string{"first", "newer"} {
+		if read, err := ReadCIReceipts(t.Context(), rig.pool); err != nil || read.Oldest == nil || read.SetAside != int64(i) {
+			t.Fatalf("before the repair claims the %s status, the read is %+v, %v; want it awaited and %d set aside", guid, read, err, i)
+		}
+		debt, _ := rig.debt(guid)
+		if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || !claimed {
+			t.Fatalf("the repair's claim took the %s status: %t, %v; want true", guid, claimed, err)
+		}
+	}
+	if read, err := ReadCIReceipts(t.Context(), rig.pool); err != nil || read.Oldest != nil || read.SetAside != 2 {
+		t.Fatalf("once the repair claimed both, the read is %+v, %v; want none awaited and 2 set aside", read, err)
 	}
 }
 
