@@ -2768,6 +2768,43 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
+  test("a listener redacts only its five newest distinct presented tokens", async () => {
+    const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
+    const recorded = recordFetch([
+      ...Array.from({ length: 5 }, () => jsonResponse([])),
+      new Response(`<p>echoed ${tokens.join(" ")}</p>`, {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    let made = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+      },
+      retry: false,
+      fetch: recorded.fetch,
+    });
+    for (let request = 0; request < 5; request += 1) {
+      expect(await client.listSessions()).toEqual([]);
+    }
+    const error = await client.listSessions().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(recorded.requests.map((request) => request.headers.get("Authorization"))).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (error as Error).message;
+    expect(message).toContain(`echoed ${tokens[0]}`);
+    expect(message).toContain("[redacted]");
+    for (const token of tokens.slice(1)) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
