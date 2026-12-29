@@ -15,8 +15,6 @@
   Its `PostNoticeComment`, whose text ends in the marker of an outbox row and which names an artifact refusal, is refused 403 `NOTICE_DAEMON_REQUIRED`, since that token's session is no daemon's.
   Task custody, launch execution, task waits, prepared-pull checks, run reports and workflow imports reject the control with 403 `RUN_REPORT_FORBIDDEN`.
   Task-form plan selection rejects it with 403 `STEP_WRITER`, checked admission with 403 `STATUS_WRITE_NOT_PERMITTED`, and verified close with 403 `CLOSE_CALLER_FORBIDDEN`.
-  The own-project daemon requests verified close on a separate document-only issue whose default-branch check has a standing pass.
-  The proof reads back its verified disposition and confirms it has no cancellation-fold sequence.
   An upload into another session's conversation is refused 403 `SESSION_SCOPE`;
   and `TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession`, under the tmux runtime with `dispatch_token_broker` on a tmux server of its own: the managing architect's pane runs `dispatch issue-update --status todo` on a triage child of its Legion root in a project under Dispatch's parent-status rule, and Dispatch accepts it as the pane's own session, which the daemon registered at the broker with a key of the pane's own; the same move with the shared bearer is refused 403 `STATUS_WRITE_NOT_PERMITTED`, and with another pane's key the broker trades nothing;
 
@@ -48,6 +46,11 @@ No process argument contains the DSN.
 The export function disables xtrace only for the export.
 The rest of the script keeps the caller's tracing setting.
 `bash -x` prints no DSN credentials.
+
+## Verified close
+
+The own-project daemon requests verified close on a separate document-only issue whose default-branch check has a standing pass.
+The proof reads back its verified disposition and confirms it has no cancellation-fold sequence.
 
 ## Commands at the same time
 
