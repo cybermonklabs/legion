@@ -93,24 +93,33 @@ async function acquireGuard(): Promise<void> {
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
     [errnoFn]: { args: [], returns: FFIType.ptr },
   })
+  const getErrno = lib.symbols[errnoFn]
+  if (getErrno === undefined) {
+    lib.close()
+    throw new Error(`guard errno function ${errnoFn} not found`)
+  }
   const LOCK_EX = 2
   const LOCK_NB = 4
   const EWOULDBLOCK = isLinux ? 11 : 35
   const lockPath = `/tmp/fallback-guard-${pathHash.slice(0, 24)}`
-  const fd = openSync(
-    lockPath,
-    fsConstants.O_CREAT | fsConstants.O_RDWR | fsConstants.O_NOFOLLOW,
-    0o600,
-  )
+  let fd: number
+  try {
+    fd = openSync(
+      lockPath,
+      fsConstants.O_CREAT | fsConstants.O_RDWR | fsConstants.O_NOFOLLOW,
+      0o600,
+    )
+  } catch (e) {
+    lib.close()
+    throw e
+  }
   const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
   if (result === 0) {
     lib.close()
     guardFd = fd
     return
   }
-  // flock failed — read errno to distinguish contention from other errors
-  const getErrno = lib.symbols[errnoFn]
-  if (getErrno === undefined) throw new Error(`guard errno function ${errnoFn} not found`)
+  // flock failed — read errno immediately, then clean up
   const errnoPtr = getErrno()
   const errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
   lib.close()
