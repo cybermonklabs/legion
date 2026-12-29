@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/google/uuid"
@@ -184,6 +185,108 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	replacement, err := st.ReserveTaskLaunch(ctx, next, take.TeamRun, worker.Token)
 	if err != nil || replacement.Launch != 2 || replacement.BindingID == reserved.BindingID {
 		t.Fatalf("replacement = %+v, %v, want a new exact launch after the process ended", replacement, err)
+	}
+}
+
+func TestTaskDeliveryHeldWithGitHubRouteMarkers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		sandbox bool
+		routed  bool
+	}{
+		{name: "tmux_without_route"},
+		{name: "tmux_with_route", routed: true},
+		{name: "sandbox_without_route", sandbox: true},
+		{name: "sandbox_with_route", sandbox: true, routed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := migratedStore(t)
+			seedTaskCustodyIssue(t, st)
+			worker := tmuxClaim("legion-legion-legion-209-implementer")
+			if tc.sandbox {
+				const podUID = "fixture-pod-uid"
+				worker.Locator = &runtime.Locator{
+					Runtime:     runtime.RuntimeSandbox,
+					Claim:       worker.Token,
+					Incarnation: runtime.SandboxIncarnation(podUID, worker.Generation),
+					Sandbox: &runtime.SandboxLocator{
+						Namespace:  "example",
+						Name:       "fixture-issue-pod",
+						PodUID:     podUID,
+						Container:  runtime.IssuePodContainer,
+						Generation: worker.Generation,
+					},
+					GitHubRoleSessions: tc.routed,
+				}
+			} else if tc.routed {
+				worker.Locator.GitHubEnrollmentThumbprint = "fixture-launch-key-thumbprint"
+			}
+			launching := worker
+			launching.State, launching.Locator = supervise.StateLaunching, nil
+			launching.Session, launching.SessionFile = "", ""
+			if _, err := st.PutClaim(ctx, launching); err != nil {
+				t.Fatalf("write the launching claim: %v", err)
+			}
+			take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+			if err != nil {
+				t.Fatalf("reserve the take: %v", err)
+			}
+			attempt := uuid.NewString()
+			if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+				t.Fatalf("record the take: %v", err)
+			}
+			key := claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: attempt, Launch: 1}
+			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+			if err != nil {
+				t.Fatalf("reserve the launch: %v", err)
+			}
+			if tc.sandbox {
+				err = st.BindTaskProcessAt(ctx, launch, *worker.Locator)
+			} else {
+				err = st.BindTaskProcess(ctx, launch, worker.Generation)
+			}
+			if err != nil {
+				t.Fatalf("bind the process: %v", err)
+			}
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatalf("write the registered worker: %v", err)
+			}
+			if err := st.RecordTaskSession(ctx, launch, worker.Session); err != nil {
+				t.Fatalf("record the launch session: %v", err)
+			}
+
+			held, err := TaskDeliveryHeld(ctx, st.Pool(), key, launch.TaskLaunchProof, worker.Token, worker.Generation, worker.Session)
+			if err != nil || !held {
+				t.Errorf("TaskDeliveryHeld for the active delivery = %t, %v, want true, nil", held, err)
+			}
+			held, err = TaskDeliveryHeld(ctx, st.Pool(), key, launch.TaskLaunchProof, worker.Token, worker.Generation, "another-session")
+			if err != nil || held {
+				t.Errorf("TaskDeliveryHeld for another session = %t, %v, want false, nil", held, err)
+			}
+			held, err = st.TaskProcessHeld(ctx, worker)
+			if err != nil || !held {
+				t.Errorf("TaskProcessHeld for the active process = %t, %v, want true, nil", held, err)
+			}
+
+			saved, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+			if err != nil {
+				t.Fatalf("read the exact task launch: %v", err)
+			}
+			if !reflect.DeepEqual(saved.ProcessLocator, worker.Locator) {
+				t.Errorf("exact launch recovered locator %+v, want %+v", saved.ProcessLocator, worker.Locator)
+			}
+			launches, err := st.TaskClaimLaunches(ctx, worker.Token)
+			if err != nil || len(launches) != 1 {
+				t.Fatalf("recover the claim's launch: got %d launches, %v, want one", len(launches), err)
+			}
+			recovered := launches[0]
+			if recovered.TaskLaunch != key || recovered.TaskLaunchProof != launch.TaskLaunchProof ||
+				recovered.ProcessGeneration != worker.Generation || !reflect.DeepEqual(recovered.ProcessLocator, worker.Locator) {
+				t.Errorf("recovered launch %+v, want the original binding at process locator %+v", recovered, worker.Locator)
+			}
+		})
 	}
 }
 
