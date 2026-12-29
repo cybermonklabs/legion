@@ -14,6 +14,14 @@ import {
   marker,
   prepareCodex,
 } from "./host-records-codex-host";
+import {
+  codexCorrectedWords,
+  codexKilledAfterTheHook,
+  codexKilledAtTheTake,
+  codexLateWhileDispatchIsAway,
+  codexOtherModeAfterTheUpgrade,
+  codexRetryWithItsOwnKey,
+} from "./host-records-codex-later-copies";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { podRun } from "./host-records-codex-pod";
@@ -40,6 +48,7 @@ import { type LineSession, lineStopsNothing } from "./host-records-line-stops-no
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
+import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
 import { roleMessage } from "./host-records-role";
 import {
   agedRecords,
@@ -643,6 +652,32 @@ export class CodexScenarios {
       capture: (label) => host.capture(label),
     };
   }
+  private retryOf(host: CodexHost): RetrySession {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tag: marker,
+      works: async () => {
+        const busy = marker("works");
+        this.model.hold(busy);
+        await host.type(busy);
+        await until("the held turn to reach the model", () =>
+          this.model.requests.some(({ latest }) => latest.includes(busy)) ? true : undefined
+        );
+        return () => this.model.release(busy);
+      },
+      rows: async (words) => {
+        await host.idle();
+        return host.shown(words).map(({ text }) => text);
+      },
+      restart: async () => {
+        await host.kill();
+        await host.resume();
+      },
+      capture: (label) => host.capture(label),
+    };
+  }
   private lineOf(host: CodexHost): LineSession {
     const withATool = (words: string): string => `${words} HOST-RECORDS-TOOL:${randomUUID()}:1`;
     return {
@@ -843,6 +878,9 @@ export class CodexScenarios {
         case "handled/answer-waits":
           await runAnswers(schedule.name, codexSessions(this), ["question"], dir);
           break;
+        case "handled/retry-in-the-other-mode":
+          await retriedInTheOtherMode(this.retryOf(await this.started(dir)));
+          break;
         case "handled/later-attempts":
           await this.laterAttempts(await this.started(dir));
           break;
@@ -870,6 +908,7 @@ export class CodexScenarios {
         case "handled/pod-thread-unloaded":
         case "handled/pod-thread-unloaded-own-process":
         case "handled/pod-thread-unloaded-queued":
+        case "handled/pod-thread-unloaded-queued-shared":
         case "handled/pod-thread-deleted":
         case "handled/pod-thread-archived":
         case "handled/pod-turn-interrupted":
@@ -887,6 +926,24 @@ export class CodexScenarios {
           break;
         case "handled/codex-go-back":
           await goBack(this, dir);
+          break;
+        case "upgrade/killed-after-the-hook":
+          await codexKilledAfterTheHook(this, dir);
+          break;
+        case "upgrade/killed-at-the-take":
+          await codexKilledAtTheTake(this, dir);
+          break;
+        case "upgrade/other-mode-after-the-upgrade":
+          await codexOtherModeAfterTheUpgrade(this, dir);
+          break;
+        case "handled/retry-with-its-own-key":
+          await codexRetryWithItsOwnKey(this, dir);
+          break;
+        case "handled/corrected-words":
+          await codexCorrectedWords(this, dir);
+          break;
+        case "handled/late-while-dispatch-is-away":
+          await codexLateWhileDispatchIsAway(this, dir);
           break;
         case "upgrade/legacy-takeover":
           await legacyTakeover(this, dir);
