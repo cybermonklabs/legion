@@ -2,12 +2,17 @@ package joblogrefusals
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // recordsOf answers Scan's records for lines, one a line, each as "class credential request
@@ -487,5 +492,147 @@ func TestARecordWhosePrintNamesItsRequestIsToldByIt(t *testing.T) {
 	}
 	if want := []string{"primary installation:4242424242 " + id + " request"}; !slices.Equal(got, want) {
 		t.Errorf("records %q, want %q", got, want)
+	}
+}
+
+// Two prints of one step, on lines one after the other and naming no request ID, are one answer
+// only where each one's own evidence decides the same class (decide, the rule a group is decided
+// by). A read GitHub refused for a permission and the fallback read of another credential GitHub
+// refused for a limit print one URL and one status, and are two answers: joined, the pair was
+// decided by the permission rule of the first and gave no record at all, so a job that was refused
+// read clean (POLL's red team on 7c40dc78, section 4 item 1). A reprint of one answer, whose two
+// lines decide one class, is still one record (the second case; the whole reprint rule is
+// TestARefusalPrintedTwiceInItsStepIsOneRecord). Mutant m-JOINCLASS (two prints joined whatever
+// their own classes are, as before): the first case reads no record; fails.
+func TestTwoAnswersOfDifferentClassesAreNeverOneRecord(t *testing.T) {
+	const url = "https://api.github.com/repos/acme/widgets"
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"a permission answer and a limit's refusal of one URL", stamped("03:00:01",
+			"initial read for "+url+" failed: HTTP 403: Resource not accessible by integration",
+			"fallback read for "+url+" failed: HTTP 403: Forbidden. retry-after: 60"),
+			[]string{Secondary + " " + UnknownCredential + "  " + IdentityLine}},
+		{"one answer printed twice, both lines of one class", stamped("03:00:01",
+			"read of "+url+" failed: HTTP 403 Forbidden",
+			"wrote the note: read of "+url+" failed: HTTP 403 Forbidden. The step waits."),
+			[]string{Unclassified + " " + UnknownCredential + "  " + IdentityEcho}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
+				[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A failed job whose log holds a permission answer and, on the next line, an independent refusal of
+// the same URL is refused, and its refusal is written, although its receipt says "0 whole": a
+// receipt counts the marks a step kept, never the refusals a log shows, and a job with a record is
+// never clean. Before the class check, the two lines were one group, the group decided no refusal,
+// and the job read clean with no line written (POLL's red team on 7c40dc78, section 4 item 1).
+// Mutant m-JOINCLASS: the job reads clean and writes no refusal line; fails.
+func TestAJobWhoseRefusalFollowsAPermissionDenialIsNeverClean(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const url = "https://api.github.com/repos/acme/widgets"
+	jobLog := strings.Join(slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01",
+		"initial read for "+url+" failed: HTTP 403: Resource not accessible by integration",
+		"fallback read for "+url+" failed: HTTP 403: Forbidden. retry-after: 60"),
+		[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."}), "\n") + "\n"
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, receipt) values
+		(84, 'example/widgets', 94, 1, '0 whole')`); err != nil {
+		t.Fatal(err)
+	}
+	var written bytes.Buffer
+	registry := metrics.New()
+	reader := &Reader{DB: pool, GitHub: &fakeLogs{logs: map[int64]string{84: jobLog}},
+		Log: slog.New(slog.NewJSONHandler(&written, nil)), Reads: ReadsCounter(registry)}
+	reader.Pass(t.Context())
+	var lines []logLine
+	for _, line := range logLines(t, &written) {
+		if line.Msg == RefusalMsg || line.Msg == UnreadMsg {
+			lines = append(lines, logLine{Msg: line.Msg, JobID: line.JobID, Class: line.Class, Credential: line.Credential, Result: line.Result})
+		}
+	}
+	if want := []logLine{{Msg: RefusalMsg, JobID: 84, Class: Secondary, Credential: UnknownCredential}}; !slices.Equal(lines, want) {
+		t.Errorf("the reader wrote %+v, want %+v", lines, want)
+	}
+	counted := string(registry.Text("envoy_dispatch_job_log_reads_total"))
+	for _, want := range []string{`result="refused"} 1`, `result="clean"} 0`} {
+		if !strings.Contains(counted, want) {
+			t.Errorf("the reads counter lacks %s:\n%s", want, counted)
+		}
+	}
+}
+
+// A LIMIT this reader does not fix, written down here so that a reader of its records knows it: a
+// client's own status line and another client's refusal of another host on the next line are folded
+// into one print (continues), and that print's record counts GitHub's 429. "gh: HTTP 404" before
+// the registry's own 429 reads one record, where that line of the registry alone reads none (the
+// second case, the control; TestOnlyTheLinesOfAnAnswerNameItsHost holds the host rule). It is an
+// over-count of GitHub's refusals, never a refusal dropped (POLL's red team on 7c40dc78, section 4
+// item 3). This test pins the bound, and is no rule to keep: a reader that tells an independent
+// client's status line from gh's own answer before it folds may change both rows.
+func TestALineOfAnotherClientFoldsIntoTheGhLineBeforeIt(t *testing.T) {
+	const registry429 = "curl: (22) The requested URL returned error: 429 (https://registry.example.com/v2/)"
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"gh's bare status and the other client's line after it", stamped("03:00:01", "gh: HTTP 404", registry429),
+			[]string{Unclassified + " " + UnknownCredential + "  " + IdentityLine}},
+		{"the other client's line alone", stamped("03:00:01", registry429), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
+				[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A LIMIT this reader does not fix, written down here so that a reader of its records knows it: the
+// URLs of a line are read as the request's own, and no rule tells a step's own words from GitHub's
+// within one line, so a step that appends its help URL to GitHub's diagnostic on that line names
+// another host for the answer and its refusal is counted nowhere (POLL's red team on 7c40dc78,
+// section 4 item 3). The operator action is the second case: print the step's help on its own line,
+// where the reader folds it into GitHub's print and reads the refusal (the control). This test pins
+// the bound, and is no rule to keep.
+func TestAStepsOwnUrlOnGitHubsLineTakesTheAnswerAway(t *testing.T) {
+	const words = "gh: API rate limit exceeded for installation ID 4242. (HTTP 403)"
+	const help = "see https://docs.example.org/ci/recovery"
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"the step's help URL on GitHub's own line", stamped("03:00:01", words+" "+help), nil},
+		{"the step's help on its own line", stamped("03:00:01", words, help),
+			[]string{Primary + " installation:4242  " + IdentityLine}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
+				[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
 	}
 }
