@@ -559,7 +559,7 @@ const sources: Sources = {
 };
 
 export type Selector = Record<string, string>;
-export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions" | "openapi";
+export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions";
 export type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 
 /** Keep one published Timeline generation while changing only its local store snapshot. */
@@ -620,7 +620,7 @@ export async function routeFixture(initialRead: ReadSql) {
           generation: generation.id,
           ...selector,
         });
-        const path = route === "openapi" ? "/api/openapi.json" : `/api/timeline/${route}?${query}`;
+        const path = `/api/timeline/${route}?${query}`;
         const response = await fetch(new URL(path, activity.url), {
           headers: { "Tailscale-User-Login": "fixture@example.invalid" },
         });

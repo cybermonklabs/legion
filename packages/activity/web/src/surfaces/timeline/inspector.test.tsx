@@ -678,12 +678,17 @@ const hostCoverageCases: {
   coverage: Coverage[];
   label?: RegExp;
   detail?: string;
+  withheldThrough?: string;
 }[] = [
   { name: "complete with another host held", coverage: [otherTranscript, completeTranscript] },
   {
     name: "held",
-    coverage: [{ ...completeTranscript, through: null, state: "partial", detail: heldDetail }],
+    coverage: [
+      { ...completeTranscript, through: lagThrough, state: "partial", detail: heldDetail },
+    ],
+    label: /partial/i,
     detail: heldDetail,
+    withheldThrough: "17:43",
   },
   {
     name: "finite lag",
@@ -720,7 +725,7 @@ test.each(
   ])
 )(
   "Skills uses selected-host response coverage when $name (comparison read: $read)",
-  ({ coverage, label, detail, read }) => {
+  ({ coverage, label, detail, withheldThrough, read }) => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     const params = {
       issue: issue.key,
@@ -772,6 +777,7 @@ test.each(
       expect(status?.textContent).not.toMatch(/no tool calls/i);
       if (label) expect(status?.textContent).toMatch(label);
       if (detail) expect(status?.textContent).toContain(detail);
+      if (withheldThrough) expect(status?.textContent).not.toContain(withheldThrough);
     }
   }
 );

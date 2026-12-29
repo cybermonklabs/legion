@@ -237,15 +237,13 @@ function SkillEvidence({
     callsObserved === null ? skillTranscriptCoverage(coverage, host) : undefined;
   const hostCoverage = coverage.find((row) => row.source === "transcripts" && row.host === host);
   const hostState = hostCoverage?.state ?? "unknown";
-  const hostBoundary =
-    hostState === "partial" && hostCoverage?.through
-      ? `Transcripts are complete through ${stamp(hostCoverage.through)} UTC.`
-      : null;
   const hostIssue =
     hostState === "complete"
       ? null
-      : [hostBoundary, hostCoverage?.detail].filter(Boolean).join(" ") ||
-        "Transcript import coverage is unknown for this host.";
+      : hostCoverage?.detail ||
+        (hostState === "partial" && hostCoverage?.through
+          ? `Transcripts are complete through ${stamp(hostCoverage.through)} UTC.`
+          : "Transcript import coverage is unknown for this host.");
   const inventoryIssue = coverage.find(
     (row) => row.source === skillOfferInventoryUnknownSource && row.host === host
   )?.detail;

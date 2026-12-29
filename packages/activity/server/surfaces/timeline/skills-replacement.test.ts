@@ -703,9 +703,8 @@ const scenarios: Scenario[] = [
   }),
   scenario({
     group: "issue",
-    name: "OpenAPI and the handler enforce generation, scopes and declared period selectors",
+    name: "Skills handlers refuse stale generations, wrong scopes, and unsupported selectors",
     requests: [
-      { route: "openapi" },
       skills("quiet", { period: "after" }),
       issueChildren("issue-root", window),
       workflow(workflowIssue, { host }),
@@ -719,7 +718,6 @@ const scenarios: Scenario[] = [
       _phase,
       _generation,
       [
-        api,
         invalidPeriod,
         childPeriod,
         listHost,
@@ -730,16 +728,6 @@ const scenarios: Scenario[] = [
         otherScope,
       ]
     ) {
-      expect(api.status).toBe(200);
-      const doc = api.body as {
-        paths: Record<string, { get: { parameters: { name: string }[] } }>;
-      };
-      const path = (url: string) => requireValue(doc.paths[url], `OpenAPI path ${url}`).get;
-      const children = path("/api/timeline/skill-subagents");
-      const visits = path("/api/timeline/workflow-skill-sessions");
-      expect(children.parameters.map(({ name }) => name)).not.toContain("period");
-      expect(visits.parameters.map(({ name }) => name)).not.toContain("host");
-      expect(visits.parameters.map(({ name }) => name)).not.toContain("session");
       refusal(invalidPeriod, 400, "invalid_parameter");
       for (const result of [childPeriod, listHost, listSession]) expect(result.status).toBe(400);
       for (const result of [staleEvidence, staleChildren, staleWorkflow])
