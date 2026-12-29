@@ -21,7 +21,7 @@ var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
-		"ask.opened event records asked_of. under names the node of the issue's conversation tree the ask is written under: the issue itself, dispatch://KEY, or the dispatch:// address of an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included; the ask then stands under it by one part_of, and the answer and the ask.opened event repeat its canonical address in under.",
+		"ask.opened event records asked_of. under names the node of the issue's conversation tree the ask is written under: the issue itself, dispatch://KEY, or the dispatch:// address of an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included; the ask then stands under it by one part_of, and the answer and the ask.opened event repeat its canonical address in under. after, sent with under, names the node right above the ask's place among the nodes that stand right under under, or under itself for the first place; the ask keeps that place whatever is written later, and without after it stands after every node under under made before it. An after that names no such node the caller can read is 400 UNDER_INPUT.",
 	Handler:    (*server).createAsk,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: scopeProject,
