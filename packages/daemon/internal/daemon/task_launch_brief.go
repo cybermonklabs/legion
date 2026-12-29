@@ -156,9 +156,6 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 }
 
 func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, confirmed report.Confirmation) {
-	if !taskUsesReviewRange(attempt.Definition) {
-		return
-	}
 	if comparison := confirmed.ReviewComparison; comparison != nil {
 		if comparison.PreviousReceipt == "" {
 			return
