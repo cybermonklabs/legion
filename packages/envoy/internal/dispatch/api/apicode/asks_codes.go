@@ -44,7 +44,7 @@ var (
 )
 
 var (
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email; or a session move's input is invalid, for example its sandbox_uid, session_id, person or generation.")
+	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or a hand-on's asked_of is empty; or a session move's input is invalid, for example its sandbox_uid, session_id, person or generation.")
 
 	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest, "The document's ask content breaks the rules for ask blocks.")
 	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest, "An ask list's state is not all, open or answered.")

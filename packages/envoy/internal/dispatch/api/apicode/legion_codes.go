@@ -39,7 +39,7 @@ var (
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable, "A stored answer of a release whose test handoff waited for its issue's check states and found them unsettled: no handler of this build makes it, but a repeat under the same Idempotency-Key replays it. Retry under a new key.")
 
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest, "The input of the step record or attestation is invalid; the error names the member.")
-	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The writer may not write this step record, plan or attestation: only a Legion daemon writes them, except that a person writes an acceptance run of an issue it is the assignee of, and changes only a run it made.")
+	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The writer may not write this step record, plan or attestation: only a Legion daemon writes them, except that the issue's assignee writes the fields an acceptance has on a run of role acceptance and kind step, through the step's own route or its commit-set, and changes only a run it made.")
 	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict, "The step record belongs to another issue.")
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest, "The plan's input is invalid; the error names the member.")
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict, "The plan belongs to another issue.")

@@ -74,7 +74,7 @@ var (
 	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest, "The agent token id in the path is not a whole UUID.")
 	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized, "The personal agent token is past its expiry; its owner mints a new one in Settings.")
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized, "The personal agent token has been revoked.")
-	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change gives none, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")
+	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change omits scopes, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")
 )
 
 var (
@@ -103,7 +103,7 @@ var (
 // The codes of the identity layer.
 var (
 	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized, "The request proves no person: for example no valid sign-in cookie or header, a session that has ended, or a person whose membership has ended or was never recorded.")
-	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The sign-in issuer could not be reached when the request needed it, for example to start or finish a sign-in, to confirm a lapsed membership, or, under IAP, to read the keys that verify the request's assertion. A sign-in the person already holds is kept, and a request after the issuer answers is served.")
+	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The sign-in issuer could not be reached when the request needed it, for example to start or finish a sign-in, to confirm a lapsed membership, or, under IAP, to read the keys that verify the request's assertion. A sign-in the person already holds is kept; send the request again once the issuer answers, and start an unfinished sign-in again.")
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError, "Dispatch failed to resolve the person the request comes from for another reason, such as a server with no identity service.")
 )
 

@@ -1,6 +1,7 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
 // A code /api/v2 answers carries its meaning as the last argument of its declaration (Meaning):
-// the text of its name's entry in ProblemTypes.
+// its part of its name's entry in ProblemTypes, which joins the meanings of the codes that share
+// the name.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
