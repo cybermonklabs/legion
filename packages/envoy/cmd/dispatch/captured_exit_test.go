@@ -302,17 +302,19 @@ func TestShutdownJoinsTheDeliveryResumeBeforeTheAPIConsumers(t *testing.T) {
 			record("consumers")
 			close(consumersStarted)
 		}},
-		waitFill:   noJoin,
-		waitCounts: noJoin,
-		waitShares: noJoin,
-		waitCancel: noJoin,
-		waitPush:   noJoin,
+		waitFill:       noJoin,
+		waitCounts:     noJoin,
+		waitShares:     noJoin,
+		waitCancel:     noJoin,
+		waitMergeReads: noJoin,
+		waitMergeBot:   noJoin,
+		waitPush:       noJoin,
 	}
 	deferredIndexesDone := make(chan struct{})
 	close(deferredIndexesDone)
 	drained := make(chan struct{})
 	close(drained)
-	joined, _ := startJoins(drained, state.backgroundSteps(new(sync.WaitGroup), noJoin, deferredIndexesDone), noJoin)
+	joined := startJoins(drained, state.backgroundSteps(new(sync.WaitGroup), noJoin, deferredIndexesDone)).joined
 	t.Cleanup(func() {
 		releaseResume()
 		testwait.ReceiveInCleanup(t, "the shutdown joins at cleanup", joined)
@@ -334,5 +336,78 @@ func TestShutdownJoinsTheDeliveryResumeBeforeTheAPIConsumers(t *testing.T) {
 	defer mu.Unlock()
 	if got, want := strings.Join(order, ", "), "delivery_resume, consumers"; got != want {
 		t.Fatalf("the shutdown joins ran %s, want %s", got, want)
+	}
+}
+
+func TestNonNormalFinishJoinsEveryProducerBeforeTheAPIWait(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"outbox", "relay", "publisher", "private_projects", "non_github", "announcer_requests"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
+			background, sourceClosed := make(chan struct{}), make(chan struct{})
+			state := &startupState{
+				stopCIPolling:           func() { t.Error("non-normal finish ran the normal-only CI finalizer") },
+				stopGitHubRate:          func() { t.Error("non-normal finish ran the normal-only rate finalizer") },
+				closeReceipts:           func() { t.Error("non-normal finish ran the normal-only receipt finalizer") },
+				privateProjectsCaptured: func() { t.Error("non-normal finish captured the private-projects transport") },
+				background: api.Background{Wait: func() {
+					select {
+					case <-held:
+					default:
+						t.Error("the API wait started before the held producer returned")
+					}
+					close(background)
+				}},
+				closeAgentStream: func() { close(sourceClosed) },
+			}
+			work := &state.nonGitHubBodies
+			switch kind {
+			case "outbox":
+				state.outboxStopped = held
+			case "private_projects":
+				state.privateProjectsStopped = held
+			default:
+				switch kind {
+				case "relay":
+					work = &state.relayWork
+				case "publisher":
+					work = &state.publisherProducers
+				case "announcer_requests":
+					work = &state.announcerRequests
+				}
+				if !work.Go(func() { <-held }) {
+					t.Fatal("the producer owner refused work before shutdown")
+				}
+			}
+			ids, done := make(chan uint64, 1), make(chan struct{})
+			go func() {
+				defer close(done)
+				ids <- goroutinetest.ID()
+				state.normalIdleContinuation().finishBackground()
+			}()
+			t.Cleanup(func() {
+				release()
+				testwait.ReceiveInCleanup(t, "the non-normal background finish at cleanup", done)
+			})
+			id := testwait.Receive(t, "the non-normal background finish to start", ids)
+			testwait.Until(t, "the non-normal background finish to wait for "+kind, func() (string, bool) {
+				select {
+				case <-background:
+					t.Fatal("the API wait started while the producer was held")
+				default:
+				}
+				trace, live := goroutinetest.Trace(id)
+				header, _, _ := strings.Cut(trace, "\n")
+				return trace, live && !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable") &&
+					strings.Contains(trace, ".normalIdleContinuation.func2(")
+			})
+			release()
+			testwait.Receive(t, "the non-normal background finish after the producer returned", done)
+			testwait.Receive(t, "the common API wait after the producer returned", background)
+			testwait.Receive(t, "the common agent-stream cleanup after the API wait", sourceClosed)
+		})
 	}
 }

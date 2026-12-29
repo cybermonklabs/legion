@@ -9,13 +9,17 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/metrics",
+        "@org_golang_x_net//http/httpguts",
     ],
 )
 
 go_test(
     name = "httpanswer_test",
     size = "small",
-    srcs = ["httpanswer_test.go"],
+    srcs = [
+        "httpanswer_test.go",
+        "moments_test.go",
+    ],
     embed = [":httpanswer"],
     deps = [
         "//packages/envoy/clock/clocktest",

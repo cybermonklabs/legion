@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 type AuthCallout struct {
@@ -23,15 +24,8 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
-// privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
-// render writes before its one server_tags line too (stepTagLines).
 const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
 
-// stepTagLines are the lines a layout step's render ends with in place of privateProjectsTagLines:
-// the step's tag (natslayout.StepTag), which Cipher's placement reads from each authorization
-// request, in one server_tags line beside the private-projects tag when the hub has one, since
-// nats-server's parser keeps only the last of two server_tags keys (conf/parse.go at v2.15.4).
-// They are part of CalloutLines, so a change of step rolls the clustered hub's pods.
 func stepTagLines(step natslayout.Step, private bool) string {
 	comment := "# this hub renders the account layout step " + string(step) + ": nats-server names its tag in each authorization request it sends the auth service\n"
 	tags := []string{natslayout.StepTag(step)}
@@ -144,15 +138,18 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account), tail, "  timeout: 2\n"
+	return a.Callout.block(a.Users, account, a.LoginLevel), tail + a.loginLevelMetadata(), "  timeout: 2\n"
 }
 
-func (c AuthCallout) block(users []User, account string) string {
+func (c AuthCallout) block(users []User, account string, level *int) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
 			keys = append(keys, u.NKey)
 		}
+	}
+	if level != nil {
+		keys = append(keys, natslevel.UserName(*level))
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
 	text := "  auth_callout {\n" +

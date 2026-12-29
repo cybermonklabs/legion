@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -168,6 +169,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		kv := s.kv()
 		listed, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) ([]string, error) {
 			state, err := kv.ReadStreamState(ctx)
+			eventline.APIError("Store.recordsOnLeader", "STREAM.INFO", err)
 			if err != nil {
 				return nil, err
 			}
@@ -183,11 +185,13 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 	}
 	var heads []contracts.CIHead
 	for _, key := range keys {
-		if tokens := strings.Split(key, "."); len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") {
+		tokens := strings.Split(key, ".")
+		if len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") ||
+			!strings.EqualFold(tokens[0], cievidence.Segment(owner)) || !strings.EqualFold(tokens[1], cievidence.Segment(repo)) {
 			continue
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) { return kvwatch.ReadListed(ctx, kv, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

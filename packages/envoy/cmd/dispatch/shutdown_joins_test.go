@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,17 +16,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestShutdownJoinsDetachedWorkARequestStartsAfterTheBackgroundWait(t *testing.T) {
+func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
@@ -60,25 +61,30 @@ func TestShutdownJoinsDetachedWorkARequestStartsAfterTheBackgroundWait(t *testin
 	}()
 	testwait.Receive(t, "the request to start", entered)
 
-	backgroundJoined, done := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		shutdown(clock.Real(), shutdownPlan{
-			server: server, documents: documentService, pool: database.Pool,
-			background: []shutdownStep{{"api", func() {
-				detached.Wait()
-				close(backgroundJoined)
-			}}},
-			closeAfterDrain: detached.Close, running: noneRunning, deregister: func() {}, httpDrain: quickHTTPDrain, probes: shutdownProbes(0),
+			server: server, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", detached.Wait}},
+			stopAdmission: detached.Stop, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Time{})
 	}()
-	testwait.Receive(t, "the background wait to return with the request still in flight", backgroundJoined)
+	_ = testwait.Until(t, "HTTP's drain to close the listener with the request still in flight", func() (error, bool) {
+		conn, err := net.Dial("tcp", listener.Addr().String())
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err, err != nil
+	})
+	if detached.Stopped() {
+		t.Fatal("shutdown stopped detached admission while HTTP still drained, before its drain bound")
+	}
 	close(finish)
 	testwait.Receive(t, "the request to start its detached work", started)
 	testwait.Until(t, "shutdown to stop detached admission once HTTP drained", func() (string, bool) {
 		select {
 		case <-done:
-			t.Fatal("shutdown returned while the detached work a request started after the background wait still ran")
+			t.Fatal("shutdown returned while the detached work a request started as HTTP drained still ran")
 		default:
 		}
 		return "detached admission still open", detached.Stopped()
@@ -101,53 +107,73 @@ func TestShutdownJoinsDetachedWorkARequestStartsAfterTheBackgroundWait(t *testin
 	}
 }
 
+func shutdownStateOf(router interruptRouter) *startupState {
+	none := func() {}
+	return &startupState{
+		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
+		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
+		waitFill: none, waitCounts: none, waitShares: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+	}
+}
+
+func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T) {
+	t.Parallel()
+	router := newInterruptRouter(t, agentstream.NewMemory())
+	database := router.database
+	state := shutdownStateOf(router)
+	joining, release := make(chan struct{}), make(chan struct{})
+	releaseJoin := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseJoin)
+	state.background.Wait = func() {
+		close(joining)
+		<-release
+		router.background.Wait()
+	}
+
+	router.stop()
+	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	router.background.ArmExit(exitDeadline)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), nil, func() {}), exitDeadline)
+	}()
+	t.Cleanup(func() {
+		releaseJoin()
+		testwait.Receive(t, "shutdown to return at the test's end", done)
+	})
+	select {
+	case <-joining:
+	case <-done:
+		t.Fatal("shutdown returned without waiting for the API's work")
+	case <-testwait.Context(t).Done():
+		t.Fatal("shutdown never called the API's Wait")
+	}
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("the pool closed while the API's Wait was held: %v", err)
+	}
+
+	releaseJoin()
+	testwait.Receive(t, "shutdown to return once the API's Wait returned", done)
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
+		t.Fatal("shutdown left the pool open after the API's Wait returned")
+	}
+}
+
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDatabase(t *testing.T) {
-	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(context.Background(), "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
-	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
-	relay.freeze()
+	pool, documentService := silentDatabase(t)
 	var detached duty.Work
 	detached.Go(func() { _, _ = pool.Exec(context.Background(), "select 1") })
 	waitForAConnectionInUse(t, pool, "the detached work's statement taking the shared connection")
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	began := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
-	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	probes := shutdownProbes(0)
-	probes.clock = fake
-	server := &http.Server{Handler: http.NotFoundHandler()}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		shutdown(fake, shutdownPlan{
-			server: server, documents: documentService, pool: pool, background: []shutdownStep{{"api", detached.Wait}},
-			intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", func() {}}}}, closeAfterDrain: detached.Close,
-			running: func() map[string]int { return map[string]int{"detached": detached.Running()} }, deregister: func() {},
-			httpDrain: httpDrainBeforeDocuments, probes: probes,
-		}, exitDeadline)
-	}()
-	step := func(what string, at time.Time) {
-		t.Helper()
-		if awaitArmedUnlessReturned(t, fake, done, fmt.Sprintf("the shutdown to arm %s, %v after it began, on the fake clock", what, at.Sub(began)), at) {
-			t.Fatalf("the shutdown returned %v after it began, before it armed %s", fake.Now().Sub(began), what)
-		}
-		fake.Set(at)
-	}
-	at := began
-	for probe := 1; probe <= silentProbes; probe++ {
-		if probe > 1 {
-			at = at.Add(probes.pause)
-			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
-		}
-		at = at.Add(probes.probeTimeout)
-		step(fmt.Sprintf("probe %d's bound", probe), at)
-	}
-	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed with the detached work still held", silentProbes), done)
+	shutdownOnASilentDatabase(t, shutdownPlan{
+		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", detached.Wait}},
+		intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", func() {}}}}, stopAdmission: detached.Stop,
+		running: func() map[string]int { return map[string]int{"detached": detached.Running()} }, deregister: func() {},
+	}, "the detached work still held", false)
 	if !strings.Contains(logged.String(), `"msg":"dispatch: exit with database connections still in use once the database stopped answering"`) {
 		t.Errorf("the shutdown did not say it exits because the database stopped answering:\n%s", logged.String())
 	}
@@ -164,51 +190,41 @@ func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDat
 	t.Logf("shutdown logged: %s", line)
 }
 
+func TestTheSilenceWarningNamesOneSequentialStepAtATime(t *testing.T) {
+	t.Parallel()
+	steps := make([]shutdownStep, 20000)
+	for index := range steps {
+		steps[index] = shutdownStep{fmt.Sprintf("step_%d", index), runtime.Gosched}
+	}
+	drained := make(chan struct{})
+	close(drained)
+	joins := startJoins(drained, steps)
+	for scans := 1; ; scans++ {
+		if waiting := joins.waiting(); len(waiting) > 1 {
+			t.Fatalf("scan %d of the joins named %q, want at most one of the steps that run one after the other", scans, waiting)
+		}
+		select {
+		case <-joins.joined:
+			t.Logf("%d scans of the joins named at most one step each", scans)
+			return
+		default:
+		}
+	}
+}
+
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestAfterTheDatabaseFallsSilentTheIntakeStopOnExitLeavesTheHeldIntakeToShutdown(t *testing.T) {
-	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(context.Background(), "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
-	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
-	relay.freeze()
+	pool, documentService := silentDatabase(t)
 	release := make(chan struct{})
 	t.Cleanup(sync.OnceFunc(func() { close(release) }))
 	intakes := &intakeJoin{steps: []shutdownStep{{"delivery_intakes", sync.OnceFunc(func() { <-release })}}}
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	began := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
-	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	probes := shutdownProbes(0)
-	probes.clock = fake
-	server := &http.Server{Handler: http.NotFoundHandler()}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		shutdown(fake, shutdownPlan{
-			server: server, documents: documentService, pool: pool, background: []shutdownStep{{"api", func() {}}}, intakes: intakes,
-			closeAfterDrain: func() {}, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: probes,
-		}, exitDeadline)
-	}()
-	step := func(what string, at time.Time) {
-		t.Helper()
-		if awaitArmedUnlessReturned(t, fake, done, fmt.Sprintf("the shutdown to arm %s, %v after it began, on the fake clock", what, at.Sub(began)), at) {
-			t.Fatalf("the shutdown returned %v after it began, before it armed %s", fake.Now().Sub(began), what)
-		}
-		fake.Set(at)
-	}
-	at := began
-	for probe := 1; probe <= silentProbes; probe++ {
-		if probe > 1 {
-			at = at.Add(probes.pause)
-			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
-		}
-		at = at.Add(probes.probeTimeout)
-		step(fmt.Sprintf("probe %d's bound", probe), at)
-	}
-	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed with the intake still held", silentProbes), done)
+	shutdownOnASilentDatabase(t, shutdownPlan{
+		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", func() {}}}, intakes: intakes,
+		stopAdmission: func() {}, running: noneRunning, deregister: func() {},
+	}, "the intake still held", false)
 	line := logged.Lines(stillJoiningWarning)
 	var warning struct {
 		Level      string   `json:"level"`

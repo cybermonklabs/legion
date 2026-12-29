@@ -210,7 +210,7 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 
 	census := func(stage string) (*IssueResolvedReport, string) {
 		t.Helper()
-		report, err := CensusIssueResolved(ctx, database)
+		report, err := CensusIssueResolved(ctx, database.Pool)
 		if err != nil {
 			t.Fatalf("%s: take the census: %v", stage, err)
 		}
@@ -224,7 +224,7 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 	execResolved(t, database, "write a priority no source holds into the child's row", `update issue_resolved set priority = 3, priority_source = null where issue_key = $1`, child)
 	report, lines := census(written)
 	stored := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "3"}
-	if report.Equal() || report.OnlyInTable != 1 || report.OnlyInWalk != 1 ||
+	if report.Equal() || report.OnlyInTable != 1 || report.OnlyInWalk != 1 || report.Missing != 0 || report.Differing() != 1 ||
 		!slices.Equal(report.ReportedOnlyInTable, []IssueResolvedRow{stored}) ||
 		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
 		!strings.Contains(lines, "census: issue_resolved REFUSED (2 difference(s))\n") {
@@ -237,7 +237,7 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 	const removed = "after the child's row is taken out of the table"
 	execResolved(t, database, "take the child's row out of the table", `delete from issue_resolved where issue_key = $1`, child)
 	report, lines = census(removed)
-	if report.Equal() || report.OnlyInTable != 0 || report.OnlyInWalk != 1 ||
+	if report.Equal() || report.OnlyInTable != 0 || report.OnlyInWalk != 1 || report.Missing != 1 || report.Differing() != 0 ||
 		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
 		!strings.Contains(lines, "census: issue_resolved REFUSED (1 difference(s))\n") {
 		t.Fatalf("%s, the census reads:\n%swant it to refuse with the walk's row %+v alone", removed, lines, walked)

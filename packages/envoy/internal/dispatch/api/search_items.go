@@ -33,8 +33,10 @@ const (
 // process while the hub had no connection are drained then. Every process whose roles include
 // worker starts it (cmd/dispatch/roles.go).
 //
-// A pass drains again at once while a batch comes back full, and once more after its first batch
-// that took rows and was not full, where the queue holds a row by then. Rows that a person commits
+// A pass drains again at once while a batch takes every row it asked for, which the time of the one
+// before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
+// several rows, which goes on with fewer. It drains once more after its first batch that took rows
+// and was not full, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
 // pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass
@@ -51,8 +53,11 @@ const (
 // the worker of a release before the lease during a roll.
 //
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
-// batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
-// loop stops and is no failure.
+// batch's commit, and the worker tries again after a wait that starts at searchItemsWorkerRetry and
+// doubles with each failure up to searchItemsWorkerRetryMax. A pass refused between two failures leaves
+// that wait as it was, so the wait keeps growing while two workers fail on the same row and nothing
+// else is written. A wake still starts a pass searchItemsWorkerGap after the last one, whatever the wait.
+// ctx ending is how the loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -72,10 +77,10 @@ func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Cloc
 		if drain == searchItemsDrainFailed && ctx.Err() == nil {
 			return c.Now().Add(retry.Next())
 		}
-		retry.Reset()
 		if drain == searchItemsHeldElsewhere {
 			return c.Now().Add(searchItemsWorkerRetry)
 		}
+		retry.Reset()
 		return time.Time{}
 	}}
 }
@@ -93,7 +98,7 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchIte
 		if !queued {
 			return searchItemsDrained
 		}
-		taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+		taken, more, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
@@ -103,7 +108,7 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchIte
 		switch {
 		case !held:
 			return searchItemsHeldElsewhere
-		case taken == store.SearchItemsQueueBatch:
+		case more:
 		case taken > 0 && !followedUp:
 			followedUp = true
 		default:

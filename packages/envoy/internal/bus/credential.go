@@ -54,12 +54,17 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // handed and never falls back to another. Every other setting the environment names still applies
 // as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
 // and the SOCKS5 proxy (socks5Proxy).
+//
+// A first connection with a keeper dials one server at a time and tells the keeper of each that did
+// not take it, since nats.go answers for a whole list with its last server's error alone. The
+// connection then knows every server for its reconnects. Connect and ConnectOwningStream refuse a keeper.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	credential := allOf(option)
+	var notConnected func(error)
 	if keeper != nil {
-		credential = allOf(option, keepAlongside(keeper))
+		credential, notConnected = allOf(option, keepAlongside(keeper)), keeper.Failed
 	}
-	return func(o *connectOpts) { o.credential = credential }
+	return func(o *connectOpts) { o.credential, o.notConnected = credential, notConnected }
 }
 
 func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {

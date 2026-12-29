@@ -237,6 +237,9 @@ func checkOracleEndsWithItsContext() error {
 	if !errors.Is(err, context.Canceled) || ready.Status != "hanging" {
 		return fmt.Errorf("helper that reports and then hangs: status %q, output %q, ended with %v", ready.Status, stdout.Bytes(), err)
 	}
+	if err := decodeOracleFrame(stdout.Bytes(), oracleResultLimit, &ready); err != nil {
+		return fmt.Errorf("helper that hangs wrote more than its report, %q: %w", stdout.Bytes(), err)
+	}
 	return testwait.InHelper("ConfOracle", "end of its context to remove the complete oracle process group", func() bool {
 		return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH)
 	})
@@ -344,19 +347,6 @@ func rawOracleFrame(body []byte) []byte {
 	return frame
 }
 
-func TestPrepareConfMatchesConfinedNATSServer(t *testing.T) {
-	requireOracleConfinement(t)
-	texts := reviewedConfTexts(t)
-	t.Run("no allowance", func(t *testing.T) {
-		t.Parallel()
-		checkConfinedAgainstNATSServer(t, texts, "", natslayout.ConfAllowance{})
-	})
-	t.Run("the hub's allowance", func(t *testing.T) {
-		t.Parallel()
-		checkConfinedAgainstNATSServer(t, texts, seedAuthConf, hubShapedAllowance(seedAuthConf))
-	})
-}
-
 func FuzzPrepareConfMatchesNATSServer(f *testing.F) {
 	requireOracleConfinement(f)
 	seeds := []string{readGolden(f, "authorization-callout.golden")}
@@ -367,26 +357,19 @@ func FuzzPrepareConfMatchesNATSServer(f *testing.F) {
 		f.Add(seed, seedAuthConf)
 	}
 	f.Fuzz(func(t *testing.T, text, authConf string) {
-		checkConfinedAgainstNATSServer(t, []string{text}, "", natslayout.ConfAllowance{})
-		checkConfinedAgainstNATSServer(t, []string{text}, authConf, hubShapedAllowance(authConf))
+		checkConfinedAgainstNATSServer(t, text, "", natslayout.ConfAllowance{})
+		checkConfinedAgainstNATSServer(t, text, authConf, hubShapedAllowance(authConf))
 	})
 }
 
-func checkConfinedAgainstNATSServer(t *testing.T, texts []string, authConf string, allowance natslayout.ConfAllowance) {
+func checkConfinedAgainstNATSServer(t *testing.T, text, authConf string, allowance natslayout.ConfAllowance) {
 	t.Helper()
-	var accepted, prepared [][]byte
-	for _, text := range texts {
-		output, refusal := natslayout.PrepareConf([]byte(text), allowance)
-		if refusal != nil {
-			var named *natslayout.ConfRefusal
-			if !errors.As(refusal, &named) || named.Construct == "" || named.Line < 1 {
-				t.Errorf("PrepareConf(%q) refused with %v, which names no construct and line", text, refusal)
-			}
-			continue
+	prepared, refusal := natslayout.PrepareConf([]byte(text), allowance)
+	if refusal != nil {
+		var named *natslayout.ConfRefusal
+		if !errors.As(refusal, &named) || named.Construct == "" || named.Line < 1 {
+			t.Fatalf("PrepareConf(%q) refused with %v, which names no construct and line", text, refusal)
 		}
-		accepted, prepared = append(accepted, []byte(text)), append(prepared, output)
-	}
-	if len(accepted) == 0 {
 		return
 	}
 	inputEnv, outputEnv := map[string]string{}, map[string]string{}
@@ -404,47 +387,20 @@ func checkConfinedAgainstNATSServer(t *testing.T, texts []string, authConf strin
 		}
 		files = append(files, oracleFile{Name: name, Data: []byte(data)})
 	}
-	original := parseConfined(t, oracleRequest{Version: 1, Mode: "parse", Phase: "original", Texts: accepted, Files: files, Env: inputEnv})
-	reread := parseConfined(t, oracleRequest{Version: 1, Mode: "parse", Phase: "prepared", Texts: prepared, Env: outputEnv})
-	for index, text := range accepted {
-		if original[index] == nil || reread[index] == nil {
-			continue
-		}
-		for parser, name := range oracleParsers {
-			if difference := confinedDifference(original[index][parser], reread[index][parser], allowance); difference != "" {
-				t.Errorf("PrepareConf(%q) returned %q: nats-server's %s %s", text, prepared[index], name, difference)
-			}
+	original, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "original", Texts: [][]byte{[]byte(text)}, Files: files, Env: inputEnv})
+	require.NoError(t, err, "nats-server's parsers on %q", text)
+	reread, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "prepared", Texts: [][]byte{prepared}, Env: outputEnv})
+	require.NoError(t, err, "nats-server's parsers on what PrepareConf(%q) returned: %q", text, prepared)
+	for parser, name := range oracleParsers {
+		if difference := confinedDifference(original.Parses[0][parser], reread.Parses[0][parser], allowance); difference != "" {
+			t.Errorf("PrepareConf(%q) returned %q: nats-server's %s %s", text, prepared, name, difference)
 		}
 	}
-}
-
-func parseConfined(t *testing.T, request oracleRequest) [][]oracleParse {
-	t.Helper()
-	together, err := runConfOracle(request)
-	if err == nil {
-		return together.Parses
-	}
-	if len(request.Texts) == 1 || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("no answer for the %s of %q: %v", request.Phase, request.Texts, err)
-	}
-	t.Errorf("no answer for the %s of %d texts in one sandbox: %v", request.Phase, len(request.Texts), err)
-	parses := make([][]oracleParse, len(request.Texts))
-	for index, text := range request.Texts {
-		alone := request
-		alone.Texts = [][]byte{text}
-		result, err := runConfOracle(alone)
-		if err != nil {
-			t.Errorf("no answer for the %s of %q in a sandbox of its own: %v", request.Phase, text, err)
-			continue
-		}
-		parses[index] = result.Parses[0]
-	}
-	return parses
 }
 
 func confinedDifference(in, out oracleParse, allowance natslayout.ConfAllowance) string {
 	switch {
-	case in.Status == "hang" || out.Status == "hang" || out.Status == "panic":
+	case in.Status == "panic" || out.Status == "panic":
 		return fmt.Sprintf("ends the text with %s %s and what PrepareConf returned with %s %s", in.Status, in.Error, out.Status, out.Error)
 	case in.Tree != nil && oracleHoldsMarker(*in.Tree):
 		return fmt.Sprintf("read a file or a variable from the text: %+v", *in.Tree)

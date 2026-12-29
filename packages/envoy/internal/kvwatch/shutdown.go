@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -199,7 +200,9 @@ func (s *subscription) stopping() <-chan error {
 }
 
 func (s *subscription) stop() error {
-	return <-s.stopping()
+	err := <-s.stopping()
+	eventline.APIError("subscription.stop", "CONSUMER.DELETE", err)
+	return err
 }
 
 func (s *subscription) discard() {

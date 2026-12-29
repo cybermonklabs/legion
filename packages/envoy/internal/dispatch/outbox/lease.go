@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -121,7 +122,8 @@ type Outbox struct {
 	token    string
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
-	wake chan struct{}
+	wake     chan struct{}
+	rankWake chan struct{}
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
@@ -185,26 +187,21 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
 }
 
-// New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
-// record of the fallback copies its passes find held behind an earlier event (heldCopies) and
-// registers that record's gauges on deps.Metrics when it is set, it runs the timers that
-// Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
-// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the
+// timers that Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each
+// read through deps.KeptLanes at probeTimeout (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
 		host = "unknown-host"
 	}
-	if deps.held == nil {
-		deps.held = newHeldCopies(clock.Real())
-	}
-	deps.held.register(deps.Metrics)
 	if deps.relaying == nil {
 		deps.relaying = &relayingIntents{}
 	}
@@ -216,15 +213,27 @@ func New(deps Deps) *Outbox {
 		instance:    uuid.New(),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
+		rankWake:    make(chan struct{}, 1),
 		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+		unsent:      newOldestUnsent(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.Metrics != nil {
+		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
+			"The age in whole seconds of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			func() (int64, bool) {
+				if !o.Publishing() {
+					return 0, false
+				}
+				return o.unsent.value()
+			})
 	}
 	return o
 }
@@ -284,6 +293,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer wg.Wait()
 	// None of these carries the publisher's marker below: a connection one of them holds must
 	// never count as one the publisher holds.
+	if o.deps.RunRankOrders != nil {
+		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
+	}
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
 	if o.deps.Publisher != nil {
@@ -309,6 +321,13 @@ func (o *Outbox) signal() {
 	}
 }
 
+func (o *Outbox) signalRankOrders() {
+	select {
+	case o.rankWake <- struct{}{}:
+	default:
+	}
+}
+
 func (o *Outbox) signalStandby() {
 	select {
 	case o.standbyWake <- struct{}{}:
@@ -324,9 +343,10 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
+			o.signalRankOrders()
 			o.signalIntents()
 			o.signalStandby()
 			if o.afterListening != nil {
@@ -337,6 +357,8 @@ func (o *Outbox) listen(ctx context.Context) {
 			switch {
 			case channel == eventsChannel:
 				o.signal()
+			case channel == "dispatch_rank_orders":
+				o.signalRankOrders()
 			case channel == intentsChannel:
 				o.signalIntents()
 			case payload == publisherHold:
@@ -589,33 +611,24 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // serve scans while this process holds hold: once at once, then on each wake, while the NATS
 // client is connected. A scan runs its batches side by side and returns only once every one of
 // them has, so serve answers a lost hold, a disconnection or ctx's end between scans and never
-// while a batch is still sending. Each scan is followed by the fallback pass over the copies the
-// outbox held back for a mention it waits no longer on (publishFallbackCopies), which runs under
-// the same hold and after the scan rather than beside it, so that a copy the scan has just held
-// back is read by the pass that follows and not by the one it is held back in. The pass is
-// fenced by that hold as the scan's batches are, on this process's instance, which it is given:
-// it claims nothing once the hold's deadline has passed, and records what it came to only while
-// the hold is still this process's (publishFallbackCopies). A pass whose claim filled its batch
-// leaves the holder due again, as a full batch does, and one whose claim
-// failed is a failed scan's back-off, so rows it never reached are not left waiting on an
-// unrelated event's insert and a claim that keeps failing does not spin. It returns why it
-// stopped: ctx ended, the hold was lost or its deadline had passed when a scan was to start a
-// batch or write a send of one, or NATS was lost - down for natsLossGrace without a break and
-// still down when the grace ends, a batch's sends failed for the connection and a probe of that
-// connection failed too, a fallback pass's keep answered that its handover's probe of the pass's
-// connection failed (publishFallbackCopies), or the expiry pass's probe of its connection failed.
+// while a batch is still sending. It returns why it stopped: ctx ended, the hold was lost or its
+// deadline had passed when a scan was to start a batch or write a send of one, or NATS was lost -
+// down for natsLossGrace without a break and still down when the grace ends, a batch's sends failed
+// for the connection and a probe of that connection failed too, or the expiry pass's probe of its
+// connection failed.
 //
-// After the fallback pass comes the expiry pass (passKeptExpiries), under the same hold and fenced
-// the same way: it reads the listeners' notices of the copies the outbox kept for roles whose hour
-// ended, and keeps each such event again or records it undelivered. Those notices arrive over NATS
-// and wake nothing, so the expiry pass also runs by itself every keptExpiryReadEvery while nothing
-// else wakes the holder, with no scan of events before it; a row its pass backed off is taken by
-// the first pass after its wait. A full read or a full claim leaves the holder due again. Both
-// runs of the pass are bound to the NATS connection: none starts while the client reads
-// disconnected, one in flight ends at the client's next connection event, so natsLossGrace counts
-// a cut inside the pass from the cut, and a pass that runs probeTimeout or longer, or reports a
-// failure, probes the connection and ends as NATS lost when the probe fails
-// (passKeptExpiriesWhileNATSAnswers, in lease_expiry_pass.go, whose doc holds why).
+// After each scan comes the expiry pass (passKeptExpiries), under the same hold and fenced
+// by it as the scan's batches are: it reads the listeners' notices of the copies the outbox kept
+// for roles whose hour ended, and keeps each such event again or records it undelivered. A pass
+// that failed is a failed scan's back-off. Those notices arrive over NATS and wake nothing, so the
+// expiry pass also runs by itself every keptExpiryReadEvery while nothing else wakes the holder,
+// with no scan of events before it; a row its pass backed off is taken by the first pass after its
+// wait. A full read or a full claim leaves the holder due again. Both runs of the pass are bound to
+// the NATS connection: none starts while the client reads disconnected, one in flight ends at the
+// client's next connection event, so natsLossGrace counts a cut inside the pass from the cut, and a
+// pass that runs probeTimeout or longer, or reports a failure, probes the connection and ends as
+// NATS lost when the probe fails (passKeptExpiriesWhileNATSAnswers, in lease_expiry_pass.go, whose
+// doc holds why).
 //
 // The delivery intents' relay is no pass of this loop: it runs beside it under the same hold
 // (intentPasses, started by publish), so a send a listener holds for its window delays no event
@@ -636,6 +649,11 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer endReads()
+	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -654,17 +672,10 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				switch {
 				case ctx.Err() != nil:
 					return stopping
-				case end.fenced:
-					return holdLost
 				case end.natsLost:
 					return natsLost
-				}
-				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
-				if ctx.Err() != nil {
-					return stopping
-				}
-				if passLostNATS {
-					return natsLost
+				case end.fenced:
+					return holdLost
 				}
 				fullExpiries, failedExpiries, silent := o.passKeptExpiriesWhileNATSAnswers(ctx, hold)
 				if ctx.Err() != nil {
@@ -673,13 +684,12 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if silent {
 					return natsLost
 				}
-				failedPass = failedPass || failedExpiries
-				due, expiriesDue = fullPass || fullExpiries, false
+				due, expiriesDue = fullExpiries, false
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || failedPass); ok {
+				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -758,7 +768,8 @@ type scanEnd struct {
 // another process is not held by a send waiting out a connection that will not come back; each
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
+// has returned, each fenced by the hold's deadline itself, and, where a batch's own failure ended
+// it, once a probe one of the others left unanswered has answered (probeFails). A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
 // logged as a sent batch with this process's instance, the span of event ids it sent, how many
 // events it sent at least one envelope of (sent) and how many it marked published (published).
@@ -775,6 +786,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	defer endBatches()
 	done := make(chan ranBatch, concurrentBatches)
 	var end scanEnd
+	var unansweredProbes []*lateProbe
 	inflight, due, stop, missed := 0, true, false, false
 	for {
 		if due && !stop && inflight < concurrentBatches {
@@ -804,6 +816,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
+			if end.failed && !end.natsLost && !end.fenced && !o.pastDeadline(hold) {
+				end.natsLost = probeFails(ctx, unansweredProbes)
+			}
 			if due {
 				o.signal()
 			}
@@ -815,25 +830,28 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
+			if batch.unansweredProbe != nil {
+				unansweredProbes = append(unansweredProbes, batch.unansweredProbe)
+			}
 			if batch.sent > 0 {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
+			// A batch this scan ended, or the process's stop ended, reports that end and not
+			// a failure of its own.
+			if ran.err != nil && batches.Err() == nil {
+				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
+				end.failed = true
+			}
 			switch {
+			case batch.natsLost:
+				end.natsLost, stop = true, true
+				endBatches()
 			case ran.err != nil:
-				// A batch this scan ended, or the process's stop ended, reports that end and not
-				// a failure of its own.
-				if batches.Err() == nil {
-					slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
-					end.failed = true
-				}
 				stop = true
 				endBatches()
 			case batch.fenced:
 				end.fenced, stop = true, true
-				endBatches()
-			case batch.natsLost:
-				end.natsLost, stop = true, true
 				endBatches()
 			case batch.blocked:
 				stop = true
@@ -869,12 +887,10 @@ type lanes struct {
 	inFlight map[string]struct{}
 	// statements is the outbox pool's one statement at a time. The pool has two connections, one
 	// of them the publisher hold's renewal, so a renewal would queue behind two batches running a
-	// statement each. It is held around a statement, the drain of its rows included, around the
-	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
-	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
-	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (poolguard.ErrNestedAcquire) - and never
-	// across a send.
+	// statement each. It is held around a statement, the drain of its rows included, and around the
+	// sequence of statements one lookup read makes (loadLookups) - every use of the pool a batch
+	// makes, since the batches of one scan share one mark of its one-connection-per-caller rule
+	// (poolguard.ErrNestedAcquire) - and never across a send.
 	statements    sync.Mutex
 	afterGateWait func()
 	// wake is the scan's wake (Outbox.signal), given when an owner is released, so its next events
@@ -962,10 +978,8 @@ func (l *lanes) statement(fn func() error) error {
 	return fn()
 }
 
-// nextRetry is how long until the earliest back-off of an unpublished event, or of a fallback
-// copy the outbox held back for a mention (publishFallbackCopies), falls due, read from the
-// database's clock, and false when neither waits on one. Both are read, because the one timer
-// arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
+// nextRetry is how long until the earliest back-off of an unpublished event falls due, read from
+// the database's clock, and false when none waits on one. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
 // part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
@@ -974,14 +988,11 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
-		select (extract(epoch from least(
-			(select min(next_attempt_at) from events
-			 where published_at is null
-			   and next_attempt_at is not null
-			   and (payload ->> 'pending') is distinct from 'true'),
-			(select min(next_attempt_at) from comment_fallback_copies
-			 where settled_at is null and next_attempt_at is not null)
-		) - now()) * 1000000)::bigint
+		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
+		from events
+		where published_at is null
+		  and next_attempt_at is not null
+		  and (payload ->> 'pending') is distinct from 'true'
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

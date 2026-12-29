@@ -36,7 +36,7 @@ func TestServeUntilStoppedJoinsTheServingWrapperAfterItsErrorWasPublished(t *tes
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
 	server := &http.Server{}
-	serving := startServing(func() {
+	serving := startServing(ctx, func() {
 		cancel()
 		close(entered)
 		<-release
@@ -46,9 +46,9 @@ func TestServeUntilStoppedJoinsTheServingWrapperAfterItsErrorWasPublished(t *tes
 	background, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		calling <- goroutinetest.ID()
-		_, err := serveUntilStopped(ctx, cancel, serving, shutdownPlan{
-			server: server, documents: service, pool: database.Pool, armExit: func(time.Time) {},
-			background: []shutdownStep{{"background", func() { close(background) }}}, closeAfterDrain: func() {},
+		_, err := serveUntilStopped(ctx, cancel, serving, nil, func(time.Time) {}, shutdownPlan{
+			server: server, documents: service, pool: database.Pool,
+			background: []shutdownStep{{"background", func() { close(background) }}}, stopAdmission: func() {},
 			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 			continuation: shutdownContinuation{
 				normalIdle:       func() { t.Error("normal-only continuation ran despite the serving wrapper's error") },
@@ -105,7 +105,7 @@ func TestServeUntilStoppedWaitsForTheServingWrapperToPublishItsLateError(t *test
 			defer finish()
 			logtest.SetDefault(t, &heldServeErrorLog{entered: entered, release: release})
 			server := &http.Server{}
-			serving := startServing(cancel, server, listener)
+			serving := startServing(ctx, cancel, server, listener)
 			testwait.Receive(t, "the serving wrapper to hold its Serve error in its error log before publishing it", entered)
 			var lost chan error
 			if row.loss == nil {
@@ -118,9 +118,9 @@ func TestServeUntilStoppedWaitsForTheServingWrapperToPublishItsLateError(t *test
 			background, finished := make(chan struct{}), make(chan struct{})
 			go func() {
 				calling <- goroutinetest.ID()
-				_, err := serveUntilStopped(ctx, cancel, serving, shutdownPlan{
-					server: server, documents: service, pool: database.Pool, armExit: func(time.Time) {}, lost: lost,
-					background: []shutdownStep{{"background", func() { close(background) }}}, closeAfterDrain: func() {},
+				_, err := serveUntilStopped(ctx, cancel, serving, lost, func(time.Time) {}, shutdownPlan{
+					server: server, documents: service, pool: database.Pool,
+					background: []shutdownStep{{"background", func() { close(background) }}}, stopAdmission: func() {},
 					running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 					continuation: shutdownContinuation{
 						normalIdle:       func() { t.Error("normal-only continuation ran despite the serving wrapper's late error") },
@@ -172,16 +172,15 @@ func TestServeUntilStoppedRetainsTheInitiallySelectedRegistrationLoss(t *testing
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
 	server := &http.Server{}
-	serving := startServing(cancel, server, listener)
+	serving := startServing(ctx, cancel, server, listener)
 	returned, finished := make(chan error, 1), make(chan struct{})
 	go func() {
-		_, err := serveUntilStopped(ctx, cancel, serving, shutdownPlan{
-			server: server, documents: service, pool: database.Pool, lost: lost,
-			armExit: func(time.Time) {
-				close(selected)
-				<-release
-			},
-			closeAfterDrain: func() {}, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments,
+		_, err := serveUntilStopped(ctx, cancel, serving, lost, func(time.Time) {
+			close(selected)
+			<-release
+		}, shutdownPlan{
+			server: server, documents: service, pool: database.Pool,
+			stopAdmission: func() {}, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments,
 			probes: shutdownProbes(0),
 			continuation: shutdownContinuation{
 				normalIdle:       func() { t.Error("normal-only continuation ran despite the initially selected registration loss") },

@@ -60,6 +60,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &server{deps: deps}
+	defer s.detached.Close()
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
@@ -280,8 +281,13 @@ type askRepairHookAnswer struct {
 }
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), key); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
+	if _, err := s.repairIssueAsksOf(r.Context(), key, &opened); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

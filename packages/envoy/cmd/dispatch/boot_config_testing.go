@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -33,6 +31,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_STREAM_KEEP_PERIOD", &boot.StreamKeepPeriod},
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
+		{"DISPATCH_TEST_STORE_DELIVERY_LIMIT", &boot.StoreDeliveryLimit},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -40,9 +39,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
+		{"DISPATCH_TEST_DB_SAMPLE_INTERVAL", &boot.DBSampleInterval},
+		{"DISPATCH_TEST_DB_SIZE_INTERVAL", &boot.DBSizeInterval},
+		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
+		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
@@ -68,6 +71,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
+	}
+	if boot.DBSizeRetry > time.Minute {
+		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_DB_SIZE_RETRY"))))
 	}
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
@@ -149,19 +156,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	budget, err := testHookPoolBudget(env, boot.TestHooksEnabled)
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
 	boot.PoolBudget = budget
-	const cutoverHold = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-	if dir := env.get(cutoverHold); dir != "" {
-		switch {
-		case !boot.TestHooksEnabled:
-			problems.invalid(cutoverHold, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", cutoverHold))
-		case !startup.CutoverTestHooks:
-			problems.invalid(cutoverHold, fmt.Errorf("%s requires a build with the testhooks tag", cutoverHold))
-		case !filepath.IsAbs(dir):
-			problems.invalid(cutoverHold, fmt.Errorf("%s must name an absolute directory", cutoverHold))
-		default:
-			boot.TestCutoverHoldDirectory = dir
-		}
-	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))

@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -252,6 +250,13 @@ func (s *rulesServerEvent) issueUnder(t *testing.T, project, title, repo, parent
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
 	}
+	if repo != "" {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
+			values ($1, $2, $3) on conflict (project, repo) do update set repository_id = excluded.repository_id`,
+			project, repo, rulesRepositoryIDsEvent[repo]); err != nil {
+			t.Fatalf("record GitHub repository id of %s for project %s: %v", repo, project, err)
+		}
+	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
@@ -288,11 +293,14 @@ func (s *rulesServerEvent) publishPullRequest(t *testing.T, issue, repo string, 
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")
+	repositoryID := rulesRepositoryIDsEvent[repo]
 	payload := map[string]string{
 		"kind": "pr", "repo": repo,
 		"number": strconv.Itoa(number), "title": issue + " the results rules e2e run", "body": "",
 		"head_ref": "legion/" + strings.ToLower(issue), "head_repo": repo, "head_sha": head, "base_ref": "main",
 		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": updatedAt.UTC().Format(time.RFC3339),
+		"pull_repository_id": strconv.FormatInt(repositoryID, 10),
+		"pull_request_id":    strconv.FormatInt(repositoryID*1_000_000+int64(number), 10),
 	}
 	maps.Copy(payload, fields)
 	publishGitHubEvent(t, s.publisher, contracts.GithubResourceSubject(owner, name, "pr", strconv.Itoa(number)), payload)

@@ -49,6 +49,7 @@ type hubRig struct {
 	notes []deliveryHubNote
 	noted chan struct{}
 	stop  func()
+	join  func()
 }
 
 func newHubRig(t *testing.T, configure func(*deliveryHub)) *hubRig {
@@ -181,14 +182,15 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
+	hubServed.deliveryHub = rig.hub
+	rig.join = joinOf(hubServed)
 	rig.observeHub()
 	if configure != nil {
 		configure(rig.hub)
 	}
 	rig.stop = func() {
 		cancel()
-		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", rig.hub.wait)
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
+		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) and the relay's (each generation's listener and run) to return once their lifetime ended", rig.join)
 	}
 	testcleanup.Add(t, rig.stop)
 	return rig
@@ -2160,15 +2162,15 @@ func subscribeOnItsOwn(t *testing.T, hub *deliveryHub, conn deliveryLiveConn, fr
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
+// A hub whose server stopped admission answers a subscribe that would start a generation with
+// nothing, though the server's lifetime has not ended, and starts no goroutine for it: shutdown
+// waits for the hub's goroutines before the pool closes (server.waitBackground), and a generation
+// started once that wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
-	testwait.Returns(t, "the hub's wait, with no generation running", rig.hub.wait)
+	testwait.Returns(t, "the server's stop and join, with no generation running", rig.join)
 
 	conn := newFakeLiveConn()
 	subscriber, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
@@ -2189,12 +2191,12 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a seed worker the hub admitted, after every other goroutine of its
+// The server's join holds for a seed worker the hub admitted, after every other goroutine of its
 // generation has returned: the worker is counted from before its goroutine starts (seedEvents). The
 // test holds the relay's lock, so the generation's first seed worker stands in the relay's
 // subscribe whatever its context does. The generation's last view then closes and its context
-// ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
-// worker runs, and returns once the relay lets it go.
+// ends, so its listener, intake and work loop return; the join stays parked while the held worker
+// runs, and returns once the relay lets it go.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2210,14 +2212,14 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 		left := goroutinesStartedBy(starter)
 		return left, len(left) == 1 && strings.Contains(left[0], "api.(*eventStreamRelay).subscribe(")
 	})
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its seed worker was still held in the relay's subscribe")
+	waited := waitParkedIn(t, "the server's join", rig.join, "api.(*server).waitBackground", "its seed worker was still held in the relay's subscribe")
 	letRelayGo()
-	testwait.Receive(t, "the hub's wait to return once the relay let its seed worker go", waited)
+	testwait.Receive(t, "the server's join to return once the relay let its seed worker go", waited)
 }
 
-// Once the hub's wait has begun, a reseed of a generation's feed starts no seed worker: the count
-// refuses it (seedEvents), so no subscribe reaches the relay, and the wait returns once the
-// generation's own goroutines have. The wait begins while the generation is live, so it stops
+// Once the server has stopped admission, a reseed of a generation's feed starts no seed worker: the
+// count refuses it (seedEvents), so no subscribe reaches the relay, and the join returns once the
+// generation's own goroutines have. The join begins while the generation is live, so it stops
 // admission and then waits on the listener, the intake and the work loop. The test then ends the
 // relay's generation, which closes the hub's feed, so the intake asks for a reseed; it holds the
 // relay's lock from that end until it has looked, so a seed worker the reseed started would still
@@ -2240,7 +2242,7 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 		t.Fatal("the hub refused the view")
 	}
 	rig.waitConnected(t)
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its generation was still live")
+	waited := waitParkedIn(t, "the server's join", rig.join, "api.(*server).waitBackground", "its generation was still live")
 
 	since := rig.mark()
 	letRelayGo := holdRelay(t, rig.relay)
@@ -2253,12 +2255,12 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 	rig.hub.catchUpNow()
 	for _, trace := range goroutinesStartedBy(intake.Load()) {
 		if strings.Contains(trace, "(*deliveryHub).seedEvents") {
-			t.Fatalf("the reseed after the hub's wait began started a seed worker; want none:\n%s", trace)
+			t.Fatalf("the reseed after the server stopped admission started a seed worker; want none:\n%s", trace)
 		}
 	}
 	letRelayGo()
 	rig.hub.Close(conn)
-	testwait.Receive(t, "the hub's wait to return once the generation's last view closed", waited)
+	testwait.Receive(t, "the server's join to return once the generation's last view closed", waited)
 }
 
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
@@ -3246,7 +3248,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA")
-	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.invalid:13370")
 	seedLegionBoard(t, rig.database, "INFRA", rig.clock.Now())
 
 	conn := newFakeLiveConn()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -49,16 +50,23 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals     context.Context
-	stopSignals context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	signals      context.Context
+	stopSignals  context.CancelFunc
+	lines        eventline.StopWindow
+	grace        time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	holdStop     bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
 	gate         *readinessGate
 	observer     *accesslog.Observer
+	accessLines  *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner
@@ -123,9 +131,10 @@ type startupState struct {
 	closePrivateProjects    func()
 	closeReceipts           func()
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
@@ -139,13 +148,15 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
 	waitMaintenance  func()
+	intakes          *intakeJoin
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
+	waitMergeReads   func()
+	waitMergeBot     func()
 	stopGitHubRate   func()
 	stopCIPolling    func()
 	exitAfterIntakes func()

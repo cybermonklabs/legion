@@ -67,6 +67,9 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := requestSessionID(r)
+	if err == nil {
+		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -209,13 +212,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
+	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
+	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"and with none answers by keywords alone, unmarked unless a search index is still being built. For a search at a past time, use GET /api/v1/search/results with as_of. "+
 	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
 	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
-	"by keywords alone. Ordered by score, then "+
+	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
@@ -256,7 +260,10 @@ type searchResultsV2 struct {
 }
 
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.actingViewer(w, r)

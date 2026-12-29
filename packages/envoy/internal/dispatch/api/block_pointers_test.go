@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pointerSpec(t *testing.T, handler http.Handler) (model.Issue, string) {
@@ -70,44 +73,6 @@ func readChecks(t *testing.T, database *store.Store, issueKey string) checksStat
 	}
 	state.Links = readBlockRefs(t, database, state.ID)
 	return state
-}
-
-// TestTheBlockSchemaWhoseClaimServesRequirements runs, beside each other, the tests that read and
-// write by one block schema for their whole run: the schema in use with a test type claim whose
-// serves attribute points only at requirements (pmdoctest.BlockPointerSchema(nil)). The block
-// schema is the process's, so this test installs it once, before any subtest builds a server or
-// service, and puts the one in use before back only once every subtest has ended:
-// pmdoctest.UseBlockSchema's cleanup is this test's, and a test's cleanups run after its parallel
-// subtests. A test that installs another block schema, or this one for part of its run, is not
-// one of them.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it installs pmdoctest.BlockPointerSchema(nil) as pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema) while its subtests run beside each other under it.
-func TestTheBlockSchemaWhoseClaimServesRequirements(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{"TestAWriteRefusesABlockPointerToADisallowedType", testAWriteRefusesABlockPointerToADisallowedType},
-		{"TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock", testANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock},
-		{"TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped", testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped},
-		{"TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType", testARebuildFromMarkdownRefusesABlockPointerToADisallowedType},
-		{"TestAWriteRefusesABlockPointerOutsideItsIssueOrDocument", testAWriteRefusesABlockPointerOutsideItsIssueOrDocument},
-		{"TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved", testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved},
-		{"TestALiveRoomWriteRefusesABlockPointerItMayNotHold", testALiveRoomWriteRefusesABlockPointerItMayNotHold},
-		{"TestASavedBlockPointerIsALinkNamedByItsAttribute", testASavedBlockPointerIsALinkNamedByItsAttribute},
-		{"TestABlockPointerAttributeLinksEachDistinctTargetOnce", testABlockPointerAttributeLinksEachDistinctTargetOnce},
-		{"TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType", testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			test.run(t)
-		})
-	}
 }
 
 func testAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
@@ -270,6 +235,252 @@ func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	}
 }
 
+// An issue created in one request seeds its spec inside the transaction that creates the issue,
+// so neither the spec's artifacts row nor the issue's own row is readable while the seed runs:
+// the pointer the spec introduces is held to the address the ledger carries - the spec's key,
+// the issue, the parent the create already holds, and the issues above that parent, walked from
+// it (refs.IssueAncestors) since no read of the transaction can see the issue's own row. A plan
+// task serving a requirement of the parent's spec is created, and so is one serving a
+// requirement of the grandparent's, each edge in the block index afterwards. The refusals that
+// do not turn on the issue still stand: the same seeded shape pointing at a block no document
+// holds is refused, as is one pointing at a requirement of an issue outside the new issue's own
+// chain, which the walk above the parent must not reach. The shipped types carry this test, a
+// plan task's `serves` pointing at requirements, so it swaps no schema.
+func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	requirement := ":::requirement{#r1}\nA requirement.\n:::\n"
+	root := createSpecIssue(t, handler, "CORE", requirement)
+	middle := createChildIssue(t, handler, "CORE", root.Key, "Nothing of its own.\n")
+	outside := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+		"project": "CORE", "title": "Telemetry retention windows", "spec": requirement,
+	}))
+	seed := func(title, parent, serves string) *httptest.ResponseRecorder {
+		return createIssueRequest(t, handler, map[string]any{
+			"project": "CORE", "title": title, "parent": parent,
+			"spec": ":::plan_task{#t1 serves=\"" + serves + "\"}\nServe it.\n:::\n",
+		})
+	}
+	requireSeededServes := func(t *testing.T, created *httptest.ResponseRecorder, target string) {
+		t.Helper()
+		if created.Code != http.StatusCreated {
+			t.Fatalf("a seeded spec pointing at %s: status=%d body=%s, want 201", target, created.Code, created.Body.String())
+		}
+		issue := decodeBody[model.Issue](t, created)
+		rows := readBlockRefs(t, database, issue.PrimaryArtifactID)
+		for _, row := range rows {
+			if row.BlockID == "t1" && row.Kind == "serves" && row.ToID == target {
+				return
+			}
+		}
+		t.Fatalf("block_refs of the seeded spec = %#v, want t1's serves edge at %s", rows, target)
+	}
+	rootR1 := "dispatch://" + root.Key + "/spec#b-r1"
+
+	t.Run("a requirement of its parent's spec", func(t *testing.T) {
+		requireSeededServes(t, seed("A seeded child spec pointing into its parent", root.Key, rootR1), root.Key+"/spec#r1")
+	})
+
+	t.Run("a requirement of its grandparent's spec", func(t *testing.T) {
+		requireSeededServes(t, seed("Grandchild plan serving the oldest requirement", middle.Key, rootR1), root.Key+"/spec#r1")
+	})
+
+	t.Run("a block no document holds", func(t *testing.T) {
+		nowhere := "dispatch://" + root.Key + "/spec#b-nope"
+		expectRefusal(t, "a seeded spec pointing at a block no document holds",
+			seed("Zeta omega lambda sigma phantom", root.Key, nowhere),
+			http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, nowhere, "no document holds")
+	})
+
+	t.Run("a requirement of an issue outside its own chain", func(t *testing.T) {
+		outsideR1 := "dispatch://" + outside.Key + "/spec#b-r1"
+		expectRefusal(t, "a seeded spec pointing into an issue above neither it nor its parent",
+			seed("Rainfall gauge calibration backlog", middle.Key, outsideR1),
+			http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, outsideR1, outside.Key, "or of an issue above it")
+	})
+}
+
+func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
+	settles := clocktest.New(time.Now())
+	documents, handler, database := browserDocumentServiceOn(t, settles)
+	issue, _ := pointerSpec(t, handler)
+	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
+		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
+	}
+	checks := readChecks(t, database, issue.Key)
+	missing := "dispatch://" + issue.Key + "/spec#b-nowhere"
+
+	writeBrowserDocument(t, documents, checks.ID, claimMarkdown("c1", missing))
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists(select 1 from doc_settlements_pending where artifact_id = $1)`, checks.ID).Scan(&owed); err != nil {
+		t.Fatalf("read checks.md's pending settlement: %v", err)
+	}
+	if !owed {
+		t.Fatal("checks.md owes no settlement, want the upload's still owed")
+	}
+	settleIssueDocumentsOn(t, documents, issue.Key, settles)
+	if version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
+		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
+	}
+
+	stored := readBlockRefs(t, database, checks.ID)
+	if len(stored) != 1 || stored[0].BlockID != "c1" || stored[0].Kind != "serves" || stored[0].ToID != issue.Key+"/spec#nowhere" {
+		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
+	}
+	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
+}
+
+const issueSettleRetryReach = 100 * time.Millisecond
+
+func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
+	t.Helper()
+	returned := make(chan error, 1)
+	go func() { returned <- documents.SettleIssueDocuments(context.Background(), issueKey) }()
+	var err error
+	testwait.Until(t, "the settlement of "+issueKey+"'s documents to return (how far ahead each deadline on its clock is)", func() ([]time.Duration, bool) {
+		select {
+		case err = <-returned:
+			return nil, true
+		default:
+		}
+		var ahead []time.Duration
+		settles.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				ahead = append(ahead, at.Sub(now))
+			}
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], ahead[0] <= issueSettleRetryReach
+		})
+		return ahead, false
+	})
+	if err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
+}
+
+func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documentService.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
+}
+
+// not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
+func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue, paragraph := pointerSpec(t, handler)
+	spec := "dispatch://" + issue.Key + "/spec"
+	checks := "dispatch://" + issue.Key + "/artifact/checks-md"
+	ask := "dispatch://" + issue.Key + "/ask/22222222-2222-4222-8222-222222222222#b-b2"
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if response := uploadChecks(t, handler, issue.Key, ":::requirement{#r2}\nOurs.\n:::\n\n"+claimMarkdown("c1", spec+"#b-r1")); response.Code != http.StatusCreated {
+		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
+	}
+	saved := readChecks(t, database, issue.Key)
+	before := documentMarkdown(t, handler, saved.ID)
+
+	for _, test := range []struct {
+		name   string
+		serves string
+		target bool
+		wants  []string
+	}{
+		{name: "a pointer at a paragraph", serves: spec + "#b-" + paragraph, target: true, wants: []string{`"serves"`, spec + "#b-" + paragraph, `"paragraph"`, "requirement"}},
+		{name: "a pointer at a callout", serves: spec + "#b-k1", target: true, wants: []string{`"serves"`, spec + "#b-k1", `"callout"`, "requirement"}},
+		{name: "a pointer at a part of an ask", serves: ask, wants: []string{`"serves"`, ask}},
+		{name: "a pointer at a pinned part of an ask", serves: ask + "@v1", wants: []string{`"serves"`, ask + "@v1"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
+			if err == nil {
+				t.Fatal("the write was accepted, want it refused")
+			}
+			if test.target {
+				if !errors.Is(err, pmdoc.ErrBlockPointer) {
+					t.Fatalf("error = %v, want a block pointer refusal", err)
+				}
+			} else {
+				var invalid *docs.ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != "markdown" || !errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, docs.ErrDocSchema) {
+					t.Fatalf("error = %v, want the markdown refused (%v), not the document (%v)", err, docs.ErrInvalidMarkdown, docs.ErrDocSchema)
+				}
+				const sentence = "is a block of an ask: a block[] attribute points only at a block of a document"
+				if !strings.HasSuffix(err.Error(), sentence) {
+					t.Fatalf("error = %v, want it to end %q", err, sentence)
+				}
+			}
+			for _, want := range test.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want it to name %s", err, want)
+				}
+			}
+			if after := documentMarkdown(t, handler, saved.ID); after != before {
+				t.Fatalf("the room after a refused write = %q, want %q unchanged", after, before)
+			}
+			if after := readChecks(t, database, issue.Key); !reflect.DeepEqual(after, saved) {
+				t.Fatalf("checks.md after a refused write = %+v, want %+v unchanged", after, saved)
+			}
+		})
+	}
+
+	if err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
+		t.Fatalf("a pointer at a requirement: %v, want the write accepted", err)
+	}
+	want := before + "\n" + claimMarkdown("c2", checks+"#b-r2")
+	if after := documentMarkdown(t, handler, saved.ID); after != want {
+		t.Fatalf("the room after the accepted write = %q, want %q", after, want)
+	}
+}
+
+// TestTheBlockSchemaWhoseClaimServesRequirements runs, beside each other, the tests that read and
+// write by one block schema for their whole run: the schema in use with a test type claim whose
+// serves attribute points only at requirements (pmdoctest.BlockPointerSchema(nil)). The block
+// schema is the process's, so this test installs it once, before any subtest builds a server or
+// service, and puts the one in use before back only once every subtest has ended:
+// pmdoctest.UseBlockSchema's cleanup is this test's, and a test's cleanups run after its parallel
+// subtests. A test that installs another block schema, or this one for part of its run, is not
+// one of them.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it installs pmdoctest.BlockPointerSchema(nil) as pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema) while its subtests run beside each other under it.
+func TestTheBlockSchemaWhoseClaimServesRequirements(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"TestAWriteRefusesABlockPointerToADisallowedType", testAWriteRefusesABlockPointerToADisallowedType},
+		{"TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock", testANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock},
+		{"TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped", testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped},
+		{"TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType", testARebuildFromMarkdownRefusesABlockPointerToADisallowedType},
+		{"TestAWriteRefusesABlockPointerOutsideItsIssueOrDocument", testAWriteRefusesABlockPointerOutsideItsIssueOrDocument},
+		{"TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved", testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved},
+		{"TestALiveRoomWriteRefusesABlockPointerItMayNotHold", testALiveRoomWriteRefusesABlockPointerItMayNotHold},
+		{"TestASavedBlockPointerIsALinkNamedByItsAttribute", testASavedBlockPointerIsALinkNamedByItsAttribute},
+		{"TestABlockPointerAttributeLinksEachDistinctTargetOnce", testABlockPointerAttributeLinksEachDistinctTargetOnce},
+		{"TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType", testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			test.run(t)
+		})
+	}
+}
+
 //nolint:paralleltest // it installs the following release's block schema while writing the plans.
 func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	handler, database := blockIndexHandler(t)
@@ -415,201 +626,109 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	readNeeds(root, revised.Number, rootNeeds)
 }
 
-// An issue created in one request seeds its spec inside the transaction that creates the issue,
-// so neither the spec's artifacts row nor the issue's own row is readable while the seed runs:
-// the pointer the spec introduces is held to the address the ledger carries - the spec's key,
-// the issue, the parent the create already holds, and the issues above that parent, walked from
-// it (refs.IssueAncestors) since no read of the transaction can see the issue's own row. A plan
-// task serving a requirement of the parent's spec is created, and so is one serving a
-// requirement of the grandparent's, each edge in the block index afterwards. The refusals that
-// do not turn on the issue still stand: the same seeded shape pointing at a block no document
-// holds is refused, as is one pointing at a requirement of an issue outside the new issue's own
-// chain, which the walk above the parent must not reach. The shipped types carry this test, a
-// plan task's `serves` pointing at requirements, so it swaps no schema.
-func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // this test toggles the process-wide staged-write setting.
+func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	handler, database := blockIndexHandler(t)
-	createReferenceAPIProject(t, handler, "CORE")
-	requirement := ":::requirement{#r1}\nA requirement.\n:::\n"
-	root := createSpecIssue(t, handler, "CORE", requirement)
-	middle := createChildIssue(t, handler, "CORE", root.Key, "Nothing of its own.\n")
-	outside := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "CORE", "title": "Telemetry retention windows", "spec": requirement,
-	}))
-	seed := func(title, parent, serves string) *httptest.ResponseRecorder {
-		return createIssueRequest(t, handler, map[string]any{
-			"project": "CORE", "title": title, "parent": parent,
-			"spec": ":::plan_task{#t1 serves=\"" + serves + "\"}\nServe it.\n:::\n",
-		})
+	for _, project := range []string{"CORE", "OTHER", "HIDE"} {
+		createReferenceAPIProject(t, handler, project)
 	}
-	requireSeededServes := func(t *testing.T, created *httptest.ResponseRecorder, target string) {
+	source := createSpecIssue(t, handler, "CORE", "# Source\n")
+	target := createSpecIssue(t, handler, "OTHER", "# Shared dependency\n")
+	private := createSpecIssue(t, handler, "HIDE", "# Private dependency\n")
+	publish := func(issue model.Issue, name, markdown, author string) *httptest.ResponseRecorder {
 		t.Helper()
-		if created.Code != http.StatusCreated {
-			t.Fatalf("a seeded spec pointing at %s: status=%d body=%s, want 201", target, created.Code, created.Body.String())
-		}
-		issue := decodeBody[model.Issue](t, created)
-		rows := readBlockRefs(t, database, issue.PrimaryArtifactID)
-		for _, row := range rows {
-			if row.BlockID == "t1" && row.Kind == "serves" && row.ToID == target {
-				return
-			}
-		}
-		t.Fatalf("block_refs of the seeded spec = %#v, want t1's serves edge at %s", rows, target)
+		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		return dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"name": name, "precondition": uploadBaseNamed(t, handler, path, name), "content": markdown,
+		}, author)
 	}
-	rootR1 := "dispatch://" + root.Key + "/spec#b-r1"
-
-	t.Run("a requirement of its parent's spec", func(t *testing.T) {
-		requireSeededServes(t, seed("A seeded child spec pointing into its parent", root.Key, rootR1), root.Key+"/spec#r1")
-	})
-
-	t.Run("a requirement of its grandparent's spec", func(t *testing.T) {
-		requireSeededServes(t, seed("Grandchild plan serving the oldest requirement", middle.Key, rootR1), root.Key+"/spec#r1")
-	})
-
-	t.Run("a block no document holds", func(t *testing.T) {
-		nowhere := "dispatch://" + root.Key + "/spec#b-nope"
-		expectRefusal(t, "a seeded spec pointing at a block no document holds",
-			seed("Zeta omega lambda sigma phantom", root.Key, nowhere),
-			http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, nowhere, "no document holds")
-	})
-
-	t.Run("a requirement of an issue outside its own chain", func(t *testing.T) {
-		outsideR1 := "dispatch://" + outside.Key + "/spec#b-r1"
-		expectRefusal(t, "a seeded spec pointing into an issue above neither it nor its parent",
-			seed("Rainfall gauge calibration backlog", middle.Key, outsideR1),
-			http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, outsideR1, outside.Key, "or of an issue above it")
-	})
-}
-
-func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
-	settles := clocktest.New(time.Now())
-	documents, handler, database := browserDocumentServiceOn(t, settles)
-	issue, _ := pointerSpec(t, handler)
-	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
-		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
+	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
+		":::requirement{#rule}\nThe build works.\n:::\n"
+	for _, issue := range []model.Issue{target, private} {
+		wantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
 	}
-	checks := readChecks(t, database, issue.Key)
-	missing := "dispatch://" + issue.Key + "/spec#b-nowhere"
+	seedExec(t, database, "make the hidden project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 
-	writeBrowserDocument(t, documents, checks.ID, claimMarkdown("c1", missing))
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `select exists(select 1 from doc_settlements_pending where artifact_id = $1)`, checks.ID).Scan(&owed); err != nil {
-		t.Fatalf("read checks.md's pending settlement: %v", err)
+	task := func(role, attribute, value string) string {
+		return ":::plan_task{#work" + role + " " + attribute + "=\"" + value + "\"}\nUse the dependency.\n:::\n"
 	}
-	if !owed {
-		t.Fatal("checks.md owes no settlement, want the upload's still owed")
-	}
-	settleIssueDocumentsOn(t, documents, issue.Key, settles)
-	if version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
-		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
-	}
-
-	stored := readBlockRefs(t, database, checks.ID)
-	if len(stored) != 1 || stored[0].BlockID != "c1" || stored[0].Kind != "serves" || stored[0].ToID != issue.Key+"/spec#nowhere" {
-		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
-	}
-	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
-}
-
-func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
-	t.Helper()
-	var err error
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		err = documents.SettleIssueDocuments(context.Background(), issueKey)
-	}()
-	awaitSettledOn(t, "the settlement of "+issueKey+"'s documents to return (whether it had)", func() (bool, bool) {
-		select {
-		case <-returned:
-			return true, true
-		default:
-			return false, false
-		}
-	}, settles)
-	if err != nil {
-		t.Fatalf("settle the issue's documents: %v", err)
-	}
-}
-
-func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documentService.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
-// not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
-func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue, paragraph := pointerSpec(t, handler)
-	spec := "dispatch://" + issue.Key + "/spec"
-	checks := "dispatch://" + issue.Key + "/artifact/checks-md"
-	ask := "dispatch://" + issue.Key + "/ask/22222222-2222-4222-8222-222222222222#b-b2"
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if response := uploadChecks(t, handler, issue.Key, ":::requirement{#r2}\nOurs.\n:::\n\n"+claimMarkdown("c1", spec+"#b-r1")); response.Code != http.StatusCreated {
-		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
-	}
-	saved := readChecks(t, database, issue.Key)
-	before := documentMarkdown(t, handler, saved.ID)
-
-	for _, test := range []struct {
-		name   string
-		serves string
-		target bool
-		wants  []string
-	}{
-		{name: "a pointer at a paragraph", serves: spec + "#b-" + paragraph, target: true, wants: []string{`"serves"`, spec + "#b-" + paragraph, `"paragraph"`, "requirement"}},
-		{name: "a pointer at a callout", serves: spec + "#b-k1", target: true, wants: []string{`"serves"`, spec + "#b-k1", `"callout"`, "requirement"}},
-		{name: "a pointer at a part of an ask", serves: ask, wants: []string{`"serves"`, ask}},
-		{name: "a pointer at a pinned part of an ask", serves: ask + "@v1", wants: []string{`"serves"`, ask + "@v1"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
-			if err == nil {
-				t.Fatal("the write was accepted, want it refused")
-			}
-			if test.target {
-				if !errors.Is(err, pmdoc.ErrBlockPointer) {
-					t.Fatalf("error = %v, want a block pointer refusal", err)
-				}
-			} else {
-				var invalid *docs.ErrInvalidOp
-				if !errors.As(err, &invalid) || invalid.Field != "markdown" || !errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, docs.ErrDocSchema) {
-					t.Fatalf("error = %v, want the markdown refused (%v), not the document (%v)", err, docs.ErrInvalidMarkdown, docs.ErrDocSchema)
-				}
-				const sentence = "is a block of an ask: a block[] attribute points only at a block of a document"
-				if !strings.HasSuffix(err.Error(), sentence) {
-					t.Fatalf("error = %v, want it to end %q", err, sentence)
-				}
-			}
-			for _, want := range test.wants {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("error = %v, want it to name %s", err, want)
-				}
-			}
-			if after := documentMarkdown(t, handler, saved.ID); after != before {
-				t.Fatalf("the room after a refused write = %q, want %q unchanged", after, before)
-			}
-			if after := readChecks(t, database, issue.Key); !reflect.DeepEqual(after, saved) {
-				t.Fatalf("checks.md after a refused write = %+v, want %+v unchanged", after, saved)
-			}
+	const authored = ` role="implementer"`
+	whole := "dispatch://" + target.Key
+	block := whole + "/artifact/plan-md#b-build"
+	defaultTask := whole + "/tasks/default/change"
+	for _, need := range []string{block, whole, defaultTask} {
+		t.Run("reader refuses "+need, func(t *testing.T) {
+			expectRefusal(t, "the current reader cannot introduce a qualified need",
+				publish(source, "plan.md", task(authored, "needs", need), "bob"),
+				http.StatusBadRequest, "INVALID_MARKDOWN", "cannot introduce")
 		})
 	}
-
-	if err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
-		t.Fatalf("a pointer at a requirement: %v, want the write accepted", err)
+	restore := pmdoc.CreateStagedForTest()
+	t.Cleanup(restore)
+	expectRefusal(t, "positional needs keep their issue-tree scope",
+		publish(source, "plan.md", task(` steps="implementer"`, "needs", block), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", "this issue tree")
+	expectRefusal(t, "another pointer keeps its target scope",
+		publish(source, "plan.md", task(authored, "attests", block), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", "an issue above it")
+	expectRefusal(t, "a structured task cannot need a block of the wrong type",
+		publish(source, "plan.md", task(authored, "needs", whole+"/artifact/plan-md#b-rule"), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", `"requirement"`)
+	for _, suffix := range []string{"", "/tasks/default/change", "/artifact/plan-md#b-build"} {
+		missing := "dispatch://HIDE-999999" + suffix
+		hidden := "dispatch://" + private.Key + suffix
+		var missingError string
+		for _, need := range []string{missing, hidden} {
+			response := publish(source, "plan.md", task(authored, "needs", need), "bob")
+			expectRefusal(t, "the target is absent or unreadable", response, http.StatusBadRequest, "INVALID_MARKDOWN", need)
+			problem := strings.ReplaceAll(decodeBody[apiErrorBody](t, response).Error, need, "<target>")
+			if need == missing {
+				missingError = problem
+			} else if problem != missingError {
+				t.Error("the refused private target was distinguishable from an absent target")
+			}
+		}
 	}
-	want := before + "\n" + claimMarkdown("c2", checks+"#b-r2")
-	if after := documentMarkdown(t, handler, saved.ID); after != want {
-		t.Fatalf("the room after the accepted write = %q, want %q", after, want)
+	for _, row := range []struct{ role, attribute, need string }{
+		{` steps="implementer"`, "needs", whole},
+		{authored, "attests", whole},
+		{authored, "needs", whole + "/tasks/default/"},
+		{authored, "needs", whole + "/tasks/default/change/more"},
+		{authored, "needs", whole + "/comment/ae26e2eb-36d6-48a7-98ba-faa0eb00d31e"},
+	} {
+		expectRefusal(t, "other attributes and invalid forms stay refused",
+			publish(source, "plan.md", task(row.role, row.attribute, row.need), "bob"),
+			http.StatusBadRequest, "INVALID_MARKDOWN", row.need)
 	}
+	for _, row := range []struct{ name, slug, need string }{
+		{"plan.md", "plan-md", block},
+		{"whole.md", "whole-md", whole},
+		{"default.md", "default-md", defaultTask},
+		{"mixed.md", "mixed-md", block + " " + whole + " " + defaultTask},
+	} {
+		t.Run(row.slug, func(t *testing.T) {
+			wantStatus(t, "publish the qualified need", publish(source, row.name, task(authored, "needs", row.need), "bob"), http.StatusCreated)
+			path := "/api/v1/issues/" + source.Key + "/artifacts/" + row.slug + "/versions/1?blocks=true"
+			read := wantStatus(t, "read the published task", dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+			saved := decodeBody[versionBlocksAnswer](t, read)
+			requireTaskAttribute(t, row.name, saved, "needs", pmdoc.BlockAttributeBlockList, map[string]string{"work": row.need})
+		})
+	}
+	t.Run("private target visible to the author", func(t *testing.T) {
+		privateIssue := "dispatch://" + private.Key
+		privateNeeds := privateIssue + " " + privateIssue + "/tasks/default/change " + privateIssue + "/artifact/plan-md#b-build"
+		wantStatus(t, "publish the visible private needs",
+			publish(source, "private-needs.md", task(authored, "needs", privateNeeds), "alice"), http.StatusCreated)
+	})
+	if t.Failed() {
+		return
+	}
+	restore()
+	revised := editIssueDocumentAs(t, handler, source.Key, "mixed-md", "bob", []map[string]any{
+		{"op": "insert", "after": "end", "markdown": "Notes."},
+	})
+	path := "/api/v1/issues/" + source.Key + "/artifacts/mixed-md/versions/" + strconv.Itoa(revised.Number) + "?blocks=true"
+	read := wantStatus(t, "the current reader keeps all stored forms", dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	requireTaskAttribute(t, "stored mixed needs", decodeBody[versionBlocksAnswer](t, read), "needs", pmdoc.BlockAttributeBlockList,
+		map[string]string{"work": block + " " + whole + " " + defaultTask})
 }

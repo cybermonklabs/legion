@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: attestationInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: attestationWriteRefusals(),
+		GoingExempt: goingWriteLegionRecord,
+		Refusals:    attestationWriteRefusals(),
 	}
 })

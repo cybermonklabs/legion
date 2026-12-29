@@ -577,7 +577,7 @@ func relatedMeaningStatementFor(project string) relatedStatement {
 }
 
 func (s *server) relatedSearch(
-	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, trees bool, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
@@ -601,12 +601,14 @@ func (s *server) relatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
-	rows, err := q.Query(ctx, query, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	parameters := searchParameters{text: relatedSearchQuery(picked.Terms), limit: suggestionSearchDepth, trees: trees}
+	return s.scanVisibleSearchRows(ctx, tx, rows, parameters, s.relatedAllowance(),
+		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {
@@ -839,14 +841,17 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.detached.Go(func() {
+	if !s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)
 		}
-	})
+	}) {
+		s.relatedRecordRetrying.Add(-1)
+		s.log().Warn(message, logged(err)...)
+	}
 }
 
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {

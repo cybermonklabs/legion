@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -35,11 +37,11 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	type pageRun struct {
 		opened   int
 		failures []error
-		last     *gws.Conn
+		refused  bool
 	}
-	start, waited := make(chan struct{}), make(chan struct{})
-	waitReturned := sync.OnceFunc(func() { close(waited) })
-	defer waitReturned()
+	start, joined := make(chan struct{}), make(chan struct{})
+	joinReturned := sync.OnceFunc(func() { close(joined) })
+	defer joinReturned()
 	pagesCtx, cancelPages := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 	testcleanup.Add(t, func() {
@@ -59,63 +61,67 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 			}
 			for last := false; !last && pagesCtx.Err() == nil; {
 				select {
-				case <-waited:
+				case <-joined:
 					last = true
 				default:
 				}
-				conn, release, err := dialLiveSocketAsAlice(pagesCtx, liveSocketOfBuild(rig, "dev"))
+				conn, release, status, err := dialLiveSocketAsAlice(pagesCtx, liveSocketOfBuild(rig, "dev"))
 				run.opened++
 				if run.opened == 1 {
 					dialed <- struct{}{}
 				}
-				if err != nil {
+				switch {
+				case last && err == nil:
+					release()
+					run.failures = append(run.failures, errors.New("a socket dialed once shutdown's join returned was upgraded; want 503 SHUTTING_DOWN"))
+				case last:
+					run.refused = status == http.StatusServiceUnavailable
+					if !run.refused {
+						run.failures = append(run.failures, fmt.Errorf("a socket dialed once shutdown's join returned: %w; want 503 SHUTTING_DOWN", err))
+					}
+				case err != nil && status != http.StatusServiceUnavailable:
 					run.failures = append(run.failures, err)
-					continue
-				}
-				if last {
-					conn.SetCloseHandler(func(int, string) error { return nil })
-					run.last = conn
-				}
-				if err := endsWithServiceRestart(conn); err != nil {
-					run.failures = append(run.failures, err)
-				}
-				if !last {
+				case err == nil:
+					if err := endsWithServiceRestart(conn); err != nil {
+						run.failures = append(run.failures, err)
+					}
 					release()
 				}
 			}
 		})
 	}
 
-	returned := make(chan struct{})
-	go func() {
-		rig.served.liveSockets.wait()
-		close(returned)
-	}()
 	close(start)
 	for range pages {
-		testwait.Receive(t, "each page's first dial beside the shutdown's wait", dialed)
+		testwait.Receive(t, "each page's first dial before the signal", dialed)
 	}
 	rig.stop()
-	testwait.Receive(t, "the shutdown's wait for the sockets to return after the signal", returned)
-	waitReturned()
+	returned := make(chan struct{})
+	go func() {
+		rig.served.stopAdmission()
+		rig.served.waitBackground()
+		close(returned)
+	}()
+	testwait.Receive(t, "shutdown's stop and join to return after the signal", returned)
+	joinReturned()
 
-	opened, last := 0, make([]*gws.Conn, 0, pages)
+	opened, refused := 0, 0
 	for range pages {
 		run := testwait.Receive(t, "each page's dials to end, every socket it opened ended by Dispatch", runs)
 		opened += run.opened
-		if run.last != nil {
-			last = append(last, run.last)
+		if run.refused {
+			refused++
 		}
 		for _, err := range run.failures {
 			t.Error(err)
 		}
 	}
-	t.Logf("%d sockets served at the signal; %d opened while Dispatch shut down, %d of them after its wait returned", pages, opened, len(last))
-	if len(last) != pages {
-		t.Fatalf("%d pages opened a socket after the wait returned, want every one (%d)", len(last), pages)
+	t.Logf("%d sockets served at the signal; %d dialed while Dispatch shut down, %d of them once its join returned", pages, opened, refused)
+	if refused != pages {
+		t.Fatalf("%d pages were refused 503 SHUTTING_DOWN once the join returned, want every one (%d)", refused, pages)
 	}
 	if open := rig.served.liveSockets.all(); len(open) != 0 {
-		t.Fatalf("%d sockets in the server's set after its wait returned", len(open))
+		t.Fatalf("%d sockets in the server's set after its join returned", len(open))
 	}
 	for i, client := range serving {
 		if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
@@ -124,7 +130,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	}
 }
 
-func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), error) {
+func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), int, error) {
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	stop := func() bool { return false }
@@ -139,16 +145,16 @@ func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), 
 	conn, response, err := dialer.DialContext(ctx, url, asUser("alice"))
 	if err != nil {
 		stop()
-		status := "no response"
+		status, code := "no response", 0
 		if response != nil {
-			status = response.Status
+			status, code = response.Status, response.StatusCode
 		}
-		return nil, nil, fmt.Errorf("open %s: %v (%s)", url, err, status)
+		return nil, nil, code, fmt.Errorf("open %s: %v (%s)", url, err, status)
 	}
 	return conn, func() {
 		stop()
 		_ = conn.Close()
-	}, nil
+	}, http.StatusSwitchingProtocols, nil
 }
 
 func endsWithServiceRestart(conn *gws.Conn) error {
@@ -162,7 +168,10 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 	}
 }
 
-const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
+const (
+	agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
+	agentStreamWorkExitWarning   = "dispatch: stopped waiting for agent-stream work at the exit deadline"
+)
 
 func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *testing.T) {
 	t.Parallel()
@@ -172,6 +181,7 @@ func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *test
 	conn := dialShutdownAgentStream(t, hold.URL())
 	transport := agentstream.NewNATS(conn)
 	release, finish := heldUntilReleased(t)
+	defer finish()
 	source := exitedAgentUnsubscribe{Source: transport, returned: make(chan time.Time, 2), release: release}
 	logged, logger := serverLog()
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
@@ -191,6 +201,7 @@ func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *test
 	go func() {
 		transport.ArmExit(deadline)
 		rig.served.natsExit.arm(deadline)
+		rig.served.stopAdmission()
 		rig.served.waitBackground()
 		transport.Close()
 		continued <- time.Now()
@@ -203,10 +214,18 @@ func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *test
 	}
 	testwait.Quiet(t, "the background wait's return while the agent subscriptions whose transport returned still run", continued, 500*time.Millisecond,
 		"the test holds each agent subscription after its transport unsubscribe returned at the exit deadline, and a full join of agent subscriptions waits for those subscriptions")
+	if running := rig.served.running(); running["agent_subscriptions"] != 2 {
+		t.Fatalf("shutdown counts %v past the transport exit, want both held agent subscriptions", running)
+	}
 
 	released := time.Now()
 	finish()
-	if joinedAt := testwait.Receive(t, "the background wait to return once the agent subscriptions returned", continued); joinedAt.Before(released) {
+	var joinedAt time.Time
+	testnats.AnswersWithin(t, 10*time.Second, "shutdown to join the released subscriptions and their transport", func() error {
+		joinedAt = <-continued
+		return nil
+	})
+	if joinedAt.Before(released) {
 		t.Fatalf("the background wait returned at %s, before the agent subscriptions it joins were released at %s", joinedAt, released)
 	}
 	if !conn.IsClosed() {
@@ -220,8 +239,10 @@ func TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline(t *test
 			t.Errorf("live socket closed with %d, want service restart (1012)", code)
 		}
 	}
-	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
-		t.Fatalf("joined shutdown reported abandoned agent subscriptions: %s", warning)
+	for _, warning := range []string{agentSubscriptionExitWarning, agentStreamWorkExitWarning} {
+		if line := logged.Lines(warning); line != "" {
+			t.Fatalf("joined shutdown reported abandoned agent subscriptions: %s", line)
+		}
 	}
 }
 
@@ -264,6 +285,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	go func() {
 		ids <- goroutinetest.ID()
 		rig.served.natsExit.arm(time.Now().Add(pastTheRun))
+		rig.served.stopAdmission()
 		rig.served.waitBackground()
 		select {
 		case <-source.ended:
@@ -277,7 +299,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	}
 	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
-	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
+	awaitParked(t, "shutdown", id, workWaitState, "duty.(*Work).Wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"
@@ -292,8 +314,10 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	if open := rig.served.liveSockets.all(); len(open) != 0 {
 		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
 	}
-	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
-		t.Fatalf("healthy shutdown logged an agent subscription timeout: %s", warning)
+	for _, warning := range []string{agentSubscriptionExitWarning, agentStreamWorkExitWarning} {
+		if line := logged.Lines(warning); line != "" {
+			t.Fatalf("healthy shutdown logged an agent subscription timeout: %s", line)
+		}
 	}
 }
 

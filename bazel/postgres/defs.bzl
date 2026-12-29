@@ -8,6 +8,7 @@ def postgres_server(
         postgres = "//bazel/postgres:bin_postgres",
         tree = "//bazel/postgres:postgres",
         init_sql = None,
+        snapshot = None,
         shm_mib = 512,
         visibility = None):
     """An itest_service of a PostgreSQL server, a new cluster on the port svcinit assigns it.
@@ -41,28 +42,36 @@ def postgres_server(
       tree: the files of the tree that postgres runs from.
       init_sql: a file of statements run in template1 before the server starts, one on each line,
         since single-user mode ends a statement at the line's end.
+      snapshot: optional stopped-cluster archive to unpack into a private writable data directory.
       shm_mib: the MiB that the server reserves in /dev/shm. A server that takes about 1 GiB or more
         names more than the default, so that it uses the disk where /dev/shm is that small.
       visibility: the service's visibility.
     """
+    data = [
+        "//bazel/postgres:bin_pg_isready",
+        "//bazel/postgres:locale_ctype",
+        postgres,
+        tree,
+    ] + ([init_sql] if init_sql else [])
+    env = {
+        "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
+        "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+        "PG_SHM": "/dev/shm",
+        "PG_SHM_MIB": str(shm_mib),
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath %s)" % postgres,
+    }
+    if snapshot != None:
+        tar = "@bsd_tar_toolchains//:resolved_target_toolchain"
+        data += [snapshot, tar]
+        env["PG_SNAPSHOT_ARCHIVE"] = "$(rlocationpath %s)" % snapshot
+        env["PG_SNAPSHOT_TAR"] = "$(rlocationpath %s)" % tar
     itest_service(
         name = name,
         args = args,
         autoassign_port = True,
-        data = [
-            "//bazel/postgres:bin_pg_isready",
-            "//bazel/postgres:locale_ctype",
-            postgres,
-            tree,
-        ] + ([init_sql] if init_sql else []),
-        env = {
-            "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
-            "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
-            "PG_SHM": "/dev/shm",
-            "PG_SHM_MIB": str(shm_mib),
-            "PORT": "$${PORT}",
-            "POSTGRES": "$(rlocationpath %s)" % postgres,
-        },
+        data = data,
+        env = env,
         exe = "//bazel/postgres:pg_server_in_memory",
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [
@@ -73,5 +82,6 @@ def postgres_server(
         hygienic = False,
         shutdown_timeout = "10s",
         so_reuseport_aware = False,
+        testonly = snapshot != None,
         visibility = visibility,
     )

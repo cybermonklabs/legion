@@ -1,4 +1,15 @@
 // Package httpanswer bounds HTTP response writes and recovers handler-goroutine panics.
+//
+// The boundary only sets its connection's deadlines, every one through one function, and only
+// until the connection is hijacked. It clears and lifts none: net/http clears the write deadline
+// once it has finished an answer, the read deadline at the request body's end and at the next
+// request, and both at a hijack, where the upgraded protocol's own limits take over. Nothing is
+// armed before an answer commits. At commitment the boundary arms the answer's write deadline,
+// and, where the request body has not reached io.EOF, its read deadline: the answer's due, or an
+// inner layer's earlier read deadline that the layer has not lifted. A download and an event
+// stream arm again before each write and each flush, the boundary's last flush included, so what
+// net/http sends after the handler returns goes out under a deadline that has not passed. An
+// abort sets both deadlines to the moment it aborts.
 package httpanswer
 
 import (
@@ -17,6 +28,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -28,11 +41,12 @@ type Kind uint8
 const (
 	// Whole shares one budget from transport header commitment to completion.
 	Whole Kind = iota
-	// Download gives each write a fresh budget without bounding the whole answer.
+	// Download gives each write and flush a fresh budget without bounding the whole answer.
 	Download
-	// EventStream shares a budget across each frame's writes and flush.
+	// EventStream gives each write and flush of its frames a fresh budget.
 	EventStream
-	// Upgrade leaves write deadlines to the upgraded protocol.
+	// Upgrade shares a whole answer's budget until its connection is hijacked; the upgraded
+	// protocol then owns the connection's deadlines.
 	Upgrade
 	fixedEnd
 )
@@ -93,7 +107,7 @@ func Declare(w http.ResponseWriter, kind Kind) {
 	answer.setKind(kind)
 }
 
-// BeginFrame starts one event frame's shared write-and-flush budget.
+// BeginFrame arms an event stream's write budget for the frame it begins.
 func BeginFrame(w http.ResponseWriter) {
 	if answer := find(w); answer != nil {
 		answer.beginFrame()
@@ -156,11 +170,10 @@ type writer struct {
 	options     *Options
 	observation accesslog.AnswerObservation
 	body        requestBody
-	readBounded bool
+	innerRead   time.Time
 	kind        Kind
 	status      int
-	due         time.Time
-	frame       time.Time
+	armed       time.Time
 	end         time.Time
 	err         error
 	hijacked    net.Conn
@@ -175,10 +188,36 @@ type requestBody struct {
 
 func (b *requestBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil {
+	if errors.Is(err, io.EOF) {
 		b.ended = true
 	}
 	return n, err
+}
+
+type deadline uint8
+
+const (
+	writeDeadline deadline = iota
+	readDeadline
+)
+
+func (w *writer) setDeadline(which deadline, at time.Time) error {
+	if w.hijacked != nil {
+		return http.ErrHijacked
+	}
+	controller := http.NewResponseController(w.ResponseWriter)
+	if which == readDeadline {
+		return controller.SetReadDeadline(at)
+	}
+	w.armed = at
+	if err := controller.SetWriteDeadline(at); !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+func (w *writer) bodyRemains() bool {
+	return w.body.ReadCloser != nil && !w.body.ended
 }
 
 func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter) {
@@ -196,38 +235,39 @@ func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter)
 	if w.hijacked != nil {
 		_ = w.hijacked.Close()
 	} else {
-		w.boundBodyRead(w.options.Clock.Now())
+		now := w.options.Clock.Now()
+		_ = w.setDeadline(writeDeadline, now)
+		if w.bodyRemains() {
+			_ = w.setDeadline(readDeadline, now)
+		}
 	}
 	panic(http.ErrAbortHandler)
 }
 
-func (w *writer) boundBodyRead(at time.Time) {
-	if w.body.ReadCloser != nil && !w.body.ended {
-		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
-	}
-}
-
-// SetReadDeadline passes an inner layer's read deadline on to the connection. Until that layer
-// lifts it, the boundary leaves the body's read to it at commitment.
+// SetReadDeadline passes an inner layer's read deadline on to the connection and records it,
+// zero being lifted. At commitment the boundary keeps a recorded deadline that comes before the
+// answer's due.
 func (w *writer) SetReadDeadline(at time.Time) error {
-	err := http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
+	err := w.setDeadline(readDeadline, at)
 	if err == nil {
-		w.readBounded = !at.IsZero()
+		w.innerRead = at
 	}
 	return err
 }
 
 func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Counter) bool {
-	w.observation.Aborted = true
 	if recovered == http.ErrAbortHandler {
+		w.observation.Record(accesslog.Aborted)
 		return false
 	}
-	w.observation.Panicked = true
 	answered := w.observation.Status == 0
 	label := "aborted"
 	if answered {
 		label = "500"
+		w.observation.Record(accesslog.Panic500)
 		w.answerInternal()
+	} else {
+		w.observation.Record(accesslog.PanicAborted)
 	}
 	panics.Inc([2]string{"answer", label})
 	route := cmp.Or(w.observation.Route, r.Pattern, "unmatched")
@@ -239,7 +279,7 @@ func (w *writer) answerInternal() {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
-	closing := asksToClose(header)
+	closing := httpguts.HeaderValuesContainsToken(header.Values("Connection"), "close")
 	clear(header)
 	if closing {
 		header.Set("Connection", "close")
@@ -252,27 +292,12 @@ func (w *writer) answerInternal() {
 	w.observation.FixedBody = int64(written)
 }
 
-func asksToClose(header http.Header) bool {
-	for _, value := range header.Values("Connection") {
-		for token := range strings.SplitSeq(value, ",") {
-			if strings.EqualFold(strings.TrimSpace(token), "close") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (w *writer) flushLast(head bool) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
 	w.setLength(head)
 	_ = w.FlushError()
-	if w.kind == EventStream {
-		w.beginFrame()
-	}
-	_ = w.prepare()
 }
 
 func (w *writer) AnswerObservation() *accesslog.AnswerObservation { return &w.observation }
@@ -286,44 +311,52 @@ func (w *writer) beginFrame() {
 	if w.kind != EventStream {
 		panic("httpanswer: frame on a non-event answer")
 	}
-	w.frame = w.options.Clock.Now().Add(w.options.Bounds.EventFrame)
+	_ = w.arm()
 }
 
-func (w *writer) setDeadline(at time.Time) error {
-	if at.Equal(w.due) {
-		return nil
+func (w *writer) due(now time.Time) time.Time {
+	switch w.kind {
+	case Download:
+		return now.Add(w.options.Bounds.Download)
+	case EventStream:
+		return now.Add(w.options.Bounds.EventFrame)
+	case fixedEnd:
+		return w.end
 	}
-	w.due = at
-	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(at)
-	if errors.Is(err, http.ErrNotSupported) {
-		return nil
-	}
-	return err
+	return w.observation.CommittedAt.Add(w.options.Bounds.Whole)
 }
 
-func (w *writer) prepare() error {
+func (w *writer) arm() error {
 	if w.err != nil {
 		return w.err
 	}
-	var due time.Time
-	switch w.kind {
-	case Whole:
-		if !w.observation.CommittedAt.IsZero() {
-			due = w.observation.CommittedAt.Add(w.options.Bounds.Whole)
-		}
-	case Download:
-		due = w.options.Clock.Now().Add(w.options.Bounds.Download)
-	case EventStream:
-		if w.frame.IsZero() {
-			w.beginFrame()
-		}
-		due = w.frame
-	case fixedEnd:
-		due = w.end
+	if w.observation.Status == 0 || (w.kind != Download && w.kind != EventStream) {
+		return nil
 	}
-	if err := w.setDeadline(due); err != nil {
+	return w.armWrite(w.due(w.options.Clock.Now()))
+}
+
+func (w *writer) armWrite(at time.Time) error {
+	if err := w.setDeadline(writeDeadline, at); err != nil {
 		w.failed(err)
 		return err
+	}
+	return nil
+}
+
+func (w *writer) armAtCommit() error {
+	if w.err != nil {
+		return w.err
+	}
+	due := w.due(w.observation.CommittedAt)
+	if err := w.armWrite(due); err != nil {
+		return err
+	}
+	if w.bodyRemains() {
+		if !w.innerRead.IsZero() && w.innerRead.Before(due) {
+			due = w.innerRead
+		}
+		_ = w.setDeadline(readDeadline, due)
 	}
 	return nil
 }
@@ -335,10 +368,10 @@ func (w *writer) failed(err error) {
 	if w.err == nil {
 		w.err = err
 	}
-	w.observation.Aborted = true
+	w.observation.Record(accesslog.Aborted)
 	var network net.Error
-	if !w.due.IsZero() && (errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &network) && network.Timeout() && !w.options.Clock.Now().Before(w.due))) {
-		w.observation.WriteDeadline = true
+	if !w.armed.IsZero() && (errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &network) && network.Timeout() && !w.options.Clock.Now().Before(w.armed))) {
+		w.observation.Record(accesslog.DeadlineCut)
 	}
 }
 
@@ -354,10 +387,13 @@ func (w *writer) WriteHeader(status int) {
 		w.status = status
 		w.observation.Status = status
 		w.observation.CommittedAt = w.options.Clock.Now()
+		if w.armAtCommit() != nil {
+			return
+		}
+	} else if w.err != nil {
+		return
 	}
-	if w.prepare() == nil {
-		w.ResponseWriter.WriteHeader(status)
-	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *writer) commit() error {
@@ -366,11 +402,8 @@ func (w *writer) commit() error {
 	}
 	w.observation.Status = w.status
 	w.observation.CommittedAt = w.options.Clock.Now()
-	if err := w.prepare(); err != nil {
+	if err := w.armAtCommit(); err != nil {
 		return err
-	}
-	if !w.readBounded {
-		w.boundBodyRead(w.due)
 	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.heldLen == 0 {
@@ -431,7 +464,7 @@ func (w *writer) Write(body []byte) (int, error) {
 func (w *writer) write(body []byte) (int, error) {
 	written := 0
 	for {
-		if err := w.prepare(); err != nil {
+		if err := w.arm(); err != nil {
 			return written, err
 		}
 		part := body
@@ -441,9 +474,6 @@ func (w *writer) write(body []byte) (int, error) {
 		n, err := w.ResponseWriter.Write(part)
 		written += n
 		w.failed(err)
-		if err == nil && w.kind == Download {
-			err = w.clearDeadline()
-		}
 		if err != nil || len(part) == len(body) {
 			return written, err
 		}
@@ -451,19 +481,11 @@ func (w *writer) write(body []byte) (int, error) {
 	}
 }
 
-func (w *writer) clearDeadline() error {
-	if err := w.setDeadline(time.Time{}); err != nil {
-		w.failed(err)
-		return err
-	}
-	return nil
-}
-
 func (w *writer) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	if err := w.prepare(); err != nil {
+	if err := w.arm(); err != nil {
 		return err
 	}
 	if err := w.commit(); err != nil {
@@ -473,26 +495,13 @@ func (w *writer) FlushError() error {
 	if !errors.Is(err, http.ErrNotSupported) {
 		w.failed(err)
 	}
-	if err != nil {
-		return err
-	}
-	switch w.kind {
-	case EventStream:
-		w.frame = time.Time{}
-		return w.clearDeadline()
-	case Download:
-		return w.clearDeadline()
-	}
-	return nil
+	return err
 }
 
 func (w *writer) Flush() { _ = w.FlushError() }
 
 func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err := w.commit(); err != nil {
-		return nil, nil, err
-	}
-	if err := w.setDeadline(time.Time{}); err != nil {
 		return nil, nil, err
 	}
 	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
@@ -511,20 +520,18 @@ type writerOnly struct{ io.Writer }
 
 func (w *writer) ReadFrom(source io.Reader) (int64, error) {
 	from, optimized := w.ResponseWriter.(io.ReaderFrom)
-	if optimized {
-		if w.status == 0 {
-			w.WriteHeader(http.StatusOK)
-		}
-		if err := w.commit(); err != nil {
-			return 0, err
-		}
-	}
 	if !optimized || w.kind == Download {
 		buffer := copyBuffers.Get().(*[copyChunk]byte)
 		defer copyBuffers.Put(buffer)
 		return io.CopyBuffer(writerOnly{w}, source, buffer[:])
 	}
-	if err := w.prepare(); err != nil {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := w.commit(); err != nil {
+		return 0, err
+	}
+	if err := w.arm(); err != nil {
 		return 0, err
 	}
 	n, err := from.ReadFrom(source)

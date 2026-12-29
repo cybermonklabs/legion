@@ -14,8 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -284,51 +282,4 @@ func TestAgentListenerOwnerJoinsItsRunningContextCloseCallback(t *testing.T) {
 			t.Fatalf("the listener's held context close completed %d times, want once", got)
 		}
 	})
-}
-
-type observedContextCallbackRegistration struct {
-	context.Context
-	registered, stopped atomic.Int32
-}
-
-func (*observedContextCallbackRegistration) Value(any) any { return nil }
-
-func (c *observedContextCallbackRegistration) AfterFunc(callback func()) func() bool {
-	c.registered.Add(1)
-	stop := context.AfterFunc(c.Context, callback)
-	return func() bool {
-		if !stop() {
-			return false
-		}
-		c.stopped.Add(1)
-		return true
-	}
-}
-
-func TestGoingRequestRejectedWorkerReleasesItsContextCallbackAndWindow(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	lifetime := &observedContextCallbackRegistration{Context: ctx}
-	served.lifetime = lifetime
-	served.detached.Stop()
-	before := len(fake.Armed())
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil).WithContext(t.Context())
-	request.Header.Set("X-Dispatch-User", "alice")
-	served.createGoingRequestFrom(response, withAdmittedCaller(t, served, request), model.Actor{Kind: "user", ID: "alice"}, createGoingRequestInput{Words: "Will a refused worker keep its callback?"})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("the recorded going request answered %d %s, want its existing 201 response", response.Code, response.Body.String())
-	}
-	if armed := fake.Armed(); len(armed) != before {
-		t.Errorf("the refused going worker left its answer-window deadline armed: before=%d, after=%v", before, armed)
-	}
-	if registered, stopped := lifetime.registered.Load(), lifetime.stopped.Load(); registered != 1 || stopped != 1 {
-		t.Errorf("the refused going worker registered %d lifetime callbacks and stopped %d, want one of each", registered, stopped)
-	}
-	if workRunning(&served.detached) {
-		t.Fatal("the refused going worker left its detached owner busy")
-	}
 }

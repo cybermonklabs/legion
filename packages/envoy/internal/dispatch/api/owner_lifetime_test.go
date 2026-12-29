@@ -29,7 +29,7 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 			t.Fatalf("startBoundedCheck answered %v, want %v", err, errCheckPastBound)
 		}
 		waited := make(chan struct{})
-		go func() { defer close(waited); served.waitBackground(); served.closeAfterDrain() }()
+		go func() { defer close(waited); served.stopAdmission(); served.waitBackground() }()
 		synctest.Wait()
 		select {
 		case <-waited:
@@ -71,7 +71,7 @@ func TestBackgroundWaitJoinsSnippetFetchAfterItsCallerLeaves(t *testing.T) {
 			t.Fatalf("shared = %v, want %v", err, context.Canceled)
 		}
 		waited := make(chan struct{})
-		go func() { defer close(waited); served.waitBackground(); served.closeAfterDrain() }()
+		go func() { defer close(waited); served.stopAdmission(); served.waitBackground() }()
 		synctest.Wait()
 		select {
 		case <-waited:

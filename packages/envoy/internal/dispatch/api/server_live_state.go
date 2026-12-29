@@ -8,17 +8,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type serverLiveState struct {
-	liveSockets            liveSocketSet
-	agentListeners         duty.Work
-	subscriptions          duty.Work
-	agentInterrupts        duty.Work
-	socketAccess           store.AccessChanges
-	agentFrameRelayLatency *metrics.Histogram
-	liveKinds              map[string]liveKind
+	liveSockets         liveSocketSet
+	socketHandlers      duty.Work
+	agentListeners      duty.Work
+	subscriptions       duty.Work
+	agentSubscriptions  duty.Work
+	agentInterrupts     duty.Work
+	upgradedLiveSockets atomic.Int64
+	socketAccess        store.AccessChanges
+	liveKinds           map[string]liveKind
 
 	consumersOnce   sync.Once
 	natsExit        natsExitWait

@@ -14,16 +14,12 @@ import (
 const parentStatusRepairRoute = "parent-status-repair"
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps) error {
-	_, err := runParentStatusRepairAtBoot(ctx, deps)
-	return err
-}
-
-func runParentStatusRepairAtBoot(ctx context.Context, deps Deps) (*server, error) {
 	if !deps.ParentStatusRule.On() {
-		return nil, nil
+		return nil
 	}
 	s := &server{deps: deps}
-	return s, s.repairParentStatuses(ctx)
+	defer s.detached.Close()
+	return s.repairParentStatuses(ctx)
 }
 
 type parentStatusRepair struct {

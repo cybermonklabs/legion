@@ -365,7 +365,7 @@ func writeReady(path string, pids map[string]int) error {
 }
 
 func (s *microVMStage) roleTmp(role, name string) string {
-	return filepath.Join(s.cover.RolesDir, RoleHomesDir, role, "tmp", name)
+	return filepath.Join(s.cover.TempDir, role, "tmp", name)
 }
 
 func (s *microVMStage) awaitReady(role string, ended <-chan struct{}) (map[string]int, error) {
@@ -414,6 +414,7 @@ func leftInUserNamespace(user *os.File) string {
 	if err != nil {
 		return "unreadable: " + err.Error()
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := strconv.Itoa(os.Getpid())
 	var left []string
 	for _, entry := range entries {
@@ -659,8 +660,8 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 			Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
-			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot,
-			roleInitLaunch: s.launch,
+			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot, roleTempDir: s.cover.TempDir,
+			roleHomeLayers: s.cover.homeLayersRoot(), roleInitLaunch: s.launch,
 		})
 		listener.codeReturned(err)
 		result <- err

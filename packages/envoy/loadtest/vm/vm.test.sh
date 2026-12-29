@@ -395,9 +395,8 @@ flag() {
 # only once the command in front of it has returned, while wait returns at once on a trapped
 # signal, so a TERM runs the trap at once rather than after the nap. vm.sh's stops count on that,
 # as they do of the real programs: stub_embed_stop and tunnel_kill TERM theirs over ssh and what
-# follows each polls on the fake clock, which waits out no nap, and a step waits for its sampler
-# and its collector to end. nap_pid is global and starts empty because a TERM can come before the
-# first nap does.
+# follows each polls on the fake clock, and a step waits for its sampler and its collector to end.
+# nap_pid is global and starts empty because a TERM can come before the first nap does.
 nap_pid=""
 nap() { "$REAL_SLEEP" 0.2 & nap_pid=$!; wait "$nap_pid"; }
 # Every credential file this loadgen was given, as it was at the moment loadgen read it: the
@@ -529,14 +528,15 @@ esac
 exit 0
 EOF
 
-printf '#!%s\n' "$BASH" >"$bin/sleep"
+printf '#!%s\nREAL_SLEEP=%s\n' "$BASH" "$REAL_SLEEP" >"$bin/sleep"
 cat >>"$bin/sleep" <<'EOF'
-# The fake sleep: it records the wait and returns at once, so a poll's naps cost the test no
-# wall clock. No order a case reads rests on a wait of vm.sh's: the driver reads nothing of
-# Dispatch, so every wait it makes is for something of its own to end.
+# The fake sleep: it records the wait and naps a tenth of a second in its place. vm.sh bounds a poll
+# by the naps it took, so a fake that returned at once would end a poll before a busy machine had
+# started what it polls for. No order a case reads rests on a wait of vm.sh's: the driver reads
+# nothing of Dispatch, so every wait it makes is for something of its own to end.
 set -u
 printf 'sleep\t%s\n' "$*" >>"$FAKE_DIR/actions.log"
-exit 0
+exec "$REAL_SLEEP" 0.1
 EOF
 
 cat >"$bin/pprof-tunnel" <<EOF

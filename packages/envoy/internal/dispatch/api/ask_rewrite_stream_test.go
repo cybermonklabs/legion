@@ -16,23 +16,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update ask_rewrites set heartbeat_at = heartbeat_at - $2::interval, started_at = started_at - $2::interval
-		where ask_id = $1::uuid`, id, intervalOf(age)); err != nil {
-		rig.t.Fatalf("date ask %s's run back: %v", id, err)
+	if tag, err := rig.database.Pool.Exec(context.Background(), `
+		update ask_rewrites set heartbeat_at = now() - $2::interval, started_at = now() - $2::interval
+		where ask_id = $1::uuid and heartbeat_at is not null`, id, intervalOf(age)); err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("date ask %s's run back with its recorded heartbeat: updated %d rows, %v", id, tag.RowsAffected(), err)
 	}
 }
 
 func (rig *rewriteRig) pressStopped(id string) string {
 	rig.t.Helper()
-	rig.served.detached.Stop()
+	rig.endLifetime()
 	if pressed := rig.rewrite(id); !pressed.Started {
 		rig.t.Fatalf("the press answered %+v, want a run started", pressed)
 	}
+	testwait.Returns(rig.t, "the run the press started after the process's lifetime ended to end", rig.served.detached.Wait)
 	return rig.runRow(id).run
 }
 
@@ -197,14 +199,13 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
-	awaitRunRecord(t, logged, row.run)
-	records := runRecords(t, logged, "rewrite")
-	if len(records) != 1 {
+	record := awaitRunRecord(t, logged, row.run)
+	if records := runRecords(t, logged, "rewrite"); len(records) != 1 {
 		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)
 	}
-	piece, text := recordMS(t, records[0], "first_piece_ms"), recordMS(t, records[0], "first_text_ms")
+	piece, text := recordMS(t, record, "first_piece_ms"), recordMS(t, record, "first_text_ms")
 	if piece <= 0 || piece > text {
-		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", records[0], text)
+		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", record, text)
 	}
 }
 
@@ -229,7 +230,7 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
-	rig.ageHeartbeat(id, 6*time.Second)
+	rig.ageHeartbeat(id, 20*time.Second)
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, askRewriteStopped)
@@ -254,7 +255,7 @@ func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	if early := rig.rewrite(id); early.Started {
 		t.Fatalf("a press while the heartbeat is 10 s old answered %+v, want the running run's state", early)
 	}
-	rig.ageHeartbeat(id, 6*time.Second)
+	rig.ageHeartbeat(id, 16*time.Second)
 	if again := rig.rewrite(id); !again.Started || again.Rewrite.State != model.RewriteRewriting {
 		t.Fatalf("a press once the heartbeat lapsed answered %+v, want a new run started", again)
 	}

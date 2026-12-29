@@ -10,11 +10,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -143,6 +144,7 @@ type searchTrace struct {
 	status       string
 	totalUS      int64
 	httpStatus   *int
+	record       *duty.Reservation
 }
 
 func newSearchTrace() *searchTrace {
@@ -179,7 +181,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
+	return text.HeadUnits16(lineending.ToLF(text.StorableReplacement(written)), contracts.SearchQueryMax)
 }
 
 type searchStepClock struct {
@@ -382,11 +384,23 @@ const searchRecordInsert = `
 
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
+		if trace.record != nil {
+			trace.record.Release()
+		}
+		return
+	}
+	record, admitted := trace.record, trace.record != nil
+	if !admitted {
+		record, admitted = s.detached.Reserve()
+	}
+	if !admitted {
+		s.searchRecordFailures.Inc()
+		slog.Warn(searchRecordFailureMessage, "search", trace.id, "source", trace.origin.Source(), "error", errShuttingDown)
 		return
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
-	s.detached.Go(func() {
+	record.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
@@ -429,10 +443,16 @@ type searchRouteRecord struct {
 	request *http.Request
 }
 
-func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
+func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) (*searchRouteRecord, bool) {
+	record, admitted := s.detached.Reserve()
+	if !admitted {
+		s.writeHandlerError(w, r, errShuttingDown)
+		return nil, false
+	}
 	trace := newSearchTrace()
+	trace.record = record
 	return &searchRouteRecord{server: s, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
-		request: r.WithContext(withSearchTrace(r.Context(), trace))}
+		request: r.WithContext(withSearchTrace(r.Context(), trace))}, true
 }
 
 func (rec *searchRouteRecord) finish() {

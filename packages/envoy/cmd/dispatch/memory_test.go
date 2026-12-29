@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -483,7 +483,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			}
 			server := memory.start(t)
 			if route.rollWindow {
-				registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+				registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 			}
 			issue := server.createIssue(t, "Ask growth by "+route.name, spec.String())
 			refused := false
@@ -595,7 +595,7 @@ func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 		t.Fatalf("encode the answer past the bound: %v", err)
 	}
 	server := memory.start(t)
-	other := registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+	other := registerOtherBuild(t, testwait.Context(t), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 	defer other.stop()
 	issue := server.createIssue(t, "Returned answers", spec.String())
 	askIDs := server.blockAsks(t, issue.Key, asks)
@@ -945,7 +945,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	stored := func() (versions, updates []string) {
 		t.Helper()
 		if err := memory.database.Pool.QueryRow(ctx, `select
-			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1 order by number),
 			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
 		`, artifactID).Scan(&versions, &updates); err != nil {
 			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)

@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,6 +62,11 @@ var (
 )
 
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
+	worker, admitted := s.detached.Reserve()
+	if !admitted {
+		return askRewriteStart{}, "", false, errShuttingDown
+	}
+	defer worker.Release()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteStart{}, "", false, err
@@ -147,7 +152,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	}
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	worker.Go(func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 
@@ -403,7 +408,7 @@ func callsOf(calls []reviewer.Call) []reviewerCall {
 	read := make([]reviewerCall, len(calls))
 	for i, call := range calls {
 		read[i] = reviewerCall{
-			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
+			Purpose: call.Purpose, Deployment: call.Deployment, Served: lineending.ToLF(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
 			QueuedMS: call.Queued.Milliseconds(), ElapsedMS: call.Elapsed.Milliseconds(),
@@ -693,12 +698,12 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 }
 
 func rewriteWording(rewrite reviewer.Text) askWording {
-	question, multiple := pmdoc.LineFeeds(rewrite.Body), rewrite.Multiple
+	question, multiple := lineending.ToLF(rewrite.Body), rewrite.Multiple
 	wording := askWording{Question: &question, Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {
-			options[i] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+			options[i] = model.AskOption{Label: lineending.ToLF(option.Label), Description: lineending.ToLF(option.Description)}
 		}
 		wording.Options = &options
 	}

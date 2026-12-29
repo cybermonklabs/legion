@@ -109,22 +109,33 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		n := min(len(due), windowRepairReads)
-		var numbers [windowReadinessCheckBatch]int
+		if n == 0 {
+			continue
+		}
+		var numbers [windowRepairReads]int
+		for i, p := range due[:n] {
+			numbers[i] = p.number
+		}
+		scope, err := r.readinessRepo(ctx, repo, due[0].trunk, numbers[:n])
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		for start := 0; start < n; start += windowReadinessCheckBatch {
-			batch := due[start:min(n, start+windowReadinessCheckBatch)]
-			for i, p := range batch {
-				numbers[i] = p.number
+			end := min(n, start+windowReadinessCheckBatch)
+			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)
+			if err == nil {
+				err = readinessCoverageError(uncovered)
 			}
-			scope := windowReadinessRepo{windowRepo: repo, trunk: batch[0].trunk}
-			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], &cost); err != nil {
+			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				if errors.Is(err, errReadinessIncomplete) {
-					more = more || batch[0].landing
+					more = more || due[start].landing
 					continue
 				}
 				break
 			}
-			more = more || batch[0].landing
+			more = more || due[start].landing
 		}
 		more = more || len(due) > n
 	}

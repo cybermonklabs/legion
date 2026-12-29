@@ -1,0 +1,16 @@
+# nats-session-path-lapsed-row-kept-by-the-step: the operator's step over a path that lapsed keeps the person, the programs and the actor's mark from before, so the next move is judged by a program that is long gone.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAPathStoredOverOneThatLapsedIsANewSessions/the-operators-step
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -349,8 +349,8 @@
+ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
+ 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
+ 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
+-		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
+-		overARowThatCountsAsNone, session, newLink())
++		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'
++		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at where not `+counts, session, newLink())
+ 	if err != nil {
+ 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
+ 	}

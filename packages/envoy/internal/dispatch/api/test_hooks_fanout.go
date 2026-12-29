@@ -99,8 +99,6 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 	return fanout
 }
 
-func (f *testHookFanout) wait() { f.running.Wait() }
-
 func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.mu.Lock()
 	f.key = 0

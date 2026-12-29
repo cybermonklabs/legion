@@ -92,7 +92,10 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *relayClock) {
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
-	relay := newEventStreamRelay(directServer(deps), lifetime)
+	served := directServer(deps)
+	relay := newEventStreamRelay(served, lifetime)
+	served.eventRelay = relay
+	join := joinOf(served)
 	fake := newRelayClock(t, relay)
 	reads := make(chan struct{}, 1024)
 	relay.aroundPage = func() func() {
@@ -100,7 +103,7 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
+		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", join)
 	})
 	return relay, reads, fake
 }
@@ -444,25 +447,27 @@ func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	idle("after its last subscriber left")
 }
 
-// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
+// A relay whose server stopped admission refuses every later subscribe with SHUTTING_DOWN, though
+// the server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once
 // that wait has returned would read the event log while the pool closes.
 func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{})
-	relay := newEventStreamRelay(directServer(deps), t.Context())
+	served := directServer(deps)
+	relay := newEventStreamRelay(served, t.Context())
+	served.eventRelay = relay
 	dials := recordRelayDials(relay, deps)
-	testwait.Returns(t, "the relay's wait, with no generation running", relay.wait)
+	testwait.Returns(t, "the server's stop and join, with no generation running", joinOf(served))
 
 	subscription, err := relay.subscribe(t.Context(), liveEventsBuffer)
 	if err == nil {
 		subscription.cancel()
-		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
+		t.Fatal("a subscribe after the server stopped admission was served; want it refused SHUTTING_DOWN")
 	}
 	var refusal *apiError
 	if !errors.As(err, &refusal) || refusal.code != apicode.ShuttingDown {
-		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
+		t.Fatalf("a subscribe after the server stopped admission answered %v; want SHUTTING_DOWN", err)
 	}
 	relay.mu.Lock()
 	started := relay.generation != nil || relay.starting != nil || relay.startsRead != 0

@@ -18,7 +18,7 @@ import (
 )
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{
+	evaluator := &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
 		Worker:     worker,
@@ -36,10 +36,13 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
 	}
+	if bot != nil {
+		evaluator.OnEvaluation = bot.OnEvaluation
+		evaluator.OnPass = bot.OnPass
+		evaluator.WantsJudgement = bot.WantsJudgement
+	}
+	return evaluator
 }
 
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
@@ -76,13 +79,13 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
-			start()
-			return
+			return runner.startTrackedJob(jobMergeBot, func() { bot.Run(ctx) })
 		}
 	}
+	return nil
 }
 
 func mergeBotReadSince(ctx context.Context, pool *store.Pool, repos []string, modes mergebot.Modes) (time.Time, error) {

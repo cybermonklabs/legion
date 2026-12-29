@@ -8,9 +8,9 @@
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -610,9 +610,6 @@
+@@ -504,9 +504,6 @@
+ }
  
- // contextSource judges a's imports by context-source-crossing.
  func (c *deliveryCheck) contextSource(a textAccount) {
 -	if a.name == c.notifications {
 -		return

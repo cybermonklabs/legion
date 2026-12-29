@@ -43,6 +43,17 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	}).connections
 }
 
+func (s *Server) CloseConnection(t testing.TB, cid uint64) {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: the server at %s is stopped, and holds no connection", s.url)
+	}
+	if err := srv.DisconnectClientByID(cid); err != nil {
+		t.Fatalf("testnats: close connection %d at the server at %s: %v", cid, s.url, err)
+	}
+}
+
 func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
 	t.Helper()
 	varz, err := srv.Varz(nil)

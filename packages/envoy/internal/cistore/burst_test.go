@@ -189,11 +189,11 @@ func record(s *Store, observation contracts.CIObservation) error {
 	key := Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
 	if observation.CheckName == "" {
 		return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", observation.SuiteID, observation.Status, key), func() error {
-			return s.RecordSuite(context.Background(), observation)
+			return errorOf(s.RecordSuite(context.Background(), observation))
 		})
 	}
 	return recordFor(fmt.Sprintf("Record of check %s (run %d, %s) on %s to return", observation.CheckName, observation.CheckRunID, observation.Status, key), func() error {
-		return s.Record(context.Background(), observation)
+		return errorOf(s.Record(context.Background(), observation))
 	})
 }
 
@@ -366,7 +366,7 @@ func (c *calls) unbacked(steps chan writeStep, start time.Time, what string) []e
 
 func checkCall(s *Store, h head, base uint64) func(i int) error {
 	return func(i int) error {
-		return s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z"))
+		return errorOf(s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z")))
 	}
 }
 
@@ -442,6 +442,7 @@ func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
 }
 
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -560,7 +561,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = s.Record(context.Background(), burstCheck(h, i))
+			errs[i] = errorOf(s.Record(context.Background(), burstCheck(h, i)))
 		}()
 	}
 	close(start)
@@ -569,6 +570,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 }
 
 func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -582,7 +584,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 		if i > 0 {
 			<-released
 		}
-		return s.Record(context.Background(), burstCheck(h, i))
+		return errorOf(s.Record(context.Background(), burstCheck(h, i)))
 	})
 	burst.start(0)
 	testwait.Receive(t, "the burst's first write", entered)
@@ -608,6 +610,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 var failureHead = head{"example-org", "example-repo", "42", "3333333333333333333333333333333333333333"}
 
 func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	t.Run("a KV failure", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -695,6 +698,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 }
 
 func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -748,6 +752,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -798,6 +803,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 }
 
 func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -817,6 +823,7 @@ func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 }
 
 func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -846,6 +853,7 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 }
 
 func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hang func(*writeKV) (<-chan struct{}, func())
@@ -895,6 +903,7 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 }
 
 func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -916,6 +925,7 @@ func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 }
 
 func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -929,7 +939,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 		if i == 1 {
 			ctx = leaving
 		}
-		return s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z"))
+		return errorOf(s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z")))
 	})
 	batch.behind(entered, 3)
 	leave()
@@ -949,6 +959,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 }
 
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
 		natsgo.ErrPermissionViolation, natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
@@ -961,7 +972,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 			kv.failNextGet(lasting)
 			h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 			write := newCalls(t, s, kv, h.key(), 1, func(int) error {
-				return s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 			})
 			write.start(0)
 			if err := write.unbacked(steps, start, "a write whose read meets "+lasting.Error())[0]; !errors.Is(err, lasting) {
@@ -973,6 +984,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)
@@ -985,7 +997,7 @@ func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 	var writeErr error
 	drive(t, fake, steps, start, func() {
-		writeErr = s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+		writeErr = errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 	})
 	failedAt := fake.Now()
 	if writeErr == nil {

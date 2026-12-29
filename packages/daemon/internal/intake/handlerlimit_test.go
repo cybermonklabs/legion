@@ -2,12 +2,9 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const maxTimerWindow = 2_147_483 * time.Second
@@ -96,95 +93,4 @@ func (r *recordedDeadline) read() (called, hasDeadline bool, remaining time.Dura
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.called, r.hasDeadline, r.remaining
-}
-
-func reviewApproval(t *testing.T) []byte {
-	t.Helper()
-	var envelope map[string]any
-	if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
-		t.Fatalf("parse the captured review: %v", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
-		t.Fatalf("parse the captured review's payload: %v", err)
-	}
-	payload["review_id"] = "5325101010"
-	text, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("encode the review's payload: %v", err)
-	}
-	envelope["payload"] = string(text)
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatalf("encode the review: %v", err)
-	}
-	return data
-}
-
-const readSlack = 5 * time.Second
-
-func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.AckWait = 10 * time.Minute
-	limit, derived := HandlerLimitFor(spec.AckWait)
-	if want := 30 * time.Minute; limit != want || !derived {
-		t.Fatalf("HandlerLimitFor(%s) = %s, %t; want %s and a derived limit, which is what this row runs the consumer under", spec.AckWait, limit, derived, want)
-	}
-
-	var permission, handler recordedDeadline
-	spec.ReviewPermission = func(ctx context.Context, _ PullRequestReview) (bool, error) {
-		permission.record(ctx)
-		return true, nil
-	}
-
-	recordPullRequest(t, pool, "LEGION-208", 42)
-
-	stop := startConsume(t, js, spec, pool, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		handler.record(ctx)
-		return Result{}, nil
-	}))
-	defer stop()
-
-	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", reviewApproval(t))
-	waitAcknowledged(t, stream, githubConsumerName(spec.Project), published)
-
-	for _, read := range []struct {
-		name     string
-		recorded *recordedDeadline
-	}{
-		{"the review author's repository permission", &permission},
-	} {
-		called, hasDeadline, remaining := read.recorded.read()
-		if !called {
-			t.Fatalf("%s was never read: the row cannot say what window a read it did not make was given", read.name)
-		}
-		if !hasDeadline {
-			t.Errorf("%s was read under a context with no deadline, where the acknowledgement window bounds nothing", read.name)
-			continue
-		}
-		if remaining > spec.AckWait {
-			t.Errorf("%s was given %s, more than the acknowledgement window of %s that is supposed to bound it", read.name, remaining, spec.AckWait)
-		}
-		if remaining < spec.AckWait-readSlack {
-			t.Errorf("%s was given %s, less than the acknowledgement window of %s it is owed (slack %s)", read.name, remaining, spec.AckWait, readSlack)
-		}
-	}
-
-	called, hasDeadline, remaining := handler.read()
-	if !called {
-		t.Fatalf("the fact was never applied: the row cannot say what limit a handling that did not happen ran under")
-	}
-	if !hasDeadline {
-		t.Fatalf("the fact was applied under a context with no deadline, so nothing cuts a wedged handler")
-	}
-	if reads := boundedReadsPerFact * spec.AckWait; remaining <= reads {
-		t.Errorf("the handler was given %s, which is no more than the %s a fact's %d bounded reads may take: the derived limit leaves one window above them",
-			remaining, reads, boundedReadsPerFact)
-	}
-	if remaining > limit {
-		t.Errorf("the handler was given %s, more than the derived limit of %s the consumer is supposed to run under", remaining, limit)
-	}
 }

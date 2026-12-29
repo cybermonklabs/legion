@@ -444,13 +444,6 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	return g
 }
 
-func (h *deliveryHub) wait() {
-	h.mu.Lock()
-	h.running.Stop()
-	h.mu.Unlock()
-	h.running.Wait()
-}
-
 func signal(wake chan struct{}) {
 	select {
 	case wake <- struct{}{}:

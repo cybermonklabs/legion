@@ -14,24 +14,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const presentStoreRetry = 30 * time.Minute
+
 func presentStore(t *testing.T, uri string, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	// Do not mark this connection as a fixture: the store must not create a missing bucket.
 	conn := bustest.HeldClient(t, uri).Connection()
-	return openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{withKnownSessionRetry(time.Hour, time.Hour)}, extra...)...)
+	return openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{withKnownSessionRetry(presentStoreRetry, presentStoreRetry)}, extra...)...)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	known := presentStore(t, uri)
+	timers := clocktest.New(time.Now())
+	known := presentStore(t, uri, WithKnownSessionTimers(timers))
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
+	timers.AwaitArmedAt(t, "the store's own retry", timers.Now().Add(presentStoreRetry))
+	timers.Advance(presentStoreRetry - time.Nanosecond)
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
+		t.Fatal("control: the store opened the created bucket on its own, before its retry was due, so this test says nothing about BucketPresent")
 	}
 	ctx := testwait.Context(t)
 	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_before_present"}, nil); err != nil {

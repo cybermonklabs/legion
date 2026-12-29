@@ -11,12 +11,6 @@ import (
 // it, and an empty publish allow would let its holder publish every subject (OpenDirection).
 const HeldNoPublish = "_ENVOY_HELD.none"
 
-// The held grants replace, for a hold's length, the grant of each static writer that no hold
-// stops (the hub's held render): a JetStream API request, or an acknowledgement sent with a reply
-// subject, can have the server store an answer on a captured reply subject whatever the publish
-// deny says, so a held grant holds neither, and the release render, the step's ordinary render,
-// gives the replaced grant back.
-
 // HeldDaemon is Daemon() with no JetStream API request, no acknowledgement and no github_rate
 // publish (heldCut): the grant of the static user of a Legion daemon in the held render. It
 // publishes HeldNoPublish alone and keeps Daemon()'s subscribe.
@@ -52,8 +46,6 @@ func HeldAPI(p Permissions) Permissions {
 	}
 }
 
-// heldPublish is publish without each entry dropped matches, a list of its own, or HeldNoPublish
-// alone when that leaves none.
 func heldPublish(publish []string, dropped func(string) bool) []string {
 	kept := slices.DeleteFunc(slices.Clone(publish), dropped)
 	if len(kept) == 0 {
@@ -62,10 +54,6 @@ func heldPublish(publish []string, dropped func(string) bool) []string {
 	return kept
 }
 
-// heldCut reports whether a held grant leaves entry out of its publish allow: a JetStream API
-// request or an acknowledgement, by its prefix, or an entry of the github_rate lane, whose
-// messages the notification stream stores, so a held daemon publishes none until the release
-// render gives its grant back.
 func heldCut(entry string) bool {
 	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
 }

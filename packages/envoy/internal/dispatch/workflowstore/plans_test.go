@@ -116,7 +116,9 @@ func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 			partOf++
 		case tuple.kind == AttributeTasks && tuple.toKind == KindValue:
 			tasks++
-			if want := `[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}]`; tuple.toID != want {
+			want := `[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"],` +
+				`"guidance":{"skills":"","docs":""},"role_prompt":null}]`
+			if tuple.toID != want {
 				t.Fatalf("the tasks' tuple holds %s, want the JSON text %s", tuple.toID, want)
 			}
 		}

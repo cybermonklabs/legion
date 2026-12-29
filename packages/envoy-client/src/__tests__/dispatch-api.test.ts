@@ -875,7 +875,8 @@ describe("with no host", () => {
       DISPATCH_STATE_DIR: tempDir(),
     });
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toBe(
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(
       "dispatch api was not called: no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)\n"
     );
   });
@@ -1066,7 +1067,11 @@ describe("the session's ledger", () => {
       expect(ran.code).toBe(2);
       expect(server.sent).toHaveLength(0);
       expect(ledgerOf(stateDir, session)).toEqual([
-        { at: expect.any(String), tool: "dispatch_api", error: ran.stdout.trimEnd() },
+        {
+          at: expect.any(String),
+          tool: "dispatch_api",
+          error: `${ran.stdout}${ran.stderr}`.trimEnd(),
+        },
       ]);
     }
   );
@@ -1139,9 +1144,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(
-    /\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/
-  );
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

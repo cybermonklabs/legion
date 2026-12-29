@@ -24,12 +24,14 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 		stall      time.Duration
 		takenFirst bool
 		markError  error
+		readError  error
 		wantStatus int
 		withdrawn  bool
 	}{
 		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
 		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
 		{name: "taken first", stall: 56 * time.Minute, takenFirst: true, wantStatus: http.StatusOK},
+		{name: "taken first, and the read of the mark not answered", stall: 56 * time.Minute, takenFirst: true, readError: errors.New("the stream did not answer the read"), wantStatus: http.StatusServiceUnavailable},
 		{name: "no answer to the mark publish", stall: 56 * time.Minute, markError: errors.New("the stream did not answer the mark"), wantStatus: http.StatusServiceUnavailable},
 		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
 	} {
@@ -52,6 +54,9 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			}
 			if tc.markError != nil {
 				faults.withdrawPublish = func(string) error { return tc.markError }
+			}
+			if tc.readError != nil {
+				faults.lateMarkRead = func(string, uint64) error { return tc.readError }
 			}
 			setTakeoverFaults(t, rig.cfg(), faults)
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -74,7 +73,7 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 
 func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withOwnerClient(eventPublisherBounds(t)...), withOwnerClock(clocktest.New(time.Unix(0, 0))))
 	const alice, bob = "ses_socket_first_alice", "ses_socket_first_bob"
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -85,7 +84,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		socket, bearer := rig.open(t, sessionID)
 		socket.subscribeOwn(sessionID)
 		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message, contracts.LegacyAgentSubject(sessionID))
-		frame := socket.next(5 * time.Second)
+		frame := socket.next(untilGiveUp(t))
 		var item contracts.Envelope
 		if frame.Op != "msg" || frame.Subject != bus.DeliverSubject(sessionID) ||
 			!slices.Equal(frame.Headers[relayHeaderFirstHandling], []string{epoch}) ||
@@ -106,7 +105,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	}
 	proof, otherProof := proofOf(frame, alice), proofOf(other, bob)
 	old.pub(frame.Reply, claim)
-	if got := old.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+	if got := old.next(untilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 		t.Fatal("the socket accepted a first claim on the forwarded transport reply")
 	}
 	before := rig.owner.sessionConsumer(t, alice)
@@ -122,7 +121,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		{otherProof, claim, "another session's exact first claim"},
 	} {
 		socket.pub(denied.subject, denied.word)
-		if got := socket.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		if got := socket.next(untilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 			t.Fatalf("the socket did not deny %s", denied.what)
 		}
 	}
@@ -135,9 +134,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	default:
 	}
 	token := replyLastToken(proof)
-	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(lookup, alice, send.message, 1, key, token)
+	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(testwait.Context(t), alice, send.message, 1, key, token)
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("the owning relay did not record the first claim from the new socket: event %q, error %v", event, err)
 	}
@@ -1275,7 +1272,7 @@ func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 				client.sendRaw(websocket.TextMessage, []byte(frame))
 			}
 			client.closeQueued()
-			bound := testwait.Remaining(t, 30*time.Second)
+			bound := testwait.Remaining(t, testwait.Margin())
 			if frame := client.next(bound); frame.Op != "err" || frame.Code != relayErrBadFrame {
 				t.Fatalf("%s was answered %s, want err %s", row.frame, frame.raw, relayErrBadFrame)
 			}

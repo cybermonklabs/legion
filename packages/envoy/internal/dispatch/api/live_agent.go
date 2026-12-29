@@ -55,7 +55,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 }
 
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	running := s.runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := s.runSubscription(ctx, &s.agentSubscriptions, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
 	return running
 }

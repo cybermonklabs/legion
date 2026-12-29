@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func answerSocketServer(t *testing.T, handler http.Handler, options httpanswer.Options) (*httptest.Server, <-chan time.Time) {
@@ -86,8 +87,8 @@ func (w *frameFlushRecorder) Flush() {
 }
 
 // TestHTTPAnswerGoingRunStreamFlushesEachFrame proves that the going-run stream flushes each
-// frame before it writes the next, so each frame's write budget ends with its own flush and the
-// client gets each frame without waiting for the rest of its batch.
+// frame before it writes the next, so the client gets each frame without waiting for the rest of
+// its batch.
 func TestHTTPAnswerGoingRunStreamFlushesEachFrame(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -189,6 +190,26 @@ func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T)
 	}
 }
 
+type draftFrameWriteObserver struct {
+	http.ResponseWriter
+	started chan<- time.Time
+}
+
+func (w *draftFrameWriteObserver) Write(body []byte) (int, error) {
+	if len(body) >= 8<<20 {
+		w.started <- time.Now()
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *draftFrameWriteObserver) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *draftFrameWriteObserver) Flush() { _ = w.FlushError() }
+
+func (w *draftFrameWriteObserver) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // A model-draft stream is an event stream: a reader that keeps reading is not cut at the
 // whole-answer bound, nor by a pause between frames longer than the frame bound, and gets the end
 // frame, and a reader that stops is cut within the frame bound.
@@ -250,22 +271,46 @@ func TestHTTPAnswerModelDraftStreamOutlivesWholeAndCutsABlockedFrame(t *testing.
 	}
 
 	setDraft(blocked, "draft 0")
-	reader, response, closed := openAnswerStream(t, rig.handler, bounds, logger, path(blocked))
+	frameWriteStarted := make(chan time.Time, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.handler.ServeHTTP(&draftFrameWriteObserver{ResponseWriter: w, started: frameWriteStarted}, r)
+	})
+	reader, response, closed := openAnswerStream(t, handler, bounds, logger, path(blocked))
 	if frame := readFrame(reader); !strings.HasPrefix(frame, "draft ") {
 		t.Fatalf("the blocked stream's first frame = %q, want a draft", frame)
 	}
 	setDraft(blocked, strings.Repeat("x", 8<<20))
-	expired := time.NewTimer(frameBound + time.Second)
+	started := testwait.Receive(t, "the large draft frame to reach its response write", frameWriteStarted)
+	const cutWithin = frameBound + time.Second
+	expired := time.NewTimer(time.Until(started.Add(cutWithin)))
 	defer expired.Stop()
+	var ended time.Time
 	select {
-	case <-closed:
+	case ended = <-closed:
 	case <-expired.C:
-		t.Fatal("the draft stream did not cut its blocked frame")
+		select {
+		case ended = <-closed:
+		default:
+			t.Fatal("the draft stream did not cut its blocked frame")
+		}
+	}
+	if elapsed := ended.Sub(started); elapsed > cutWithin {
+		t.Fatalf("the draft stream cut its blocked frame after %s, want within %s of its write", elapsed, cutWithin)
 	}
 	if _, err := io.Copy(io.Discard, response.Body); err == nil {
 		t.Fatal("the blocked draft stream unexpectedly completed")
 	}
-	if !strings.Contains(logged.String(), "cut=write_deadline") || !strings.Contains(logged.String(), "aborted=true") {
-		t.Fatalf("the draft stream's deadline row = %s", logged.String())
+	rows := 0
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if !strings.Contains(line, `msg="dispatch: request"`) || !strings.Contains(line, " path="+path(blocked)+" ") {
+			continue
+		}
+		rows++
+		if !strings.Contains(line, "status=200") || !strings.Contains(line, "cut=write_deadline") || !strings.Contains(line, "aborted=true") {
+			t.Fatalf("the draft stream's deadline row = %s", line)
+		}
+	}
+	if rows != 1 {
+		t.Fatalf("the blocked draft stream has %d access rows, want one: %s", rows, logged.String())
 	}
 }

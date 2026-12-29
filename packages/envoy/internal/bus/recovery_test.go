@@ -187,12 +187,19 @@ func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	}
 }
 
-func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, opts ...natsgo.SubOpt) (*natsgo.Subscription, error) {
-	subOpts := append([]natsgo.SubOpt{
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-	}, opts...)
-	return client.Subscribe("", handler, subOpts...)
+func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
+	t.Helper()
+	config := natsgo.ConsumerConfig{
+		Durable:        durable,
+		DeliverSubject: client.Connection().NewInbox(),
+		DeliverPolicy:  policy,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		FilterSubjects: bus.StreamSubjects(),
+	}
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the durable %s: %v", durable, err)
+	}
+	return durable
 }
 
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
@@ -297,6 +304,10 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	})
 }
 
+// A client whose JetStream registration cannot bind, since another connection holds its durable
+// bound (waitOutHeldDurable), keeps that registration unbound while its core subscription already
+// delivers. A recovery onto a new connection in that window must restore the core subscription
+// though the durable still refuses the bind: nothing else re-subscribes it.
 func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -324,12 +335,17 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 		}
 		return received.Load() > 0
 	})
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// The reconnect hooks re-point state no subscription holds, a listener's interest, session and
+// role stores among it, at the connection the bus now has. That state is read whether or not a
+// registration of the client can bind, and a JetStream one whose durable another connection holds
+// bound cannot, so the hooks run once at each reconnect and on each replacement connection
+// whatever that restore returned: gated on it, a replaced connection left every store on the
+// closed one until the durable bound.
 func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -366,8 +382,8 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if conn := testwait.Receive(t, "the reconnect hook to run while the durable refuses the bind", hooked); conn != client.Conn {
 				t.Fatal("the reconnect hook ran on a connection the client no longer has")
 			}
-			if client.SubOK() {
-				t.Fatal("SubOK reports the durable bound while another connection holds it")
+			if client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 			}
 			now := start
 			for _, backOff := range recoveryBackOffs[:2] {
@@ -457,8 +473,8 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	if got, most := runs.Load(), mostAtOnce.Load(); got != 2 || most != 1 {
 		t.Fatalf("the hooks ran %d time(s) for two connection events between runs, at most %d at once; want 2 runs, one at a time", got, most)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
@@ -548,7 +564,9 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// reconnect hooks do not wait for it. A reconnect can lose that request, the consumer lookup a
+// bind without nats.SkipConsumerLookup sends, which JetStream then waits out for 10 s; a restore
+// that waited for the bind left the state the hooks move on the old watchers for those 10 s.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
@@ -584,14 +602,14 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", func(msg *natsgo.Msg) {
+		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
 				markers.Add(1)
 			} else {
 				delivered.Add(1)
 			}
 			_ = msg.Ack()
-		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+		}, natsgo.ManualAck())
 		bindReturned.Store(true)
 		bound <- err
 	}()
@@ -627,7 +645,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 		t.Fatal("the bind whose lookup the link lost succeeded, so nothing was in flight across the reconnect")
 	}
 
-	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOK)
+	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOKForTest)
 	data, _ := json.Marshal(map[string]string{"test": "bind-in-flight"})
 	if _, err := client.JS().Publish(subject, data); err != nil {
 		t.Fatalf("publish: %v", err)
@@ -758,7 +776,7 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 		info, err := holderJS.ConsumerInfo(bus.Stream, consumer)
 		return err == nil && info.PushBound
 	})
-	_, err = client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	_, err = client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
 	if err == nil {
 		t.Fatal("bound a durable another connection holds")
 	}
@@ -821,7 +839,8 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	}
 }
 
-func TestSubOK_AfterSubscribe(t *testing.T) {
+// TestSubOKForTest_AfterSubscribe verifies SubOKForTest is true after subscribing.
+func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
@@ -830,19 +849,20 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 	}
 	defer client.Close()
 
-	if client.SubOK() {
-		t.Fatal("SubOK should be false without a subscription")
+	if client.SubOKForTest() {
+		t.Fatal("the client reported a healthy subscription before subscribing")
 	}
 
-	_, err = subscribeAllNotifications(client, func(msg *natsgo.Msg) {
+	allNotificationsDurable(t, client, "sub-ok", natsgo.DeliverNewPolicy)
+	_, err = client.Subscribe("", bus.Stream, "sub-ok", func(msg *natsgo.Msg) {
 		_ = msg.Ack()
-	}, natsgo.DeliverNew(), natsgo.AckExplicit(), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 
-	if !client.SubOK() {
-		t.Fatal("SubOK should be true after Subscribe")
+	if !client.SubOKForTest() {
+		t.Fatal("SubOKForTest should be true after Subscribe")
 	}
 }
 
@@ -858,24 +878,25 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	const marker = "notifications.github.test.dedup-marker"
 	var received, markers atomic.Int32
-	_, err = subscribeAllNotifications(client, func(msg *natsgo.Msg) {
+	allNotificationsDurable(t, client, "dedup-sub-test", natsgo.DeliverNewPolicy)
+	_, err = client.Subscribe("", bus.Stream, "dedup-sub-test", func(msg *natsgo.Msg) {
 		if msg.Subject == marker {
 			markers.Add(1)
 		} else {
 			received.Add(1)
 		}
 		_ = msg.Ack()
-	}, natsgo.Durable("dedup-sub-test"), natsgo.DeliverNew(), natsgo.AckExplicit(), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	deliverSubject := deliverSubjectOf(t, client, "dedup-sub-test")
 
 	client.Conn.Close()
-	waitForRecovery(t, clock, "first recovery", client.SubOK)
+	waitForRecovery(t, clock, "first recovery", client.SubOKForTest)
 
 	client.Conn.Close()
-	waitForRecovery(t, clock, "second recovery", client.SubOK)
+	waitForRecovery(t, clock, "second recovery", client.SubOKForTest)
 
 	received.Store(0)
 	data, _ := json.Marshal(map[string]string{"test": "dedup"})

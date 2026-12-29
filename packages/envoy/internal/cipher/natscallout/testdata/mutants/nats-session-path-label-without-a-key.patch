@@ -1,0 +1,26 @@
+# nats-session-path-label-without-a-key: a label is a plain SHA-256 of the id, the same in every database and found by trying.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALabelIsAKeyedHashOfItsKindAndID
+# must fail: TestAPersonHasAnotherLabelInAnotherDatabase
+--- a/packages/envoy/internal/cipher/natscallout/labels.go
++++ b/packages/envoy/internal/cipher/natscallout/labels.go
+@@ -1,7 +1,6 @@
+ package natscallout
+ 
+ import (
+-	"crypto/hmac"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"fmt"
+@@ -23,9 +22,8 @@
+ 	}
+ 	key = slices.Clone(key)
+ 	return func(kind, id string) string {
+-		hash := hmac.New(sha256.New, key)
+-		hash.Write([]byte(kind + "\x00" + id))
+-		return "envoy-" + kind + ":" + hex.EncodeToString(hash.Sum(nil))[:32]
++		hash := sha256.Sum256([]byte(id))
++		return "envoy-" + kind + ":" + hex.EncodeToString(hash[:])[:32]
+ 	}, nil
+ }
+ 

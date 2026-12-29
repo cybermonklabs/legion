@@ -248,13 +248,6 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	return g
 }
 
-func (r *eventStreamRelay) wait() {
-	r.mu.Lock()
-	r.running.Stop()
-	r.mu.Unlock()
-	r.running.Wait()
-}
-
 func (r *eventStreamRelay) endLocked(g *relayGeneration) {
 	if r.generation == g {
 		r.generation = nil
@@ -561,6 +554,7 @@ func (s *server) horizon() *events.Horizon {
 		}
 		s.eventHorizon.PersistProven()
 		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
+		s.eventHorizon.SetClock(s.deps.HorizonClock)
 	})
 	return s.eventHorizon
 }

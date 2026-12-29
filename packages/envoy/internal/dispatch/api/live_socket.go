@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -441,11 +442,13 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
-	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
+	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer, HandshakeTimeout: docs.UpgradeWriteWait}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	s.upgradedLiveSockets.Add(1)
+	defer s.upgradedLiveSockets.Add(-1)
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
@@ -610,11 +613,4 @@ func (set *liveSocketSet) all() []*liveSocket {
 		sockets = append(sockets, socket)
 	}
 	return sockets
-}
-
-func (set *liveSocketSet) wait() {
-	set.mu.Lock()
-	set.serving.Stop()
-	set.mu.Unlock()
-	set.serving.Wait()
 }

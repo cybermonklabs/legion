@@ -18,10 +18,8 @@ import (
 func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T) {
 	files := &agentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{files: files})
-	mounted := v1Route(served, routeDecl{
-		Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn},
-	}, nil)
-	wildcards := patternWildcards(mounted.Pattern)
+	mounted := v1Route(served, keyedRigRoute("/api/v1/projects/{key}/artifacts"))
+	wildcards := PatternWildcards(mounted.Pattern)
 	content := strings.Repeat("x", keyedBodyInMemory+1)
 	if int64(len(content)) > mounted.BodyLimit.Bytes {
 		t.Fatal("the spool fixture exceeds the upload route's body limit")

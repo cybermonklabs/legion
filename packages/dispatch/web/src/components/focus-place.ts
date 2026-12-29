@@ -47,6 +47,25 @@ export function firstFocusableIn(
   return undefined;
 }
 
+// An element can leave the page before the box around it does. The box then holds it no more, so its
+// place is followed from box to box.
+export function removalOf(
+  element: Node,
+  records: readonly MutationRecord[]
+): MutationRecord | undefined {
+  let left = element;
+  let removal: MutationRecord | undefined;
+  for (const record of records) {
+    for (const removed of record.removedNodes) {
+      if (!removed.contains(element) && !removed.contains(left)) continue;
+      left = record.target;
+      removal = record;
+      break;
+    }
+  }
+  return removal;
+}
+
 export function focusOnMount(element: HTMLElement | null): void {
   element?.focus();
 }
@@ -647,7 +666,7 @@ function inSight(element: Element, boxes: Iterable<Element>): boolean {
   return meets(boxOf(element), sightOf(boxes));
 }
 
-export const CLIPPING_OVERFLOW: Record<string, true> = {
+const CLIPPING_OVERFLOW: Record<string, true> = {
   auto: true,
   clip: true,
   hidden: true,

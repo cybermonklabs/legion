@@ -10,6 +10,9 @@ body: |-
   warning at the exit deadline, because the agent stream's own exit deadline
   closes its connection. Each captured close begins with an INFO line,
   `dispatch: capturing the NATS connection at exit`, that names its client.
+  A serving-error or registration-loss shutdown also joins its producing work
+  before the API wait and pool close, without running the normal-only captured
+  closes or finalizers.
 time: 2026-12-27T12:07:00Z
 custom:
   Issue: INFRA-7368

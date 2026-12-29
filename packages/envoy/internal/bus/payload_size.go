@@ -17,14 +17,19 @@ func (c *Client) checkSend(ctx context.Context, msg *nats.Msg) error {
 }
 
 func (c *Client) payloadLimit(ctx context.Context) int64 {
-	limit, answered := readPayloadLimit(retainedBackground(ctx), c.Connection())
+	limit, _ := c.payloadLimitOf(ctx, c.Connection())
+	return limit
+}
+
+func (c *Client) payloadLimitOf(ctx context.Context, conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = readPayloadLimit(retainedBackground(ctx), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
 	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
-		return c.maxPayloadCap
+		limit = c.maxPayloadCap
 	}
-	return limit
+	return limit, answered
 }
 
 func (c *Client) PayloadLimit() int64 { return c.payloadLimit(context.Background()) }
