@@ -1,0 +1,207 @@
+package agentrun_test
+
+import (
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+func TestMessageIsStartedOnlyWhenTheConversationShowsIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		show := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Until(show)
+			turn.Show()
+			return turn.Hold()
+		}
+		r.launch()
+		answer := r.turn("m1", "Do it.")
+		pass(20 * time.Second)
+		answer.silent()
+		close(show)
+		wantStarted(t, answer.next(), r.running())
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestRepeatOfTheRunningMessageWaitsWithIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		show := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Until(show)
+			turn.Show()
+			return turn.Hold()
+		}
+		r.launch()
+		first := r.turn("m1", "Do it.")
+		repeat := r.turn("m1", "Do it.")
+		repeat.silent()
+		close(show)
+		wantStarted(t, first.next(), r.running())
+		wantStarted(t, repeat.next(), r.running())
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestStartedMessageKeepsItsTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		answer := r.turn("m1", "Do it.").next()
+		pass(time.Second)
+		turn := r.daemon.ends()[0].Turn
+		wantStarted(t, answer, turn)
+		wantStarted(t, r.turn("m1", "Do it.").next(), turn)
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestMessageDuringAnotherTurnGetsBusyAndLaterAPointer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		busy, ok := r.turn("m2", "And this.").next().(launcherwire.TurnBusy)
+		if !ok || busy.Turn != r.running() {
+			t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
+		}
+		r.agent.Put(r.opened, "And this.")
+		close(finish)
+		pass(time.Second)
+
+		if _, started := r.turn("m2", "And this.").next().(launcherwire.TurnStarted); !started {
+			t.Fatal("the message of a finished turn got no turn of its own")
+		}
+		wantPrompts(t, r, "Do it.", "already in this conversation")
+	})
+}
+
+func TestMessageThatWasBusyAndIsNotShownComesWithItsText(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Until(finish)
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.turn("m2", "And this.").next()
+		close(finish)
+		pass(time.Second)
+		r.turn("m2", "And this.").next()
+		wantPrompts(t, r, "Do it.", "And this.")
+	})
+}
+
+func TestMessageThatThePluginSawGetsAPointer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		ask(r, launcherwire.TurnRequest{
+			ID: uuid.NewString(), Conversation: r.opened, Message: "m1",
+			Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Existing: &launcherwire.ExistingMessage{Row: "r1"},
+		}, launcherwire.DecodeTurnAnswer).next()
+		wantPrompts(t, r, "already in this conversation")
+		if strings.Contains(r.prompts()[0], "Do it.") {
+			t.Fatalf("the prompt repeats the text of the message: %q", r.prompts()[0])
+		}
+	})
+}
+
+func TestMessageForAnotherConversationIsRefused(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		answer := ask(r, launcherwire.TurnRequest{
+			ID: uuid.NewString(), Conversation: "another", Message: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")},
+		}, launcherwire.DecodeTurnAnswer)
+		wantRefused(t, answer.next(), launcherwire.RefusalOtherConversation)
+		wantPrompts(t, r)
+	})
+}
+
+func TestMessageThatItsTurnNeverShowedGetsAnotherTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if runs++; runs == 1 {
+				return agentruntest.Outcome{}
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		first := r.turn("m1", "Do it.")
+		pass(31 * time.Second)
+		first.silent()
+		if _, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started {
+			t.Fatal("the repeat did not start the message")
+		}
+		wantPrompts(t, r, "Do it.", "Do it.")
+	})
+}
+
+func TestBlockThatTheProgramDropsBecomesAText(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		ask(r, launcherwire.TurnRequest{
+			ID: uuid.NewString(), Conversation: r.opened, Message: "m1",
+			Blocks: []acp.ContentBlock{acp.TextBlock("Listen."), acp.AudioBlock("UklGRg==", "audio/wav")},
+		}, launcherwire.DecodeTurnAnswer).next()
+		wantPrompts(t, r, "Listen.\n[The message had a sound here (audio/wav)")
+	})
+}
+
+func TestTurnThatTheProgramStartsIsATurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		finish := make(chan struct{})
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Until(finish)
+			turn.Say("The job is done.")
+			return agentruntest.Outcome{CostUSD: 0.25}
+		})
+		synctest.Wait()
+		turn := r.running()
+		if turn == "" {
+			t.Fatal("no turn is open while the program works")
+		}
+		if busy, ok := r.turn("m1", "Do it.").next().(launcherwire.TurnBusy); !ok || busy.Turn != turn {
+			t.Fatalf("got the answer %+v, want busy", busy)
+		}
+		close(finish)
+		pass(time.Second)
+		ends := r.daemon.ends()
+		if len(ends) != 1 || ends[0].Turn != turn || ends[0].Reason != launcherwire.EndReasonCompleted || ends[0].CostUSD != 0.25 || ends[0].Model != agentruntest.Model {
+			t.Fatalf("the daemon got the ends %+v, want the completed turn %s with its model and cost", ends, turn)
+		}
+	})
+}

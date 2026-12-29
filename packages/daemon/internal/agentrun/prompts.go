@@ -1,0 +1,110 @@
+package agentrun
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+)
+
+type call struct {
+	id     acp.ToolCallId
+	title  string
+	closed bool
+}
+
+type calls []call
+
+func (c *calls) read(update acpclient.Update) {
+	if update.Typed == nil {
+		return
+	}
+	switch kind := update.Typed.Update; {
+	case kind.UserMessageChunk != nil:
+		*c = nil
+	case kind.ToolCall != nil:
+		*c = append(*c, call{id: kind.ToolCall.ToolCallId, title: kind.ToolCall.Title, closed: closes(kind.ToolCall.Status)})
+	case kind.ToolCallUpdate != nil:
+		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCallUpdate.ToolCallId })
+		if i < 0 {
+			return
+		}
+		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
+			(*c)[i].title = title
+		}
+		if status, set := kind.ToolCallUpdate.Status.Value(); set {
+			(*c)[i].closed = closes(status)
+		}
+	}
+}
+
+func closes(status acp.ToolCallStatus) bool {
+	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
+}
+
+func (c calls) open() []string {
+	var titles []string
+	for _, known := range c {
+		if !known.closed {
+			titles = append(titles, known.title)
+		}
+	}
+	return titles
+}
+
+func interruptedPrompt(calls []string, hasTask bool) []acp.ContentBlock {
+	text := "Your last turn was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	if len(calls) == 0 {
+		text += "\n\nEach tool call of that turn has its answer."
+	} else {
+		text += "\n\nThese tool calls never got an answer, so they can have had their effect or not:\n"
+		for _, title := range calls {
+			text += "\n- `" + strings.ReplaceAll(title, "\n", " ") + "`"
+		}
+		text += "\n\nCheck what each of them did, and run it again where that is needed."
+	}
+	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
+}
+
+func goOn(taskAgain bool) string {
+	if taskAgain {
+		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	}
+	return "\n\nGo on with your work where it stopped."
+}
+
+func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
+	reason := strings.TrimSpace(strings.Join([]string{failure.Code, failure.Message}, " "))
+	if reason == "" {
+		reason = "no reason was given"
+	}
+	return []acp.ContentBlock{acp.TextBlock("Your last turn failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
+}
+
+func pointingPrompt() []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("A message for you is already in this conversation, above, and no turn was started for it. Read the newest message that you have not acted on, and act on it now.")}
+}
+
+func missingBlock(block acp.ContentBlock) acp.ContentBlock {
+	kind, detail := "content", ""
+	switch {
+	case block.Image != nil:
+		kind, detail = "an image", block.Image.MimeType
+	case block.Audio != nil:
+		kind, detail = "a sound", block.Audio.MimeType
+	case block.ResourceLink != nil:
+		kind, detail = "a link to a file", block.ResourceLink.Uri
+	case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil:
+		blob := block.Resource.Resource.BlobResourceContents
+		kind, detail = "a file", blob.Uri
+		if blob.MimeType != nil {
+			detail += ", " + *blob.MimeType
+		}
+	case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
+	}
+	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}

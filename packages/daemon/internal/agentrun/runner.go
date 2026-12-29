@@ -12,8 +12,27 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
+)
+
+const (
+	retryDelay   = 5 * time.Second
+	killTimeout  = 10 * time.Second
+	closeTimeout = 10 * time.Second
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -23,5 +42,248 @@ import (
 //
 // The socket listens before the program starts, and answers not-open until the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
-	return errors.New("not built yet")
+	if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the old socket: %w", err)
+	}
+	listener, err := net.Listen("unix", settings.Socket)
+	if err != nil {
+		return fmt.Errorf("listen for the agent: %w", err)
+	}
+	return run(ctx, settings, program, host, daemon, listener, time.Now)
+}
+
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listener net.Listener, now func() time.Time) error {
+	defer func() { _ = listener.Close() }()
+	kept, err := journal.Open(settings.Journal, now)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("make the directory of the saved requests: %w", err)
+	}
+	r := &runner{
+		settings: settings,
+		program:  program,
+		host:     host,
+		daemon:   daemon,
+		log:      settings.Log,
+		journal:  kept,
+		changed:  make(chan struct{}),
+		waiting:  make(map[string]time.Time),
+		unshown:  make(map[string]*turn),
+		poked:    make(chan struct{}, 1),
+		lost:     make(chan error, 1),
+	}
+	return r.run(ctx, listener)
+}
+
+type runner struct {
+	settings Settings
+	program  Program
+	host     Host
+	daemon   Daemon
+	log      *slog.Logger
+	journal  *journal.Journal
+	life     context.Context
+	poked    chan struct{}
+	lost     chan error
+	prompts  sync.WaitGroup
+
+	reading sync.Mutex
+	looking sync.Mutex
+	telling sync.Mutex
+
+	mu           sync.Mutex
+	changed      chan struct{}
+	conversation string
+	session      *acpclient.Session
+	calls        calls
+	owed         bool
+	closing      bool
+	turn         *turn
+	failed       *turn
+	ended        []journal.End
+	waiting      map[string]time.Time
+	unshown      map[string]*turn
+}
+
+func (r *runner) run(ctx context.Context, listener net.Listener) error {
+	life, end := context.WithCancel(context.WithoutCancel(ctx))
+	r.life = life
+	var work sync.WaitGroup
+	defer work.Wait()
+	defer func() { _ = listener.Close() }()
+	defer end()
+
+	if err := r.recover(ctx); err != nil {
+		return err
+	}
+	telling, stopTelling := context.WithCancel(life)
+	defer stopTelling()
+	work.Go(func() { r.tell(telling) })
+	work.Go(func() { r.serve(life, listener) })
+	work.Go(func() { r.tryAgain(life) })
+
+	process, conn, exited, err := r.start(ctx)
+	if err == nil {
+		err = r.watch(ctx, conn, exited)
+	}
+
+	r.mu.Lock()
+	r.closing = true
+	r.notify()
+	r.mu.Unlock()
+	if process != nil {
+		r.kill(process)
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	stopTelling()
+	time.AfterFunc(closeTimeout, end)
+	r.prompts.Wait()
+	if t := r.openTurn(); t != nil {
+		r.end(life, t, journal.Ending{Reason: launcherwire.EndReasonInterrupted})
+	}
+	r.tellOnce(life)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func (r *runner) recover(ctx context.Context) error {
+	if open, found := r.journal.OpenTurn(); found {
+		for _, message := range open.Busy {
+			r.waiting[message] = open.Started
+		}
+		t := &turn{id: open.ID, conversation: open.Conversation, message: open.Message, started: open.Started, done: make(chan struct{})}
+		if r.journal.Message(open.Message).State == journal.MessageStarted {
+			t.shown = true
+		}
+		r.turn = t
+		if !r.look(t, Sought{Since: open.Started}) && t.message != "" {
+			r.log.Info("the interrupted turn never showed its message", "turn", t.id, "message", t.message)
+		}
+		r.end(ctx, t, journal.Ending{Reason: launcherwire.EndReasonInterrupted})
+	}
+	last, found := r.journal.LastEnd()
+	r.owed = found && last.Reason == launcherwire.EndReasonInterrupted && len(last.Saved) == 0 &&
+		last.Conversation == r.settings.Conversation
+	if err := r.journal.ClearLaunch(); err != nil {
+		return err
+	}
+	return r.journal.NewRun(r.settings.Run)
+}
+
+func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
+	kind, directory := r.program.Skills()
+	if err := r.host.Run(ctx, Command{
+		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+	}); err != nil {
+		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	}
+	process, err := r.host.Start(ctx, r.program.Command())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("start the agent program: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- process.Wait() }()
+
+	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
+		Client:  acp.Implementation{Name: "legion", Version: "1"},
+		Handler: handler{r},
+		Log:     r.log,
+	})
+	if err != nil {
+		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
+	}
+	return process, conn, exited, r.open(ctx, conn)
+}
+
+func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
+	session, err := r.program.Open(ctx, conn, r.settings.Conversation, r.owed)
+	if err != nil {
+		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
+	}
+	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
+	if known, _ := r.journal.Conversation(); opened != known {
+		if err := r.journal.SetConversation(opened); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.session, r.conversation = session, opened.ID
+	if r.owed {
+		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	}
+	r.announce()
+	return nil
+}
+
+func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
+
+func (r *runner) watch(ctx context.Context, conn *acpclient.Conn, exited <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-conn.Done():
+		return fmt.Errorf("%w: %w", ErrProgramEnded, conn.Err())
+	case err := <-r.lost:
+		return fmt.Errorf("%w: %w", ErrProgramEnded, err)
+	case err := <-exited:
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrProgramEnded, err)
+		}
+		return ErrProgramEnded
+	}
+}
+
+func (r *runner) gone(reason error) {
+	select {
+	case r.lost <- cmp.Or(reason, errors.New("it no longer holds the conversation")):
+	default:
+	}
+}
+
+func (r *runner) kill(process Process) {
+	for failures := 1; ; failures++ {
+		attempt, done := context.WithTimeout(r.life, killTimeout)
+		err := process.End(attempt)
+		done()
+		if err == nil {
+			break
+		}
+		r.log.Error("a process of the agent program is still there", "error", err)
+		_ = backoff.Sleep(r.life, backoff.Wait(time.Second, failures))
+	}
+	if err := process.Close(); err != nil {
+		r.log.Debug("close the pipes of the agent program", "error", err)
+	}
+}
+
+func (r *runner) notify() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+func (r *runner) announce() {
+	r.notify()
+	if r.conversation == "" {
+		return
+	}
+	state := State{Conversation: r.conversation}
+	if r.turn != nil {
+		state.Turn = r.turn.id
+	}
+	r.daemon.Changed(state)
+}
+
+func (r *runner) openTurn() *turn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turn
 }

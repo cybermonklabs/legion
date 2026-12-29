@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	// ErrConversationGone says that the program does not hold the conversation that the journal
-	// names. The runner opens no new conversation in its place.
+	// ErrConversationGone says that the program does not know the conversation of Settings. The
+	// runner opens no new conversation in its place.
 	ErrConversationGone = errors.New("the program does not hold the agent's conversation")
 	// ErrProgramEnded says that the program ended without an order.
 	ErrProgramEnded = errors.New("the agent program ended")
@@ -32,9 +32,9 @@ type Agent struct {
 // Settings are what the runner must know of one run of an agent, beside its program.
 //
 // Run is the key of this run of the program, and differs from that of each other run. The same key
-// again, after the launcher ended, goes on with the same run. Launch is the launch of a task that
-// this run is for, and is zero when the daemon named none: the runner drops the journal's launch
-// when it is another one.
+// again, after the launcher ended, goes on with the same run. Conversation is the conversation that
+// the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
+// whatever the journal has.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the
 // two commands that the runner itself starts: SkillInstaller, the path of activate-role, which
@@ -49,7 +49,7 @@ type Agent struct {
 type Settings struct {
 	Agent          Agent
 	Run            string
-	Launch         journal.Launch
+	Conversation   string
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -139,9 +139,9 @@ type Daemon interface {
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
 //
-// Open opens the conversation with this ID, or a new one when the ID is empty. With history, the
-// program sends the updates of the conversation again. When the program does not hold the
-// conversation, the error is ErrConversationGone.
+// Open opens this conversation, or a new one when it is empty. With history, the program sends the
+// updates of the conversation again. When the program does not know the conversation, the error is
+// ErrConversationGone.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block. Compact gives the prompt that compacts the conversation.
