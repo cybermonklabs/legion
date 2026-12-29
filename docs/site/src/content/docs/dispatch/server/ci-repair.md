@@ -30,6 +30,8 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/).
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
