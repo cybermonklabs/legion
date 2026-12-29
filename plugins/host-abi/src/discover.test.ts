@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 import { HostAbiClient } from "./client";
+import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
 
