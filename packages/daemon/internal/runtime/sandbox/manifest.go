@@ -85,7 +85,7 @@ var runtimeOwned = func() map[string]bool {
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
-		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
+		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
@@ -1215,6 +1215,20 @@ func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
 }
 
+// claudeRuntimeDir is XDG_RUNTIME_DIR for a role the runtime launches on Claude Code: the base its
+// plugin puts the mod socket in, which carries the role's live view and btw (the first base
+// packages/claude-envoy/hooks/mod-protocol.ts looks in). Claude Code 2.1.339 and later refuse a mod
+// socket whose link count is not 1, and gVisor's 9p, the file system of the issue volume under
+// TreeRoot, reports two links for every socket, so the socket may not go under the role's Claude
+// configuration directory. This directory is the role's own state directory under the fixed root,
+// which role-init binds per role from the pod's memory volume: off the issue volume, and no role
+// reaches another's. Its path leaves the plugin's socket well inside the 100 bytes it holds to.
+const claudeRuntimeDir = StateDir + "/claude-run"
+
+// claudeRuntimeVariable names claudeRuntimeDir to Claude Code and to its plugin. The runtime owns
+// the name, so an operator's pod environment cannot move the socket back onto the issue volume.
+const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
+
 const (
 	uvPythonRoot = TreeRoot + "/uv/python"
 	uvCacheDir   = TreeRoot + "/uv/cache"
@@ -1312,6 +1326,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			add(name, value)
 		}
 		add(claudelaunch.SessionVariable, l.claude.session)
+		add(claudeRuntimeVariable, claudeRuntimeDir)
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{

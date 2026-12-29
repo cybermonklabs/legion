@@ -195,6 +195,11 @@ func startScript(stateHome string, generation uint64, plugins *runtime.PluginIns
 	script := "set -eu\n"
 	if claudeDir != "" {
 		script += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
+		// The mod socket's base, which the role's Claude Code and its plugin are told as
+		// XDG_RUNTIME_DIR. The plugin refuses a base any other user can reach, so the mode is
+		// set whether the directory is made here or was already there.
+		script += "mkdir -p -m 700 -- " + shellprefix.Literal(claudeRuntimeDir) + "\n"
+		script += "chmod 700 -- " + shellprefix.Literal(claudeRuntimeDir) + "\n"
 		script += claudeCodeBlock(stateHome, generation, lockWait)
 	}
 	if plugins != nil {
