@@ -169,7 +169,18 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
+	tags := make(map[string]*string, len(set.observed))
+	for id, source := range set.observed {
+		name, ok := NameOfSlug(strings.TrimPrefix(id, loader.Configuration.Prefix))
+		if !ok {
+			continue
+		}
+		tags[name] = nil
+		if value, tagged := source.Tags[TagOneLiveToken]; tagged {
+			tags[name] = &value
+		}
+	}
+	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot, OneLiveTokenTags: tags}, nil
 }
 
 func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {

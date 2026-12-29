@@ -601,6 +601,7 @@ bound to must carry the tag too (below).
 Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
 Upgrade every serving replica before enabling the tag. For an existing account, stop token issuance and wait for all outstanding tokens to expire before enabling the tag and resuming issuance.
 Before rolling back to a build that ignores the tag, stop issuance and drain outstanding tokens. Keep issuance stopped through the rollback.
+Once the broker has loaded a change of a secret's tag, adding it included, each grant of that secret or of a profile over it that was decided before the change ends at its next release, or when a new request would reuse it, also when the tag has been put back by then. The session asks again.
 The broker refuses an untagged binding of a tagged account with `one-live-token-account`.
 It refuses a proxied tagged secret or profile with `one-live-token-proxy`.
 `profiles check --secrets-json` checks the tag's value, type, tier and proxy use.

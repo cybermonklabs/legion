@@ -4,6 +4,7 @@ body: |-
   The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
   A client that loses the response waits for the token to expire before making a new request that an owner must approve.
   A conflicting release names the expiry and ends the refused grant.
+  Once the broker has loaded a change of a secret's `one-live-token` tag, adding it included, each grant of that secret decided before the change ends at its next release or reuse, even when the tag has been put back by then.
   The loader refuses untagged bindings of the tagged account and proxied uses of a tagged secret.
   It also refuses `one-live-token-mint-source` for a name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the tagged account, and `profiles check --config` refuses the same names from the policy descriptor, whose version 3 holds the minting sources.
   A release through a minting source reads the source account's live token record, tagged or not, and gets 409 `ACCOUNT_TOKEN_LIVE` or `ACCOUNT_TOKEN_PENDING` while that account is held.

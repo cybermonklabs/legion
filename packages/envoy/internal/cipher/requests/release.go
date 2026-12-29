@@ -407,6 +407,10 @@ type googleTokenReservation struct {
 const readGoogleTokenHold = `select expires_at, released from google_account_live_tokens
 	where account = $1 and expires_at > statement_timestamp()`
 
+// googleTokenLockKey is the advisory lock of the account $1, which a transaction that reserves it
+// holds from before its insert until it ends.
+const googleTokenLockKey = `hashtextextended('broker-google-token:' || $1, 0)`
+
 func googleTokenHold(row pgx.Row) error {
 	var expiry time.Time
 	var released bool
@@ -445,10 +449,11 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 	if !served.OneLiveToken {
 		return googleTokenReservation{}, googleTokenHold(m.Store.Pool.QueryRow(ctx, readGoogleTokenHold, account))
 	}
-	id := uuid.NewString()
+	reservation := googleTokenReservation{account: account, id: uuid.NewString()}
+	inserted := false
 	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var locked bool
-		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('broker-google-token:' || $1, 0))`, account).Scan(&locked); err != nil {
+		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+googleTokenLockKey+`)`, account).Scan(&locked); err != nil {
 			return fmt.Errorf("lock Google service account mint: %w", err)
 		}
 		if !locked {
@@ -460,13 +465,16 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 		if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
 			return err
 		}
-		inserted, err := tx.Exec(ctx, `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+		tag, err := tx.Exec(ctx, `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
 			values ($1, $2, $3, false, statement_timestamp() + interval '1 minute')
 			on conflict (account) do update set grant_id = excluded.grant_id, reservation_id = excluded.reservation_id,
 				released = excluded.released, expires_at = excluded.expires_at
-			where google_account_live_tokens.expires_at <= statement_timestamp()`, account, grantID, id)
-		if err != nil || inserted.RowsAffected() == 1 {
+			where google_account_live_tokens.expires_at <= statement_timestamp()`, account, grantID, reservation.id)
+		if err != nil {
 			return err
+		}
+		if inserted = tag.RowsAffected() == 1; inserted {
+			return nil
 		}
 		if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
 			return err
@@ -474,9 +482,14 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 		return ErrAccountTokenPending
 	})
 	if err != nil {
+		// With the row inserted the error is the COMMIT's, which leaves its outcome unknown: the
+		// server may hold the account for a mint that will not begin.
+		if inserted {
+			m.dropGoogleTokenReservation(ctx, reservation)
+		}
 		return googleTokenReservation{}, err
 	}
-	return googleTokenReservation{account: account, id: id}, nil
+	return reservation, nil
 }
 
 type googleAccountTokenReader interface {
@@ -527,14 +540,27 @@ func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, 
 	return nil
 }
 
+// dropGoogleTokenReservation deletes reservation's row, whether or not its release has confirmed
+// it. It takes the account's lock first, so a COMMIT of the reservation that the server has yet to
+// apply ends before the delete reads: without the wait the delete would find no row and the COMMIT
+// would leave one. It runs after ctx is cancelled too, under its own bound, and a row it cannot
+// delete lapses at its expiry.
 func (m *Machine) dropGoogleTokenReservation(ctx context.Context, reservation googleTokenReservation) {
 	if reservation.id == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	if _, err := m.Store.Pool.Exec(ctx, `delete from google_account_live_tokens where account = $1 and reservation_id = $2`,
-		reservation.account, reservation.id); err != nil {
+	// READ COMMITTED, whatever the pool's default, so the delete reads what the lock's holder left.
+	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+googleTokenLockKey+`)`, reservation.account); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `delete from google_account_live_tokens where account = $1 and reservation_id = $2`,
+			reservation.account, reservation.id)
+		return err
+	})
+	if err != nil {
 		m.logger().Warn("broker: could not clear an undelivered Google token reservation", "error", err)
 	}
 }

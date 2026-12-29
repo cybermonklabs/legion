@@ -214,7 +214,8 @@ type grantRelease struct {
 // judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
 // shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
 // the version says, no granted name's profile may differ from the one its request recorded as
-// decided under, which ends the grant for good.
+// decided under, and no granted name's secret may have had its one-live-token tag changed since
+// that decision (checkOneLiveTokenTag), either of which ends the grant for good.
 //
 // For a person's pod, the session is the pod as requester reads it now (unmappedPersonPod). When
 // it no longer acts for its person (BROKER_POD_OPERATORS no longer maps its account to them, or
@@ -337,6 +338,15 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
+		// Nor does a name whose secret's one-live-token tag changed after the grant was
+		// decided: a change that a later one restores leaves the policy, and so both
+		// comparisons above, as the request recorded them.
+		switch err := checkOneLiveTokenTag(ctx, tx, g.name, set.Secrets[g.name], read.decidedRevision); {
+		case errors.Is(err, ErrGrantNotLive):
+			return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
+		case err != nil:
+			return grantRelease{}, err
+		}
 	}
 	checked := read.grantRelease
 	checked.set = set
@@ -351,9 +361,11 @@ type releaseReads struct {
 	// with the captured set once every check passed.
 	grantRelease
 	// policyVersion, decidedBy and lifetime are the grant's request's rules_version, decider and
-	// lifetime, which no later write changes.
+	// lifetime, and decidedRevision the policy revision it was decided under (0 where the row has
+	// none), none of which a write after the grant changes.
 	policyVersion, decidedBy string
 	lifetime                 *int
+	decidedRevision          int64
 	// chain is what the chain check read (verifyChain): the record the grant rests on and its
 	// refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
 	chain chainRead
@@ -381,10 +393,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -877,6 +889,24 @@ func profileChanged(set *policy.Set, name, decidedBy string) error {
 		return fmt.Errorf(changed, ErrGrantNotLive, name)
 	}
 	return fmt.Errorf(changed+": its entry in the profiles file, or the %s tag of its source key %s", ErrGrantNotLive, name, strings.Join(tags, " or "), served.Profile.Source)
+}
+
+// checkOneLiveTokenTag answers ErrGrantNotLive where the one-live-token tag of the stored secret
+// name is served from (mintSource) changed after policy revision decided, the one its grant was
+// decided under, which ends the grant for good: at its release (checkRelease) and at Create's
+// reuse of it (reuseUnder). The commit of each revision that changes a tag records it
+// (store.CommitPolicyRevision), and tx holds the head for share, so no revision up to the one the
+// caller decides under is still to be recorded.
+func checkOneLiveTokenTag(ctx context.Context, tx pgx.Tx, name string, served policy.Secret, decided int64) error {
+	secret := mintSource(name, served)
+	var changed bool
+	if err := tx.QueryRow(ctx, `select exists(select from one_live_token_tags where secret=$1 and revision > $2)`, secret, decided).Scan(&changed); err != nil {
+		return fmt.Errorf("read the last change of %s's %s tag: %w", secret, policy.TagOneLiveToken, err)
+	}
+	if changed {
+		return fmt.Errorf("%w: %s's %s tag changed since this grant was decided", ErrGrantNotLive, secret, policy.TagOneLiveToken)
+	}
+	return nil
 }
 
 // requesterNotListed is the refusal of a granted name whose requesters tag no longer names the
@@ -2115,6 +2145,8 @@ func liveGrantsLookup(more string) string {
 // grant (checkRelease, profileChanged). It was decided under the old entry, and handing it back
 // would answer Create with a grant whose first release fails. Create goes on to ask for the names
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
+// So is a grant of which a granted name's secret has had its one-live-token tag changed since the
+// grant was decided (checkOneLiveTokenTag), as its release ends it.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
 // The lookup (reuseLookupQuery) keeps a grant only where both its grants row and its requests row
@@ -2228,7 +2260,8 @@ candidates:
 		// its release does (checkRelease): the asked lifetime is only what the grant covers.
 		var rulesVersion, decidedBy string
 		var grantLifetime *int
-		if err := tx.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime); err != nil {
+		var decidedRevision int64
+		if err := tx.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds, coalesce(policy_revision, 0) from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime, &decidedRevision); err != nil {
 			return "", err
 		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
@@ -2285,15 +2318,19 @@ candidates:
 					return "", nil
 				}
 			}
-			// The entry this name was granted under is not the one served now, or its kind has
-			// lost a host or a header it was granted under, which every release of the grant
-			// would end it for (checkRelease): end it here, as that release would, and answer
-			// no reusable grant.
+			// The entry this name was granted under is not the one served now, its kind has lost
+			// a host or a header it was granted under, or its secret's one-live-token tag has
+			// changed since, any of which every release of the grant would end it for
+			// (checkRelease): end it here, as that release would, and answer no reusable grant.
 			var why error
 			if set.Secrets[g.name].ProfileDigest != g.profileDigest {
 				why = profileChanged(set, g.name, decidedBy)
 			} else if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
 				why = kindNarrowed(g.name, lost)
+			} else if err := checkOneLiveTokenTag(ctx, tx, g.name, set.Secrets[g.name], decidedRevision); errors.Is(err, ErrGrantNotLive) {
+				why = err
+			} else if err != nil {
+				return "", err
 			}
 			if why != nil {
 				if ended := m.endGrant(ctx, tx, match.grantID, why); !errors.Is(ended, ErrGrantNotLive) {

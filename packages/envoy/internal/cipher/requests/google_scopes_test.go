@@ -1,11 +1,13 @@
 package requests
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -922,5 +925,263 @@ func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
 	decision, err := second.ApplyDecision(t.Context(), *request.RecordID, true, fixtureOperator)
 	if err != nil || decision.State != "denied" || decision.GrantID != "" || !strings.Contains(decision.Detail, "request them separately") {
 		t.Fatalf("approve after retag = %+v, %v; want denial with no grant", decision, err)
+	}
+}
+
+// TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants: two committed changes of a secret's
+// one-live-token tag, the second restoring the first, leave the policy a grant was decided under,
+// so only a record of the change can end the grant. Nothing reads the grant between the two
+// changes. Each of two grants decided before them is then refused, one at its release and one at
+// Create's reuse of it, which asks afresh instead, and a grant decided afterwards releases. The
+// controls keep the grant live: another secret's tag changed and restored, and the secret itself
+// deleted and restored with its tag.
+func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
+	t.Parallel()
+	setTag := func(tagged bool, names ...string) func(*testing.T, *memory.Store) {
+		return func(t *testing.T, local *memory.Store) {
+			for _, name := range names {
+				secret, ok := local.Get(policytest.ID(name))
+				if !ok {
+					t.Fatalf("missing fixture source %s", name)
+				}
+				delete(secret.Tags, policy.TagOneLiveToken)
+				if tagged {
+					secret.Tags[policy.TagOneLiveToken] = "true"
+				}
+				local.Put(secret)
+			}
+		}
+	}
+	var deleted memory.Secret
+	remove := func(_ *testing.T, local *memory.Store) {
+		deleted, _ = local.Get(policytest.ID("GCP_FIRST"))
+		local.Delete(policytest.ID("GCP_FIRST"))
+	}
+	restore := func(_ *testing.T, local *memory.Store) { local.Put(deleted) }
+	type changes []func(*testing.T, *memory.Store)
+	both := []string{"GCP_FIRST", "GCP_SECOND"}
+	for _, c := range []struct {
+		name, asked  string
+		tagged, live bool
+		changes      changes
+	}{
+		{"removed and restored", "GCP_FIRST", true, false, changes{setTag(false, both...), setTag(true, both...)}},
+		{"added and removed", "GCP_FIRST", false, false, changes{setTag(true, both...), setTag(false, both...)}},
+		{"removed from one alias alone and restored", "GCP_FIRST", true, false, changes{setTag(false, "GCP_FIRST"), setTag(true, "GCP_FIRST")}},
+		{"a profile's source removed and restored", "GCP_PROFILE", true, false, changes{setTag(false, both...), setTag(true, both...)}},
+		{"another secret's removed and restored", "GCP_FIRST", true, true, changes{setTag(false, "GCP_SECOND"), setTag(true, "GCP_SECOND")}},
+		{"deleted and restored with its tag", "GCP_FIRST", true, true, changes{remove, restore}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSingleTokenFixture(t, c.tagged, false, nil)
+			if c.asked == "GCP_PROFILE" {
+				f.loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"GCP_PROFILE","source":"GCP_FIRST","google":{"scopes":["bigquery"]}}`))
+				f.loader.Configuration.ServiceAccounts["GCP_PROFILE"] = singleTokenAccount
+			}
+			m := f.broker(t)
+			released, releasedKey := newEnrollment(t, m.Store, "session", "released", new(fixtureOperator), nil)
+			releasedGrant := approvedSingleTokenGrant(t, m, c.asked, released, fixtureOperator, releasedKey)
+			reused, reusedKey := newEnrollment(t, m.Store, "session", "reused", new(fixtureOperator), nil)
+			reusedGrant := approvedSingleTokenGrant(t, m, c.asked, reused, fixtureOperator, reusedKey)
+			decided := m.Policy.Get().Head.Revision
+			for _, change := range c.changes {
+				change(t, f.loader.Store.(*memory.Store))
+				if err := m.Policy.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if revision := m.Policy.Get().Head.Revision; revision < decided+2 {
+				t.Fatalf("the head is at revision %d after two changes to revision %d; want each change committed", revision, decided)
+			}
+
+			release, err := m.Values(t.Context(), releasedGrant, released, ReleaseCall{})
+			if c.live && (err != nil || release.Values[c.asked] != "minted-1") {
+				t.Errorf("Values of the earlier grant = %v, %v; want minted-1", release.Values, err)
+			}
+			if !c.live && (!errors.Is(err, ErrGrantNotLive) || !strings.Contains(err.Error(), "one-live-token tag changed") || len(release.Values) != 0 || f.calls.Load() != 0) {
+				t.Errorf("Values of the earlier grant = %v, %v with %d IAM calls; want it ended for the tag's change and nothing minted", release.Values, err, f.calls.Load())
+			}
+			asked, err := m.Create(t.Context(), fixturePrincipal(t, m, reused), signRequest(t, m, reusedKey, "read the project", c.asked), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.live {
+				if asked.GrantID == nil || *asked.GrantID != reusedGrant {
+					t.Errorf("Create after the changes = %+v; want the earlier grant %s reused", asked, reusedGrant)
+				}
+				return
+			}
+			var endedBy *string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_by from grants where id=$1`, reusedGrant).Scan(&endedBy); err != nil {
+				t.Fatal(err)
+			}
+			if asked.State != "pending" || asked.RecordID == nil || endedBy == nil || *endedBy != GrantEndedActor {
+				t.Fatalf("Create after the changes = %+v, the earlier grant ended by %v; want it ended by %s and a new request pending", asked, endedBy, GrantEndedActor)
+			}
+			approved, err := m.ApplyDecision(t.Context(), *asked.RecordID, true, fixtureOperator)
+			if err != nil || approved.GrantID == "" {
+				t.Fatalf("approve the new request = %+v, %v; want a grant", approved, err)
+			}
+			if release, err := m.Values(t.Context(), approved.GrantID, reused, ReleaseCall{}); err != nil || release.Values[c.asked] != "minted-1" {
+				t.Fatalf("Values of a grant decided after the changes = %v, %v; want minted-1", release.Values, err)
+			}
+		})
+	}
+}
+
+// commitLoss is one lost reply to the COMMIT of a transaction that inserted a live token record.
+type commitLoss struct {
+	// inFlight keeps the COMMIT from PostgreSQL until send is closed, the broker being told
+	// meanwhile that its connection failed. Without it PostgreSQL has applied the COMMIT when the
+	// broker is told.
+	inFlight bool
+	armed    atomic.Bool
+	sent     chan struct{} // closed when the broker sends the COMMIT
+	send     chan struct{}
+	answered chan struct{} // closed when PostgreSQL has answered the COMMIT
+	reply    []byte        // PostgreSQL's answer, read once answered is closed
+}
+
+// commitLosingConn is one of the broker's connections to PostgreSQL, which loses loss's reply.
+type commitLosingConn struct {
+	net.Conn
+	loss      *commitLoss
+	inserting bool
+	lost      atomic.Bool
+	read      sync.Once
+}
+
+func (c *commitLosingConn) Write(b []byte) (int, error) {
+	if c.lost.Load() {
+		return len(b), nil // nothing more of a lost connection reaches the server
+	}
+	c.inserting = c.inserting || bytes.Contains(b, []byte("insert into google_account_live_tokens"))
+	if !c.inserting || !bytes.Contains(b, []byte("commit\x00")) || !c.loss.armed.CompareAndSwap(true, false) {
+		return c.Conn.Write(b)
+	}
+	c.lost.Store(true)
+	close(c.loss.sent)
+	if !c.loss.inFlight {
+		return c.Conn.Write(b)
+	}
+	commit := bytes.Clone(b)
+	go func() {
+		<-c.loss.send
+		_ = c.SetDeadline(time.Time{})
+		if _, err := c.Conn.Write(commit); err == nil {
+			c.readReply()
+		}
+		_ = c.Conn.Close()
+	}()
+	return len(b), nil
+}
+
+func (c *commitLosingConn) Read(b []byte) (int, error) {
+	if !c.lost.Load() {
+		return c.Conn.Read(b)
+	}
+	if !c.loss.inFlight {
+		c.readReply()
+	}
+	return 0, errors.New("the reply to COMMIT was lost")
+}
+
+func (c *commitLosingConn) Close() error {
+	if c.lost.Load() && c.loss.inFlight {
+		return nil // Write's goroutine closes it once PostgreSQL has the COMMIT
+	}
+	return c.Conn.Close()
+}
+
+// readReply reads PostgreSQL's answer to the COMMIT up to its ReadyForQuery message.
+func (c *commitLosingConn) readReply() {
+	c.read.Do(func() {
+		defer close(c.loss.answered)
+		buf := make([]byte, 512)
+		for !bytes.Contains(c.loss.reply, []byte{'Z', 0, 0, 0, 5}) {
+			n, err := c.Conn.Read(buf)
+			c.loss.reply = append(c.loss.reply, buf[:n]...)
+			if err != nil {
+				return
+			}
+		}
+	})
+}
+
+// TestOneLiveTokenClearsAReservationWhoseCommitReplyIsLost: the COMMIT of a release's reservation
+// loses its reply, so the broker cannot tell whether the account is reserved. The release fails
+// before IAM is asked and leaves no record, and the next release mints.
+//   - committed: PostgreSQL has applied the COMMIT when the reply is lost.
+//   - still on its way: the COMMIT reaches PostgreSQL only after the broker has given up on it,
+//     once its cleanup waits for the account's lock, or after a second where nothing waits.
+func TestOneLiveTokenClearsAReservationWhoseCommitReplyIsLost(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name     string
+		inFlight bool
+	}{{"committed", false}, {"still on its way", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSingleTokenFixture(t, true, false, nil)
+			m, cut := f.broker(t), f.broker(t)
+			loss := &commitLoss{inFlight: c.inFlight, sent: make(chan struct{}), send: make(chan struct{}), answered: make(chan struct{})}
+			st, err := store.Open(t.Context(), f.url, func(config *pgxpool.Config) {
+				config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
+				dial := config.ConnConfig.DialFunc
+				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := dial(ctx, network, address)
+					if err != nil {
+						return nil, err
+					}
+					return &commitLosingConn{Conn: conn, loss: loss}, nil
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
+			cut.Store = st
+			enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+			grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+			loss.armed.Store(true)
+			type result struct {
+				release Release
+				err     error
+			}
+			answer := make(chan result, 1)
+			go func() {
+				release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{})
+				answer <- result{release, err}
+			}()
+			if c.inFlight {
+				testwait.Receive(t, "the broker to send the COMMIT", loss.sent)
+				testwait.Holds(time.Second, testwait.Poll, func() bool {
+					var waiting bool
+					if err := m.Store.Pool.QueryRow(t.Context(), `select exists(select from pg_locks where locktype='advisory' and not granted
+						and database=(select oid from pg_database where datname=current_database()))`).Scan(&waiting); err != nil {
+						t.Error(err)
+					}
+					return waiting
+				})
+				close(loss.send)
+			}
+			got := testwait.Receive(t, "the release whose COMMIT lost its reply", answer)
+			testwait.Receive(t, "PostgreSQL's answer to the COMMIT", loss.answered)
+			if !bytes.Contains(loss.reply, []byte("COMMIT\x00")) {
+				t.Fatalf("PostgreSQL answered the COMMIT %q; want it applied, or this proves nothing", loss.reply)
+			}
+			if got.err == nil || len(got.release.Values) != 0 || f.calls.Load() != 0 {
+				t.Fatalf("Values with the reply to COMMIT lost = %v, %v with %d IAM calls; want an error and nothing minted", got.release.Values, got.err, f.calls.Load())
+			}
+			var held int
+			if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from google_account_live_tokens where account = $1`, singleTokenAccount).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if held != 0 {
+				t.Errorf("the release that minted nothing left %d records of the account; want the reservation cleared", held)
+			}
+			if release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+				t.Fatalf("the next release = %v, %v; want minted-1", release.Values, err)
+			}
+		})
 	}
 }
