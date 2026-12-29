@@ -114,6 +114,7 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
     });
     expect(released.status(), await released.text()).toBe(204);
   };
+  await release();
   return { closesBefore, heldUntil, release };
 }
 
