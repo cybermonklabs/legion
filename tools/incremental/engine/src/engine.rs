@@ -19,7 +19,7 @@ use crate::today::{
 use crate::world::{Moment, Since, Stamps, World};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -1355,25 +1355,52 @@ impl<'a> Engine<'a> {
     /// Takes away the files that other results of this unit left and that this one does not have: they are not what a run would
     /// leave now. Only a file goes that is still as such a result had it, and that no other unit makes. A directory stays.
     fn clear_others(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> std::io::Result<()> {
-        let is_here = |path: &Below| {
-            let has =
-                |kept: &Kept| matches!(kept, Kept::Path(here, _) if here.place == path.place && here.path == path.path);
-            outputs.values().any(has)
-        };
+        let is_here = |path: &Below| outputs.values().any(|kept| is_at(kept, path));
         for (name, kept) in self.store.records(unit).iter().flat_map(|record| &record.outputs) {
             let Kept::Path(path, content) = kept else { continue };
             let one = BTreeMap::from([(name.clone(), kept.clone())]);
-            if is_here(path) || !self.world.has(path, content) || self.other_maker(unit, &one).is_some() {
-                continue;
-            }
-            let places = self.world.places();
-            let at = places.at(path).filter(|at| places.is_below(path) && at.is_file());
-            if let Some(at) = at {
-                std::fs::remove_file(at)?;
-                self.world.moved();
+            if !is_here(path) && self.other_maker(unit, &one).is_none() {
+                self.clear(path, content)?;
             }
         }
         Ok(())
+    }
+
+    /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
+    /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
+    /// that is still as a run of such a unit left it, and that no other unit has as an output. Gives how many went.
+    pub fn clear_gone(&self, units: &BTreeSet<String>) -> Result<usize> {
+        let of = |unit: &String| self.store.records(unit).iter().flat_map(|record| record.outputs.values());
+        let mut others: Option<HashSet<(&str, &str)>> = None;
+        let mut gone = 0;
+        for kept in units.iter().flat_map(of) {
+            let Kept::Path(path, content) = kept else { continue };
+            if !self.world.has(path, content) {
+                continue;
+            }
+            let others = others.get_or_insert_with(|| {
+                let left = self.store.units().filter(|unit| !units.contains(*unit)).flat_map(of);
+                let paths = left.filter_map(|kept| match kept {
+                    Kept::Path(path, _) => Some((path.place.as_str(), path.path.as_str())),
+                    Kept::Text(_) => None,
+                });
+                paths.collect()
+            });
+            if !others.contains(&(path.place.as_str(), path.path.as_str())) {
+                gone += usize::from(self.clear(path, content).on(path)?);
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Takes this file away if it is as a result had it. Says whether it did.
+    fn clear(&self, path: &Below, content: &str) -> std::io::Result<bool> {
+        let places = self.world.places();
+        let at = places.at(path).filter(|at| places.is_below(path) && at.is_file());
+        let Some(at) = at.filter(|_| self.world.has(path, content)) else { return Ok(false) };
+        std::fs::remove_file(at)?;
+        self.world.moved();
+        Ok(true)
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.
@@ -2106,6 +2133,11 @@ fn refuse_standpoint(unit: &str, standpoint: &Question) -> Result<()> {
             text(standpoint)
         ))),
     }
+}
+
+/// Whether this output is at this path.
+fn is_at(kept: &Kept, path: &Below) -> bool {
+    matches!(kept, Kept::Path(here, _) if here.place == path.place && here.path == path.path)
 }
 
 fn text(question: &Question) -> String {

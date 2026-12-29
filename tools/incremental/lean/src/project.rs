@@ -94,6 +94,8 @@ pub struct Module {
 /// The names that a library takes for its own modules, whether or not their files are there.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Claim {
+    /// The directory of its sources.
+    dir: PathBuf,
     roots: Vec<String>,
     globs: Vec<(String, String)>,
 }
@@ -306,6 +308,13 @@ impl Project {
     /// The place of the module with this name in [`Project::modules`].
     pub fn module(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
+    }
+
+    /// Whether some library has a module of this name, and its source is there.
+    pub fn has(&self, name: &str) -> bool {
+        let source = name.replace('.', "/") + ".lean";
+        self.module(name).is_some()
+            || self.claims.iter().any(|claim| claim.has(name) && self.root.join(&claim.dir).join(&source).is_file())
     }
 
     /// The library of a module.

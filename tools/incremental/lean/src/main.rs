@@ -91,6 +91,7 @@ fn run(options: Options) -> Result<bool> {
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
+    let gone = store.units().filter(|unit| !project.has(unit)).cloned().collect();
     let graph = Graph::find(&project, &options.cache)?;
     let compiler: Box<dyn Compiler> = match options.taken {
         Some(from) => Box::new(Taken { from }),
@@ -102,6 +103,8 @@ fn run(options: Options) -> Result<bool> {
     if options.is_from_runs {
         engine.compare_with_runs();
     }
+    // Lean looks for a module in the build directories too, and would find one that the project does not have any more.
+    engine.clear_gone(&gone)?;
     let ends = drive(&mut engine, &options.modules, options.jobs)?;
     let counts = engine.counts();
     profile::note("answers_from_layers", counts.kept as u64);

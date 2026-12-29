@@ -229,6 +229,11 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
+    /// The units of which there are records.
+    pub fn units(&self) -> impl Iterator<Item = &String> {
+        self.records.keys()
+    }
+
     /// The questions of the one record that the other does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
         let questions = |record: &Record| -> BTreeSet<Question> {

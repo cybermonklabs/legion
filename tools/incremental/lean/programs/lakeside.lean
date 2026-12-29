@@ -309,7 +309,8 @@ def load (cache : FilePath) : IO Json := do
   let claims := ws.packages.flatMap fun pkg => pkg.leanLibs.map fun lib =>
     let globs := lib.config.globs.map fun
       | .one n => #["one", n.toString] | .submodules n => #["below", n.toString] | .andSubmodules n => #["all", n.toString]
-    Json.mkObj [("roots", toJson (lib.config.roots.map (·.toString))), ("globs", toJson globs)]
+    Json.mkObj [("dir", toJson lib.srcDir.toString), ("roots", toJson (lib.config.roots.map (·.toString))),
+      ("globs", toJson globs)]
   let nativePlaces := ws.packages.map fun pkg => (s!"native {pkg.keyName}", pkg.sharedLibDir)
   let places := (ws.packages.flatMap placesOf ++ nativePlaces) |>.filterMap fun (name, d) =>
     let rel := relName root d

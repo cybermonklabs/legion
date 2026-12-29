@@ -16,7 +16,7 @@ use incremental::store::{Maker, Record, Withdrawal};
 use incremental::world::{Moment, Since, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -1422,8 +1422,6 @@ fn an_output_that_is_not_there_fails_its_unit_and_no_other() {
     assert_eq!(scratch.drive(&mut plugin)["good"], KEPT);
 }
 
-/// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
-/// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
 /// Its first result has one file and the second another one beside it. When the first counts again, that one goes, unless
 /// somebody wrote something else there.
 #[test]
@@ -1456,6 +1454,37 @@ fn a_file_of_a_newer_result_goes_when_an_older_one_comes_back() {
     }
 }
 
+/// A language that says so gets rid of the files of a unit that the project does not have any more: not of one that somebody
+/// changed, nor of one that another unit has as an output too.
+#[test]
+fn the_files_of_a_unit_that_is_gone() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        for at in ["own", "edited", "common"] {
+            let path = if at == "common" { "out/common".to_owned() } else { format!("out/{name}.{at}") };
+            scratch.write(&path, at);
+            ran = with_path(ran, at, &path);
+        }
+        ran
+    };
+    for name in ["stays", "gone"] {
+        scratch.drive(&mut Closures::new(vec![unit(name)], |_, asked| yes(asked), run));
+    }
+    scratch.write("out/gone.edited", "somebody's");
+    let mut plugin = Closures::new(vec![unit("stays")], |_, asked| yes(asked), run);
+    let engine = scratch.engine(&mut plugin);
+    assert_eq!(
+        engine.store().units().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["gone", "stays"].map(str::to_owned))
+    );
+    assert_eq!(engine.clear_gone(&BTreeSet::new()).unwrap(), 0);
+    assert_eq!(engine.clear_gone(&BTreeSet::from(["gone".to_owned()])).unwrap(), 1);
+    assert_eq!(names(&scratch.path("out")), ["common", "gone.edited", "stays.edited", "stays.own"]);
+}
+
+/// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
+/// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
 #[test]
 fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
     let scratch = Scratch::new();
