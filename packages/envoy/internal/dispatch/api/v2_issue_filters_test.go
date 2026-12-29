@@ -507,21 +507,48 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
 // in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
 // advances rows to every reader fails where the non-member gets g2 and
-// e5 under advances=access-01. Each reader's rows are a test of their own, so that neither holds
-// Bazel's 60 s case cap.
+// e5 under advances=access-01.
+//
+// The member's rows are three tests, this one of the anchors,
+// TestThePriorityFilterAnswersAMemberThroughTheIssuesAboveARow and
+// TestTheAdvancesFilterAnswersAMemberThroughTheIssuesAboveARow, and the non-member's are one: a
+// loaded machine takes the member's rows together close to Bazel's 60 s for a case.
 func TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor(t *testing.T) {
 	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
+	ancestorFilterAnswersWhatTheReaderMayRead(t, true, anchorRows)
+}
+
+// TestThePriorityFilterAnswersAMemberThroughTheIssuesAboveARow holds the member's `priority=` rows
+// of TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor.
+func TestThePriorityFilterAnswersAMemberThroughTheIssuesAboveARow(t *testing.T) {
+	t.Parallel()
+	ancestorFilterAnswersWhatTheReaderMayRead(t, true, priorityRows)
+}
+
+// TestTheAdvancesFilterAnswersAMemberThroughTheIssuesAboveARow holds the member's `advances=` rows
+// of TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor.
+func TestTheAdvancesFilterAnswersAMemberThroughTheIssuesAboveARow(t *testing.T) {
+	t.Parallel()
+	ancestorFilterAnswersWhatTheReaderMayRead(t, true, advancesRows)
 }
 
 // TestTheAncestorFilterAnswersANonMemberEveryIssueItMayReadBelowTheAnchor is
-// TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor as the non-member.
+// TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor as the non-member, with the
+// rows of all three of the member's tests.
 func TestTheAncestorFilterAnswersANonMemberEveryIssueItMayReadBelowTheAnchor(t *testing.T) {
 	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
+	ancestorFilterAnswersWhatTheReaderMayRead(t, false, anchorRows|priorityRows|advancesRows)
 }
 
-func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
+type ancestorRows int
+
+const (
+	anchorRows ancestorRows = 1 << iota
+	priorityRows
+	advancesRows
+)
+
+func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool, rows ancestorRows) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
 	handler, database := routeStatusServer(t, roster)
@@ -741,20 +768,29 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		{"project PA", "/api/v2/projects/" + corpus.PublicProject + "/issues", func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject }},
 	}
 
-	run, wait := sideBySide(t)
-	run("root/"+reader.name, func(t *testing.T) {
+	start, wait := sideBySide(t)
+	run := func(of ancestorRows, name string, test func(*testing.T)) {
+		if rows&of != 0 {
+			start(name+"/"+reader.name, test)
+		}
+	}
+	run(anchorRows, "root", func(t *testing.T) {
 		checkOracle(t, "all-projects root", reader.login, "/api/v2/issues?ancestor="+corpus.Root, corpus.Root, nil)
-		checkOracle(t, "project PA root", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.Root, corpus.Root,
+		got := checkOracle(t, "project PA root", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.Root, corpus.Root,
 			func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
+		if _, found := find(got, corpus.VisibleChild); found != member {
+			t.Errorf("%s: PA route ancestor=%s answered PA child %s under PB parent %s: %v, want %v",
+				reader.name, corpus.Root, corpus.VisibleChild, corpus.HiddenMiddle, found, member)
+		}
 	})
 
-	run("three-below-root/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "three-below-root", func(t *testing.T) {
 		checkOracle(t, "all-projects 3-below", reader.login, "/api/v2/issues?ancestor="+corpus.ThreeBelowRoot, corpus.ThreeBelowRoot, nil)
 		checkOracle(t, "project PA 3-below", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.ThreeBelowRoot, corpus.ThreeBelowRoot,
 			func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
 	})
 
-	run("leaf/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "leaf", func(t *testing.T) {
 		for _, route := range []string{"/api/v2/issues?ancestor=" + corpus.Leaf, "/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=" + corpus.Leaf} {
 			got := checkOracle(t, "leaf "+route, reader.login, route, corpus.Leaf, nil)
 			if len(got) != 0 {
@@ -763,7 +799,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("missing-key/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "missing-key", func(t *testing.T) {
 		for _, route := range []string{"/api/v2/issues?ancestor=NOPE-999", "/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=NOPE-999"} {
 			got := checkOracle(t, "missing "+route, reader.login, route, "NOPE-999", nil)
 			if len(got) != 0 {
@@ -772,7 +808,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("hidden-middle/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "hidden-middle", func(t *testing.T) {
 		for _, route := range routes {
 			got := checkOracle(t, route.name+" ancestor of the hidden middle's parent", reader.login,
 				route.path+"?ancestor="+corpus.AboveHidden, corpus.AboveHidden, route.keep)
@@ -815,7 +851,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("no-row-names-or-counts-the-hidden-middle/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "no-row-names-or-counts-the-hidden-middle", func(t *testing.T) {
 		for _, route := range routes {
 			keys := url.Values{"key": {corpus.AboveHidden, corpus.VisibleChild, corpus.BlockedByHidden, corpus.BlockedThrice}}.Encode()
 			items := readWhole(t, route.name+" key= of the rows beside the hidden middle", reader.login, route.path+"?"+keys, -1)
@@ -870,7 +906,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("priority-through-the-hidden-middle/"+reader.name, func(t *testing.T) {
+	run(priorityRows, "priority-through-the-hidden-middle", func(t *testing.T) {
 		level := priorityOf(corpus.HiddenMiddle)
 		for _, route := range routes {
 			texts := []priorityText{
@@ -895,7 +931,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("priority-past-the-hidden-link/"+reader.name, func(t *testing.T) {
+	run(priorityRows, "priority-past-the-hidden-link", func(t *testing.T) {
 		level := priorityOf(corpus.PriorityTop)
 		for _, route := range routes {
 			texts := []priorityText{
@@ -926,8 +962,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("advances-through-a-hidden-issue/"+reader.name, func(t *testing.T) {
-		for _, route := range routes {
+	for _, route := range routes {
+		run(advancesRows, "advances-through-a-hidden-issue/"+route.name, func(t *testing.T) {
 			for _, row := range []struct {
 				key, anchor, below string
 				entries, filters   []string
@@ -966,10 +1002,10 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 				t.Fatalf("the oracle reads %s to originate access-01 for the %s: %v, which the corpus does not say", corpus.RestatingChild, reader.name, originates)
 			}
 			requireAdvancesFilters(t, reader.login, corpus.RestatingChild, true, []string{"access-01"}, texts)
-		}
-	})
+		})
+	}
 
-	run("stated-below-a-hidden-issue/"+reader.name, func(t *testing.T) {
+	run(priorityRows, "stated-below-a-hidden-issue", func(t *testing.T) {
 		want := []string{"access-02:true"}
 		if member {
 			want = []string{"access-01:true", "access-02:true"}
@@ -994,16 +1030,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("cross-project-through-PB-on-PA-route/"+reader.name, func(t *testing.T) {
-		got := checkOracle(t, "PA route through PB", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.Root, corpus.Root,
-			func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
-		if _, found := find(got, corpus.VisibleChild); found != member {
-			t.Fatalf("%s: PA route ancestor=%s answered PA child %s under PB parent %s: %v, want %v",
-				reader.name, corpus.Root, corpus.VisibleChild, corpus.HiddenMiddle, found, member)
-		}
-	})
-
-	run("depth-cap-32/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "depth-cap-32", func(t *testing.T) {
 		got := checkOracle(t, "chain cap", reader.login, "/api/v2/issues?ancestor="+corpus.ChainTop, corpus.ChainTop, nil)
 		if !slices.ContainsFunc(got, func(it v2IssueListTestItem) bool { return it.Key == corpus.ChainEnd }) {
 			t.Fatalf("%s: 32nd link %s missing from ancestor=%s", reader.name, corpus.ChainEnd, corpus.ChainTop)
@@ -1013,7 +1040,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		}
 	})
 
-	run("combined-filters/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "combined-filters", func(t *testing.T) {
 		checkOracle(t, "status", reader.login,
 			"/api/v2/issues?ancestor="+corpus.Root+"&status="+url.QueryEscape(sampleStatus),
 			corpus.Root, func(m storedIssueMeta) bool { return m.Status == sampleStatus })
@@ -1037,7 +1064,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 			func(m storedIssueMeta) bool { return wantKeys[m.Key] })
 	})
 
-	run("route_status/"+reader.name, func(t *testing.T) {
+	run(anchorRows, "route_status", func(t *testing.T) {
 		gotLive, totalLive := fetchAllV2IssuePages(t, asBrowser(reader.login),
 			"/api/v2/issues?ancestor="+corpus.Root+"&route_status=live", 50)
 		if totalLive != 1 || len(gotLive) != 1 || gotLive[0].Key != liveRouteIssue {
@@ -1055,7 +1082,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	})
 	wait()
 
-	if !member {
+	if !member || rows&anchorRows == 0 {
 		return
 	}
 	t.Run("reparent-moves-branch-out", func(t *testing.T) {
