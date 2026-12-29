@@ -519,7 +519,9 @@ type boardOutboxDispatch struct {
 }
 
 func (d boardOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-	return d.board.WorkflowSnapshot(ctx, key)
+	current, err := d.board.WorkflowSnapshot(ctx, key)
+	current.Labeled = false // SCRATCH control: the outbox's read says the issue lost its Legion label
+	return current, err
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.
