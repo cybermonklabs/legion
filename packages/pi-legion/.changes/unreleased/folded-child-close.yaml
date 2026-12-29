@@ -1,0 +1,5 @@
+kind: Changed
+body: The child-close guidance shows the explicit fold command that a managing architect uses when another issue takes over the remaining work.
+time: 2026-12-26T04:16:06Z
+custom:
+    Issue: INFRA-3570

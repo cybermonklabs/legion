@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import stop from "../fixtures/agent-stream-stop.json";
 import eventBodies from "../fixtures/dispatch-event-body.json";
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -20,6 +21,7 @@ import {
   isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
@@ -373,6 +375,17 @@ describe("the subagents frame", () => {
     expect(isAgentStreamSubagentsFrame({ ...frame, omitted: 1, subagents: [] })).toBe(true);
   });
 
+  test("a subagent's transcript cursor is read when a history request takes it as its cursor", () => {
+    const longest = "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2);
+    for (const transcriptCursor of ["child.Scout", longest]) {
+      const subagents = [{ ...child, transcriptCursor }];
+      expect(isAgentStreamSubagentsFrame({ ...frame, subagents })).toBe(true);
+      expect(
+        parseAgentStreamHistoryRequest({ before: transcriptCursor, type: "history", v: 1 })
+      ).not.toBeNull();
+    }
+  });
+
   test("a subagent this reader does not know refuses the frame", () => {
     const refused = [
       { ...frame, kind: "plan" },
@@ -386,6 +399,9 @@ describe("the subagents frame", () => {
         { endedAt: Number.NaN },
         { toolCount: 1.5 },
         { activity: "x".repeat(1_000) },
+        { transcriptCursor: "" },
+        { transcriptCursor: 7 },
+        { transcriptCursor: "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2 + 1) },
       ].map((change) => ({ ...frame, subagents: [{ ...child, ...change }] })),
     ];
     expect(refused.filter(isAgentStreamSubagentsFrame)).toEqual([]);
