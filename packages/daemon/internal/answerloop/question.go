@@ -212,13 +212,16 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
-		path, found, err := ompsessions.FindByID(lookup, conn, conv.Session)
+		path, found, unlisted, err := ompsessions.FindByID(lookup, conn, conv.Session)
 		_ = conn.Close(context.Background())
 		switch {
 		case err != nil:
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		case !found:
 			return answer.Store{}, ReasonNoConversation, nil
+		case unlisted:
+			l.cfg.Log.Warn("answers: the id table leads to no file of the session, which was found by its name",
+				"session", conv.Session, "sessionFile", path)
 		}
 		return answer.Store{DSNFile: dsnFile, SessionFile: path}, "", nil
 	}
