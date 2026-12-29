@@ -388,7 +388,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		OnNotify: func(channel, payload string) {
 			switch {
 			case channel == eventsChannel:
-				o.signal()
+				return
 			case channel == "dispatch_rank_orders":
 				o.signalRankOrders()
 			case channel == intentsChannel:
