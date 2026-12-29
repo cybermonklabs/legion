@@ -16,7 +16,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no",
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 3: a meaning graph build and the pass that runs it hold two shared connections, for hours where a project is large, and leave one to every other caller. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",

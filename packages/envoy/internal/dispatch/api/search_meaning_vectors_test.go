@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -245,6 +247,12 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 // disables the repair's triggers, as a write they missed would leave the copies walked; each of
 // the two holds its search to the walk (+vectors). Each has a control: the same read before the
 // change, or as a reader who may read the project, finds the window.
+//
+// The rows of "a right of the reader" hold each of those tests in each arm alone, at the walk item,
+// since a later test of the search can cover one: an owner whose copy stays in the walked partition
+// after a write that takes it from the reader, with the triggers that would delete the copy
+// disabled. Before the writes the same reader's walks find every one, and after them they still
+// find the world's own issue, comment and document.
 func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Parallel()
 	t.Run("stale", func(t *testing.T) {
@@ -312,6 +320,97 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 		if owners := read(model.Viewer{Sees: []string{"OTHER"}}); slices.ContainsFunc(want, func(owner string) bool { return slices.Contains(owners, owner) }) {
 			t.Errorf("a reader of OTHER alone walked the owners %v in VACC's graphs", owners)
+		}
+	})
+	t.Run("a right of the reader", func(t *testing.T) {
+		t.Parallel()
+		const project, other, block = "VRGT", "VRGO", "vprivate"
+		w := newVectorArmWorld(t, project)
+		createInteractionIssue(t, w.handler, other, "Another subject", "Its text.")
+		moved := decodeBody[model.Issue](t, asOfWrite(t, w.handler, "POST", "/api/v1/issues",
+			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
+		movedAsk := createSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
+		movedMessage := decodeBody[model.Message](t, asOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
+			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
+		hiddenDocument := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
+		hiddenComment := w.searchAtCutWorld.comment(t, "The bilge is dry.")
+		coveringComment := w.searchAtCutWorld.comment(t, "The mast is cracked.")
+		deletedComment := w.searchAtCutWorld.comment(t, "The deck is wet.")
+		deletedMessage := w.message(t, "The anchor is aweigh.")
+		windowOwedOwners(t, w.served.deps)
+		processAllPending(t, w.database, w.embedder)
+		graphs(t, w.database)
+
+		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
+			viewer: model.Viewer{Person: "bob", Sees: []string{project}}, who: model.Actor{Kind: "user", ID: "bob"}}
+		walked := func() map[string][]string {
+			t.Helper()
+			owners := map[string][]string{}
+			for _, arm := range meaningVectorArmKinds {
+				item, settings := w.meaningItemOf(t, parameters, arm, meaningWalkItem, project)
+				_, rows := runMeaningItem(t, w.database, item, settings)
+				for _, row := range rows {
+					owners[arm.graph.Key] = append(owners[arm.graph.Key], row.Owner)
+				}
+			}
+			return owners
+		}
+		rows := []struct{ name, kind, owner string }{
+			{"an issue moved to another project", "issue", moved},
+			{"an ask moved to another project", "ask", movedAsk},
+			{"a message moved to another project", "message", movedMessage},
+			{"a deleted message", "message", deletedMessage},
+			{"a deleted comment", "comment", deletedComment},
+			{"a comment reserved for its author", "comment", hiddenComment},
+			{"a comment whose window covers a block reserved for its author", "comment", coveringComment},
+			{"a document reserved for its author", "document", hiddenDocument.ID},
+		}
+		before := walked()
+		for _, row := range rows {
+			if !slices.Contains(before[row.kind], row.owner) {
+				t.Fatalf("control: before the writes the %s walk found the owners %v, want %s, %s, among them", row.kind, before[row.kind], row.owner, row.name)
+			}
+		}
+
+		storetest.StopMeaningVectorSync(t, w.database)
+		seedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
+			alter table messages disable trigger meaning_vectors_message_hidden`)
+		seedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
+		seedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
+		seedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
+			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
+		seedExec(t, w.database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
+			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, coveringComment, block)
+		alice := model.Actor{Kind: "user", ID: "alice"}
+		at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+		tx, err := w.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
+			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+		); err != nil {
+			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		after := walked()
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				if slices.Contains(after[row.kind], row.owner) {
+					t.Errorf("the %s walk found %s, %s, among %v", row.kind, row.owner, row.name, after[row.kind])
+				}
+			})
+		}
+		for kind, owner := range map[string]string{"issue": w.issue, "comment": w.comment, "document": w.document} {
+			if !slices.Contains(after[kind], owner) {
+				t.Errorf("control: after the writes the %s walk found %v, without the world's own %s", kind, after[kind], owner)
+			}
 		}
 	})
 }

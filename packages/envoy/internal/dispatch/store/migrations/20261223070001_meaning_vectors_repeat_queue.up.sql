@@ -17,6 +17,14 @@
 -- partition's first graph build, and store.MarkMeaningVectorRepeats for each owner the queue names
 -- after that.
 --
+-- It changes the marks of an owner only once it holds the owner's advisory key, the key that each
+-- writer of the owner's copies takes before their rows (meaning_vectors_sync, the delete triggers and
+-- meaning_vectors_delete_copies). Without the key, a removal of a document and the marking lock the
+-- document's rows in two orders, and PostgreSQL ends one of them. It only tries the key, since it
+-- can hold the keys of a whole range of owners, and queues each owner whose key a writer holds, so
+-- that MarkMeaningVectorRepeats marks it later. It takes no key of an owner whose marks stand, since
+-- each key takes a place in PostgreSQL's shared lock table.
+--
 -- meaning_vectors_repeat_queue names each owner a write may have made or unmade a repeat of: a
 -- trigger on meaning_vectors queues the owner of each document or comment copy inserted, deleted,
 -- or changed in its vector, model or owner, in the writer's transaction, and the trigger of
@@ -44,22 +52,33 @@ language plpgsql set plan_cache_mode = force_custom_plan as $$
 declare
   v_changed bigint;
 begin
-  update public.meaning_vectors v set text_repeat = r.repeat
-    from (
-      select m.kind, m.id,
-             coalesce(c.current and count(*) filter (where c.current) over (
-               partition by m.kind, m.owner_id, m.model, e.content_hash order by m.id
-               rows between unbounded preceding and current row) > 1, false) as repeat
-        from public.meaning_vectors m
-        join public.embeddings e on e.kind = m.kind and e.id = m.id
-        cross join lateral (select e.embedding is not null and e.embedded_hash = e.content_hash
-                                   and e.model = m.model as current) c
-       where m.project_key = p_project and m.kind in ('document_block', 'comment_block')
-         and (p_owner_id is null or m.owner_id = p_owner_id)
-         and (p_owner_lo is null or (m.owner_id >= p_owner_lo and (p_owner_hi is null or m.owner_id < p_owner_hi)))
-    ) r
-   where v.project_key = p_project and v.kind = r.kind and v.id = r.id
-     and v.text_repeat is distinct from r.repeat;
+  with changed as materialized (
+    select r.kind, r.id, r.owner_id, r.repeat
+      from (
+        select m.kind, m.id, m.owner_id, m.text_repeat,
+               coalesce(c.current and count(*) filter (where c.current) over (
+                 partition by m.kind, m.owner_id, m.model, e.content_hash order by m.id
+                 rows between unbounded preceding and current row) > 1, false) as repeat
+          from public.meaning_vectors m
+          join public.embeddings e on e.kind = m.kind and e.id = m.id
+          cross join lateral (select e.embedding is not null and e.embedded_hash = e.content_hash
+                                     and e.model = m.model as current) c
+         where m.project_key = p_project and m.kind in ('document_block', 'comment_block')
+           and (p_owner_id is null or m.owner_id = p_owner_id)
+           and (p_owner_lo is null or (m.owner_id >= p_owner_lo and (p_owner_hi is null or m.owner_id < p_owner_hi)))
+      ) r
+     where r.text_repeat is distinct from r.repeat
+  ), owners as materialized (
+    select o.kind, o.owner_id,
+           pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || o.kind || '/' || o.owner_key, 0)) as held
+      from (select distinct kind, owner_id, split_part(id, '#', 1) as owner_key from changed) o
+  ), busy as (
+    insert into public.meaning_vectors_repeat_queue (project_key, kind, owner_id)
+    select p_project, o.kind, o.owner_id from owners o where not o.held
+  )
+  update public.meaning_vectors v set text_repeat = c.repeat
+    from changed c join owners o on o.kind = c.kind and o.owner_id = c.owner_id
+   where o.held and v.project_key = p_project and v.kind = c.kind and v.id = c.id;
   get diagnostics v_changed = row_count;
   return v_changed;
 end;

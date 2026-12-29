@@ -25,8 +25,7 @@ const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, a
 	group by q.project_key, q.kind, q.owner_id
 	order by min(q.id) limit $3`
 
-const meaningVectorRepeatBacklogSQL = `select count(*) from public.meaning_vectors_repeat_queue
-	where project_key = any(coalesce($1::text[], '{}')) or project_key is null`
+const meaningVectorRepeatBacklogSQL = `select count(*) from public.meaning_vectors_repeat_queue`
 
 const meaningVectorRepeatFailedLine = "dispatch: marking a meaning vector owner's repeated windows failed; the pass goes on with the owners after it, and this one stays queued for a later pass"
 
@@ -40,10 +39,11 @@ type queuedRepeatOwner struct {
 // in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), for up
 // to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes only owners of
 // a partition that has had its first graph build, and owners the queue names with no project:
-// before a partition's first build, BuildMeaningVectorIndexes sets every mark of the partition and
-// deletes those queue rows. An owner a writer holds, and one whose marking fails, stays queued for
-// a later pass while this one goes on. The caller holds the maintenance sweep's lease. The pass
-// records the backlog it leaves on pool, for the gauge RegisterMeaningVectorRepeatMetrics registers.
+// before a partition's first build, BuildMeaningVectorIndexes sets the partition's marks and leaves
+// queued only the owners a writer holds. An owner a writer holds, and one whose marking fails, stays
+// queued for a later pass while this one goes on. The caller holds the maintenance sweep's lease.
+// The pass records on pool how many rows still wait, for the gauge
+// RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, meaningVectorRepeatPassBudget)
 	defer cancel()
@@ -70,7 +70,7 @@ func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err 
 		}
 		for _, queued := range batch {
 			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
-				return marked, pool.noteRepeatBacklog(ctx, owed)
+				return marked, pool.noteRepeatBacklog(ctx)
 			}
 			done, err := markOwnerRepeats(ctx, pool, queued)
 			if err != nil {
@@ -83,7 +83,7 @@ func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err 
 			marked++
 		}
 	}
-	return marked, pool.noteRepeatBacklog(ctx, owed)
+	return marked, pool.noteRepeatBacklog(ctx)
 }
 
 func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner) (bool, error) {
@@ -134,9 +134,9 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 	return true, nil
 }
 
-func (p *Pool) noteRepeatBacklog(ctx context.Context, owed []string) error {
+func (p *Pool) noteRepeatBacklog(ctx context.Context) error {
 	var backlog int64
-	if err := p.QueryRow(ctx, meaningVectorRepeatBacklogSQL, owed).Scan(&backlog); err != nil {
+	if err := p.QueryRow(ctx, meaningVectorRepeatBacklogSQL).Scan(&backlog); err != nil {
 		return fmt.Errorf("count the repeat queue: %w", err)
 	}
 	p.repeatBacklog.Store(backlog)
@@ -144,11 +144,11 @@ func (p *Pool) noteRepeatBacklog(ctx context.Context, owed []string) error {
 	return nil
 }
 
-// RegisterMeaningVectorRepeatMetrics exposes the queue rows the last repeat pass of this process
-// left owed (MarkMeaningVectorRepeats), and no sample before its first: a process that never holds
-// the maintenance lease runs no pass.
+// RegisterMeaningVectorRepeatMetrics exposes the queue rows that waited after the last repeat pass
+// of this process (MarkMeaningVectorRepeats), those of a project with no graph yet among them, and
+// no sample before its first pass: a process that never holds the maintenance lease runs none.
 func (p *Pool) RegisterMeaningVectorRepeatMetrics(registry *metrics.Registry) {
 	registry.NewOptionalGaugeFunc("envoy_dispatch_meaning_vector_repeat_queue_rows",
-		"Rows of meaning_vectors_repeat_queue the last repeat pass of this process left for a later pass: owners whose document or comment windows may repeat one another in their graph",
+		"Rows of meaning_vectors_repeat_queue that waited after the last repeat pass of this process, those of a project whose first graph is not built yet among them: owners whose document or comment windows may repeat one another",
 		func() (int64, bool) { return p.repeatBacklog.Load(), p.repeatBacklogRead.Load() })
 }

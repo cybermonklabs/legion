@@ -260,7 +260,6 @@ type meaningQueue struct {
 	reader                  meaningRole
 	opening, asked, opened  int
 	built, ending, merged   bool
-	reachFailed             bool
 	shared, firstOwn        []*meaningItem
 	conn0Own                []*meaningItem
 	running, takers, held   int
@@ -449,11 +448,12 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 	settings := append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left))
 	wait := cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait)
 	if _, atCut := asof.CutFrom(ctx); atCut {
+		opening := q.clock.Now()
 		tx, err := asof.BeginImport(ctx, q.s.deps.Store.Pool, wait, snapshot, settings...)
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, q.timingHold(q.clock.Now(), func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
+		return tx, q.timingHold(opening, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
 	}
 	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
 	defer stopAcquiring()
@@ -575,7 +575,7 @@ func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error 
 func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.built, q.started, q.reachFailed = true, q.clock.Now(), failed
+	q.built, q.started = true, q.clock.Now()
 	if failed {
 		q.causes = append(q.causes, searchCauseReachFailed)
 	}

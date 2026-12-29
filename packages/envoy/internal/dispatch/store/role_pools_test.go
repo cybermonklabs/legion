@@ -172,7 +172,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	}{
 		{roles.All, PoolSizes{}},
 		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(2), Leases: new(40)}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(3), Leases: new(40)}},
 		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
@@ -227,7 +227,7 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 2},
+		{sharedPool, roles.All, 3},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
 		{compactionPool, roles.All, 1},

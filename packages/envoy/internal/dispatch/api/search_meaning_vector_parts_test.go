@@ -629,7 +629,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 	served.meaningVectorsFill.rereadAt.Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
-		filled := served.meaningVectorsFilled(ctx)
+		filled := served.meaningVectorsFillOn(ctx, database.Pool) == fillDone
 		return filled, filled
 	})
 	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {

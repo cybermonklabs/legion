@@ -29,7 +29,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	statements := &backendStatements{}
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
 	endSearchStatementsAt(t, srv, bound)
-	if !srv.meaningVectorsFilled(t.Context()) {
+	if srv.meaningVectorsFillOn(t.Context(), database.Pool) != fillDone {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
 	}
 	createInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
