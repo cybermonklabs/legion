@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -45,7 +44,6 @@ type repositoryRoles struct {
 
 	mu       sync.Mutex
 	kept     map[string]roleFile
-	heads    map[string]roleBranchHead
 	listings map[string]roleListing
 }
 
@@ -57,23 +55,7 @@ type roleListing struct {
 	unsure bool
 }
 
-const roleFileHeadTrust = time.Hour
-
 const roleFileRecheckWait = 3 * time.Second
-
-type roleBranchHead struct {
-	commit string
-	at     time.Time
-	newest string
-	heard  time.Time
-	past   []string
-}
-
-const roleBranchPushMemory = 16
-
-func (h roleBranchHead) trusts(commit string, now time.Time) bool {
-	return h.newest != "" && (commit == h.newest || now.Sub(h.heard) >= roleFileHeadTrust)
-}
 
 type roleFile struct {
 	text     string
@@ -90,83 +72,7 @@ const controllerRoleKey = "the controller"
 func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI string, branches *defaultBranches, project string,
 	defaultRepo func(ctx context.Context, project string) (string, error), now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
-		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{}, listings: map[string]roleListing{}}
-}
-
-func roleBranchKey(repo, branch string) string {
-	return strings.ToLower(repo) + " " + branch
-}
-
-func (r *repositoryRoles) pushed(repo, branch, before, after string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := roleBranchKey(repo, branch)
-	head, held := r.heads[key]
-	if !held {
-		return
-	}
-	follows := head.commit != "" && before == head.commit && !commitid.Zero(after)
-	switch {
-	case head.commit != "" && after == head.commit:
-	case follows:
-		head.commit, head.at = after, r.now()
-	default:
-		head.commit = ""
-	}
-	newer := follows || commitid.Zero(after) || (head.newest != "" && before == head.newest) ||
-		(after != head.newest && !slices.Contains(head.past, after))
-	if newer {
-		head.newest, head.heard = after, r.now()
-	}
-	if !commitid.Zero(before) && !slices.Contains(head.past, before) {
-		head.past = append(head.past, before)
-		if len(head.past) > roleBranchPushMemory {
-			head.past = head.past[1:]
-		}
-	}
-	r.heads[key] = head
-}
-
-func (r *repositoryRoles) knownHead(repo ghrepo.Repository, branch string) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := roleBranchKey(repo.String(), branch)
-	head, held := r.heads[key]
-	switch {
-	case !held:
-		r.heads[key] = roleBranchHead{}
-		return ""
-	case head.commit == "" || r.now().Sub(head.at) >= roleFileHeadTrust:
-		return ""
-	}
-	return head.commit
-}
-
-func (r *repositoryRoles) learnHead(repo ghrepo.Repository, branch, commit string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := roleBranchKey(repo.String(), branch)
-	if head, now := r.heads[key], r.now(); head.trusts(commit, now) {
-		head.commit, head.at = commit, now
-		r.heads[key] = head
-	}
-}
-
-func (r *repositoryRoles) headLags(repo ghrepo.Repository, branch, commit string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	head := r.heads[roleBranchKey(repo.String(), branch)]
-	return head.newest != "" && !head.trusts(commit, r.now())
-}
-
-func (r *repositoryRoles) forgetHead(repo ghrepo.Repository, branch, commit string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := roleBranchKey(repo.String(), branch)
-	if head := r.heads[key]; head.commit == commit {
-		head.commit = ""
-		r.heads[key] = head
-	}
+		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, listings: map[string]roleListing{}}
 }
 
 func roleFileKey(repo ghrepo.Repository, role claim.Role) string {
@@ -188,12 +94,9 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 	for i, name := range names {
 		paths[i] = repositoryRolePath(claim.Role(name))
 	}
-	commit := r.knownHead(repo, branch)
-	if commit == "" {
-		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
-			return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
-		}
-		r.learnHead(repo, branch, commit)
+	commit, err := readHead(ctx, github, repo, branch)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
 	}
 	listing, err := r.listRoleFilesAt(ctx, github, repo, branch, commit)
 	switch {
@@ -222,7 +125,6 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		case roleFileMissing(err):
 			continue
 		case commitUnknown(err):
-			r.forgetHead(repo, branch, commit)
 			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
 				repositoryRolePath(role), repo, commit)
 		case is404:
@@ -302,15 +204,11 @@ func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Reposito
 }
 
 func (r *repositoryRoles) definedRoleListing(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
-	key := roleBranchKey(repo.String(), branch)
-	head := r.knownHead(repo, branch)
+	key := strings.ToLower(repo.String()) + " " + branch
 	r.mu.Lock()
 	kept, held := r.listings[key]
 	r.mu.Unlock()
-	if held && head != "" && kept.commit == head {
-		return kept, nil
-	}
-	listing, err := r.listRoleFiles(ctx, repo, branch, head)
+	listing, err := r.listRoleFiles(ctx, repo, branch)
 	if err != nil {
 		if !held || ctx.Err() != nil {
 			return roleListing{}, fmt.Errorf("list the role files of %s: %w", repo, err)
@@ -324,22 +222,18 @@ func (r *repositoryRoles) definedRoleListing(ctx context.Context, repo ghrepo.Re
 		r.listings[key] = listing
 		r.mu.Unlock()
 	}
-	if head == "" {
-		r.learnHead(repo, branch, listing.commit)
-	}
 	return listing, nil
 }
 
-func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Repository, branch, commit string) (roleListing, error) {
+func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	github, err := r.readClient(ctx, repo)
 	if err != nil {
 		return roleListing{}, err
 	}
-	if commit == "" {
-		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
-			return roleListing{}, err
-		}
+	commit, err := readHead(ctx, github, repo, branch)
+	if err != nil {
+		return roleListing{}, err
 	}
 	return r.listRoleFilesAt(ctx, github, repo, branch, commit)
 }
@@ -362,7 +256,6 @@ func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest
 	case roleFileMissing(err):
 		return listing, nil
 	case commitUnknown(err):
-		r.forgetHead(repo, branch, commit)
 		return roleListing{}, fmt.Errorf("list %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
 			repositoryRolesDir, repo, commit)
 	case is404:
@@ -405,20 +298,11 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 
 func (r *repositoryRoles) readCurrent(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
-	head := r.knownHead(repo, branch)
-	if kept := r.keptFile(key); head != "" && kept.commit == head {
-		r.log.Info("legion launch carries the repository role file it holds at the commit its default branch stands at",
-			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", head, "skillFiles", len(kept.skills))
-		return kept, nil
-	}
-	file, err := r.fetch(ctx, repo, branch, head, role)
+	file, err := r.fetch(ctx, repo, branch, role)
 	if err != nil {
 		return roleFile{}, err
 	}
 	r.keep(key, file)
-	if head == "" {
-		r.learnHead(repo, branch, file.commit)
-	}
 	r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
 		"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
 	return file, nil
@@ -476,28 +360,17 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 	return repo, read.DefaultBranch, nil
 }
 
-func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
+func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	github, err := r.readClient(ctx, repo)
 	if err != nil {
 		return roleFile{}, err
 	}
-	held := commit != ""
-	if !held {
-		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
-			return roleFile{}, err
-		}
+	commit, err := readHead(ctx, github, repo, branch)
+	if err != nil {
+		return roleFile{}, err
 	}
 	text, err := r.readRoleFileAt(ctx, github, role, commit)
-	if held && commitUnknown(err) {
-		r.forgetHead(repo, branch, commit)
-		if !r.holdsCopy(roleFileKey(repo, role)) {
-			if commit, err = readHead(ctx, github, repo, branch); err != nil {
-				return roleFile{}, err
-			}
-			text, err = rawRoleFileAt(ctx, github, role, commit)
-		}
-	}
 	file := roleFile{commit: commit}
 	_, is404 := roleFileNotFound(err)
 	switch {
@@ -530,17 +403,6 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 		}
 	}
 	return file, nil
-}
-
-func (r *repositoryRoles) readCurrentHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
-	commit, err := readHead(ctx, github, repo, branch)
-	if err != nil || !r.headLags(repo, branch, commit) {
-		return commit, err
-	}
-	if err := r.recheckWait(ctx); err != nil {
-		return "", err
-	}
-	return readHead(ctx, github, repo, branch)
 }
 
 func (r *repositoryRoles) readRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
@@ -724,13 +586,6 @@ func (r *repositoryRoles) keptFile(key string) roleFile {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.kept[key]
-}
-
-func (r *repositoryRoles) holdsCopy(key string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, held := r.kept[key]
-	return held
 }
 
 func (r *repositoryRoles) fallBack(key, repository string, role claim.Role, err error) (roleFile, error) {

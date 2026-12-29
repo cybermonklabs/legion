@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var routePutCommentsIdState = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
@@ -41,7 +41,7 @@ var routePutCommentsIdState = declareRow(func(s *server) routeRow {
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		Refusals: documentContentRefusals(

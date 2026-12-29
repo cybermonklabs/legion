@@ -224,20 +224,22 @@ type reads struct {
 	named   map[string]going.Hit
 	asked   [][]string
 	fields  map[string]string
+
+	incomplete bool
 }
 
 func (r *reads) request(words string, stream *answerStream) going.Request {
 	return going.Request{
 		Words: words,
-		Search: func(ctx context.Context, q string) ([]going.Hit, error) {
+		Search: func(ctx context.Context, q string) (going.Found, error) {
 			r.queries = append(r.queries, q)
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return going.Found{}, err
 			}
 			if r.err != nil && len(r.queries) > r.served {
-				return nil, r.err
+				return going.Found{}, r.err
 			}
-			return r.hits, nil
+			return going.Found{Hits: r.hits, Incomplete: r.incomplete}, nil
 		},
 		Bodies: func(_ context.Context, hits []going.Hit) (map[string]going.Body, error) {
 			found := make(map[string]going.Body, len(hits))

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -126,6 +127,12 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyIssueMessage,
 	},
 	{
+		name:     "the task workflow notice",
+		file:     "internal/dispatch/api/task_dependent_notices.go",
+		function: "appendTaskNoticeMessages",
+		ready:    readyTaskWorkflowNotice,
+	},
+	{
 		name:     "the issue message edit route",
 		file:     "internal/dispatch/api/message_corrections.go",
 		function: "editMessageAs",
@@ -165,8 +172,7 @@ var itemRowLockTable = []itemRowLockCase{
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
 //
-// The census is the other half of this: it names every writer, and this proves the lock of the
-// writers it lists.
+// It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {
@@ -783,6 +789,35 @@ func readyIssueMessage(t *testing.T) lockedItemWrite {
 				t.Fatalf("the message's stored body = %q, want %q", stored, body)
 			}
 		})
+}
+
+func readyTaskWorkflowNotice(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Task workflow notice", "A spec.\n")
+	database, pid := oneConnectionStore(t, fixture.deps)
+	const body = "The task notice the held lock delays."
+	var appended []model.Event
+	var err error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the issue's task notice message",
+		call: func() string {
+			appended, err = writeTaskNoticeBatch(t.Context(), database, fixture.deps.Events, &fixture.issueKey,
+				graphstore.LatestEvent, []taskNoticeMessage{{session: "s1", body: body}})
+			return fmt.Sprint(err)
+		},
+		wrote: func(t *testing.T) {
+			if err != nil || len(appended) != 1 {
+				t.Fatalf("write the notice once the owner lock was released: %d events, %v", len(appended), err)
+			}
+			payload := appended[0].Payload.(model.MessageEventPayload)
+			if got := fixture.messageBody(t, payload.ID); got != body {
+				t.Fatalf("the task notice stored %q, want %q", got, body)
+			}
+		},
+	}
 }
 
 func readyMessageEdit(t *testing.T) lockedItemWrite {

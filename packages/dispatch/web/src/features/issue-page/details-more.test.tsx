@@ -62,6 +62,7 @@ import {
   safeRetryGuidance,
 } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
   issue as drawerIssue,
@@ -464,7 +465,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
 
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not request the unsubscribe."
+    );
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(1);
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "planner", keyedAttempt);
 
@@ -517,7 +520,9 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not request the unsubscribe."
+    );
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
 
     await userEvent.click(retry);
@@ -532,6 +537,10 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
       retry,
       "Unsubscribe's Retry reads busy while its write is out, as a read's Retry does"
     ).not.toHaveAttribute("aria-busy");
+    expect(
+      retry,
+      "Unsubscribe's Retry does not say why it takes no press"
+    ).toHaveAccessibleDescription(UNSUBSCRIBE_SENDING);
     await userEvent.click(retry);
     expect(
       unsubscribeIssueSession,
@@ -652,6 +661,10 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
       );
     });
     expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
+    expect(
+      retry,
+      "Retry does not say that it takes no press while the read it sent again is out"
+    ).toHaveAttribute("aria-disabled", "true");
     expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
       retry
     );
@@ -729,6 +742,91 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
       document.activeElement,
       "the reader's own Unsubscribe went with its agent, and the focus did not go to the next agent's"
     ).toBe(reviewerOff);
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus to the next agent's Unsubscribe", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed = [SUBSCRIBER, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+      throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
+    }
+  );
+  const view = renderPeople();
+  try {
+    const user = userEvent.setup();
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await user.click(subscribers);
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    act(() => testerOff?.focus());
+    await user.keyboard("{Enter}");
+    act(() => within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    expect(screen.getByRole("alert")).toBeDefined();
+    expect(document.activeElement).toBe(reviewerOff ?? null);
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test("an Unsubscribe that turns into its request's mark hands the focus to the next agent's Unsubscribe, past the agents marked already", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed: Subscriber[] = [{ ...SUBSCRIBER, unsubscribe_requested: true }, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      subscribed = subscribed.map((one) =>
+        one.session_id === session ? { ...one, unsubscribe_requested: true } : one
+      );
+    }
+  );
+  const view = renderPeople();
+  const marks = () => screen.queryAllByText("Unsubscribe requested").length;
+  const press = async (control: HTMLElement | undefined) => {
+    if (control === undefined) throw new Error("the agent's Unsubscribe is not drawn");
+    await userEvent.click(control);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+  };
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await userEvent.click(subscribers);
+    const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    expect(marks()).toBe(1);
+
+    await press(testerOff);
+    await waitFor(() => expect(marks()).toBe(2));
+    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
+    expect(
+      document.activeElement,
+      "the tester's Unsubscribe turned into the mark, and the focus did not go to the reviewer's"
+    ).toBe(reviewerOff ?? null);
+
+    await press(reviewerOff);
+    await waitFor(() => expect(marks()).toBe(3));
+    expect(
+      document.activeElement,
+      "no agent keeps an Unsubscribe, and the focus did not go to the Subscribers control"
+    ).toBe(subscribers);
   } finally {
     view.unmount();
     getIssueSubscribers.mockRestore();
@@ -1162,6 +1260,65 @@ async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
 }
 
+test("a focused question's facts keep its recipients while an unsubscribe of its one agent is refused or its Retry is out", async () => {
+  const refused = Promise.withResolvers<void>();
+  const retried = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
+    .mockReturnValueOnce(refused.promise)
+    .mockReturnValueOnce(retried.promise);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
+    .mockResolvedValueOnce([
+      { ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" },
+    ])
+    .mockResolvedValue([]);
+  const unclaimed = {
+    ...PLANNERS_QUESTION,
+    thread: { ...PLANNERS_THREAD, claimant: null, followers: [] },
+  };
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([PLANNERS_QUESTION]);
+  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([unclaimed]);
+  await warmMarkdownRenderer();
+  const client = readsHeld();
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["asks", KEY, "thread"], [unclaimed]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={PLANNERS_NODE} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Unsubscribe" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+    await act(async () =>
+      refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unsubscribe" })).toBeNull());
+    const alert = within(recipients() ?? document.body).getByRole("alert");
+    expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
+
+    act(() => within(alert).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2));
+    expect(recipients()).not.toBeNull();
+
+    await act(async () => retried.resolve());
+    await waitFor(() => expect(recipients()).toBeNull());
+  } finally {
+    view.unmount();
+    unsubscribeIssueSession.mockRestore();
+    getIssueSubscribers.mockRestore();
+    listIssueAsks.mockRestore();
+    listIssueAskThreads.mockRestore();
+  }
+});
+
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
@@ -1381,6 +1538,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     const resolve = control(CONTROL_LABELS.resolve);
     expect(resolve).toHaveProperty("disabled", false);
     expect(resolve?.getAttribute("aria-busy")).toBe("true");
+    expect(resolve?.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement, "the focus fell to the page with the facts' Retry").toBe(
       resolve
     );
@@ -4580,6 +4738,58 @@ test.each(["reader stays", "reader act", "unrelated focus loss", "unmarked main 
       page.restore();
       elsewhere.remove();
       frames.restore();
+    }
+  }
+);
+
+test.each(
+  (["is requested", "leaves with its agent"] as const).flatMap((ending) => [
+    { ending, lands: "subscriber:reviewer", listed: "tester, wide, reviewer" },
+    { ending, lands: "subscriber:reviewer", listed: "reviewer, tester, wide" },
+    { ending, lands: "Subscribers", listed: "tester, wide" },
+  ])
+)(
+  "among $listed, tester's Unsubscribe that $ending hands the focus past wide's, which cannot be pressed, to $lands",
+  async ({ ending, lands, listed }) => {
+    const rows = listed.split(", ");
+    let subscribed: readonly Subscriber[] = rows.map((session_id) => ({
+      ...SUBSCRIBER,
+      session_id,
+      title: session_id,
+      ...(session_id === "wide" ? { removable: false, via: "notifications.dispatch.>" } : {}),
+    }));
+    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribed]);
+    const write = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+      async (_key, session) => {
+        subscribed =
+          ending === "is requested"
+            ? subscribed.map((one) =>
+                one.session_id === session ? { ...one, unsubscribe_requested: true } : one
+              )
+            : subscribed.filter((one) => one.session_id !== session);
+      }
+    );
+    const view = renderPeople();
+    try {
+      const opener = await screen.findByRole("button", { name: SUBSCRIBERS });
+      await waitFor(() => expect(opener.textContent).toContain(String(rows.length)));
+      await userEvent.click(opener);
+      const pressed = (await screen.findAllByRole("button", { name: "Unsubscribe" })).find(
+        (button) => button.closest("li")?.dataset.detailsProperty === "subscriber:tester"
+      );
+      if (pressed === undefined) throw new Error("no Unsubscribe is drawn");
+      await userEvent.click(pressed);
+      await userEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+      );
+      await waitFor(() => expect(pressed).not.toBeInTheDocument());
+      const landed = document.activeElement;
+      const row = landed?.closest("li")?.dataset.detailsProperty;
+      expect(landed === opener ? "Subscribers" : row).toBe(lands);
+    } finally {
+      view.unmount();
+      list.mockRestore();
+      write.mockRestore();
     }
   }
 );

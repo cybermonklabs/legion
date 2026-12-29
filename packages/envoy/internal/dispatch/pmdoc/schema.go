@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -291,7 +292,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		if !ok {
 			return fmt.Errorf("must be an array of block references, got %T", value)
 		}
-		if err := validateBlockPointerValues(items); err != nil {
+		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr)); err != nil {
 			return err
 		}
 		return parentCount(name, items)
@@ -331,6 +332,10 @@ func validateIssueReference(value string) error {
 }
 
 func ParseBlockPointerValue(raw string) ([]string, error) {
+	return parseBlockPointerValue(raw, false)
+}
+
+func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil
 	}
@@ -338,13 +343,13 @@ func ParseBlockPointerValue(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%q must be block references separated by exactly one space, with none leading or trailing", raw)
 	}
 	values := strings.Split(raw, " ")
-	if err := validateBlockPointerValues(values); err != nil {
+	if err := validateBlockPointerValues(values, allowIssueNeeds); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func validateBlockPointerValues(values []string) error {
+func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "block" && ref.Item != "" {
@@ -354,8 +359,14 @@ func validateBlockPointerValues(values []string) error {
 			}
 			return fmt.Errorf("%q is a block of %s %s: a block[] attribute points only at a block of a document", value, article, ref.Item)
 		}
-		if _, ok := text.CanonicalBlockRef(value); !ok {
-			return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+		if _, block := text.CanonicalBlockRef(value); !block {
+			if allowIssueNeeds {
+				if _, issue := issuePlanNeedTarget(value); !issue {
+					return fmt.Errorf("%q must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)", value)
+				}
+			} else {
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+			}
 		}
 		if _, repeated := seen[value]; repeated {
 			return fmt.Errorf("names %q twice", value)
@@ -363,6 +374,24 @@ func validateBlockPointerValues(values []string) error {
 		seen[value] = struct{}{}
 	}
 	return nil
+}
+
+var planNeedTaskID = regexp.MustCompile(contracts.StepTaskPattern)
+
+func issuePlanNeedTarget(value string) (text.Ref, bool) {
+	address, qualified := strings.CutPrefix(value, "dispatch://")
+	issue, suffix, hasPath := strings.Cut(address, "/")
+	if !qualified || !text.IsIssueKey(issue) {
+		return text.Ref{}, false
+	}
+	if hasPath {
+		task, canonical := strings.CutPrefix(suffix, "tasks/default/")
+		if !canonical || !planNeedTaskID.MatchString(task) {
+			return text.Ref{}, false
+		}
+	}
+	target := text.Ref{Kind: "issue", ID: issue, IssueKey: issue}
+	return target, text.InBound(target)
 }
 
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -403,7 +432,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		pointers, err := ParseBlockPointerValue(text)
+		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
