@@ -1,4 +1,5 @@
 import { dispatchActRouteFailure, prepareDispatchAct } from "../kinds/dispatch/acts.ts";
+import { readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import { prepareGitHubAct } from "../kinds/github/acts.ts";
 import { ActAuthorityChanged, type ReleasedGrant, sendingAuthority } from "./act-authority.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
@@ -32,9 +33,15 @@ export async function sendIntent(
   entry: ProxyEntry,
   session: string
 ): Promise<ActResult> {
-  const { name } = writeCredential(config, entry);
+  const { name, service } = writeCredential(config, entry);
   const ledger = openLedger(requireCurrentLedger(config));
   const grant = name && writeGrant(config, await ledger.readDays(), name);
+  if (service === "dispatch" && grant) {
+    const failure = await dispatchActRouteFailure(entry.kind, dispatchOrigin(), (path) =>
+      readAsDispatchOwner(config, path)
+    );
+    if (failure) return cancelBeforeSend(config, ledger, entry, session, failure);
+  }
   const result =
     name &&
     grant &&

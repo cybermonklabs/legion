@@ -92,6 +92,11 @@ for (const scenario of [
             ],
           });
         }
+        if (missingRoute && path === "/api/v1/events/log") {
+          return Response.json([
+            { id: 910, project: "DEMO", kind: "question", type: "ask.opened" },
+          ]);
+        }
         if (path === "/api/v2") {
           const items = [{ method: "GET", path: "/api/v2" }];
           if (!missingRoute) items.push({ method: "GET", path: "/api/v2/events/{id}" });
@@ -179,11 +184,12 @@ for (const scenario of [
       const config = join(dir, "proxy.yaml");
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
+      const releaseLog = join(dir, "write-release");
       const ledger = openLedger(ledgerPath);
       const fixture = join(dir, "agent-secrets");
       await Bun.write(
         fixture,
-        `#!/bin/sh\n[ "$1" = --grant ] && [ "$2" = live-grant-from-start ] || exit 4\n[ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ] || exit 5\n[ "$ACT_SCENARIO" != lost ] || exit 78\nshift 3\n[ "$1" = --reason ] && [ "$3" = -- ] || exit 6\nshift 3\nexec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"\n`
+        `#!/bin/sh\n[ "$1" = --grant ] && [ "$2" = live-grant-from-start ] || exit 4\n[ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ] || exit 5\nprintf '%s\\n' "$2" >> "$ACT_RELEASE_LOG"\n[ "$ACT_SCENARIO" != lost ] || exit 78\nshift 3\n[ "$1" = --reason ] && [ "$3" = -- ] || exit 6\nshift 3\nexec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"\n`
       );
       await chmod(fixture, 0o700);
       const dispatchFixture = join(dir, "dispatch");
@@ -291,6 +297,8 @@ for (const scenario of [
         DISPATCH_URL: server.url.origin,
         ACT_SCENARIO: scenario,
         ACT_NOTICE: noticePath,
+        ACT_RELEASE_LOG: releaseLog,
+        ...(missingRoute && { OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: server.url.origin }),
         OWNER_PROXY_ACT_CREDENTIAL: "ambient-credential-control",
       };
       const runAs = (session: string, entry: string, ...args: string[]) => {
@@ -356,6 +364,8 @@ for (const scenario of [
           noIdentityToken && record.type !== "confirmed" ? undefined : token
         );
       }
+      const routeCatalogue = ["GET /api/v1", "GET /api/v2"];
+      const releasedReads = ["GET /auth/whoami", ...routeCatalogue, `GET ${askPath}`];
       if (accepted) {
         expect(act.at(-1)).toMatchObject({
           source_id: "911",
@@ -365,15 +375,14 @@ for (const scenario of [
           read_back: { answer },
         });
         expect(calls).toEqual([
-          "GET /auth/whoami",
-          "GET /api/v1",
-          "GET /api/v2",
-          `GET ${askPath}`,
+          ...routeCatalogue,
+          ...releasedReads,
           `POST ${askPath}/answer`,
           `GET ${askPath}`,
           "GET /api/v2/events/910",
           "GET /api/v2/events/911",
         ]);
+        expect(await Bun.file(releaseLog).text()).toBe("live-grant-from-start\n");
       } else if (unknown) {
         expect(calls.filter((call) => call === `POST ${askPath}/answer`)).toHaveLength(1);
         expect(act.some((entry) => entry.type === "confirmed")).toBe(false);
@@ -381,15 +390,9 @@ for (const scenario of [
       } else if (refusal) {
         expect(act.at(-1)).toMatchObject({ reason: refusal, state: "retry" });
         expect(answer).toBeNull();
-        expect(calls).toEqual([
-          "GET /auth/whoami",
-          "GET /api/v1",
-          "GET /api/v2",
-          `GET ${askPath}`,
-          `POST ${askPath}/answer`,
-        ]);
+        expect(calls).toEqual([...routeCatalogue, ...releasedReads, `POST ${askPath}/answer`]);
       } else if (scenario === "pre-send") {
-        expect(calls).toEqual(["GET /auth/whoami"]);
+        expect(calls).toEqual([...routeCatalogue, "GET /auth/whoami"]);
         expect(answer).toBeNull();
         expect(act.at(-1)).toMatchObject({ state: "retry", mode: "decide" });
         expect(await Bun.file(noticePath).text()).toContain(`dispatch://DEMO-1/ask/${ask}`);
@@ -397,15 +400,23 @@ for (const scenario of [
           rows.filter((record) => record.type === "report" && record.failure_item === verdict.item)
         ).toHaveLength(1);
       } else if (missingRoute) {
-        expect(calls).toEqual(["GET /auth/whoami", "GET /api/v1", "GET /api/v2"]);
+        expect(await Bun.file(releaseLog).exists()).toBe(false);
+        expect(calls).toEqual(routeCatalogue);
         expect(answer).toBeNull();
         expect(act.at(-1)).toMatchObject({ act_failure: "pre_send_failure", state: "retry" });
         const notice = await Bun.file(noticePath).text();
         expect(notice).toContain(server.url.origin);
         expect(notice).toContain("GET /api/v2/events/{id}");
         expect(notice).toContain(`dispatch://DEMO-1/ask/${ask}`);
+        const legacy = await fetch(`${server.url.origin}/api/v1/events/log?view=ids&after=0`, {
+          headers: { Authorization: `Bearer ${bearer}` },
+        });
+        expect(legacy.status).toBe(200);
+        expect(await legacy.json()).toEqual([
+          { id: 910, project: "DEMO", kind: "question", type: "ask.opened" },
+        ]);
       } else if (scenario === "retired-instructions") {
-        expect(calls).toEqual(["GET /auth/whoami", "GET /api/v1", "GET /api/v2", `GET ${askPath}`]);
+        expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();
         expect(
           rows.some(
@@ -415,7 +426,7 @@ for (const scenario of [
         ).toBe(true);
         expect(act.at(-1)).toMatchObject({ state: "retry" });
       } else if (linked) {
-        expect(calls).toEqual(["GET /auth/whoami", "GET /api/v1", "GET /api/v2", `GET ${askPath}`]);
+        expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();
         const receipt = await ledger.append(
           row({
@@ -448,7 +459,7 @@ for (const scenario of [
         expect(act.at(-1)).toMatchObject({
           mode: "shadow",
         });
-        expect(calls).toEqual([]);
+        expect(calls).toEqual(routeCatalogue);
       }
       const callCount = calls.length;
       const [second, replay] = await run();
