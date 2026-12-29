@@ -117,7 +117,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	if bases == nil && pr.Rank.HasIssue {
 		bases = mergewindow.BaseHeads(*s)
 	}
-	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef], staging.Tester)
+	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef], staging.Tester, nil)
 	if err != nil {
 		return Readiness{}, nil, err
 	}
@@ -145,10 +145,10 @@ func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewi
 	if err != nil {
 		return IssueResults{}, err
 	}
-	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester)
+	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester, nil)
 }
 
-func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string) (IssueResults, error) {
+func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {
 	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
 	if err != nil {
 		return results, err
@@ -158,7 +158,7 @@ func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, p
 			return slices.ContainsFunc(results.GroupTargets, func(check GroupTargetCheck) bool { return check.ID == id })
 		})
 	}
-	results.CI = b.ownCIFor(ctx, repo, pr, head, results, nil)
+	results.CI = b.ownCIFor(ctx, repo, pr, head, results, kept)
 	return results, nil
 }
 
