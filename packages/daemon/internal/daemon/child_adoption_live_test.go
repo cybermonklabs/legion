@@ -543,6 +543,7 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 
 	r.publishIssue(p, "backlog", "", false)
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", p)
+	r.publishPriorityChange(h)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
 		t.Fatalf("the daemon records %s, want it unrecorded: it stayed in backlog", p)
@@ -588,6 +589,7 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 
 	r.publishIssue(q, "backlog", "", false)
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", q)
+	r.publishPriorityChange(h)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
 		r.t.Fatalf("the daemon records %s, want it unrecorded: it was never released", p)
@@ -671,6 +673,21 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 	r.t.Helper()
 	raw, id := r.storeIssueUpdate(actor, key, status, parent, handed)
 	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", id, string(raw))
+}
+
+func (r *childAdoptionLive) publishPriorityChange(key string) {
+	r.t.Helper()
+	priority := 2
+	_, raw, id := r.board.storeIssueUpdateNext(key, 0, &liveDispatchPriority{own: &priority, resolved: &priority}, func(seq int64, payload map[string]any) map[string]any {
+		payload["changed"] = []string{"priority"}
+		return map[string]any{
+			"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
+		}
+	})
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", id, string(raw))
+	r.note("drove a priority-only edit of %s to request its native reread", key)
 }
 
 func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, status, parent string, handed bool) (json.RawMessage, string) {
