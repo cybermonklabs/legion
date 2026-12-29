@@ -455,7 +455,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 				saved = append(saved, key)
 			}
 		}
-		s.Given = keys
+		s.Given = slices.Clone(keys)
 		if !ending.NextTry.IsZero() && len(saved) > 0 {
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry
