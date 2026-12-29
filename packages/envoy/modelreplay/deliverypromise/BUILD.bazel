@@ -50,7 +50,6 @@ genrule(
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
     data = [
         ":outcome_traces",  # keep
         "//:bazel_pins",  # keep
@@ -72,10 +71,7 @@ filegroup(
     visibility = ["//tests/models:__pkg__"],
 )
 
-_REPLAY = model_go_case_cap(
-    "formal_model_delivery_promise",
-    "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/formal_model_delivery_promise.tsv",
-)
+_REPLAY = model_go_case_cap("formal_model_delivery_promise", None)
 
 # keep
 [
