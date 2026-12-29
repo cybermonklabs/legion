@@ -126,6 +126,11 @@ func TestAParentOnlyListingOfAQueuedRootOwesAnAdmissionPass(t *testing.T) {
 		listedProofMove(2, listedProofPerson, "todo", true, "parent"),
 	}
 	r := newListedProofRig(t, log, queued)
+	parent := writeRoot
+	r.w.dispatch.(*eventLogDispatch).issues = map[string]dispatch.Issue{
+		writeRoot:  {Key: writeRoot, Title: writeRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"},
+		writeChild: {Key: writeChild, Title: writeChild, Status: "todo", Rank: "B", Parent: &parent, HandedOver: true, LastSeq: 2, ResolvedRepo: "acme/widgets"},
+	}
 
 	before, _, _ := r.w.admission.OwedPasses()
 	r.listOnly(2, true, writeChild)
