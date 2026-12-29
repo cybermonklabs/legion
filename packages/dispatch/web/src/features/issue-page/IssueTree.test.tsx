@@ -9387,6 +9387,52 @@ test.each([
 });
 
 test.each([
+  ["takes the focus when main keeps it", false],
+  ["leaves the focus alone after main blurs", true],
+] as const)("a comment read missing after Back %s", async (_name, blurs) => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const read = Promise.withResolvers<Comment[]>();
+  const listed = spyOn(api, "listComments").mockReturnValue(read.promise);
+  answerRequests(
+    http.get("/api/v1/comments/:id", () =>
+      Response.json({ code: "COMMENT_NOT_FOUND", error: "comment not found" }, { status: 404 })
+    )
+  );
+  const page = renderBodyUnderFallback(
+    buildIssuePath({ id: "c0ffee00-0000-4000-8000-000000000001", key: KEY, kind: "comment" }),
+    undefined
+  );
+  const { main } = page;
+  try {
+    await page.hide();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.reveal({ arrival: true });
+    expect(document.activeElement, "the shell did not land on main").toBe(main);
+    if (blurs) {
+      act(() => main.blur());
+      expect(document.activeElement).toBe(document.body);
+    }
+    await act(async () => read.resolve([...TWO_THREADS]));
+    await waitFor(() =>
+      expect(main.querySelector("h2[tabindex='-1']"), "no missing-comment heading").not.toBeNull()
+    );
+    await framesPass();
+    const heading = main.querySelector("h2[tabindex='-1']");
+    expect(
+      document.activeElement,
+      blurs
+        ? "the missing comment's heading took the focus after the blur"
+        : "the missing comment's heading did not take the focus"
+    ).toBe(blurs ? document.body : heading);
+  } finally {
+    page.view.unmount();
+    listed.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test.each([
   ["lands on main", false],
   ["leaves focus outside", true],
 ] as const)("late phone Details after a shell landing that %s", async (_name, outside) => {
