@@ -164,6 +164,15 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if progress.copyID == "" {
 		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
 	}
+	if !opts.ImageMigrated {
+		failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(failures) > 0 {
+			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
+		}
+	}
 	if opts.ImageMigrated {
 		if err := checkImageMigratedCopyRun(ctx, progress, opts); err != nil {
 			return nil, err
@@ -236,12 +245,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
 		return nil, err
 	}
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
 	if err != nil {
 		return nil, err
 	}
-	if len(unruled) > 0 {
-		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
+	if len(failures) > 0 {
+		return nil, fmt.Errorf("copy schema refused:\n%s", strings.Join(failures, "\n"))
 	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)

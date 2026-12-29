@@ -169,12 +169,12 @@ func checkCopySchemaWithPauses(ctx context.Context, pool *store.Pool, afterCopyF
 	if err := checkImageMigratedCopyLedger(ctx, pool); err != nil {
 		return err
 	}
-	unruled, err := copyTablesWithNoRule(ctx, pool)
+	failures, err := copyCatalogRuleFailures(ctx, pool, false)
 	if err != nil {
 		return err
 	}
-	if len(unruled) > 0 {
-		return fmt.Errorf("image-migrated schema refused before writing: no copy rule names %s", strings.Join(unruled, ", "))
+	if len(failures) > 0 {
+		return fmt.Errorf("image-migrated schema refused before writing:\n%s", strings.Join(failures, "\n"))
 	}
 	if err := checkCopyBehaviorWithPauses(ctx, pool, paused); err != nil {
 		return err

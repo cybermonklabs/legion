@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1351,4 +1353,114 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		compareCopyReferenceWidths(t, fmt.Sprintf("version %d of the private verification", number), sourceText[number], mustReadContextVersion(t, database, verification, number).Text)
 	}
 	compareCopyReferenceWidths(t, "the private plan tasks", sourceTasks, mustReadContextVersion(t, database, tasks, 1).Text)
+}
+
+func TestUnreadableDeltaSearchClearsPrivateWordsAndCountsBothVisibilities(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const marker = "QuokkaUnreadableSearchSentinel"
+	var private, public string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		private = writeEditedSpec(t, ctx, handler, database.Pool, "VBPR", "Shared opening line.", marker)
+		public = writeEditedSpec(t, ctx, handler, database.Pool, "VBPU", "Shared opening line.", marker)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	for _, artifact := range []string{private, public} {
+		storeVersionAsDelta(t, ctx, database.Pool, artifact, 1)
+		if _, err := database.Pool.Exec(ctx, `update artifact_version_forms f
+			set delta = jsonb_set(f.delta, '{0}', '[0, 100000]')
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid and v.number = 1`, artifact); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := versions.Text(ctx, database.Pool, artifact, 1); !errors.Is(err, versions.ErrCorruptVersion) {
+			t.Fatalf("fixture delta is not corrupt: %v", err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'VBPR'`); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, _ := copyReplicatedTables(meta)
+	opts := copyOptions{CopyID: "unreadable-search", Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: t.TempDir(), StopAfterSteps: len(tables)}
+	output, err := os.Create(filepath.Join(t.TempDir(), "copy.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, copyErr := func() (*copyRecord, error) {
+		stderr := os.Stderr
+		os.Stderr = output
+		defer func() { os.Stderr = stderr }()
+		return copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	}()
+	if err := output.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(copyErr, errCopyStopped) {
+		t.Fatalf("copy did not stop after its replica tables: %v\n%s", copyErr, logged)
+	}
+	record, err = (copyProgress{pool: database.Pool, copyID: opts.CopyID}).savedRecord(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, artifact := range []string{private, replicaOf(t, ctx, database.Pool, private)} {
+		var search string
+		if err := database.Pool.QueryRow(ctx, `select search::text from artifact_versions where artifact_id = $1::uuid and number = 1`, artifact).Scan(&search); err != nil {
+			t.Fatal(err)
+		}
+		if search != "" {
+			t.Errorf("unreadable private delta %s retains search words: %s", artifact, search)
+		}
+	}
+	var publicHeld bool
+	if err := database.Pool.QueryRow(ctx, `select search @@ plainto_tsquery('english', $2)
+		from artifact_versions where artifact_id = $1::uuid and number = 1`, public, marker).Scan(&publicHeld); err != nil || !publicHeld {
+		t.Errorf("public unreadable delta lost its original search vector: held=%t, %v", publicHeld, err)
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Unreadable map[string]int64 `json:"unreadable_delta_versions"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Unreadable["private"] != 1 || saved.Unreadable["public"] != 1 {
+		t.Errorf("source unreadable delta counts = %v, want private=1 public=1", saved.Unreadable)
+	}
+	if !strings.Contains(string(logged), "unreadable delta versions: private=1 public=1") {
+		t.Errorf("copy log does not count both visibilities:\n%s", logged)
+	}
+}
+
+func TestPrivateVersionCopyDoesNotKeepUnquotedOrSingleQuotedMarkAttributes(t *testing.T) {
+	t.Parallel()
+	for _, attributes := range []string{
+		`title='PrivateMarkQuokkaSentinel'`,
+		`title=PrivateMarkQuokkaSentinel`,
+		`data-kind="PrivateMarkQuokkaSentinel"`,
+		`TITLE="PrivateMarkQuokkaSentinel"`,
+	} {
+		t.Run(attributes, func(t *testing.T) {
+			source := `Before <span data-proof="comment" data-id="c1" ` + attributes + `>marked text</span> after.`
+			if _, err := pmdoc.VersionSource(source); err != nil {
+				t.Fatalf("stored-version reader refuses fixture: %v", err)
+			}
+			copied, err := newCopyDocumentText(copyVersionMaps{seed: 7}, "private-mark", true).version(source)
+			if err == nil && strings.Contains(copied, "PrivateMarkQuokkaSentinel") {
+				t.Errorf("private stored version retains mark attribute words: %s", copied)
+			}
+		})
+	}
 }
