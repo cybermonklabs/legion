@@ -28,9 +28,9 @@ var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, retiredDecisionsWrittenRefusal),
+		Refusals:    askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, retiredDecisionsWrittenRefusal),
+		RefusalForm: RefusalProblem,
 
 		DecisionBlockExempt: askExemption,
-		RefusalForm:         RefusalProblem,
 	}
 })

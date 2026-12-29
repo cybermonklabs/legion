@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -562,7 +561,9 @@ func (s *server) unsubscribeSession(
 	}
 	s.deps.Events.Committed(requested...)
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
-		slog.Warn("dispatch: the Envoy listener did not remove a subscription", append([]any{"session", sessionID}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: the Envoy listener did not remove a subscription",
+			append([]any{"operation", r.Method + " " + r.URL.Path, "code", apicode.EnvoyUnsubscribeFailed.String(), "session", sessionID},
+				apirefusal.LogFields(err)...)...)
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, listenerUnsubscribeFailedMessage)
 		return
 	}
@@ -589,7 +590,8 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		slog.Warn("dispatch: the Envoy listener did not answer", apirefusal.LogFields(err)...)
+		s.log().Warn("dispatch: the Envoy listener did not answer",
+			append([]any{"operation", r.Method + " " + r.URL.Path, "code", apicode.EnvoyUnavailable.String()}, apirefusal.LogFields(err)...)...)
 		writeError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}

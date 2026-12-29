@@ -73,7 +73,7 @@ var routePutAsksIdState = declareRow(func(s *server) routeRow {
 			specFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		),
-		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 		RefusalForm:         RefusalProblem,
+		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

@@ -189,17 +189,17 @@ func sourceAccessError(err error) error {
 }
 
 func githubAccessWords(err error) string {
-	switch {
-	case errors.Is(err, githubapp.ErrNoAppKey):
-		return "the app has no private key configured"
-	case errors.Is(err, githubapp.ErrNoInstallation):
-		return "the GitHub App is not installed"
-	case errors.Is(err, githubapp.ErrNoContentsRead):
-		return "the installation lacks Contents: read"
-	case errors.Is(err, githubapp.ErrNoBranch):
-		return "the branch does not exist"
+	if !architecture.IsAccessFailure(err) {
+		return ""
 	}
-	return ""
+	cause := err
+	for next := errors.Unwrap(cause); next != nil; next = errors.Unwrap(cause) {
+		cause = next
+	}
+	if !architecture.IsAccessFailure(cause) {
+		return "Dispatch could not confirm its GitHub access"
+	}
+	return cause.Error()
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
