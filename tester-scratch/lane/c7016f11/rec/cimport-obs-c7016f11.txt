@@ -1,0 +1,4 @@
+For the head c7016f11b26954e9d6e417b766e9007095dd92fe of cybermonklabs/legion#15475 (tree 78b633cd), against Verification v51 and spec v38, 2026-12-29. It is 63f960f3 and one commit, whose whole change is two lines of one test, packages/envoy/infra/core/layout_containment_live_test.go: the connection of its case takes testnats.SeedOnly. No other file differs, compared with git. An independent reader (CarryC701) read that change against each part carried here.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/orbitimports:orbitimports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261229T001135Z-c7016f11b269-02c7/artifacts.tar.gz, sha256 eeb9a77241aa672eec27d83e8bc04ee6445eb80625031afddb90d31de89b3d71.
