@@ -486,8 +486,8 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		exec(t, stamped, refusedMessage, fmt.Sprintf(intentPastBoundFormat, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
-		exec(t, stamped, comment, mentionSupersededError, 1)
-		requireTimes(t, "the comment, tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
+		exec(t, stamped, comment, untriedSupersededText, 1)
+		requireTimes(t, "the comment, which an older build tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
 			intentTimes(t, rig.database, comment, refuses, 1))
 	})
 	t.Run("an attempt that failed after its send ended", func(t *testing.T) {
@@ -586,6 +586,92 @@ func TestAMessageReplacedInAnotherModeSaysWhetherItMayHaveBeenDelivered(t *testi
 			times := attemptTimes(t, replaced)
 			if never := strings.HasPrefix(times, "first try left out"); never == row.tried || (strings.HasSuffix(times, "stop left out") && !row.paired) {
 				t.Errorf("the replaced attempt reads %q, want its stop, and its first try only where it was tried", times)
+			}
+		})
+	}
+}
+
+func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes":  {title: "takes", capabilities: []string{"steer"}},
+		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
+	}, nil)
+	rig := newIntentRig(t, "OVT", listener, nil, testServerOptions{})
+	exec := func(t *testing.T, statement string, args ...any) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const (
+		notSent = "not sent: a later attempt of this mention superseded it"
+		mayHave = "superseded by a later attempt of this mention; it may already have been delivered"
+	)
+	for _, row := range []struct {
+		name, session          string
+		tried, swept, noIntent bool
+		reason                 string
+	}{
+		{name: "the relay ends one it never tried", session: "s-takes", reason: notSent},
+		{name: "the relay ends one it tried", session: "s-outage", tried: true, reason: mayHave},
+		{name: "the sweep ends one that was never tried", session: "s-takes", swept: true, reason: notSent},
+		{name: "the sweep ends one that was tried", session: "s-outage", tried: true, swept: true, reason: mayHave},
+		{name: "the sweep ends one that an older build left with no intent", session: "s-takes", swept: true, noIntent: true, reason: mayHave},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := "session:" + row.session
+			comment, _ := rig.mention(t, t.Name(), target)
+			relayFirst := func() model.IntentOutcome {
+				t.Helper()
+				outcome, err := rig.served.background().RelayIntent(t.Context(), intentsOf(t, rig.database, comment)[0], nil, model.Fence{})
+				if err != nil {
+					t.Fatalf("relay attempt 1: %v", err)
+				}
+				return outcome
+			}
+			if row.tried {
+				if outcome := relayFirst(); !outcome.Retry {
+					t.Fatalf("the first try answered %+v, want it to be tried again", outcome)
+				}
+			}
+			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+				map[string]any{"delivery": "steer", "target": target}, "alice")
+			if retried.Code != http.StatusCreated {
+				t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
+			}
+			exec(t, `update comment_deliveries set state = 'sent', envelope_id = 'envelope-later' where comment_id = $1 and attempt = 2`, comment)
+			exec(t, `delete from delivery_intents where post_id = $1 and attempt = 2`, comment)
+			if row.noIntent {
+				exec(t, `delete from delivery_intents where post_id = $1`, comment)
+			}
+			if row.swept {
+				exec(t, `update comment_deliveries set claimed_at = null where comment_id = $1 and attempt = 1`, comment)
+				if err := rig.served.settleSupersededMentions(t.Context()); err != nil {
+					t.Fatalf("the sweep's superseded pass: %v", err)
+				}
+			} else if outcome := relayFirst(); !outcome.Settled {
+				t.Fatalf("the overtaken attempt's relay answered %+v, want it settled", outcome)
+			}
+
+			read := decodeBody[any](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+comment, nil, "alice"))
+			deliveries, _ := postsByID(read)[comment][0].object["deliveries"].([]any)
+			if len(deliveries) != 2 {
+				t.Fatalf("the comment reads the attempts %v, want two", deliveries)
+			}
+			overtaken, _ := deliveries[0].(map[string]any)
+			if overtaken["state"] != model.DeliveryStateFailed || overtaken["error"] != row.reason {
+				t.Errorf("the overtaken attempt reads %v with the reason %q, want failed with %q", overtaken["state"], overtaken["error"], row.reason)
+			}
+			if times := attemptTimes(t, overtaken); !row.swept && strings.HasPrefix(times, "first try left out") == row.tried {
+				t.Errorf("the overtaken attempt reads %q, want its first try only where it was tried", times)
+			}
+			var receipt string
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select payload->>'error' from events
+				where type = 'comment.delivery' and payload->>'comment_id' = $1 and payload->>'attempt' = '1' and payload->>'state' = 'failed'
+			`, comment).Scan(&receipt); err != nil || receipt != row.reason {
+				t.Errorf("the receipt of the overtaken attempt says %q (%v), want %q", receipt, err, row.reason)
 			}
 		})
 	}

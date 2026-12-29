@@ -1165,7 +1165,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.check(t, "the Retry while the post's own attempt is pending")
 		rig.runOutbox(t, "the relay to settle both attempts", rig.settled(t, post.id))
 		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+map[string]string{
-			model.SessionAnswerKindComment: mentionSupersededError, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
+			model.SessionAnswerKindComment: untriedSupersededText, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
 		}[kind], model.DeliveryStateSent)
 		rig.checkListing(t, "the relay's refusal of the superseded attempt and its sent settlement of the Retry's", post, true)
 	})...)
@@ -1917,7 +1917,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+mentionSupersededError, model.DeliveryStateSent)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+possiblySentSupersededText, model.DeliveryStateSent)
 			rig.checkListing(t, "the sweep's settlement of the superseded attempt", post, true)
 		}},
 		{name: "the delivery sweep's settlement of an undeliverable mention", run: func(t *testing.T) {
