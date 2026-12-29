@@ -1,0 +1,155 @@
+//go:build unix
+
+package envoybus_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/presence"
+)
+
+func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"Follows", "Resolve"} {
+		for _, cause := range []string{"nobody listening", "refilling", "too_large", "busy", "bad_request", "timeout", "lost connection", "undecodable", "another request_id", "refused replies"} {
+			t.Run(operation+"/"+cause, func(t *testing.T) {
+				t.Parallel()
+				seed, public := testnats.User(t)
+				grant := natsgrant.Dispatch(dispatchIdentity)
+				if cause == "refused replies" {
+					grant.Subscribe = []string{"example.unused"}
+				}
+				hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+					Publish: testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny}, Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+				}})
+				link := testnats.StartProxy(t, hub.URL())
+				client := connectSessions(t, link.URL(), seed)
+				service := testnats.Connect(t, hub.AdminURL)
+				endpoint := native.DispatchEndpointInterestsList
+				if operation == "Resolve" {
+					endpoint = native.DispatchEndpointSendsResolve
+				}
+				subject, err := native.DispatchEndpointSubject(endpoint, dispatchIdentity)
+				require.NoError(t, err)
+				heard := make(chan struct{}, 1)
+				require.NoError(t, client.AwaitReplies(testwait.Context(t)))
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 400*time.Millisecond)
+				defer cancel()
+				if cause != "nobody listening" {
+					_, err := service.Subscribe(subject, func(request *nats.Msg) {
+						heard <- struct{}{}
+						var names listenerwire.DispatchRequestNames
+						names = listenerwire.ReadDispatchRequestNames(request.Data)
+						answer := map[string]any{"request_id": names.RequestID}
+						switch cause {
+						case "timeout":
+							return
+						case "lost connection":
+							link.Cut()
+							return
+						case "undecodable":
+							_ = request.Respond([]byte("not json"))
+							return
+						case "another request_id":
+							answer["request_id"] = "another-request"
+							answer["outcome"] = "bad_request"
+							answer["error"] = "wrong request"
+						case "bad_request":
+							answer["outcome"], answer["error"] = "bad_request", "the endpoint refused these fields"
+						default:
+							answer["outcome"], answer["reason"], answer["error"], answer["retry_after_ms"] = "unavailable", cause, "the endpoint's words", 1234
+						}
+						body, _ := json.Marshal(answer)
+						_ = request.Respond(body)
+					})
+					require.NoError(t, err)
+					require.NoError(t, service.Flush())
+				}
+				if operation == "Follows" {
+					_, err = client.Follows(ctx, "notifications.example")
+				} else {
+					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"})
+				}
+				var unavailable *envoybus.ErrUnavailable
+				var maybe *envoybus.ErrMayHaveActed
+				var bad *envoybus.ErrBadRequest
+				switch {
+				case cause == "bad_request":
+					require.ErrorAs(t, err, &bad)
+					require.Equal(t, "the endpoint refused these fields", bad.Words)
+				case operation == "Resolve" && (cause == "timeout" || cause == "lost connection" || cause == "undecodable" || cause == "another request_id"):
+					require.ErrorAs(t, err, &maybe)
+				default:
+					require.ErrorAs(t, err, &unavailable)
+					if cause == "refilling" || cause == "too_large" || cause == "busy" {
+						require.Equal(t, cause, unavailable.Reason)
+						require.Equal(t, 1234*time.Millisecond, unavailable.RetryAfter)
+					}
+				}
+				require.Equal(t, 1, boolInt(errors.As(err, &unavailable))+boolInt(errors.As(err, &maybe))+boolInt(errors.As(err, &bad)), "one error must have exactly one meaning: %v", err)
+				if cause == "refused replies" {
+					require.Empty(t, heard)
+				}
+			})
+		}
+	}
+	t.Run("no presence bucket", func(t *testing.T) {
+		t.Parallel()
+		hub := testnats.StartGranted(t)
+		client := connectSessions(t, hub.AdminURL, "")
+		for _, read := range []func(context.Context) error{
+			func(ctx context.Context) error { _, err := client.EverySession(ctx); return err },
+			func(ctx context.Context) error { _, err := client.Present(ctx, []string{"ses_missing"}); return err },
+		} {
+			err := read(testwait.Context(t))
+			var unavailable *envoybus.ErrUnavailable
+			var refused *presence.Refused
+			require.ErrorAs(t, err, &unavailable)
+			require.ErrorAs(t, err, &refused)
+		}
+	})
+	t.Run("no right to the presence records", func(t *testing.T) {
+		t.Parallel()
+		seed, public := testnats.User(t)
+		hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: []string{"example.unused"}},
+			Subscribe: testnats.GrantRules{Allow: []string{natsgrant.DispatchEndpointsReplyPrefix(dispatchIdentity) + ".>"}},
+		}})
+		admin := testnats.Connect(t, hub.AdminURL)
+		testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
+		client := connectSessions(t, hub.URL(), seed)
+		require.NoError(t, client.AwaitReplies(testwait.Context(t)))
+		for _, read := range []func(context.Context) error{
+			func(ctx context.Context) error { _, err := client.EverySession(ctx); return err },
+			func(ctx context.Context) error { _, err := client.Present(ctx, []string{"ses_missing"}); return err },
+		} {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+			err := read(ctx)
+			cancel()
+			var unavailable *envoybus.ErrUnavailable
+			var refused *presence.Refused
+			require.ErrorAs(t, err, &unavailable)
+			require.ErrorAs(t, err, &refused)
+		}
+	})
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
