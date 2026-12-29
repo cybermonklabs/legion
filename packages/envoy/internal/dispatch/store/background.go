@@ -18,7 +18,7 @@ import (
 // puts each other name under metrics.Other.
 var BackgroundStepNames = []string{
 	"deploy-fan-out", "deployed-event", "merge-bot-tell", "pull-request-close",
-	"pull-request-heads", "role-copies", "stored-attribution",
+	"pull-request-heads", "role-copies", "settlement", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -38,6 +38,13 @@ type BackgroundStep struct {
 	// OutsidePlaces takes the step's wait at a lock in Postgres out of TurnLimits.Places. It is for
 	// a loop that runs one step at a time, and for a pass that runs once.
 	OutsidePlaces bool
+	// Admit lets the step go on where it is set. InBackground asks it before each try, and with keep
+	// before the step takes its place in the order. It may wait, since the step holds nothing then, and
+	// its error ends the step. Until it has answered with keep, the step lets each write go before it.
+	Admit func(ctx context.Context, keep bool) error
+	// GiveBack takes back what Admit gave where it is set, after a try that did not get its locks and
+	// while the step has no place in the order.
+	GiveBack func()
 	// Options open the transaction.
 	Options pgx.TxOptions
 	// Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is
@@ -197,10 +204,17 @@ func (w *turnWriter) joinStep() *turn {
 	w.step.began = time.Now()
 	t := w.queue.join(nil)
 	t.outside = w.step.step.OutsidePlaces
-	if w.giveWay() > 0 {
+	if w.giveWay() > 0 || w.step.step.Admit != nil {
 		w.queue.withoutNumber(t)
 	}
 	return t
+}
+
+func (w *turnWriter) admit(ctx context.Context, keep bool) error {
+	if w.step == nil || w.step.step.Admit == nil {
+		return nil
+	}
+	return w.step.step.Admit(ctx, keep)
 }
 
 func (w *turnWriter) keepsPlace(known int) bool { return known < 2 || w.step.most == 1 }
@@ -218,6 +232,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
 	}
+	if giveBack := w.step.step.GiveBack; giveBack != nil && w.queue.hasNoNumber(w.turn) {
+		giveBack()
+	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		w.nextRound()
 		return false, nil
@@ -226,6 +243,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		left := w.giveWay() - time.Since(w.step.began)
 		if left > 0 {
 			return false, w.pauseStep(ctx, elsewhere, left)
+		}
+		if err := w.admit(ctx, true); err != nil {
+			return false, err
 		}
 		w.queue.takeNumber(w.turn)
 	}
