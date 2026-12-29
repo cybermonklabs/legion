@@ -90,6 +90,9 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			t.Run(tc.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
 				rig := newRoleRig(t)
+				if !unmarked {
+					rig.broker.RecordRecipients()
+				}
 				seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
 				event := tc.event
 				if tc.onDocument {
@@ -98,9 +101,6 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 					event.IssueKey = new("T-1")
 				}
 				event = appendEvent(t, rig.database, rig.broker, event)
-				if unmarked {
-					unmark(t, rig.database, event.ID)
-				}
 				after := appendEvent(t, rig.database, rig.broker, model.Event{
 					IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
 				})

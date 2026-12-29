@@ -105,8 +105,9 @@ and `comments.sql` the followers too. The route and the claim are each read from
 `issue.updated` carry both. `issue.claimed` and `issue.released` carry only the claim. The `issues`
 row is used only when no such event exists.
 
-A write records its event's static recipients when it commits. So they can differ from what the
-scripts rebuild where the route, the claim or a follower changed between the write and the publish.
+An event with a mark (`event_recipients_written`) goes to the static recipients that its write
+recorded at the commit. So they can differ from what the scripts rebuild where the route, the claim
+or a follower changed between the write and the publish.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role

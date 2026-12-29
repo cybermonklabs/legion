@@ -62,7 +62,7 @@ func settleStatistics(t *testing.T, database *store.Store) {
 
 func writeOfEvent(t *testing.T, event model.Event) (before []explaintest.Statement, statement explaintest.Statement) {
 	t.Helper()
-	broker := NewBroker()
+	broker := NewBroker().RecordRecipients()
 	sent := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
 		return store.RunWrite(context.Background(), tx, func(batch *store.WriteBatch) error {
 			return broker.QueueAppend(batch, event, func(model.Event) {})

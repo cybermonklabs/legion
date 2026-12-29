@@ -187,7 +187,7 @@ var pairRoutings = []struct {
 }
 
 func walkThePairs(t *testing.T) {
-	broker := events.NewBroker()
+	broker := events.NewBroker().RecordRecipients()
 	taken := map[staticPair]string{}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
@@ -270,7 +270,7 @@ func admittedArms(t *testing.T, event model.Event) map[string]bool {
 }
 
 func walkTheArms(t *testing.T) {
-	broker := events.NewBroker()
+	broker := events.NewBroker().RecordRecipients()
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
 			for _, variant := range pairPayloads() {
@@ -466,7 +466,7 @@ func walkTheWholeSet(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	world := seedStaticWorld(t, database)
-	broker := events.NewBroker()
+	broker := events.NewBroker().RecordRecipients()
 	type written struct {
 		event  model.Event
 		walked string

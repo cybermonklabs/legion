@@ -52,11 +52,14 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 			want: []string{claimant, failed},
 		},
 	} {
-		for reading, unmarked := range map[string]bool{"as its write recorded": false, "as an older build wrote it": true} {
+		for reading, unmarked := range map[string]bool{"as its write recorded": false, "with no recorded rows": true} {
 			t.Run(row.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
 				listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored}, nil)
 				rig := newRelayRig(t, listener)
+				if !unmarked {
+					rig.broker.RecordRecipients()
+				}
 				input, settled := row.seed(t, rig)
 				comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived)
 				intents := requireCommittedIntents(t, rig.database, comment, 2)
@@ -75,9 +78,6 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 					t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
 				}
 				edited := eventOfPost(t, rig.database, "comment.edited", comment)
-				if unmarked {
-					unmark(t, rig.database, edited)
-				}
 				t.Cleanup(runOn(t, New(rig.deps(t))))
 				waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
 

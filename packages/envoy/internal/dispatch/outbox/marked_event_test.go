@@ -24,6 +24,22 @@ import (
 
 func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	t.Parallel()
+	for _, recorded := range []struct {
+		name string
+		mark func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow)
+	}{
+		{"its write recorded its rows", storetest.MarkWithRows},
+		{"an outbox recorded its rows after the commit", storetest.SettleWithRows},
+	} {
+		t.Run(recorded.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoRecipientLookup(t, recorded.mark)
+		})
+	}
+}
+
+func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow)) {
+	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	w := seedStaticWorld(t, database)[0]
@@ -35,7 +51,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 			IssueKey: new(w.key), Type: eventType, Actor: alice, Payload: worldPayloads(eventType, w)[0].payload,
 		})
 		rows := listedRowsOf(eventType)
-		storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
+		mark(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
 		recorded[event.ID] = rows
 		ids = append(ids, event.ID)
 	}

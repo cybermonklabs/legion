@@ -65,14 +65,26 @@ func WaitPastTheCatchUpMargin(t testing.TB, database *store.Store, at time.Time)
 // row's own PersonWords and AtCommit are not read.
 func MarkWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
 	t.Helper()
+	markWithRows(t, database, eventID, personWordsTypesSQL, rows, true)
+}
+
+// SettleWithRows writes eventID's mark and rows as MarkWithRows does, but as an outbox records them
+// after the commit.
+func SettleWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
+	t.Helper()
+	markWithRows(t, database, eventID, personWordsTypesSQL, rows, false)
+}
+
+func markWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow, atCommit bool) {
+	t.Helper()
 	batch := &pgx.Batch{}
 	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
 	for _, row := range rows {
 		batch.Queue(`
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, true, created_at, $6
+			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, $7, created_at, $6
 			from events where id = $1
-		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread)
+		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread, atCommit)
 	}
 	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
 		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)
