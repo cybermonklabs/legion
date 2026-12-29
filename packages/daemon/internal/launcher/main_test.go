@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -64,6 +65,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	repeated := lc4StartRepeats()
 	fixtureenv.MustGuard(guardKeep...)
 	for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable, "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
 		if err := os.Unsetenv(name); err != nil {
@@ -71,7 +73,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(testwait.Run(m))
+	code := testwait.Run(m)
+	repeated()
+	os.Exit(code)
 }
 
 func listsOnly() bool {
@@ -236,4 +240,62 @@ func shardWithout(t *testing.T, self, test, helper string) (total, index int) {
 func shardEnv(t *testing.T, total, index int) []string {
 	return append(os.Environ(), "TEST_TOTAL_SHARDS="+strconv.Itoa(total), "TEST_SHARD_INDEX="+strconv.Itoa(index),
 		"TEST_SHARD_STATUS_FILE="+filepath.Join(t.TempDir(), "shard-status"))
+}
+
+// LC4 (INFRA-9347 scratch, not for merge): beside its own list, each shard runs the batched race
+// cases again in a child of its own, under the load of all eight shards, and reports each run.
+const lc4RepeatEnv = "LC4_REPEAT_CHILD"
+
+var lc4RepeatCases = []string{
+	"TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles",
+	"TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn",
+}
+
+func lc4StartRepeats() func() {
+	if os.Getenv(lc4RepeatEnv) != "" || listsOnly() {
+		return func() {}
+	}
+	index := os.Getenv("TEST_SHARD_INDEX")
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("REP:", err)
+		return func() {}
+	}
+	drop := map[string]bool{"TEST_TOTAL_SHARDS": true, "TEST_SHARD_INDEX": true, "TEST_SHARD_STATUS_FILE": true,
+		"LEGION_GO_CASE_RECORD": true, "GO_TEST_WRAP": true, "GO_TEST_WRAP_TESTV": true, "XML_OUTPUT_FILE": true,
+		"GO_TEST_SHARD_TESTS": true, "GO_TEST_DECLARED_TESTS": true, "LEGION_GO_SHARD_FILTER": true}
+	var env []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !drop[name] {
+			env = append(env, kv)
+		}
+	}
+	run := exec.Command(self, "-test.run=^("+strings.Join(lc4RepeatCases, "|")+")$", "-test.count=3", "-test.v", "-test.timeout=900s")
+	run.Env = append(env, lc4RepeatEnv+"=1")
+	var out bytes.Buffer
+	run.Stdout, run.Stderr = &out, &out
+	began := time.Now()
+	if err := run.Start(); err != nil {
+		fmt.Println("REP: start the repeats:", err)
+		return func() {}
+	}
+	return func() {
+		err := run.Wait()
+		lines := strings.Split(out.String(), "\n")
+		for _, name := range lc4RepeatCases {
+			counts := map[string]int{}
+			for _, line := range lines {
+				for _, verdict := range []string{"PASS", "FAIL", "SKIP"} {
+					if strings.HasPrefix(line, "--- "+verdict+": "+name+" (") {
+						counts[verdict]++
+					}
+				}
+			}
+			fmt.Printf("REP shard %s case %s: pass %d fail %d skip %d\n", index, name, counts["PASS"], counts["FAIL"], counts["SKIP"])
+		}
+		fmt.Printf("REP shard %s: took %s (exit %v)\n", index, time.Since(began).Round(time.Millisecond), err)
+		for _, line := range lines {
+			fmt.Println("REP |", line)
+		}
+	}
 }
