@@ -434,10 +434,12 @@ func TestAgainstARealHub(t *testing.T) {
 	cancel := func(_ *testing.T, r rig) { r.cancel() }
 	for _, tc := range []struct {
 		name, publish, subscribe string
+		othersRefuse             bool
 		opened, received         func(*testing.T, rig)
 		test                     operatorCase
 	}{
 		{name: "answer", test: operatorCase{args: reportArgs, report: reportWith("away"), want: []string{"reason: away"}, calls: 1}},
+		{name: "answer after other servers refused the sign-in", othersRefuse: true, test: operatorCase{args: reportArgs, report: reportWith("away"), want: []string{"reason: away"}, calls: 1}},
 		{name: "refusal", test: operatorCase{args: giveArgs, refusal: `{"code":"bad_request"}`, code: 1, want: []string{"bad_request"}, absent: []string{"may have taken effect"}, calls: 1}},
 		{name: "report denied", publish: nothing, test: operatorCase{args: reportArgs, code: 1, want: []string{"the hub refused"}}},
 		{name: "give-again denied", publish: nothing, test: operatorCase{args: giveArgs, code: 1, want: []string{"the hub refused"}, absent: []string{"may have taken effect"}}},
@@ -478,6 +480,11 @@ func TestAgainstARealHub(t *testing.T) {
 			if err := responder.Flush(); err != nil {
 				t.Fatal(err)
 			}
+			servers := url
+			if tc.othersRefuse {
+				_, refusing := testnats.StartConfig(t, `authorization { users: [{user: "service", password: "another-token"}] }`, nil, false)
+				servers = strings.Repeat(refusing+",", 20) + url
+			}
 			tokenFile := filepath.Join(t.TempDir(), "operator-token")
 			if err := os.WriteFile(tokenFile, []byte("operator-token\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -494,7 +501,7 @@ func TestAgainstARealHub(t *testing.T) {
 			var out, errout bytes.Buffer
 			ended := make(chan int, 1)
 			go func() {
-				ended <- run(ctx, append(append([]string{}, tc.test.args...), "--servers", url, "--token-file", tokenFile), open, &out, &errout)
+				ended <- run(ctx, append(append([]string{}, tc.test.args...), "--servers", servers, "--token-file", tokenFile), open, &out, &errout)
 			}()
 			if tc.received != nil {
 				testwait.Receive(t, "the request at the read service", received)

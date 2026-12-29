@@ -77,12 +77,13 @@ func requestOn(ctx context.Context, nc *nats.Conn, denied context.Context, subje
 		}
 		return &Failure{Kind: kind}
 	}
+	before := nc.LastError()
 	sub, err := nc.SubscribeSync(replyPrefix + nats.NewInbox()[len("_INBOX."):])
 	if err != nil {
 		return nil, failure(NotSent)
 	}
 	defer sub.Unsubscribe()
-	if nc.FlushWithContext(ctx) != nil || nc.LastError() != nil || ctx.Err() != nil {
+	if nc.FlushWithContext(ctx) != nil || nc.LastError() != before || ctx.Err() != nil {
 		return nil, failure(NotSent)
 	}
 	if nc.PublishRequest(subject, sub.Subject, raw) != nil {
