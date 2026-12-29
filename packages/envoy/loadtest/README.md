@@ -321,6 +321,21 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
+
+Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
+The command runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
+Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
+It leaves other queued work and entries for items it did not write for the server's workers.
+The target's insert triggers maintain word counts and long-text BM25 terms.
+The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
+Only equal counts produce the `search-fill` success step and remove the cursor schema.
+`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind.
+A later successful call checks counts without rewriting search rows, and a mismatch removes the success step and fails.
+Start Dispatch only after the command exits successfully, then let `seed-finish` wait for its remaining queues and boot work.
+
+The fixtures under `testdata/fillcompat` contain the target's migrated schema and rows from its own compiled queue worker.
+On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` regenerates them and checks that the compressed database reproduces byte for byte.
+
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
 `replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.
