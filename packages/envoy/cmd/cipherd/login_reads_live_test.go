@@ -303,7 +303,7 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull})
 	dispatch.SetNotHeldUntil(person, time.Now().Add(time.Hour))
-	settings := []string{offersNative, startsOnNative, "BROKER_HOLD_REQUIRES_DEADLINE=true", "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+	settings := []string{offersNative, startsOnNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
 	s.start(t, settings)
 	p := s.session(t, "ses_on_native")
