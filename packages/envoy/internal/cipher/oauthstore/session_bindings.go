@@ -32,12 +32,6 @@ func (e *SessionHeldError) Error() string {
 func (e *SessionHeldError) Unwrap() error { return ErrSessionHeld }
 
 func (e *SessionHeldError) HolderKind(claimant string) string {
-	if e.Registered && e.Holder == "" {
-		return "the identity that registered the name, which the registration that holds it did not record"
-	}
-	if e.Registered {
-		return "the identity a live actor binding registered it for"
-	}
 	if e.Fixed {
 		return "the identity the broker's configuration fixes it for"
 	}
@@ -231,48 +225,42 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 	return take, nil
 }
 
-// registeredFor answers the live actor binding of session that does not name principal: named is
-// true where there is one, and holder the principal it names, "" for a binding that names none
-// (migration 0075). While such a binding is live no claim takes the name, whatever the hold's
-// expiry says, since a registration took the name for its own holder and a binding that names
-// none cannot say the name is the claimant's. A claim of the principal the hold already names
-// keeps it, and the registrar's own registration again (RegisterActorBinding) names the holder,
-// which is the one claim that can prove the name is that account's.
-func (s *Store) registeredFor(ctx context.Context, session, principal string) (string, bool, error) {
+// registeredHolder answers the holder a live actor binding of session names, where that is
+// another principal than principal: a registration took the name for it, and no claim the
+// settings fix takes it away while the binding is live. It answers "" for no live binding, for
+// one that names principal, and for one that names no holder, which says nothing about whose the
+// name is (migration 0075).
+func (s *Store) registeredHolder(ctx context.Context, session, principal string) (string, error) {
 	var holder string
-	err := s.db(ctx).QueryRow(ctx, `select coalesce(actor.holder, '') from oauth_actor_bindings actor
-		where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2`,
+	err := s.db(ctx).QueryRow(ctx, `select actor.holder from oauth_actor_bindings actor
+		where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2`,
 		session, principal).Scan(&holder)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("bind session name: read the name's actor binding: %w", err)
+		return "", fmt.Errorf("bind session name: read the name's actor binding: %w", err)
 	}
-	return holder, true, nil
+	return holder, nil
 }
 
 // bindSession takes the name for claim's principal in the transaction ctx carries, as the claim's
 // kind allows: a claim the settings fix (Fixed) takes it whatever holds it, every other claim only
 // where the name is free, has lapsed, or the pair, hand-over, sign-in or same-person rules below
-// allow the take. No claim of any kind takes the name while a live actor binding of it names a
-// holder other than the claimant, a binding that names none among them (registeredFor), whatever
-// the hold's expiry says: a registration took the name for its own holder, and neither a hold that
-// has lapsed nor a name whose hold the sweep deleted is anyone else's to take while that binding
-// is live. The principal the hold already names keeps it, and the registrar's own registration
-// again (RegisterActorBinding) names the holder and is the repair of a binding an earlier release
-// registered. A claim the settings fix is refused before the write as well, where the binding
-// names another holder, since the settings do not take a registered name even from the identity
-// that already holds it.
+// allow the take. A claim the settings fix is refused where a live actor binding of the name names
+// another holder: a registration took the name for that holder, and settings do not take it from
+// it while the binding is live. A binding that names no holder, as a release before migration 0075
+// wrote, refuses nothing here, since it does not say whose the name is; its registrar's next
+// registration names the holder.
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
 	if fixed {
-		registered, named, err := s.registeredFor(ctx, session, principal)
+		registered, err := s.registeredHolder(ctx, session, principal)
 		if err != nil {
 			return SessionTake{}, err
 		}
-		if named && registered != "" {
+		if registered != "" {
 			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
 		}
 	}
@@ -295,8 +283,8 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		}
 		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at, pane)
 			select $1, $2, case when $4 then `+heldByConfiguration+` else $3 end, $5 and not $4
-			where not exists (select 1 from oauth_actor_bindings actor
-				where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2)
+			where not ($4 and exists (select 1 from oauth_actor_bindings actor
+				where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2))
 			on conflict (session) do nothing`, session, principal, until, fixed, claim.Pane)
 		if err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
@@ -304,11 +292,10 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		if inserted.RowsAffected() == 1 {
 			return SessionTake{}, nil
 		}
-		registered, named, err := s.registeredFor(ctx, session, principal)
-		if err != nil {
-			return SessionTake{}, err
-		}
-		if named {
+		if registered, err := s.registeredHolder(ctx, session, principal); err != nil || registered != "" {
+			if err != nil {
+				return SessionTake{}, err
+			}
 			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
 		}
 	}
@@ -343,24 +330,25 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
 			pane = $10 and not $4
-		where session = $1 and (principal = $2
-			or (not exists (select 1 from oauth_actor_bindings actor
-					where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2)
-				and ($4 or expires_at <= now()
-					or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
-						and expires_at <> `+heldByConfiguration+` and not $6))))`,
+		where session = $1 and (($4 and not exists (select 1 from oauth_actor_bindings actor
+				where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2))
+			or principal = $2 or expires_at <= now()
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
+				and expires_at <> `+heldByConfiguration+` and not $6))`,
 		session, principal, until, fixed, s.PairedWith(principal), reserved, from, ownSignIn, claim.SamePerson, claim.Pane)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
 	if updated.RowsAffected() == 0 {
 		refused := &SessionHeldError{Session: session, Holder: holder, Fixed: held || reserved}
-		registered, named, err := s.registeredFor(ctx, session, principal)
-		if err != nil {
-			return SessionTake{}, err
-		}
-		if named {
-			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
+		if fixed {
+			registered, err := s.registeredHolder(ctx, session, principal)
+			if err != nil {
+				return SessionTake{}, err
+			}
+			if registered != "" {
+				return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
+			}
 		}
 		if declared && holder != handover.From {
 			refused.DeclaredFrom = handover.From
