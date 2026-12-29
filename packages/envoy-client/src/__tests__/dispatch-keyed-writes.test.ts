@@ -579,11 +579,14 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  test("wait a Retry-After longer than the pause, and stop rather than start past 30 s", async () => {
+  test.each([
+    ["OVERLOADED", "OVERLOADED"],
+    ["RATE_LIMITED", "HTTP_429"],
+  ])("honor Retry-After on a 429 %s without starting past 30 s", async (code, outcomeCode) => {
     const { fetchImpl, sent } = scripted([
-      refusal(429, "RATE_LIMITED", "slow down", { "Retry-After": "5" }),
+      refusal(429, code, "slow down", { "Retry-After": "5" }),
       page(503, "Service Unavailable"),
-      refusal(429, "RATE_LIMITED", "slow down", { "Retry-After": "40" }),
+      refusal(429, code, "slow down", { "Retry-After": "40" }),
     ]);
     const { retry, pauses } = pacing();
 
@@ -592,9 +595,10 @@ describe("DispatchClient's writes", () => {
     expect(pauses).toEqual([5_000, 2_000]);
     expect(sent).toHaveLength(3);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((error as DispatchWriteUnsettledError).last).toEqual(
-      expect.objectContaining({ code: "RATE_LIMITED", status: 429 })
-    );
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      code: outcomeCode,
+      status: 429,
+    });
   });
 
   test("stop at the 30 s bound however few attempts that leaves", async () => {
@@ -2475,7 +2479,7 @@ describe("a DispatchClient write as one call", () => {
   test("an attempt the deadline ends before it is sent sends nothing and reaches nothing", async () => {
     const deadline = new AbortController();
     const { fetchImpl, sent } = scripted([
-      refusal(429, "RATE_LIMITED", "too many writes", { "Retry-After": "1" }),
+      refusal(429, "OVERLOADED", "too many writes", { "Retry-After": "1" }),
     ]);
     const retry: DispatchWriteRetry = {
       ...pacing().retry,
@@ -2518,7 +2522,7 @@ describe("a DispatchClient write as one call", () => {
 
   test("a credential that fails inside the write loop reaches nothing", async () => {
     const { fetchImpl, sent } = scripted([
-      refusal(429, "RATE_LIMITED", "too many writes", { "Retry-After": "1" }),
+      refusal(429, "OVERLOADED", "too many writes", { "Retry-After": "1" }),
     ]);
     const { credential } = counted((presentation) => presentation > 1);
     const error = await failure(

@@ -610,7 +610,7 @@ const KINDS: readonly Kind[] = [
     at: "attempt",
     keyEcho: "exact",
     own: { as: "refusal", status: 429 },
-    respond: (key) => refused(429, "RATE_LIMITED", "too many requests", key),
+    respond: (key) => refused(429, "OVERLOADED", "too many requests", key),
   },
   {
     name: "408 page",
@@ -624,6 +624,13 @@ const KINDS: readonly Kind[] = [
     role: "repeatable",
     at: "attempt",
     own: { as: "refusal", status: 429 },
+    respond: () => refused(429, "OVERLOADED", "too many requests"),
+  },
+  {
+    name: "429 with a gateway's own error code",
+    role: "repeatable",
+    at: "attempt",
+    followsCommit: true,
     respond: () => refused(429, "RATE_LIMITED", "too many requests"),
   },
   {
