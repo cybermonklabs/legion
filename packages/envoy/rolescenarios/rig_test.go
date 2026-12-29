@@ -49,7 +49,7 @@ type replica struct {
 	r       *rig
 	series  *metrics.Registry
 	signals *roleservice.Signals
-	seen    *rolestore.SeenLeases
+	seen    *rolestore.Seen
 	change  []func(roleservice.Stores) roleservice.Stores
 	engine  *roleservice.Engine
 	pushes  *nats.Conn
@@ -95,7 +95,7 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
 	series := metrics.New()
-	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series, owner), seen: rolestore.NewSeenLeases(r.clock.Now), change: change}
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series, owner), seen: rolestore.NewSeen(r.clock.Now), change: change}
 	p.opens(r.cluster.URL())
 	r.t.Cleanup(func() { p.end() })
 	return p

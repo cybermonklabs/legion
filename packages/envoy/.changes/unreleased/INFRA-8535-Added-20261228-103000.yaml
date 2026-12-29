@@ -5,8 +5,9 @@ body: |-
   After a loss of the bucket `envoy_role_leases`, set `leases_lost_at` in both records of `envoy_role_groups`,
   and make the bucket again 30 seconds later: until the note the running processes serve no role that they
   have seen in the old bucket. For 30 seconds after the noted time a claim of a role without a lease hears
-  `unavailable`, so that its epoch is above every old one. The guide of the role service says what to do
-  ("An older lease").
+  `unavailable`, so that its epoch is above every old one. It does not follow an older record of a group either:
+  whoever makes `envoy_role_groups` again writes both records with `restored_at` at that time. The guide of
+  the role service says what to do ("An older lease", "An older record of a group").
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-8535

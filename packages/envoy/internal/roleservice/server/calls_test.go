@@ -45,7 +45,7 @@ func inMemory(url string, side roleservice.Side) *Shifts {
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
 		Calls: dial, Stores: dial, Left: leaves(time.Hour),
-		Open: func(context.Context, *nats.Conn, *nats.Conn, *rolestore.SeenLeases, marks.Owners, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+		Open: func(context.Context, *nats.Conn, *nats.Conn, *rolestore.Seen, marks.Owners, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			return world.Stores(), func() {}, nil
 		},
 	}
@@ -395,7 +395,7 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, s.admin, rolestore.NewSeenLeases(time.Now), nil, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, s.admin, rolestore.NewSeen(time.Now), nil, signals, logger)
 	require.NoError(t, err)
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
@@ -483,7 +483,7 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 			return left(ctx, conn)
 		}
 		open, opened := shifts.Open, false
-		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 			stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
 			if opened {
 				stores.Mail = heldMail{stores.Mail, p}
@@ -580,7 +580,7 @@ func TestANextShiftWhoseStoresCloseAtOnceEndsNothing(t *testing.T) {
 	opened := make(chan struct{}, 64)
 	s := startChangedService(t, Values{}, leaves(8*time.Second), func(_ *service, shifts *Shifts) {
 		open, opens := shifts.Open, 0
-		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 			stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
 			if opens++; opens == 2 {
 				conn.Close()

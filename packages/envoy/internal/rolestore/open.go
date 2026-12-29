@@ -25,7 +25,7 @@ import (
 //
 // It makes no store. It is an error if one is missing, if one would drop a message, a record or an outcome
 // before its time, if one could not put back a value that was spoiled, or if one lets nobody delete a key.
-func Open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
@@ -33,7 +33,7 @@ func Open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners 
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -82,6 +82,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners 
 		return roleservice.Stores{}, nil, err
 	}
 	buckets[bus.RoleLeasesBucket].seen = seen
+	buckets[bus.RoleGroupsBucket].groups = &seen.groups
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err

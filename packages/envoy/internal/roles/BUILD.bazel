@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "buckets.go",
         "group.go",
+        "group_memory.go",
         "roles.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/roles",

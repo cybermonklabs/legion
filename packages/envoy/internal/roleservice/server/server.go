@@ -68,7 +68,7 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	registry, owners := metrics.New(), slices.Sorted(maps.Keys(shifts.Owners))
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry, owners...)
-	shifts.seen = rolestore.NewSeenLeases(time.Now)
+	shifts.seen = rolestore.NewSeen(time.Now)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})

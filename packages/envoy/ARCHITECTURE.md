@@ -517,8 +517,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older lease than the newest, or none.
-  So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.SeenLeases`), and an older one is unknown.
+  So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
+  It remembers the newest record of each group too (`roles.GroupMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.

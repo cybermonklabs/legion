@@ -42,14 +42,14 @@ const (
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
-	Open    func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
+	Open    func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
 	Owners  marks.Owners
 	Sends   *Sends
 	Options roleservice.Options
 
-	seen     *rolestore.SeenLeases
+	seen     *rolestore.Seen
 	on       atomic.Pointer[shift]
 	reported atomic.Pointer[string]
 }

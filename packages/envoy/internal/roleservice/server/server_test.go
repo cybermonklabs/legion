@@ -171,8 +171,8 @@ func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	dials := make(chan *nats.Conn, 64)
 	shifts := inMemory(url, roleservice.SideListener)
 	shifts.Left = leaves(4 * time.Second)
-	open, memories := shifts.Open, make(chan *rolestore.SeenLeases, 64)
-	shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	open, memories := shifts.Open, make(chan *rolestore.Seen, 64)
+	shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 		memories <- seen
 		return open(ctx, conn, calls, seen, owners, signals, logger)
 	}

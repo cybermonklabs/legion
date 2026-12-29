@@ -371,7 +371,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
@@ -410,6 +410,19 @@ When the bucket of the leases is lost as a whole:
 Without the note each role that a process has seen in the old bucket is `unavailable`.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
+
+### An older record of a group
+
+Each process also remembers the newest record of each group that it has read, over all its connections.
+Where the leader of `KV_envoy_role_groups` names an older one, or none, nobody follows it, since a group would else be served by two sides.
+Every act on a role then hears `unavailable`, and the log says `the leader names an older record of a group than this process has read, or none`.
+
+1. Let each of the other servers lead the stream `KV_envoy_role_groups` in turn.
+   The errors end once a server leads that holds the newest record.
+
+2. If they go on under each server, write both records again as they were last, with `restored_at` at the present time.
+   A process follows a record with a lower revision only if it notes a later loss or a later restore, so the same holds after the bucket was made again.
+   Each holder then hears of a gap, also if it lost no mail.
 
 ## Logs
 

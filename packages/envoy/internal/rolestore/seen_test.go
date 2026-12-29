@@ -1,6 +1,7 @@
 package rolestore_test
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -8,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
@@ -20,7 +23,7 @@ const leaseReads = "$JS.API.STREAM.MSG.GET." + leasesStream
 type memoryScene struct {
 	*testing.T
 	*rig
-	seen          *rolestore.SeenLeases
+	seen          *rolestore.Seen
 	stores        roleservice.Stores
 	older, newer  []byte
 	olderRevision uint64
@@ -28,7 +31,7 @@ type memoryScene struct {
 
 func newMemoryScene(t *testing.T, r *rig) *memoryScene {
 	r.empty(t, leasesStream)
-	s := &memoryScene{T: t, rig: r, seen: rolestore.NewSeenLeases(time.Now)}
+	s := &memoryScene{T: t, rig: r, seen: rolestore.NewSeen(time.Now)}
 	s.stores = s.opens(r.cluster.URL())
 	now := time.Now().Truncate(time.Millisecond)
 	for i, value := range []*[]byte{&s.older, &s.newer} {
@@ -128,4 +131,73 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 			t.Errorf("in the new bucket the lease is %+v (%v), want none", record, err)
 		}
 	})
+}
+
+func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
+	r := start(t)
+	seen := rolestore.NewSeen(time.Now)
+	opens := func(url string, seen *rolestore.Seen) roleservice.Stores {
+		t.Helper()
+		stores, end, err := rolestore.Open(testwait.Context(t), r.client(t, url), r.conn, seen, nil, nil, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(end)
+		return stores
+	}
+	first := opens(r.cluster.Servers[0].URL(), seen)
+	records := func(side roleservice.Side, restored time.Time) {
+		group := roleservice.Group{Side: side, RestoredAt: restored}
+		r.serve(t, roleservice.Groups{Small: group, Rest: group})
+	}
+	names := func(when string, stores roleservice.Stores, want roleservice.Side) {
+		t.Helper()
+		if got, err := stores.Groups.Read(testwait.Context(t)); err != nil || got.Small.Side != want || got.Rest.Side != want {
+			t.Errorf("%s: the groups are %+v (%v), want side %d", when, got, err, want)
+		}
+	}
+	refuses := func(when string) {
+		t.Helper()
+		again := opens(r.cluster.Servers[1].URL(), seen)
+		for connection, stores := range map[string]roleservice.Stores{"the first": first, "a new": again} {
+			if got, err := stores.Groups.Read(testwait.Context(t)); !errors.Is(err, roles.ErrOlderGroup) {
+				t.Errorf("%s, over %s connection: the groups are %+v (%v)", when, connection, got, err)
+			}
+		}
+	}
+
+	records(roleservice.SideListener, time.Time{})
+	records(roleservice.SideService, time.Time{})
+	names("the newest", first, roleservice.SideService)
+
+	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
+	names("a spoiled value on top", first, roleservice.SideService)
+	records(roleservice.SideListener, time.Time{})
+	names("a move back", first, roleservice.SideListener)
+	records(roleservice.SideService, time.Time{})
+	names("a move again", first, roleservice.SideService)
+
+	newest := r.last(t, groupsStream)
+	for _, sequence := range []uint64{newest, newest - 1} {
+		if err := r.js.DeleteMsg(groupsStream, sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuses("the leader names the older records")
+	names("a process that has read nothing", opens(r.cluster.URL(), rolestore.NewSeen(time.Now)), roleservice.SideListener)
+	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
+	last := r.last(t, groupsStream)
+	refuses("a spoiled value lies on an older record")
+	if now := r.last(t, groupsStream); now != last {
+		t.Errorf("an older record was put back: the stream went from %d to %d", last, now)
+	}
+	r.empty(t, groupsStream)
+	refuses("the leader names none")
+
+	rolestoretest.Delete(t, r.conn, groupsStream)
+	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+	records(roleservice.SideListener, time.Time{})
+	refuses("the store was made again without a note")
+	records(roleservice.SideListener, time.Now().Truncate(time.Millisecond))
+	names("the store was made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
 }

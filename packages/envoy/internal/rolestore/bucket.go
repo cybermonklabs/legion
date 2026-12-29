@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -34,7 +35,8 @@ type Bucket struct {
 	kv      bus.KeyValue
 	signals *roleservice.Signals
 	logger  *slog.Logger
-	seen    *SeenLeases
+	seen    *Seen
+	groups  *roles.GroupMemory
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
@@ -66,13 +68,16 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			seen := b.seen.of(key)
+			seen, follows := b.seen.of(key), b.followsGroup(key)
 			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
 			if err != nil {
 				return roleservice.Record{}, err
 			}
 			if b.seen.older(key, seen, last.Revision) {
 				return roleservice.Record{}, errOlder
+			}
+			if err := follows(last.Revision, last.Value); err != nil {
+				return roleservice.Record{}, err
 			}
 			if last.Revision == newest {
 				record := roleservice.Record{Found: newest > 0, Value: last.Value, Revision: newest}
@@ -105,7 +110,15 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 }
 
 func hidesNoOther(err error) bool {
-	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
+	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) ||
+		errors.Is(err, errOlder) || errors.Is(err, roles.ErrOlderGroup)
+}
+
+func (b *Bucket) followsGroup(key string) func(revision uint64, value []byte) error {
+	if b.groups == nil {
+		return func(uint64, []byte) error { return nil }
+	}
+	return b.groups.Ask(key)
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {

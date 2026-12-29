@@ -11,7 +11,7 @@ import (
 
 type groups struct {
 	bucket *Bucket
-	seen   *SeenLeases
+	seen   *Seen
 }
 
 var sides = map[roles.GroupSide]roleservice.Side{
