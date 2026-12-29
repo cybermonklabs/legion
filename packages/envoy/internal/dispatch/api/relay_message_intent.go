@@ -176,6 +176,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			m.pending = renewed
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
 				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}

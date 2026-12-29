@@ -132,6 +132,9 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 		},
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
+			"startupProbe": map[string]any{
+				"periodSeconds": 10.0, "failureThreshold": 540.0,
+			},
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
 			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
@@ -403,6 +406,23 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	want := chartValues(t, defaults)
 	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}
 	require.Equal(t, want, chartValues(t, m))
+}
+
+func TestAHubOnNamedMachinesHolds48GiBAt5CPUs(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	want := chartValues(t, runClusteredHub(t, args))
+	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{
+		"priorityClassName": "envoy-critical",
+		"nodeSelector":      map[string]any{"cloud.google.com/compute-class": "example-class"},
+	}
+	want["container"].(map[string]any)["resources"] = appResources("5", "48Gi")
+	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "39321MiB"}
+
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
+	args.NatsCpu, args.NatsMemory = pulumi.StringRef("5"), pulumi.StringRef("48Gi")
+	require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 }
 
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {

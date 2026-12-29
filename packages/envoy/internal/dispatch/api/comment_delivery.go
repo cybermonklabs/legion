@@ -73,6 +73,13 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	destination string
+}
+
+func (outcome sendOutcome) observeDelivered(fence model.Fence) {
+	if outcome.destination != "" {
+		fence.Delivered(outcome.destination)
+	}
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -128,13 +135,21 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
+	destination := "session"
+	if send.Kept {
+		destination = "role_kept"
+	} else if routeRole(d.route) != "" {
+		destination = "role_forward"
+	}
 	if target.redirect != nil && queued {
-		return refusedWith(&target.redirect.listenerAnswer)
+		outcome := refusedWith(&target.redirect.listenerAnswer)
+		outcome.destination = destination
+		return outcome
 	}
 	if send.Duplicate {
-		return sendOutcome{duplicate: true, queued: queued}
+		return sendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
 }
 
 func listenerFailureText(err error) string {
@@ -197,7 +212,12 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}
 	}
-	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
+	destination := "role_forward"
+	if published.Kept {
+		destination = "role_kept"
+	}
+	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
+		destination: destination}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
