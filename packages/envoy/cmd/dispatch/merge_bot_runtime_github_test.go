@@ -254,7 +254,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
-		return encode(map[string]any{"id": 1, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
+		return encode(map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
 	case path == "/app/installations/1/access_tokens":
 		var grant struct {
 			Permissions map[string]string `json:"permissions"`
@@ -264,7 +264,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if grant.Permissions["contents"] == "write" {
 			token = "ghs_runtime_push"
 		}
-		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": runtimeRepo}}})
+		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}})
 		return 201, b
 	case path == "/graphql":
 		return h.graphQL(body)
@@ -345,6 +345,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
 	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
 		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
+		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -505,7 +507,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -768,6 +770,10 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	return http.StatusOK, b
 }
 
+func runtimeCIResultsWorkflow(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
+}
+
 func runtimeCIResultsListing(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
+	return runtimeCIResultsWorkflow(file) + "/runs"
 }

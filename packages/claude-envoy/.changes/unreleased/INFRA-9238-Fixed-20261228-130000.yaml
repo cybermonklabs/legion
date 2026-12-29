@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A running Codex turn keeps its hooks when a newer codex-envoy is installed. Codex deletes the
+  directory of the version the turn started on, so the turn's hooks failed and Envoy messages waited
+  until it ended. The session's plugin server now puts that version back from its own copy within a
+  second or two while a newer version is installed. A terminal session's next turn runs the newer
+  version's hooks, which Codex refuses until a person approves them in that session or it restarts.
+  After the plugin is removed or an older version is installed, a running session still needs a
+  restart.
+time: 2026-12-28T13:00:00Z
+custom:
+  Issue: INFRA-9238

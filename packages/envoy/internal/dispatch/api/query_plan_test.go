@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -79,8 +81,8 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
-			name: "load focused comment reply chain",
-			sql:  focusedReplyChainQuery,
+			name: "load comment thread replies",
+			sql:  commentThreadRepliesQuery,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
@@ -92,6 +94,87 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		t.Run(query.name, func(t *testing.T) {
 			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comments", query.args...)
 		})
+	}
+}
+
+func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	for _, walk := range []struct {
+		name, statement, keyed string
+		args                   []any
+	}{
+		{
+			name:      "comment reply chain",
+			statement: fmt.Sprintf(replyChainQuery, "reply_to"),
+			keyed:     "reply_to = r.id",
+			args:      []any{"10000000-0000-0000-0000-000000000001"},
+		},
+		{
+			name:      "message reply chains",
+			statement: messageReplyChainsQuery,
+			keyed:     "in_reply_to = r.id",
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
+		},
+		{
+			name:      "scoped message reply chains",
+			statement: scopedMessageReplyChainsQuery,
+			keyed:     "in_reply_to = r.id",
+			args: []any{
+				[]string{"10000000-0000-0000-0000-000000000001"},
+				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
+			},
+		},
+		{
+			name:      "inbox ask reply chains",
+			statement: inboxsql.AskReplyChains,
+			keyed:     "reply_to = r.id",
+			args:      []any{[]string{"20000000-0000-0000-0000-000000000002"}},
+		},
+		{
+			name:      "unread direct replies",
+			statement: "with recursive" + unreadDirectRepliesCTE + " select count(*) from unread_direct_replies",
+			keyed:     "in_reply_to = direct_thread",
+			args:      unreadDirectRepliesArgs("alice", nil),
+		},
+	} {
+		t.Run(walk.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the plan's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, "set local enable_seqscan = off; set local enable_nestloop = off"); err != nil {
+				t.Fatalf("disable sequential scans and nested loops: %v", err)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (format json) "+walk.statement, walk.args...).Scan(&raw); err != nil {
+				t.Fatalf("explain the walk: %v", err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+				return strings.Contains(scan.Cond, walk.keyed)
+			}) {
+				t.Fatalf("no index read is keyed by the walked row (%s):\n%s", walk.keyed, plan)
+			}
+		})
+	}
+}
+
+func TestTheCommentThreadWalkLooksUpRepliesAndAnswersApart(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	plan := planWithoutSeqScans(t, database, commentThreadRepliesQuery, "10000000-0000-0000-0000-000000000001")
+	if strings.Contains(string(plan), `"BitmapOr"`) {
+		t.Errorf("one lookup joins reply_to and answers, which costs a bitmap of both for each walked reply:\n%s", plan)
+	}
+	for _, keyed := range []string{"reply_to = r.id", "answers = r.id"} {
+		if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+			return strings.Contains(scan.Cond, keyed)
+		}) {
+			t.Errorf("no index read is keyed by the walked reply (%s):\n%s", keyed, plan)
+		}
 	}
 }
 

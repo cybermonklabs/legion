@@ -1,6 +1,6 @@
 #!/bin/sh
 
-ps -o sid= -p $$ | tr -d ' ' >"$PREPUSH_DIR/sid"
+awk '{ sub(/.*\) /, ""); print $4 }' "/proc/$$/stat" >"$PREPUSH_DIR/sid"
 trap 'touch "$PREPUSH_DIR/bound"' TERM
 
 at_bound() {

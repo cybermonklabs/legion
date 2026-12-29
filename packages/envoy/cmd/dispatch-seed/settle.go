@@ -21,9 +21,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
-	if err := r.settleDocumentSearchFill(ctx); err != nil {
-		return err
-	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
 			return err
@@ -110,16 +107,6 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	return nil
 }
 
-// settleDocumentSearchFill marks done the one-time document_search fill, which only a build older
-// than this one runs. The version trigger wrote each seeded document's row, and such a build
-// started on the seeded database would write every row again before it served.
-func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
-	if _, err := r.database.Pool.Exec(ctx, `update document_search_backfill set done = true`); err != nil {
-		return fmt.Errorf("mark the document_search fill done: %w", err)
-	}
-	return nil
-}
-
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -129,8 +116,8 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	for done := 0; ; {
 		var taken int
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
+			batch, err := store.DrainSearchItemsQueueIn(ctx, tx, r.form, store.SearchItemsQueueBatch)
+			taken = batch.Taken
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)

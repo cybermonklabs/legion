@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The description of `GET /api/v1/issues` says that every unpaged read of the present streams, the list
+  of one priority and each `route_status` among them. Fewer than 4,000 issues are one write. A longer
+  list has 50 in its first write and up to 4,000 in each next one, where it named 500 and 1,000.
+time: 2026-12-28T03:15:00Z
+custom:
+  Issue: INFRA-7548

@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -26,4 +28,7 @@ var _ = declareRoute(routeDecl{
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: outsideSchemaText{}}},
 	},
 	VariesOnAsks: true,
+	AbsentFields: slices.Concat([]asof.AbsentField{
+		{Pointer: "/token", Reason: asof.ReasonNoToken},
+	}, asof.BlockFields("/blocks/*")),
 })

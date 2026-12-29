@@ -46,7 +46,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const holder, role, key = "ses_probe_terminal", "probe-terminal", "legion-outbox:30"
-			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			rig, fake := newRelayRigUnownedOnFakeClock(t, answeredPublishes(t))
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -57,9 +57,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			original := session.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{original}, item)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			var answers probeTerminalAnswers
 			withHeldRelayFrame(t, rig, original, func(frame *relayFrame) {
 				answers.SessionAcker = frame.acker
@@ -151,7 +149,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
-	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	base := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, answeredPublishes(t))
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
 	_, lines := withRelayLog(t, rig)
@@ -163,9 +161,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, rig.fake)
-	backoff := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	var answers probeTerminalAnswers
 	withHeldRelayFrame(t, rig.relayRig, original, func(frame *relayFrame) {
 		answers.SessionAcker = frame.acker

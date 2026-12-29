@@ -279,7 +279,7 @@ test("a comment with no label fails the run, and an earlier labels.jsonl keeps i
 // If this test fails because it is brittle, delete it.
 test("an --out inside a checkout exits 2, names the rule and reads nothing", async () => {
   const checkout = dir("checkout");
-  mkdirSync(path.join(checkout, ".jj"));
+  mkdirSync(path.join(checkout, ".jj", "repo"), { recursive: true });
   const { fetch, sent } = world();
   const run = io(fetch);
   const out = path.join(checkout, "work", "labels");

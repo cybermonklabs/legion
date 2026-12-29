@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/testgrpc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type Fault int
@@ -38,6 +39,9 @@ const (
 	OpenedCRCWrong
 	AADUnverified
 )
+
+// RefusalText is the message of each refusal that a test sets on the fake.
+const RefusalText = "refused by the fake Cloud KMS"
 
 type Server struct {
 	kmspb.UnimplementedKeyManagementServiceServer
@@ -83,13 +87,19 @@ func Start(t testing.TB) *Server {
 }
 
 func (s *Server) Client() *kmssign.Client {
-	client := &kmssign.Client{Options: []option.ClientOption{
+	client := &kmssign.Client{Timeout: testwait.PastTheRun, Options: []option.ClientOption{
 		option.WithEndpoint(s.addr),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
 	}}
 	s.t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// UnmakeableClient is a client that the Cloud KMS library cannot make, since path names no
+// credentials file. It fails before any call, and the library's error names path.
+func UnmakeableClient(path string) *kmssign.Client {
+	return &kmssign.Client{Options: []option.ClientOption{option.WithAuthCredentialsFile(option.ServiceAccount, path)}}
 }
 
 func (s *Server) AddVersion(version string, key *rsa.PrivateKey) {
@@ -229,7 +239,7 @@ func (s *Server) GetPublicKey(ctx context.Context, req *kmspb.GetPublicKeyReques
 	s.mu.Unlock()
 	switch {
 	case refusal != codes.OK:
-		return nil, status.Error(refusal, "refused by the fake Cloud KMS")
+		return nil, status.Error(refusal, RefusalText)
 	case fault == Hang:
 		<-ctx.Done()
 		return nil, status.FromContextError(ctx.Err()).Err()
@@ -280,7 +290,7 @@ func (s *Server) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRe
 		}
 	}
 	if refusal != codes.OK {
-		return nil, status.Error(refusal, "refused by the fake Cloud KMS")
+		return nil, status.Error(refusal, RefusalText)
 	}
 	if fault == Hang {
 		<-ctx.Done()

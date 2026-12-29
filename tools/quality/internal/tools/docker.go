@@ -8,23 +8,32 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 const dockerCleanupWait = 5 * time.Second
 
-func adapterCommand(ctx context.Context, dir string, docker bool, name string, args ...string) (output, error) {
+func adapterCommand(ctx context.Context, work run.Work, dir string, docker bool, name string, args ...string) (output, error) {
 	if docker {
-		return dockerRun(ctx, dir, args...)
+		return dockerRun(ctx, work, dir, args...)
 	}
-	return command(ctx, dir, nil, name, args...)
+	return command(ctx, work, dir, nil, name, args...)
 }
 
-func dockerRun(ctx context.Context, dir string, args ...string) (output, error) {
-	return dockerRunNamed(ctx, dir, "quality-"+strings.ToLower(rand.Text()), dockerCleanupWait, args...)
+func dockerRun(ctx context.Context, work run.Work, dir string, args ...string) (output, error) {
+	return dockerRunNamed(ctx, work, dir, "quality-"+strings.ToLower(rand.Text()), dockerCleanupWait, args...)
 }
 
-func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
-	return dockerRunWithCommand(ctx, command, dir, name, cleanupWait, args...)
+func dockerRunNamed(ctx context.Context, work run.Work, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
+	execDocker := func(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
+		step := work
+		if args[0] == "rm" {
+			step.Step = "docker-cleanup"
+		}
+		return command(ctx, step, dir, env, name, args...)
+	}
+	return dockerRunWithCommand(ctx, execDocker, dir, name, cleanupWait, args...)
 }
 
 type runCommand func(context.Context, string, []string, string, ...string) (output, error)
