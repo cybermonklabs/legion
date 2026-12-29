@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -157,6 +157,6 @@
+ 	var zero T
+ 	if acts {
+-		return zero, &ErrMayHaveActed{Err: err}
++		return zero, unavailable(err)
+ 	}
+ 	return zero, unavailable(err)
+ }

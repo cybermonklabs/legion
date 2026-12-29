@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -275,7 +275,7 @@
+ 			group, err := presence.ReadSessions(ctx, streams, valid[start:end])
+ 			if err != nil {
+-				return nil, err
++				continue
+ 			}
+ 			for id, held := range group {
+ 				result[id] = held
+ 			}

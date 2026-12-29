@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -151,7 +151,7 @@
+ 		}
+ 	} else if errors.Is(err, bus.ErrTooLarge) {
+ 		return answer, err
+-	} else if errors.Is(err, bus.ErrNobodyListens) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRoomsClosed) || bus.RequestUnsent(err) {
++	} else if errors.Is(err, bus.ErrNobodyListens) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRoomsClosed) {
+ 		return answer, unavailable(err)
+ 	}
+ 	var zero T

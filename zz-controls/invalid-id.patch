@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -260,7 +260,7 @@
+ 	result := make(map[string]presence.SessionPresence, len(ids))
+ 	valid := make([]string, 0, len(ids))
+ 	for _, id := range ids {
+-		if native.ValidNativeSessionID(id) {
++		if native.ValidNativeSessionID(id) || id != "" {
+ 			valid = append(valid, id)
+ 		} else {
+ 			result[id] = presence.SessionPresence{SessionID: id}

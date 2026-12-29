@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/envoybus/publish.go b/packages/envoy/envoybus/publish.go
+--- a/packages/envoy/envoybus/publish.go
++++ b/packages/envoy/envoybus/publish.go
+@@ -49,6 +49,6 @@
+ 	if publicationID == "" {
+ 		return StoredAck{}, ErrNoPublicationID
+ 	}
+-	ack, err := p.client.PublishStoredAck(ctx, subject, item, publicationID)
++	ack, err := p.client.PublishStoredAck(ctx, subject, item, bus.StoredMsgID(item))
+ 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: ack.Resent}, err
+ }

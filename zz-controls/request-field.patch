@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -164,6 +164,6 @@
+ // Follows lists the interest rows that follow subject.
+ func (s *DispatchSessions) Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
+-	request := listenerwire.InterestsListRequest{RequestID: rand.Text(), Subject: subject}
++	request := listenerwire.InterestsListRequest{RequestID: rand.Text()}
+ 	answer, err := callDispatch(ctx, s, native.DispatchEndpointInterestsList, request, false, listenerwire.DecodeInterestsListAnswer, func(a listenerwire.InterestsListAnswer) error {
+ 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
+ 	})

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/natsgrant/natsgrant.go b/packages/envoy/natsgrant/natsgrant.go
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -663,7 +663,7 @@
+ func session(sessionID, replies string) Permissions {
+ 	return built(Permissions{
+-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
++		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID), bus.DirectSendOriginSubject},
+ 		Subscribe: []string{
+ 			bus.DeliverSubject(sessionID),
+ 			contracts.AgentStreamControlSubject(sessionID),
+ 		},

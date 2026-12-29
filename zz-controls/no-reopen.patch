@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/envoybus/sessions.go b/packages/envoy/envoybus/sessions.go
+--- a/packages/envoy/envoybus/sessions.go
++++ b/packages/envoy/envoybus/sessions.go
+@@ -242,6 +242,6 @@
+ 		s.setPresenceState(err)
+ 		var refused *presence.Refused
+ 		if reopenRefused && errors.As(err, &refused) {
+-			_ = conn.Reopen(ctx)
++			_ = ctx.Err()
+ 		}
+ 	}
