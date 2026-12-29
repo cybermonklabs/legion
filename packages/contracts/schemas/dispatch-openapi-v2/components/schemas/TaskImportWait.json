@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "source_event_id": {
+      "type": "integer"
+    },
+    "waiting_on": {
+      "type": "string"
+    },
+    "wake_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "attempt",
+    "session",
+    "waiting_on",
+    "wake_at"
+  ],
+  "type": "object"
+}
