@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -189,6 +192,50 @@ func TestPushSubscriptionBelongsToTheSignedInPerson(t *testing.T) {
 	requirePushAnswer(t, pushTestRequest(t, rig.handler, http.MethodDelete, del, "bob", testServerURL, nil), 204, "")
 	if got := pushEndpoints(t, rig.database, "bob"); len(got) != 0 {
 		t.Errorf("Bob's DELETE left endpoints: %v", got)
+	}
+}
+
+// TestAPushDeviceIsSavedAgainWhileItsTableIsClosedToRequests: neither role of a request has a right on push_subscriptions, so
+// both saves and the delete have to work as the tables' owner. The second save has other keys, which an upsert reads back.
+func TestAPushDeviceIsSavedAgainWhileItsTableIsClosedToRequests(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{pushPublicKey: pushTestPublicKey})
+	storetest.TurnRowSecurityOn(t, rig.database)
+	for _, role := range []string{store.RequestRole, store.OpenRole} {
+		err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), "set local role "+role); err != nil {
+				t.Fatalf("work as %s: %v", role, err)
+			}
+			_, err := tx.Exec(t.Context(), `select from push_subscriptions`)
+			return err
+		})
+		if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Fatalf("%s reads push_subscriptions: %v, so this test proves nothing", role, err)
+		}
+	}
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secret [16]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		t.Fatal(err)
+	}
+	first, second := pushTestBody(pushTestEndpoint, "Phone"), pushTestBody(pushTestEndpoint, "Phone")
+	second["keys"] = map[string]string{"p256dh": pushBase64.EncodeToString(key.PublicKey().Bytes()), "auth": pushBase64.EncodeToString(secret[:])}
+	for _, body := range []map[string]any{first, second} {
+		requirePushAnswer(t, pushTestRequest(t, rig.handler, http.MethodPost, pushSubscriptionsPath, "alice", testServerURL, body), 200, "")
+		var p256dh, auth string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select p256dh, auth from push_subscriptions where login = 'alice'`).Scan(&p256dh, &auth); err != nil {
+			t.Fatal(err)
+		}
+		if want := body["keys"].(map[string]string); p256dh != want["p256dh"] || auth != want["auth"] {
+			t.Errorf("the device has the keys %q and %q, want %v", p256dh, auth, want)
+		}
+	}
+	requirePushAnswer(t, pushTestRequest(t, rig.handler, http.MethodDelete, pushSubscriptionsPath+"/"+pushTestEndpointID, "alice", testServerURL, nil), 204, "")
+	if got := pushEndpoints(t, rig.database, "alice"); len(got) != 0 {
+		t.Errorf("the delete left %v", got)
 	}
 }
 
