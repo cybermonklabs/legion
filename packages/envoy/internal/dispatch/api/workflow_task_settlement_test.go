@@ -30,6 +30,9 @@ type taskSettlementFixture struct {
 	team    string
 }
 
+// newTaskSettlementFixture holds settlementRepo for the rig's issue (holdSettlementRepository)
+// before it selects tasks and stores the pull's open head, whose repository GitHub's read verified:
+// a review names a pull only at such a head (ReviewInputPull).
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
@@ -1124,6 +1127,8 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 	}()
 	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
 		var prepared bool
+		// The relay claims the intent, renews the claim for the delivery it prepared, and then waits for
+		// its turn. It writes the first try only after that turn, so no column tells the two claims apart.
 		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) >= 2 from notice_claims where intent = $1`,
 			intent.ID).Scan(&prepared); err != nil {
 			t.Fatal(err)

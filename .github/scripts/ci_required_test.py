@@ -139,6 +139,63 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
 
+    def test_fence_inputs_select_only_the_model_from_its_package(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+            self.write(package + '/BUILD.bazel')
+            self.write(package + '/changed.go')
+        self.write(model + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/store/migrations/new.sql')
+        head = self.commit()
+        rows = f'''source file //{root}/store:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+sh_test rule //{model}:unrelated
+go_test rule //{root}/store:store_test
+'''
+        self.comparison(rows)
+        self.assertEqual([target, f'//{root}/store:store_test', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
+        self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
+        self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_missing_fence_package_does_not_hide_ordinary_tests(self):
+        package = 'packages/envoy/internal/dispatch/legion'
+        self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(package + '/fence.go')
+        head = self.commit()
+        rows = f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:unit\n'
+        self.comparison(rows)
+        self.assertIn(f'//{package}:unit', self.select(head, rows).stdout.splitlines())
+        self.assertNotIn('fencemodel', (self.root / 'query').read_text())
+
+    def test_shared_model_config_selects_exact_model_families_and_rejects_demotion(self):
+        dispatch = 'packages/envoy/internal/dispatch'
+        fence = dispatch + '/legion/fencemodel'
+        outbox = dispatch + '/outbox'
+        packages = ['tests/models', fence, outbox]
+        for package in packages:
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write('tests/models/manifest.json')
+        head = self.commit()
+        target = f'//{fence}:formal_model_dispatch_fence'
+        labels = [target, *(f'//{outbox}:' + name for name in (
+            'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
+            'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
+        ))]
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
+        rows += ''.join(f'sh_test rule {label}\n' for label in labels + [f'//{outbox}:other_test'])
+        self.comparison(rows)
+        self.assertEqual(sorted(labels), self.select(head, rows).stdout.splitlines())
+        self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        result = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
@@ -188,8 +245,8 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, mode=('required',))
         self.assertEqual(['//:unit', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
                           '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
-                          '//packages/envoy:code_rules_vet', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'], result.stdout.splitlines())
+                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         result.stdout.splitlines())
         expected = [f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
                     for module, version in sorted(modules.items()) for action in ('list', 'vet')]
         self.assertEqual(expected, log.read_text().splitlines())
@@ -203,7 +260,7 @@ service_test rule //packages/envoy/sub:smoke
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
         self.assertFalse(log.exists())
         result = self.select(head, rows, mode=('required',))
         self.assertEqual('', result.stdout)
@@ -321,7 +378,7 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, fails=True)
         self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
         self.assertFalse(log.exists())
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
 
     def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
         self.write('tools/go.mod')
@@ -339,6 +396,23 @@ service_test rule //packages/envoy/sub:smoke
         self.comparison('')
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_larger_checks_workspace_inputs_on_add_change_and_delete(self):
+        inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
+                  'packages/daemon/docker/worker.Dockerfile')
+        for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
+            for operation in ('add', 'change', 'delete'):
+                with self.subTest(path=path, operation=operation):
+                    if operation == 'delete':
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, operation)
+                    self.git('add', '-A', '--', path)
+                    self.git('commit', '-qm', 'fixture')
+                    head = self.git('rev-parse', 'HEAD')
+                    result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                    self.base = head
+                    self.assertEqual(['//bazel/go:check_go_work_sum'] if path in inputs else [], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
@@ -483,14 +557,17 @@ sh_test rule //pkg/new:moved
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_full_pr_runs_separately_and_staging_has_only_ci(self):
+    def test_only_larger_tests_run_separately_on_prs_and_staging_has_only_ci(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['ci'], list(required['jobs']))
         self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
-        for job_id, mode in [('full', 'affected'), ('larger', 'larger')]:
-            self.assertEqual('./.github/workflows/ci.yaml', full['jobs'][job_id]['uses'])
-            self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
+        self.assertEqual(['larger'], list(full['jobs']))
+        larger = full['jobs']['larger']
+        self.assertEqual('Larger package tests', larger['name'])
+        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
+        self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
         self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
@@ -506,7 +583,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Full selection checks the test inventory.', result.stdout)
+            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
