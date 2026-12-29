@@ -23,9 +23,9 @@ Every file that Lean writes for a module, every message and every error has to b
 wrongly. A comparison of nothing counts as unknown, and so does an edit after which no module but the changed ones differs from
 nothing where `losses.py` says that one does.
 
-DIR/rows.json has all that was found, and DIR/table.md the same for a reader. It fails if a program's result is another one for any edit, if an edit was not judged or
-makes other modules compile than `losses.py` says, if the controls find no edit of some kind, and if a program compiled a module
-that Lake kept, except for the one reason that `WHOLE` stands for.
+DIR/rows.json has all that was found, and DIR/table.md the same for a reader. It fails if a program's result is another one for
+any edit, if an edit was not judged or makes other modules compile than `losses.py` says, if the controls find no edit of some
+kind, and if a program compiled a module that Lake kept, except for the one reason that `WHOLE` stands for.
 """
 
 import argparse
@@ -249,6 +249,7 @@ class Build:
     seconds: float
     said: str
     restored: set
+    raw: dict
 
     def stopped(self):
         """Why this build can't be judged, if it can't."""
@@ -325,7 +326,7 @@ class Program:
         raw = {"built": built(self.tree), "errors": errors(done, self.tree)}
         if self.is_lake:
             ran, restored = decided(log), set()
-        return Build(ran, None if self.is_lake else has(done), by_module(self.tree, raw), done.returncode, took, done.stdout + done.stderr, restored)
+        return Build(ran, None if self.is_lake else has(done), by_module(self.tree, raw), done.returncode, took, done.stdout + done.stderr, restored, raw)
 
 
 @dataclasses.dataclass
