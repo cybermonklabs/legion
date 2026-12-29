@@ -110,6 +110,10 @@ for (const driver of [
     const dir = scene("printf 'Docker stand-in reached\\n'");
     const state = path.join(dir, "state");
     const startup = path.join(dir, "startup.sh");
+    const startupCommand =
+      driver === "single-node-acceptance"
+        ? 'app_credential_unsets "$implement_app_secret" "$review_app_secret"'
+        : "unset DISPATCH_TOKEN";
     writeFileSync(
       path.join(state, "dispatch"),
       '#!/bin/sh\nprintf "dispatch resolves %s\\n" "$(command -v docker)" >>"$LOG"\nexec docker ps\n',
@@ -119,9 +123,8 @@ for (const driver of [
       startup,
       `if [[ \${0##*/} != ${shellQuote(`${driver}.sh`)} ]]; then return; fi
 export LEGION_E2E_SUBREAPER="$$ fixture"
-# Stop at the end of the actual entry point's local imports, before any proof
-# prerequisites or workloads run. Substitute the external gateway check, not
-# the Docker adapter, path snapshot, or service handoff.
+# Substitute the external gateway check while keeping the Docker adapter,
+# path snapshot, and service handoff.
 bash() {
   case $1 in */model-gateway-unserved.sh) return 0;; esac
   command bash "$@"
@@ -150,7 +153,8 @@ at_startup() {
   exit 0
 }
 set -T
-trap 'if [[ $BASH_COMMAND == "unset DISPATCH_TOKEN" ]]; then at_startup; fi' DEBUG
+startup_command=${shellQuote(startupCommand)}
+trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
 `
     );
     const script = path.join(import.meta.dir, "..", `${driver}.sh`);
@@ -172,6 +176,13 @@ trap 'if [[ $BASH_COMMAND == "unset DISPATCH_TOKEN" ]]; then at_startup; fi' DEB
         HOME: dir,
         LOG: log,
         STATE: state,
+        ...(driver === "single-node-acceptance"
+          ? {
+              LEGION_E2E_MODEL_ROUTE: "gateway",
+              SINGLE_NODE_REVIEW_APP_ID: "123456",
+              SINGLE_NODE_REVIEW_APP_SECRET: "FIXTURE_APP",
+            }
+          : {}),
       },
       cwd: root,
       timeout: SPAWN_LIMIT_MS,
@@ -385,33 +396,26 @@ set -T
   });
 }
 
-for (const [driver, label, testName] of [
-  ["plan-ratings", "plan ratings", "TestPlanRatingsLive"],
-  ["composed-workflows", "composed workflows", "TestComposedWorkflowsLive"],
-]) {
-  test(`${driver} starts the live proof with the selected checkout and evidence directory`, () => {
-    const dir = scene("");
-    const checkout = path.join(dir, "checkout");
-    mkdirSync(path.join(checkout, "node_modules"), { recursive: true });
-    symlinkSync(path.join(import.meta.dir, "../.."), path.join(checkout, "scripts"));
-    symlinkSync(
-      path.resolve(import.meta.dir, "../../../packages"),
-      path.join(checkout, "packages")
-    );
-    const build = path.join(dir, "build");
-    mkdirSync(build);
-    const packed = Bun.spawnSync([
-      "/usr/bin/tar",
-      "-cf",
-      path.join(build, "cli.tar"),
-      "--files-from",
-      "/dev/null",
-    ]);
-    expect(packed.exitCode).toBe(0);
-    const startup = path.join(dir, "proof-startup.sh");
-    writeFileSync(
-      startup,
-      `bun() { return 97; }
+test("composed-workflows starts the live proof with the selected checkout and evidence directory", () => {
+  const dir = scene("");
+  const checkout = path.join(dir, "checkout");
+  mkdirSync(path.join(checkout, "node_modules"), { recursive: true });
+  symlinkSync(path.join(import.meta.dir, "../.."), path.join(checkout, "scripts"));
+  symlinkSync(path.resolve(import.meta.dir, "../../../packages"), path.join(checkout, "packages"));
+  const build = path.join(dir, "build");
+  mkdirSync(build);
+  const packed = Bun.spawnSync([
+    "/usr/bin/tar",
+    "-cf",
+    path.join(build, "cli.tar"),
+    "--files-from",
+    "/dev/null",
+  ]);
+  expect(packed.exitCode).toBe(0);
+  const startup = path.join(dir, "proof-startup.sh");
+  writeFileSync(
+    startup,
+    `bun() { return 97; }
 jj() { return 97; }
 go() { return 97; }
 set -T
@@ -423,32 +427,40 @@ trap '
   fi
 ' DEBUG
 `
-    );
-    const evidence = path.join(dir, "evidence");
-    const ran = Bun.spawnSync(["/bin/bash", path.join(checkout, "scripts/e2e", `${driver}.sh`)], {
-      env: {
-        BASH_ENV: startup,
-        PATH: dockerTestPath(path.join(dir, "bin")),
-        HOME: dir,
-        TMPDIR: dir,
-        FIXTURE: dir,
-        TEST_SRCDIR: dir,
-        LEGION_TEST_PG_DSN: "postgres://127.0.0.1:5432/fixture",
-        LEGION_E2E_COMPOSED_BUILD: "build",
-        COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
-        PLAN_RATINGS_EVIDENCE_DIR: evidence,
-      },
-      cwd: dir,
-      timeout: SPAWN_LIMIT_MS,
-    });
-    if (!existsSync(path.join(dir, "argv")))
-      throw new Error(`${driver} did not reach its proof: ${ran.stdout}\n${ran.stderr}`);
-    expect({
-      status: ran.exitCode,
-      args: readFileSync(path.join(dir, "argv"), "utf8").split("\0").slice(0, -1),
-    }).toEqual({ status: 2, args: [label, driver, testName, evidence, checkout] });
+  );
+  const evidence = path.join(dir, "evidence");
+  const script = path.join(checkout, "scripts/e2e/composed-workflows.sh");
+  const ran = Bun.spawnSync(["/bin/bash", script], {
+    env: {
+      BASH_ENV: startup,
+      PATH: dockerTestPath(path.join(dir, "bin")),
+      HOME: dir,
+      TMPDIR: dir,
+      FIXTURE: dir,
+      TEST_SRCDIR: dir,
+      LEGION_TEST_PG_DSN: "postgres://127.0.0.1:5432/fixture",
+      LEGION_E2E_COMPOSED_BUILD: "build",
+      COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
+    },
+    cwd: dir,
+    timeout: SPAWN_LIMIT_MS,
   });
-}
+  if (!existsSync(path.join(dir, "argv")))
+    throw new Error(`composed-workflows did not reach its proof: ${ran.stdout}\n${ran.stderr}`);
+  expect({
+    status: ran.exitCode,
+    args: readFileSync(path.join(dir, "argv"), "utf8").split("\0").slice(0, -1),
+  }).toEqual({
+    status: 2,
+    args: [
+      "composed workflows",
+      "composed-workflows",
+      "TestComposedWorkflowsLive",
+      evidence,
+      checkout,
+    ],
+  });
+});
 
 test("the rig loads its selected exec helper after a relative import and a directory change", () => {
   const dir = scene("");

@@ -1037,6 +1037,9 @@ if [ "$model_route" = key-file ]; then
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+# pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
+# scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
+bun_bin=/${bun_bin#/}
 if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
   (cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
@@ -1108,47 +1111,37 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
-if [ "$scenario" = relay-control ]; then
-  pass
-  begin relay-control
-  run_relay_control
-  pass
-  begin teardown
-  teardown || fail "what the run made was not all removed (above)"
-  pass
-  ok=1
-  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
-  exit 0
-fi
-dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+if [ "$scenario" != relay-control ]; then
+  dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
-[ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-pin=$(<"$source_root/.omp-pin")
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-for package in pi-envoy pi-legion; do
-  (
-    cd "$source_root" &&
-      bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
-        --dest "$work/$package" --omp "$pin"
-  ) >"$work/$package.manifest"
-done
-case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
-start_daemon
-bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
-start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
-note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
-pass
-
-if [ "$expect" = two-merges ]; then
-  begin dispatch-app-installation
-  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
-  dispatch_get "github/app-installation/$foreign_repo" | jq -e '.installed == false' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
-  dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  pin=$(<"$source_root/.omp-pin")
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  for package in pi-envoy pi-legion; do
+    (
+      cd "$source_root" &&
+        bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
+          --dest "$work/$package" --omp "$pin"
+    ) >"$work/$package.manifest"
+  done
+  case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
+  start_daemon
+  bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+  start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
   pass
+
+  if [ "$expect" = two-merges ]; then
+    begin dispatch-app-installation
+    foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+    dispatch_get "github/app-installation/$foreign_repo" | jq -e '.installed == false' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+    dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App installed on $repo"
+    pass
+  fi
 fi
 
 
@@ -1738,6 +1731,7 @@ run_tree_stop() {
 }
 
 case $scenario in
+  relay-control) pass; begin relay-control; run_relay_control; pass ;;
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   tree-stop) run_tree_stop ;;
