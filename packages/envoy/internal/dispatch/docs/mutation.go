@@ -2029,7 +2029,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		outcome.UnguardedBlocks = unguarded
 		err = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-			return pmdoc.UpdateDocumentBlocks(txn, fragment, write.valid.Sparse(), write.batch.blockRuns(current.Node()))
+			return write.updateDocument(txn, fragment, current.Node())
 		})
 		return write.valid, err
 	})
@@ -2062,6 +2062,20 @@ type batchTableAnchor struct {
 
 func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
+}
+
+func (w *batchWrite) updateDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, held *pmdoc.Node) error {
+	strictRefused := false
+	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		if element, ok := child.(*crdt.YXmlElement); ok {
+			strictRefused = pmdoc.TransactionReaderRefuses(element)
+		}
+		return !strictRefused
+	})
+	if strictRefused {
+		return pmdoc.UpdateDocument(txn, fragment, w.valid, held)
+	}
+	return pmdoc.UpdateDocumentBlocks(txn, fragment, w.valid.Sparse(), w.batch.blockRuns(held))
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
@@ -2157,7 +2171,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return pmdoc.ValidDocument{}, err
 		}
 		err = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-			return pmdoc.UpdateDocumentBlocks(txn, fragment, write.valid.Sparse(), write.batch.blockRuns(current.Node()))
+			return write.updateDocument(txn, fragment, current.Node())
 		})
 		return write.valid, err
 	})
