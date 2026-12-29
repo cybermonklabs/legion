@@ -1876,7 +1876,7 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 	}
 	kept := make(map[string]int64, len(listed))
 	for _, issue := range listed {
-		if issue.HandedOver && issue.Status != "done" && !dispatch.Parked(issue.Status) {
+		if issue.HandedOver && issue.Status != "done" {
 			kept[issue.Key] = issue.LastSeq
 		}
 	}
