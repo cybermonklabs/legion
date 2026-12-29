@@ -811,7 +811,7 @@ BROWSER_SPLIT_SPECS = {
         "size": "small",
         "workers": 2,
         "shards": [
-            2209,
+            2222,
         ],
     },
     "e2e/ask-card-rewrite.e2e.ts": {
