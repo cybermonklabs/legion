@@ -576,7 +576,7 @@ export class OrderWorld {
       }
       if (!isAnswered) {
         isAnswered = true;
-        const state = this.key();
+        const state = this.key(1);
         if (answered.has(state)) return "played before";
         answered.add(state);
       }
@@ -604,7 +604,7 @@ export class OrderWorld {
     this.judge.ended(overAt, this.#until !== undefined && overAt < this.#until.receipts);
   }
 
-  key(): string {
+  key(grain = 100): string {
     const { service, judge, calls } = this;
     const { inputs: _, ...role } = this.#actor.role;
     const flights = calls.all
@@ -648,20 +648,21 @@ export class OrderWorld {
       this.#inside,
       this.#until,
       this.#arePagesSlow,
+      grain === 1 ? service.past : undefined,
     ];
     return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
-      this.#plain(name, value, role.calls)
+      this.#plain(name, value, role.calls, grain)
     );
   }
 
-  #plain(name: string, value: unknown, calls: number): unknown {
+  #plain(name: string, value: unknown, calls: number, grain: number): unknown {
     if (typeof value === "bigint") {
       return value > 1_000_000n ? `e${value - this.service.epoch}` : `n${value}`;
     }
     if (typeof value === "number") {
       if (name === "call" || name === "calls" || name === "ask") return calls - value;
       if (value <= START_MS / 2) return Number.isFinite(value) ? value : String(value);
-      return `t${Math.max(-900, Math.round((value - this.#now) / 100) / 10)}`;
+      return `t${Math.max(-900, (Math.round((value - this.#now) / grain) * grain) / 1000)}`;
     }
     if (value instanceof Map) return [...value];
     if (value instanceof Set) return [...value];
