@@ -255,57 +255,103 @@ func experimentFilePath(file telemetry.ExperimentMergeFile) *string {
 // whose facts give no reason.
 const experimentNoFileReason = "the merge facts give no reason for this file"
 
-// experimentChangedPaths lists, by path, the files that hold a proof declaration or that the facts
-// did not count whole, or none. A path's reason is null where the proof rule read the file, which
-// the facts counted whole, and otherwise says why the file's kind is unknown: the facts' reason for
-// the file, or experimentNoFileReason where they give none.
-func experimentChangedPaths(files []telemetry.ExperimentMergeFile) []experimentChangedPathRead {
-	sorted := slices.SortedStableFunc(slices.Values(files), func(left, right telemetry.ExperimentMergeFile) int {
-		return strings.Compare(deref(experimentFilePath(left)), deref(experimentFilePath(right)))
-	})
-	var paths []experimentChangedPathRead
-	for _, file := range sorted {
-		path := experimentFilePath(file)
-		if path == nil || file.Complete && !slices.ContainsFunc(file.Declarations, experimentProofDeclaration) {
-			continue
+func experimentChangedPaths(rows []telemetry.ExperimentMergeFact) []experimentChangedPathRead {
+	byPath := map[string]*string{}
+	for _, row := range rows {
+		for _, file := range row.Files {
+			path := experimentFilePath(file)
+			if path == nil || file.Complete && !slices.ContainsFunc(file.Declarations, experimentProofDeclaration) {
+				continue
+			}
+			if file.Complete {
+				byPath[*path] = nil
+				continue
+			}
+			reason, listed := byPath[*path]
+			if !listed || reason != nil && file.Reason != "" && (*reason == "" || file.Reason < *reason) {
+				byPath[*path] = new(file.Reason)
+			}
 		}
-		changed := experimentChangedPathRead{Path: *path}
-		if !file.Complete {
-			changed.Reason = new(cmp.Or(file.Reason, experimentNoFileReason))
+	}
+	var paths []experimentChangedPathRead
+	for _, path := range slices.Sorted(maps.Keys(byPath)) {
+		changed := experimentChangedPathRead{Path: path}
+		if reason := byPath[path]; reason != nil {
+			changed.Reason = new(cmp.Or(*reason, experimentNoFileReason))
 		}
 		paths = append(paths, changed)
 	}
 	return paths
 }
 
+func experimentAgreedKind(rows []telemetry.ExperimentMergeFact) (string, *experimentMergeGap) {
+	first := rows[0]
+	kind, gap := experimentKindOf(first.Evidence, first.Files)
+	disagrees := false
+	for _, row := range rows[1:] {
+		eachKind, eachGap := experimentKindOf(row.Evidence, row.Files)
+		if eachKind != kind {
+			disagrees = true
+		} else if experimentNumberCompare(eachGap, gap) < 0 {
+			gap = eachGap
+		}
+	}
+	if disagrees {
+		return experimentMergeUnknown, new(experimentGapFit)
+	}
+	return kind, gap
+}
+
+type experimentCommitKey struct {
+	repositoryID uint64
+	sha          string
+}
+
+type experimentRevision struct {
+	key  experimentCommitKey
+	repo string
+	rows []telemetry.ExperimentMergeFact
+}
+
+func experimentRevisions(rows []telemetry.ExperimentMergeFact) []experimentRevision {
+	bySHA := map[experimentCommitKey][]telemetry.ExperimentMergeFact{}
+	for _, row := range rows {
+		key := experimentCommitKey{repositoryID: *row.RepositoryID, sha: deref(row.SHA)}
+		bySHA[key] = append(bySHA[key], row)
+	}
+	revisions := make([]experimentRevision, 0, len(bySHA))
+	for _, key := range slices.SortedFunc(maps.Keys(bySHA), func(left, right experimentCommitKey) int {
+		return cmp.Or(cmp.Compare(left.repositoryID, right.repositoryID), strings.Compare(left.sha, right.sha))
+	}) {
+		group := bySHA[key]
+		repo := group[0].Repo
+		for _, row := range group[1:] {
+			repo = min(repo, row.Repo)
+		}
+		revisions = append(revisions, experimentRevision{key: key, repo: repo, rows: group})
+	}
+	return revisions
+}
+
 type experimentMergeOf struct {
-	fact     telemetry.ExperimentMergeFact
+	experimentRevision
 	number   *int
 	mergedAt *time.Time
 	matched  bool
 }
 
 func experimentAttribute(rows []telemetry.ExperimentMergeFact) []experimentMergeOf {
-	bySHA := map[experimentCommitKey][]telemetry.ExperimentMergeFact{}
-	var order []experimentCommitKey
-	for _, row := range rows {
-		key := experimentCommitKey{repo: row.Repo, sha: deref(row.SHA)}
-		if _, held := bySHA[key]; !held {
-			order = append(order, key)
-		}
-		bySHA[key] = append(bySHA[key], row)
-	}
-	merges := make([]experimentMergeOf, 0, len(order))
+	revisions := experimentRevisions(rows)
+	merges := make([]experimentMergeOf, 0, len(revisions))
 	type pull struct {
-		repo   string
-		number int
+		repositoryID uint64
+		number       int
 	}
 	pulls := map[pull]int{}
-	for _, key := range order {
-		group := bySHA[key]
+	for _, revision := range revisions {
 		numbers, times := map[int]bool{}, map[time.Time]bool{}
 		named := true
-		for _, row := range group {
+		for _, row := range revision.rows {
 			if row.PR == nil || *row.PR == 0 {
 				named = false
 			} else {
@@ -315,10 +361,10 @@ func experimentAttribute(rows []telemetry.ExperimentMergeFact) []experimentMerge
 				times[row.MergedAt.UTC()] = true
 			}
 		}
-		merge := experimentMergeOf{fact: group[0]}
+		merge := experimentMergeOf{experimentRevision: revision}
 		if named && len(numbers) == 1 {
 			merge.number = new(slices.Collect(maps.Keys(numbers))[0])
-			pulls[pull{key.repo, *merge.number}]++
+			pulls[pull{revision.key.repositoryID, *merge.number}]++
 		}
 		if len(times) == 1 {
 			merge.mergedAt = new(slices.Collect(maps.Keys(times))[0])
@@ -327,44 +373,36 @@ func experimentAttribute(rows []telemetry.ExperimentMergeFact) []experimentMerge
 		merges = append(merges, merge)
 	}
 	for index := range merges {
-		if number := merges[index].number; number != nil && pulls[pull{merges[index].fact.Repo, *number}] > 1 {
-			merges[index].matched = false
+		merge := &merges[index]
+		if number := merge.number; number != nil && pulls[pull{merge.key.repositoryID, *number}] > 1 {
+			merge.matched = false
 		}
 	}
 	return merges
 }
 
 type experimentCommitOf struct {
-	fact        telemetry.ExperimentMergeFact
+	experimentRevision
 	direct      bool
 	committedAt *time.Time
-	files       []telemetry.ExperimentMergeFile
 }
 
 func experimentCommits(rows []telemetry.ExperimentMergeFact) []experimentCommitOf {
-	bySHA := map[experimentCommitKey]*experimentCommitOf{}
-	times := map[experimentCommitKey]map[time.Time]bool{}
-	var order []experimentCommitKey
-	for _, row := range rows {
-		sha := experimentCommitKey{repo: row.Repo, sha: deref(row.SHA)}
-		commit, held := bySHA[sha]
-		if !held {
-			commit = &experimentCommitOf{fact: row, direct: true, files: row.Files}
-			bySHA[sha], times[sha] = commit, map[time.Time]bool{}
-			order = append(order, sha)
+	revisions := experimentRevisions(rows)
+	commits := make([]experimentCommitOf, 0, len(revisions))
+	for _, revision := range revisions {
+		commit := experimentCommitOf{experimentRevision: revision, direct: true}
+		times := map[time.Time]bool{}
+		for _, row := range revision.rows {
+			commit.direct = commit.direct && deref(row.PRState) == experimentDirectPush
+			if row.CommittedAt != nil {
+				times[row.CommittedAt.UTC()] = true
+			}
 		}
-		commit.direct = commit.direct && deref(row.PRState) == experimentDirectPush
-		if row.CommittedAt != nil {
-			times[sha][row.CommittedAt.UTC()] = true
+		if len(times) == 1 {
+			commit.committedAt = new(slices.Collect(maps.Keys(times))[0])
 		}
-	}
-	commits := make([]experimentCommitOf, 0, len(order))
-	for _, sha := range order {
-		commit := bySHA[sha]
-		if len(times[sha]) == 1 {
-			commit.committedAt = new(slices.Collect(maps.Keys(times[sha]))[0])
-		}
-		commits = append(commits, *commit)
+		commits = append(commits, commit)
 	}
 	return commits
 }
@@ -375,9 +413,6 @@ func experimentDeliveredGap(repositories []string, reason string) experimentDeli
 		Pulls: []experimentMergeRead{}, Commits: []experimentCommitRead{},
 	}
 }
-
-// experimentCommitKey names one commit: a SHA is a repository's.
-type experimentCommitKey struct{ repo, sha string }
 
 // experimentSegmentKey names a segment of a launch: the measure, the registration's version and the
 // repository it reads. Its coverage row and its merges and commits share it.
@@ -667,14 +702,14 @@ func experimentMergesOf(project, id string, answers []experimentMergeAnswer, fro
 		}
 		kind, gap := experimentMergeUnknown, new(experimentGapAttribution)
 		if merge.matched {
-			kind, gap = experimentKindOf(merge.fact.Evidence, merge.fact.Files)
+			kind, gap = experimentAgreedKind(merge.rows)
 		}
 		if gap != nil {
 			gaps[*gap]++
 		}
 		delivered.Pulls = append(delivered.Pulls, experimentMergeRead{
-			Repo: merge.fact.Repo, Number: merge.number, SHA: deref(merge.fact.SHA), MergedAt: *merge.mergedAt, Kind: kind,
-			ChangedPaths: experimentChangedPaths(merge.fact.Files),
+			Repo: merge.repo, Number: merge.number, SHA: merge.key.sha, MergedAt: *merge.mergedAt, Kind: kind,
+			ChangedPaths: experimentChangedPaths(merge.rows),
 		})
 	}
 	slices.SortStableFunc(delivered.Pulls, func(left, right experimentMergeRead) int {
@@ -686,12 +721,12 @@ func experimentMergesOf(project, id string, answers []experimentMergeAnswer, fro
 		if commit.committedAt != nil && (commit.committedAt.Before(from) || !commit.committedAt.Before(to)) {
 			continue
 		}
-		kind, _ := experimentKindOf(commit.fact.Evidence, commit.files)
+		kind, _ := experimentAgreedKind(commit.rows)
 		switch {
 		case commit.direct && kind != experimentMergeOther && commit.committedAt != nil:
 			delivered.Commits = append(delivered.Commits, experimentCommitRead{
-				Repo: commit.fact.Repo, SHA: deref(commit.fact.SHA), CommittedAt: *commit.committedAt, Kind: kind,
-				ChangedPaths: experimentChangedPaths(commit.files),
+				Repo: commit.repo, SHA: commit.key.sha, CommittedAt: *commit.committedAt, Kind: kind,
+				ChangedPaths: experimentChangedPaths(commit.rows),
 			})
 		case !commit.direct && kind != experimentMergeOther:
 			gaps[experimentGapUnresolved]++

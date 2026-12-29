@@ -172,7 +172,7 @@ func (r *Reader) ExperimentMergeFacts(ctx context.Context, project, experimentID
 		RepositoryID        *uint64               `json:"repository_id"`
 		Repo                string                `json:"repo"`
 		Version             string                `json:"version"`
-		RunAt               storedTime            `json:"run_at"`
+		RunAt               storedInstant         `json:"run_at"`
 		CoveredFrom         storedInstant         `json:"covered_from"`
 		CoveredUntil        storedInstant         `json:"covered_until"`
 		ExtendedAt          storedInstant         `json:"extended_at"`
@@ -182,8 +182,8 @@ func (r *Reader) ExperimentMergeFacts(ctx context.Context, project, experimentID
 		FirstParent         *string               `json:"first_parent"`
 		PR                  *uint64               `json:"pr"`
 		PRState             *string               `json:"pr_state"`
-		MergedAt            storedTime            `json:"merged_at"`
-		CommittedAt         storedTime            `json:"committed_at"`
+		MergedAt            storedInstant         `json:"merged_at"`
+		CommittedAt         storedInstant         `json:"committed_at"`
 		Evidence            *string               `json:"evidence"`
 		Files               []ExperimentMergeFile `json:"files"`
 	}
@@ -209,7 +209,7 @@ func (r *Reader) ExperimentMergeFacts(ctx context.Context, project, experimentID
 
 // storedInstant decodes a time the merge facts give either as Unix milliseconds or as a
 // DateTime64(3, 'UTC') column, NULL as nil.
-type storedInstant struct{ at *time.Time }
+type storedInstant struct{ storedTime }
 
 func (s *storedInstant) UnmarshalJSON(data []byte) error {
 	var ms int64
@@ -221,12 +221,7 @@ func (s *storedInstant) UnmarshalJSON(data []byte) error {
 		s.at = new(time.UnixMilli(ms).UTC())
 		return nil
 	}
-	var text storedTime
-	if err := json.Unmarshal(data, &text); err != nil {
-		return err
-	}
-	s.at = text.at
-	return nil
+	return s.storedTime.UnmarshalJSON(data)
 }
 
 // storedText decodes a column the store may give as text or as a number, such as a registration

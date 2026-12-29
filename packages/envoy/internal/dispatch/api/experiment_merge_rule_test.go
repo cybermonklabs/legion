@@ -46,7 +46,7 @@ func TestEachMergeHasTheKindOfItsSharedProofRuleCase(t *testing.T) {
 		t.Fatalf("read %s: %v", experimentProofRuleCases, err)
 	}
 	kinds := map[string]string{
-		"proof": experimentMergeProof, "proofChange": experimentMergeProofChange, "other": experimentMergeOther, "unknown": experimentMergeUnknown,
+		"proof": "proof", "proofChange": "proof_change", "other": "other", "unknown": "unknown",
 	}
 	if len(cases) != 64 {
 		t.Fatalf("UNKNOWN: %s holds %d cases, want the 64 of the prototype's file", experimentProofRuleCases, len(cases))
@@ -60,7 +60,7 @@ func TestEachMergeHasTheKindOfItsSharedProofRuleCase(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			t.Parallel()
 			kind, gap := experimentKindOf(&tc.Evidence, tc.Files)
-			if kind != want || (gap != nil) != (kind == experimentMergeUnknown) {
+			if kind != want || (gap != nil) != (want == "unknown") {
 				gapText := "none"
 				if gap != nil {
 					gapText = experimentGapWords[*gap](1)
@@ -112,7 +112,7 @@ func TestAMergeWhoseEvidenceTheRuleCannotReadIsUnknownWithItsGap(t *testing.T) {
 		{"version 4's incomplete", new("incomplete"), "[" + falls + "]", experimentMergeUnknown, unrecognized},
 		{"version 4's no_proof_path", new("no_proof_path"), "[]", experimentMergeUnknown, unrecognized},
 		{"a future format", new("future_format"), "[" + falls + "]", experimentMergeUnknown, unrecognized},
-		{"rows that disagree", new("disagree"), "[" + falls + "]", experimentMergeUnknown, unrecognized},
+		{"a marker that the scoped read never sends", new("disagree"), "[" + falls + "]", "unknown", unrecognized},
 		{"empty evidence", new(""), "[" + falls + "]", experimentMergeUnknown, unrecognized},
 		{"no evidence", nil, "[" + falls + "]", experimentMergeUnknown, unrecognized},
 		{"an incomplete file list", new("declarations_incomplete"), "[" + falls + "]", experimentMergeUnknown,

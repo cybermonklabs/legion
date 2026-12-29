@@ -14,7 +14,7 @@ bun scripts/e2e/experiment-parity.ts \
 # → "PASS experiment-parity: 7 verdicts EQUAL over <n> compared members", exit 0
 ```
 
-Runs on any host with `bun` that reaches both bases over HTTP.
+Use the Bun release pinned in `.bun-version` on a host that reaches both bases over HTTP.
 It starts nothing: both servers are already running, and the script only reads them.
 
 The read is `GET /api/v2/projects/{project}/activity/experiments/{label}`, with `from` and `to` as a half-open UTC window and `include` as given.
@@ -59,10 +59,14 @@ Each item below names an input and its default, then what it means.
 ## What the script compares
 
 Numbers, booleans and identifiers compare exactly.
-A timestamp compares as an instant, to the nanosecond, so `2026-12-27T00:59:38Z` equals `2026-12-27T00:59:38.000Z`;
-the `version` of `sources.sessions` and `sources.calls` is a time and compares the same way.
+Numeric comparison uses the original JSON number tokens, so distinct 64-bit integer values stay distinct and equivalent decimal spellings compare equal.
+Timestamps compare as instants to the nanosecond.
+For example, `2026-12-27T00:59:38Z` equals `2026-12-27T00:59:38.000Z`.
+The `version` of `sources.sessions`, `sources.calls`, `sources.grades` and `sources.record` is a time and compares the same way.
 The `version` of `sources.merges` is the store's opaque publication identifier and compares as text, even where it reads as a time.
 Each `sources.*.published_at` is a time and compares as an instant, in the verdict of its source.
+Each response's `window.from` and `window.to` must match the requested instants.
+Two responses that agree on a different window fail the `item` verdict.
 A member present in one answer and absent from the other differs,
 except the members that the script checks on each side alone, below.
 
@@ -143,7 +147,13 @@ A merges answer read from more than one publication of the merge facts, or from 
 so `merges` is `UNKNOWN` even when both servers are right.
 With two publications, each server sends the newest one's `version` and the oldest one's `published_at` beside that reason,
 so a window that one side reads from two publications and the other from one is `UNKNOWN` too, never `DIFFERENT`.
+With a matching cutoff, two answers with no comparable payload leave that source `UNKNOWN`.
+Matching publication metadata, null values and empty containers alone provide no payload evidence.
+At least one matching number, boolean or nonempty string inside the payload suffices for this check, including a numeric zero or a reason for an unavailable value.
+Empty arrays in a populated payload still compare by their JSON pointers.
+A payload member present on only one side gives `DIFFERENT` when the cutoff holds.
 `per_proof` stays `UNKNOWN` while `sessions`, `calls` or `merges` is `UNKNOWN` or its cutoff does not hold.
+With comparable sources, `per_proof` also needs a matching payload value for `EQUAL`.
 
 `grades` and `record` always compare, against the state that `--expect` names, and the two servers must agree.
 Each of these fails the verdict as `DIFFERENT`, with its cause:
@@ -154,23 +164,24 @@ Each of these fails the verdict as `DIFFERENT`, with its cause:
 
 - `unavailable` is expected, and a side sends a value
 
-- a side sends no value and a null reason
+- a side sends no value and gives no nonempty reason
 
 - one side sends a number, such as 0, where the other sends null
 
 A value of `record` is a reading or a `sources.record.version`.
-A null `record` takes its reason from `sources.record.reason`, so a null `record` with that reason is `unavailable`, not a null value with a null reason.
+A null `record` is `unavailable` when `sources.record.reason` gives a nonempty explanation.
 A `record` object takes its reason from `record.reason`, and one that gives readings and a reason fails.
 
 `grades` is `{measures, reason}`, with one item of `measures` for each measure.
 A value of `grades` is a count of `before` or of an item of `runs` that is not null, or an `added` that is not null.
 A run's counts are `build_functions`, `build_proofs`, `build_links` and `points`.
-`grades` with no value takes its reason from `grades.reason`, and a null `grades` from `sources.grades.reason`.
+A null `grades` takes its reason from `sources.grades.reason`, and an empty `measures` list takes its reason from `grades.reason`.
+When measures are present and none has a known value, each measure gives its own reason.
 On each side, whatever `--expect` names, each null of the grades needs its own reason:
 
-- a null count of `before` or of an item of `runs` needs that run's `reason`
+- a null count of `before` or of an item of `runs` needs a nonempty reason on that run
 
-- a null `added` needs the measure's `reason`
+- a null or absent `added` needs a nonempty reason on the same measure
 
 - a null field of `added` needs the measure's `reason`, and that reason must name the field,
   so an `added.build_functions` that is null under a reason that names only `points` fails

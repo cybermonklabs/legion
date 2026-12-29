@@ -433,12 +433,13 @@ func experimentGradeReadReason(err error) string {
 	return "the store's scoped grade read failed: " + err.Error()
 }
 
-// experimentGradesListedAt is the newest listing time of the window's grade read, or the zero time.
-func experimentGradesListedAt(read experimentGradeRead) time.Time {
+func experimentGradesListedAt(grades experimentGradesRead) time.Time {
 	var newest time.Time
-	for _, fact := range read.facts() {
-		if fact.Kind == "coverage" && fact.ListedAt != nil && fact.ListedAt.After(newest) {
-			newest = *fact.ListedAt
+	for _, measure := range grades.Measures {
+		for _, listing := range measure.Coverage {
+			if listing.ListedAt != nil && listing.ListedAt.After(newest) {
+				newest = *listing.ListedAt
+			}
 		}
 	}
 	return newest
@@ -464,7 +465,12 @@ func (s *server) experimentGradesRead(ctx context.Context, project, id string, f
 	window := read(from, to)
 	before := read(from.Add(-experimentGradesBeforeDays*24*time.Hour), from)
 	grades := experimentGradesOf(project, id, window, before, from, to)
-	listed := experimentGradesListedAt(window)
-	return grades, experimentSourceRead{ObservedAt: &observed, Version: experimentPublication(listed), PublishedAt: experimentPublishedAt(listed),
-		Reason: grades.Reason}
+	listed := experimentGradesListedAt(grades)
+	source := experimentSourceRead{
+		ObservedAt: &observed, Version: experimentPublication(listed), PublishedAt: experimentPublishedAt(listed), Reason: grades.Reason,
+	}
+	if source.PublishedAt == nil && source.Reason == nil {
+		source.Reason = new("the grade listings give no publication time for the window")
+	}
+	return grades, source
 }

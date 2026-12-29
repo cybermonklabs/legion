@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -315,13 +314,13 @@ type experimentLabelsRead struct {
 
 type experimentsV2Query struct {
 	pageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	From *time.Time `query:"from" required:"true"`
+	To   *time.Time `query:"to" required:"true"`
 }
 
 type experimentActivityV2Query struct {
-	From    *time.Time `query:"from"`
-	To      *time.Time `query:"to"`
+	From    *time.Time `query:"from" required:"true"`
+	To      *time.Time `query:"to" required:"true"`
 	Include []string   `query:"include,comma" enum:"sessions"`
 }
 
@@ -439,9 +438,9 @@ func experimentMilliBound(at time.Time) time.Time {
 }
 
 func (s *server) experimentViewer(ctx context.Context, r *http.Request) (model.Viewer, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-	if err != nil {
-		return model.Viewer{}, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Viewer{}, errNoAdmittedCaller
 	}
 	return s.viewerOf(ctx, caller)
 }
@@ -507,47 +506,58 @@ func (s *server) experimentProjectLabels(ctx context.Context, viewer model.Viewe
 
 type experimentReading struct {
 	ties         []telemetry.ExperimentSessionTie
+	labelTies    []experimentLabelTies
 	sums         []telemetry.ExperimentSessionSum
 	calledBefore map[experimentSessionKey]bool
 	pages        []telemetry.ExperimentPage
 	tiesAt       time.Time
 }
 
-type experimentKeysOf func(ctx context.Context, viewer model.Viewer) ([]string, error)
+type experimentSelection struct {
+	keys          []string
+	labelsOfIssue map[string][]string
+}
+
+type experimentSelectionOf func(ctx context.Context, viewer model.Viewer) (experimentSelection, error)
+
+type experimentLabelTies struct {
+	ties          []telemetry.ExperimentSessionTie
+	labelsOfIssue map[string][]string
+}
 
 func (s *server) experimentKeys(
-	ctx context.Context, r *http.Request, project string, keysOf experimentKeysOf,
-) (telemetry.Scope, []string, error) {
+	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf,
+) (telemetry.Scope, experimentSelection, error) {
 	viewer, err := s.experimentViewer(ctx, r)
 	if err != nil {
-		return telemetry.Scope{}, nil, err
+		return telemetry.Scope{}, experimentSelection{}, err
 	}
 	if !viewerReads(viewer, project) {
-		return telemetry.Scope{}, nil, errExperimentOutOfReach
+		return telemetry.Scope{}, experimentSelection{}, errExperimentOutOfReach
 	}
-	keys, err := keysOf(ctx, viewer)
+	selected, err := selectionOf(ctx, viewer)
 	if err != nil {
-		return telemetry.Scope{}, nil, err
+		return telemetry.Scope{}, experimentSelection{}, err
 	}
-	return telemetry.Scope{Project: project, Visible: viewer.Sees}, keys, nil
+	return telemetry.Scope{Project: project, Visible: viewer.Sees}, selected, nil
 }
 
 func (s *server) readExperimentWindow(
-	ctx context.Context, r *http.Request, project string, keysOf experimentKeysOf, from, to time.Time,
+	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time,
 ) (experimentReading, error) {
 	from, to = experimentMilliBound(from), experimentMilliBound(to)
-	scope, keys, err := s.experimentKeys(ctx, r, project, keysOf)
+	scope, selected, err := s.experimentKeys(ctx, r, project, selectionOf)
 	if errors.Is(err, errExperimentOutOfReach) {
 		return experimentReading{}, nil
 	}
 	if err != nil {
 		return experimentReading{}, err
 	}
-	if len(keys) == 0 {
+	if len(selected.keys) == 0 {
 		return experimentReading{}, nil
 	}
 	read := experimentReading{tiesAt: s.clock().Now().UTC(), calledBefore: map[experimentSessionKey]bool{}}
-	pages, err := s.telemetry.ExperimentPageBounds(ctx, scope, keys, from, to)
+	pages, err := s.telemetry.ExperimentPageBounds(ctx, scope, selected.keys, from, to)
 	if err != nil {
 		return experimentReading{}, err
 	}
@@ -564,7 +574,7 @@ func (s *server) readExperimentWindow(
 			return experimentReading{}, err
 		}
 		group.Go(func() error {
-			pageRead, err := s.readExperimentPage(readCtx, r, project, keysOf, from, to, page)
+			pageRead, err := s.readExperimentPage(readCtx, r, project, selectionOf, from, to, page)
 			reads[index] = pageRead
 			return err
 		})
@@ -575,6 +585,7 @@ func (s *server) readExperimentWindow(
 	for _, page := range reads {
 		read.pages = append(read.pages, page.pages...)
 		read.ties = append(read.ties, page.ties...)
+		read.labelTies = append(read.labelTies, page.labelTies...)
 		read.sums = append(read.sums, page.sums...)
 		for _, sum := range page.before {
 			if sum.ModelCalls > 0 {
@@ -588,20 +599,22 @@ func (s *server) readExperimentWindow(
 const experimentReadLimit = 307
 
 type experimentPageRead struct {
-	pages  []telemetry.ExperimentPage
-	ties   []telemetry.ExperimentSessionTie
-	sums   []telemetry.ExperimentSessionSum
-	before []telemetry.ExperimentSessionSum
+	pages     []telemetry.ExperimentPage
+	ties      []telemetry.ExperimentSessionTie
+	labelTies []experimentLabelTies
+	sums      []telemetry.ExperimentSessionSum
+	before    []telemetry.ExperimentSessionSum
 }
 
 func (s *server) readExperimentPage(
-	ctx context.Context, r *http.Request, project string, keysOf experimentKeysOf, from, to time.Time, page telemetry.ExperimentPage,
+	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time, page telemetry.ExperimentPage,
 ) (experimentPageRead, error) {
 	read := experimentPageRead{pages: []telemetry.ExperimentPage{page}}
-	scope, keys, err := s.experimentKeys(ctx, r, project, keysOf)
+	scope, selected, err := s.experimentKeys(ctx, r, project, selectionOf)
 	if errors.Is(err, errExperimentOutOfReach) {
 		return read, nil
 	}
+	keys := selected.keys
 	if err != nil || len(keys) == 0 {
 		return read, err
 	}
@@ -620,6 +633,16 @@ func (s *server) readExperimentPage(
 		return err
 	}()
 	if !telemetry.IsCode(err, experimentReadLimit) {
+		if err == nil && selected.labelsOfIssue != nil && len(read.ties) > 0 {
+			labelsOfTiedIssues := map[string][]string{}
+			for _, tie := range read.ties {
+				if _, seen := labelsOfTiedIssues[tie.IssueKey]; !seen {
+					labelsOfTiedIssues[tie.IssueKey] = selected.labelsOfIssue[tie.IssueKey]
+				}
+			}
+			read.labelTies = []experimentLabelTies{{ties: read.ties, labelsOfIssue: labelsOfTiedIssues}}
+			read.ties = nil
+		}
 		return read, err
 	}
 	middle, ids, midErr := reader.ExperimentPageMidpoint(ctx, scope, keys, from, to, page)
@@ -634,12 +657,13 @@ func (s *server) readExperimentPage(
 	}
 	var split experimentPageRead
 	for _, half := range []telemetry.ExperimentPage{{FirstID: page.FirstID, EndID: middle}, {FirstID: middle, EndID: page.EndID}} {
-		halfRead, err := s.readExperimentPage(ctx, r, project, keysOf, from, to, half)
+		halfRead, err := s.readExperimentPage(ctx, r, project, selectionOf, from, to, half)
 		if err != nil {
 			return experimentPageRead{}, err
 		}
 		split.pages = append(split.pages, halfRead.pages...)
 		split.ties = append(split.ties, halfRead.ties...)
+		split.labelTies = append(split.labelTies, halfRead.labelTies...)
 		split.sums = append(split.sums, halfRead.sums...)
 		split.before = append(split.before, halfRead.before...)
 	}
@@ -1003,35 +1027,34 @@ func experimentPublishedAt(at time.Time) *time.Time {
 func experimentSourceReads(status telemetryStatus, read experimentReading, sums *experimentSums,
 	merges, grades, record experimentSourceRead, to, now time.Time,
 ) experimentSourcesRead {
-	sources := experimentSourcesRead{
-		Merges: merges,
-		Grades: grades,
-		Record: record,
-	}
+	var hours experimentSourceRead
 	switch {
 	case status.State != telemetryConfigured:
-		sources.Sessions.Reason, sources.Calls.Reason = status.Note, status.Note
+		hours.Reason = status.Note
 	case len(read.pages) == 0:
-		sources.Sessions.ObservedAt, sources.Calls.ObservedAt = new(now), new(now)
+		hours = experimentSourceRead{ObservedAt: new(now), Reason: new("no session hours were read for the window")}
 	default:
-		sources.Sessions.ObservedAt, sources.Calls.ObservedAt = new(read.tiesAt), new(read.tiesAt)
 		published := sums.total.split.published
-		sources.Sessions.Version, sources.Calls.Version = experimentPublication(published), experimentPublication(published)
-		sources.Sessions.PublishedAt, sources.Calls.PublishedAt = experimentPublishedAt(published), experimentPublishedAt(published)
-		var behind []string
+		hours = experimentSourceRead{
+			ObservedAt: new(read.tiesAt), Version: experimentPublication(published), PublishedAt: experimentPublishedAt(published),
+		}
+		var reasons []string
+		if sums.total.sessions == 0 {
+			reasons = append(reasons, "no tied sessions were read, so there is no session-hour publication for the window")
+		}
 		if sums.total.withoutRow > 0 {
-			behind = append(behind, fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
+			reasons = append(reasons, fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
 				sums.total.withoutRow, sums.total.sessions))
 		}
 		if lagging := sums.lagging(to, now); lagging > 0 {
-			behind = append(behind, fmt.Sprintf("%d of %d sessions were last published before the end of their work in the window, "+
+			reasons = append(reasons, fmt.Sprintf("%d of %d sessions were last published before the end of their work in the window, "+
 				"so their later work is in none of these numbers", lagging, sums.total.sessions))
 		}
-		if len(behind) > 0 {
-			sources.Calls.Reason = new(strings.Join(behind, "; "))
+		if len(reasons) > 0 {
+			hours.Reason = new(strings.Join(reasons, "; "))
 		}
 	}
-	return sources
+	return experimentSourcesRead{Sessions: hours, Calls: hours, Merges: merges, Grades: grades, Record: record}
 }
 
 func (sums *experimentSums) lagging(to, now time.Time) int {
@@ -1097,13 +1120,15 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	var readErr error
 	if s.telemetry != nil {
 		read, readErr = s.readExperimentWindow(ctx, r, project,
-			func(ctx context.Context, viewer model.Viewer) ([]string, error) {
-				return s.experimentLabelKeys(ctx, viewer, project, label)
+			func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
+				keys, err := s.experimentLabelKeys(ctx, viewer, project, label)
+				return experimentSelection{keys: keys}, err
 			}, from, to)
 		if readErr == nil {
 			others, readErr = s.readExperimentWindow(ctx, r, project,
-				func(ctx context.Context, viewer model.Viewer) ([]string, error) {
-					return s.experimentOtherKeys(ctx, viewer, project, label)
+				func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
+					keys, err := s.experimentOtherKeys(ctx, viewer, project, label)
+					return experimentSelection{keys: keys}, err
 				}, from, to)
 		}
 	}
@@ -1264,26 +1289,37 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 	var readErr error
 	if s.telemetry != nil && len(labels) > 0 {
 		read, readErr = s.readExperimentWindow(ctx, r, project,
-			func(ctx context.Context, viewer model.Viewer) ([]string, error) {
-				_, keys, err := s.experimentProjectLabels(ctx, viewer, project)
+			func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
+				_, keysByLabel, err := s.experimentProjectLabels(ctx, viewer, project)
 				if err != nil {
-					return nil, err
+					return experimentSelection{}, err
 				}
-				return experimentEveryKey(keys), nil
+				labelsOfIssue := map[string][]string{}
+				for label, keys := range keysByLabel {
+					for _, key := range keys {
+						labelsOfIssue[key] = append(labelsOfIssue[key], label)
+					}
+				}
+				return experimentSelection{keys: slices.Sorted(maps.Keys(labelsOfIssue)), labelsOfIssue: labelsOfIssue}, nil
 			}, from, to)
 	}
 	if readErr != nil {
 		read = experimentReading{}
 	}
 	status := telemetryStatusOf(s.telemetry, readErr)
-	sessionsOfKey := map[string]map[experimentSessionKey]struct{}{}
-	for _, tie := range read.ties {
-		held, named := sessionsOfKey[tie.IssueKey]
-		if !named {
-			held = map[experimentSessionKey]struct{}{}
-			sessionsOfKey[tie.IssueKey] = held
+	sessionsOfLabel := map[string]map[experimentSessionKey]struct{}{}
+	for _, page := range read.labelTies {
+		for _, tie := range page.ties {
+			session := experimentSessionKey{host: tie.Host, id: tie.SessionID}
+			for _, label := range page.labelsOfIssue[tie.IssueKey] {
+				sessions := sessionsOfLabel[label]
+				if sessions == nil {
+					sessions = map[experimentSessionKey]struct{}{}
+					sessionsOfLabel[label] = sessions
+				}
+				sessions[session] = struct{}{}
+			}
 		}
-		held[experimentSessionKey{host: tie.Host, id: tie.SessionID}] = struct{}{}
 	}
 	rows := make([]experimentLabelRead, 0, len(labels))
 	for _, label := range labels {
@@ -1292,11 +1328,7 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 			row.Experiment = new(id)
 		}
 		if status.State == telemetryConfigured {
-			sessions := map[experimentSessionKey]struct{}{}
-			for _, key := range keysOfLabel[label] {
-				maps.Copy(sessions, sessionsOfKey[key])
-			}
-			row.Sessions = new(len(sessions))
+			row.Sessions = new(len(sessionsOfLabel[label]))
 		} else {
 			row.SessionsUnknown = status.Note
 		}
@@ -1316,14 +1348,4 @@ func experimentPageIDs(pages []telemetry.ExperimentPage) []string {
 		ids = append(ids, page.FirstID)
 	}
 	return ids
-}
-
-func experimentEveryKey(keysOfLabel map[string][]string) []string {
-	held := map[string]struct{}{}
-	for _, keys := range keysOfLabel {
-		for _, key := range keys {
-			held[key] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(held))
 }

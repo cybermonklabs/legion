@@ -17,6 +17,15 @@
  * exits 2: one answer is no comparison.
  */
 
+export {};
+
+type RawJSONNumber = { readonly rawJSON: string };
+
+const numberJSON = JSON as typeof JSON & {
+  rawJSON(text: string): RawJSONNumber;
+  isRawJSON(value: unknown): value is RawJSONNumber;
+};
+
 /** The state a run expects of a source that it always compares. */
 type Expected = "known" | "unavailable";
 
@@ -248,10 +257,15 @@ async function read(base: string, target: string, headers: Record<string, string
   let body: unknown = text;
   let parsed = false;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text, (_key, value: unknown, context?: { source: string }) => {
+      if (typeof value !== "number") return value;
+      if (context?.source === undefined)
+        throw new TypeError("Bun does not expose JSON number tokens");
+      return numberJSON.rawJSON(context.source);
+    });
     parsed = true;
-  } catch {
-    parsed = false;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
   }
   const code = member(body, "code");
   return {
@@ -294,7 +308,7 @@ function described(value: unknown): string {
  */
 function comparable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(comparable);
-  if (value === null || typeof value !== "object") return value;
+  if (value === null || typeof value !== "object" || numberJSON.isRawJSON(value)) return value;
   const object = value as Record<string, unknown>;
   const { parts, parts_unknown: partsUnknown, tools } = object;
   const holdsParts = parts !== null && typeof parts === "object" && !Array.isArray(parts);
@@ -329,7 +343,7 @@ function leaves(value: unknown, tokens: string[] = [], into = new Map<string, Le
   } else if (Array.isArray(value)) {
     if (value.length === 0) into.set(pointer(tokens), { tokens, value: [], notes: null });
     for (const [index, item] of value.entries()) leaves(item, [...tokens, String(index)], into);
-  } else if (value !== null && typeof value === "object") {
+  } else if (value !== null && typeof value === "object" && !numberJSON.isRawJSON(value)) {
     const keys = Object.keys(value).sort();
     if (keys.length === 0) into.set(pointer(tokens), { tokens, value: {}, notes: null });
     for (const key of keys) leaves((value as Record<string, unknown>)[key], [...tokens, key], into);
@@ -353,12 +367,49 @@ function isProse(leaf: Leaf): boolean {
   return textual && named;
 }
 
+const timestampMembers: Record<string, true> = {
+  at: true,
+  committed_at: true,
+  covered_from: true,
+  covered_until: true,
+  day: true,
+  ended_at: true,
+  from: true,
+  graded_at: true,
+  listed_at: true,
+  loaded_at: true,
+  merged_at: true,
+  published_at: true,
+  pushed_at: true,
+  started_at: true,
+  through: true,
+  to: true,
+};
+
+function canonicalNumber(token: string): string {
+  const [mantissa, exponent = "0"] = token.split(/[eE]/);
+  const negative = mantissa.startsWith("-");
+  const [whole, fraction = ""] = (negative ? mantissa.slice(1) : mantissa).split(".");
+  const digits = (whole + fraction).replace(/^0+/, "");
+  if (digits === "") return "number:0";
+  const significant = digits.replace(/0+$/, "");
+  const power = BigInt(exponent) + BigInt(digits.length - significant.length - fraction.length);
+  return `number:${negative ? "-" : ""}${significant}e${power}`;
+}
+
 /** The form in which two leaves must be equal. */
 function canonical(leaf: Leaf): string {
   if (leaf.notes !== null) return `notes:${leaf.notes}`;
   if (isProse(leaf)) return leaf.value === null ? "null" : "prose";
-  const at = instant(leaf.value);
-  if (at !== null) return `instant:${at}`;
+  if (numberJSON.isRawJSON(leaf.value)) return canonicalNumber(leaf.value.rawJSON);
+  const key = leaf.tokens.at(-1) ?? "";
+  const [top, source] = leaf.tokens;
+  const versionTime =
+    key === "version" && top === "sources" && (source === "grades" || source === "record");
+  if (timestampMembers[key] === true || versionTime) {
+    const at = instant(leaf.value);
+    if (at !== null) return `instant:${at}`;
+  }
   return JSON.stringify(leaf.value);
 }
 
@@ -418,9 +469,10 @@ function compare(
   left: Map<string, Leaf>,
   right: Map<string, Leaf>,
   name: Verdicted
-): { members: number; differences: Difference[] } {
+): { members: number; hasPayload: boolean; differences: Difference[] } {
   const pointers = [...new Set([...left.keys(), ...right.keys()])].sort();
   let members = 0;
+  let hasPayload = false;
   const differences: Difference[] = [];
   for (const at of pointers) {
     const a = left.get(at);
@@ -428,10 +480,18 @@ function compare(
     const tokens = a?.tokens ?? b?.tokens ?? [];
     if (owner(tokens) !== name) continue;
     members += 1;
-    if (a !== undefined && b !== undefined && canonical(a) === canonical(b)) continue;
+    if (a !== undefined && b !== undefined && canonical(a) === canonical(b)) {
+      hasPayload ||=
+        tokens[0] !== "sources" &&
+        tokens.length > 1 &&
+        (numberJSON.isRawJSON(a.value) ||
+          typeof a.value === "boolean" ||
+          (isReason(a.value) && isReason(b.value)));
+      continue;
+    }
     differences.push({ pointer: at, dispatch: shown(a), prototype: shown(b) });
   }
-  return { members, differences };
+  return { members, hasPayload, differences };
 }
 
 /** Why one side's `sources.<source>.observed_at` does not follow the window, or null. */
@@ -513,11 +573,7 @@ function gradeValues(measures: unknown): string[] {
   });
 }
 
-/**
- * Each null of one side's grades that its reason does not cover: a null count of a run or of
- * `before` beside a null run `reason`, a null `added` beside a null measure `reason`, or a null
- * field of `added` beside a measure `reason` that is null or does not name the field.
- */
+/** Each null of one side's grades that lacks a nonempty reason on the same run or measure. */
 function gradeReasonFaults(side: string, grades: unknown): string[] {
   const measures = member(grades, "measures");
   if (!Array.isArray(measures)) return [];
@@ -525,21 +581,28 @@ function gradeReasonFaults(side: string, grades: unknown): string[] {
   for (const [index, measure] of measures.entries()) {
     const at = ["grades", "measures", String(index)];
     for (const [runAt, run] of gradeRuns(measure, at)) {
-      if ((member(run, "reason") ?? null) !== null) continue;
+      const reason = member(run, "reason") ?? null;
+      if (isReason(reason)) continue;
+      const reasonAt = pointer([...runAt, "reason"]);
       for (const count of gradeCounts) {
-        if (member(run, count) === null)
-          faults.push(
-            `a null count with a null reason: ${side}'s ${pointer([...runAt, count])} and ${pointer([...runAt, "reason"])} are null`
-          );
+        if (member(run, count) !== null) continue;
+        const countAt = pointer([...runAt, count]);
+        faults.push(
+          reason === null
+            ? `a null count with a null reason: ${side}'s ${countAt} and ${reasonAt} are null`
+            : `${side}'s ${reasonAt} must give a reason when ${countAt} is null`
+        );
       }
     }
     const reason = member(measure, "reason") ?? null;
     const reasonAt = pointer([...at, "reason"]);
     const added = member(measure, "added");
-    if (added === null) {
-      if (reason === null)
+    if (added === null || added === undefined) {
+      if (!isReason(reason))
         faults.push(
-          `a null added with a null reason: ${side}'s ${pointer([...at, "added"])} and ${reasonAt} are null`
+          added === null && reason === null
+            ? `a null added with a null reason: ${side}'s ${pointer([...at, "added"])} and ${reasonAt} are null`
+            : `${side}'s ${reasonAt} must give a reason when ${pointer([...at, "added"])} is ${described(added)}`
         );
       continue;
     }
@@ -550,7 +613,10 @@ function gradeReasonFaults(side: string, grades: unknown): string[] {
         faults.push(
           `a null field of added with a null reason: ${side}'s ${fieldAt} and ${reasonAt} are null`
         );
-      else if (!new RegExp(`(^|[^A-Za-z0-9_])${field}($|[^A-Za-z0-9_])`).test(String(reason)))
+      else if (
+        !isReason(reason) ||
+        !new RegExp(`(^|[^A-Za-z0-9_])${field}($|[^A-Za-z0-9_])`).test(reason)
+      )
         faults.push(
           `a null field of added that the reason does not name: ${side}'s ${reasonAt} does not name ${field}, which ${fieldAt} sends as null`
         );
@@ -566,6 +632,7 @@ function holdings(source: ExpectedSource, answer: unknown) {
   const nulls: string[] = [];
   let reason: unknown = member(answer, "sources", source, "reason");
   let reasonAt = `sources.${source}.reason`;
+  let needsSourceReason = true;
   if (value === null || value === undefined) {
     nulls.push(value === null ? source : `${source} (absent)`);
   } else if (source === "record") {
@@ -577,6 +644,7 @@ function holdings(source: ExpectedSource, answer: unknown) {
     reasonAt = "record.reason";
   } else {
     const measures = member(value, "measures");
+    needsSourceReason = !Array.isArray(measures) || measures.length === 0;
     values.push(...gradeValues(measures));
     if (values.length === 0)
       nulls.push(
@@ -592,7 +660,7 @@ function holdings(source: ExpectedSource, answer: unknown) {
     if (version === null || version === undefined) nulls.push("sources.record.version");
     else values.push(`sources.record.version ${JSON.stringify(version)}`);
   }
-  return { values, nulls, reason: reason ?? null, reasonAt };
+  return { values, nulls, reason: reason ?? null, reasonAt, needsSourceReason };
 }
 
 /** How one side's answer departs from the state the run expects of a source: each fault. */
@@ -610,7 +678,7 @@ function expectationFaults(
     const fault = observedFault(side, source, read, options);
     if (fault !== null) faults.push(fault);
   }
-  const { values, nulls, reason, reasonAt } = holdings(source, answer);
+  const { values, nulls, reason, reasonAt, needsSourceReason } = holdings(source, answer);
   if (expected === "known" && nulls.length > 0)
     faults.push(`known is expected, but ${side} sends null ${nulls.join(", ")}`);
   if (expected === "unavailable" && values.length > 0) {
@@ -618,9 +686,11 @@ function expectationFaults(
       values.length > 4 ? [...values.slice(0, 4), `${values.length - 4} more`] : values;
     faults.push(`a value where unavailable is expected: ${side}'s ${listed.join(", ")}`);
   }
-  if (nulls.length > 0 && reason === null)
+  if (nulls.length > 0 && needsSourceReason && !isReason(reason))
     faults.push(
-      `a null value with a null reason: ${side}'s ${nulls.join(", ")} and ${reasonAt} are null`
+      reason === null
+        ? `a null value with a null reason: ${side}'s ${nulls.join(", ")} and ${reasonAt} are null`
+        : `${side}'s ${reasonAt} must explain the missing values at ${nulls.join(", ")}`
     );
   if (source === "record" && values.length > 0 && nulls.length === 0 && reason !== null)
     faults.push(`${side}'s record gives readings and a reason`);
@@ -683,7 +753,7 @@ function modelPartFindings(
         found.faults.push(
           `a null without a reason: the prototype's ${heldAt} is null, and ${namedAt} gives it ${given}`
         );
-    } else if (typeof held !== "number") {
+    } else if (!numberJSON.isRawJSON(held)) {
       found.faults.push(
         `neither a number nor null: the prototype's ${heldAt} is ${described(held)}`
       );
@@ -714,7 +784,7 @@ function toolWorkFindings(
       found.faults.push(
         `a value where null is expected: Dispatch's ${heldAt} is ${described(held)}`
       );
-    else if (typeof held !== "number")
+    else if (!numberJSON.isRawJSON(held))
       found.faults.push(
         `neither a number nor null: the prototype's ${heldAt} is ${described(held)}`
       );
@@ -758,7 +828,7 @@ function mayIncludeFaults(
     const part = String(member(entry, "part"));
     times.set(part, (times.get(part) ?? 0) + 1);
     const held = Object.hasOwn(parts, part) ? parts[part] : undefined;
-    if (typeof held !== "number")
+    if (!numberJSON.isRawJSON(held))
       faults.push(
         `a listed part that is not known: ${side}'s ${listAt} names ${part}, and ${pointer([...at, "parts", part])} is ${described(held)}`
       );
@@ -787,7 +857,7 @@ function sideFindings(
       sideFindings(side, item, [...at, String(index)], found);
     return found;
   }
-  if (value === null || typeof value !== "object") return found;
+  if (value === null || typeof value !== "object" || numberJSON.isRawJSON(value)) return found;
   const object = value as Record<string, unknown>;
   const parts = object.parts;
   if (parts !== null && typeof parts === "object" && !Array.isArray(parts)) {
@@ -811,12 +881,23 @@ function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict
   const findings = answers.map(([side, answer]) => sideFindings(side, answer));
   const out = new Map<Verdicted, Verdict>();
   const item = compare(left, right, "item");
-  out.set(
-    "item",
-    item.differences.length > 0
-      ? differing("item", item.members, item.differences)
-      : { name: "item", word: "EQUAL", detail: `${item.members} members`, differences: [] }
+  const itemFaults = answers.flatMap(([side, answer]) =>
+    (["from", "to"] as const).flatMap((bound) => {
+      const returned = member(answer, "window", bound);
+      return instant(returned) === instant(options[bound])
+        ? []
+        : [`${side}'s /window/${bound} is ${described(returned)}, expected ${options[bound]}`];
+    })
   );
+  if (item.differences.length > 0) {
+    itemFaults.push(`${item.differences.length} of ${item.members} members differ`);
+  }
+  out.set("item", {
+    name: "item",
+    word: itemFaults.length > 0 ? "DIFFERENT" : "EQUAL",
+    detail: itemFaults.length > 0 ? itemFaults.join("; ") : `${item.members} members`,
+    differences: item.differences,
+  });
   const cutoff: GatedSource[] = [];
   for (const source of gated) {
     const causes = cutoffCauses(source, answers, options);
@@ -841,15 +922,18 @@ function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict
       });
       continue;
     }
-    const { members, differences } = compare(left, right, source);
+    const { members, hasPayload, differences } = compare(left, right, source);
     if (differences.length > 0) {
       const verdict = differing(source, members, differences);
       out.set(source, { ...verdict, detail: [verdict.detail, ...unknown].join("; ") });
-    } else if (unknown.length > 0) {
+    } else if (!hasPayload || unknown.length > 0) {
       out.set(source, {
         name: source,
         word: "UNKNOWN",
-        detail: [`${members} members equal`, ...unknown].join("; "),
+        detail: [
+          hasPayload ? `${members} members equal` : "both answers hold no comparable payload",
+          ...unknown,
+        ].join("; "),
         differences: [],
       });
     } else {
@@ -872,12 +956,17 @@ function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict
       differences: [],
     });
   } else {
-    const { members, differences } = compare(left, right, "per_proof");
+    const { members, hasPayload, differences } = compare(left, right, "per_proof");
     out.set(
       "per_proof",
       differences.length > 0
         ? differing("per_proof", members, differences)
-        : { name: "per_proof", word: "EQUAL", detail: `${members} members`, differences: [] }
+        : {
+            name: "per_proof",
+            word: hasPayload ? "EQUAL" : "UNKNOWN",
+            detail: hasPayload ? `${members} members` : "both answers hold no comparable payload",
+            differences: [],
+          }
     );
   }
   for (const source of expectable) {
@@ -1033,7 +1122,7 @@ for (const [side, reply] of [
   ["the prototype", prototypeReply],
 ] as const) {
   const values = [...leaves(reply.body).values()];
-  if (!values.some((leaf) => typeof leaf.value === "number")) {
+  if (!values.some((leaf) => numberJSON.isRawJSON(leaf.value))) {
     console.error(
       `UNKNOWN experiment-parity: ${side}'s answer holds no number, so nothing was compared`
     );

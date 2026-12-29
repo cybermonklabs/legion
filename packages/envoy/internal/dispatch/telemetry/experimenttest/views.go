@@ -6,6 +6,7 @@
 package experimenttest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,14 +161,36 @@ func create(t testing.TB, store *telemetrytest.Store, named bool) {
 // two stand-in views over them, and grants Dispatch's read role SELECT on the two views and on
 // nothing else. The views answer each tuple column with unnamed elements, as the store's own views
 // do, so a JSON format writes each tuple as an array. A table that already exists keeps its rows,
-// so Create after CreateNamedTuples changes the views' tuple form alone. The views take exact
-// bounds, as the store's views do, but their tables hold no timed call or interval: the hours view
-// answers each hour row that overlaps [since, until) whole, and the ties view does not cut a tie's
-// periods, where the store's views cut an edge hour and each period at the bounds (REFERENCE.md). A
-// test of a window that cuts an hour therefore checks the bounds Dispatch sends, not the cut.
+// so Create after CreateNamedTuples changes the views' tuple form alone. By default the views
+// return whole overlapping hours and uncut tie periods. UseTimedCalls lets a test check exact
+// bounds against timestamped model and tool calls.
 func Create(t testing.TB, store *telemetrytest.Store) {
 	t.Helper()
 	create(t, store, false)
+}
+
+// UseTimedCalls makes the hours view derive cost and tool time from synthetic calls in each
+// fixture hour. Each call belongs to one fixture hour and the model calls are all priced.
+func UseTimedCalls(t testing.TB, store *telemetrytest.Store) {
+	t.Helper()
+	exec(t, store, "ALTER TABLE "+HoursTable+`
+    ADD COLUMN model_facts Array(Tuple(DateTime64(3, 'UTC'), Float64)),
+    ADD COLUMN tool_facts Array(Tuple(String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))`)
+	models := "arrayFilter(call -> call.1 >= " + sinceParameter + " AND call.1 < " + untilParameter + ", hours.model_facts)"
+	tools := "arrayFilter(call -> call.2 < " + untilParameter + " AND call.3 > " + sinceParameter + ", hours.tool_facts)"
+	duration := "dateDiff('millisecond', greatest(call.2, " + sinceParameter + "), least(call.3, " + untilParameter + "))"
+	columns := slices.Clone(hourColumns)
+	for i := range columns {
+		switch columns[i].name {
+		case "priced_usd":
+			columns[i].value = "arraySum(call -> call.2, " + models + ")"
+		case "model_calls":
+			columns[i].value = "length(" + models + ")"
+		case "tools":
+			columns[i].value = "arrayMap(call -> (call.1, toUInt64(" + duration + "), toUInt64(call.2 >= " + sinceParameter + ")), " + tools + ")"
+		}
+	}
+	exec(t, store, viewStatement(HoursView, columns, false, hoursSource))
 }
 
 // CreateNamedTuples does what Create does, but its views answer each tuple column with the element

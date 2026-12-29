@@ -24,10 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// ExperimentSettings is how Dispatch reads a Legion experiment beyond its issues: the owner of the
-// repository each experiment label names, and the access to the experiment's own MLflow run. With
-// any of MLflowURL, MLflowAudience and MLflowAccount empty, Dispatch reads no run, and the record
-// is null with the reason.
+// ExperimentSettings gives Dispatch access to an experiment's MLflow run.
+// If any of MLflowURL, MLflowAudience and MLflowAccount is empty, Dispatch returns a null
+// record with the reason.
 type ExperimentSettings struct {
 	// MLflowURL is DISPATCH_MLFLOW_URL, the https base URL of the MLflow that holds the
 	// experiments' runs.

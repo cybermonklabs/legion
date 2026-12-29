@@ -312,6 +312,62 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The event store fixture resets its database.
+func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	seedMember(t, rig.database, rig.deps, experimentLimited, "restricted", "SBX")
+	const alpha, beta = "experiment:alpha", "experiment:beta"
+	bulk := experimentIssue(t, rig.handler, "SBX", alpha)
+	shared := experimentIssue(t, rig.handler, "SBX", alpha, beta)
+	count := experimentPagesAtOnce*telemetry.ExperimentPageRank - 1
+	experimenttest.WriteSessions(t, rig.events, experimenttest.Fill{
+		Count: count, Digits: 6, Prefix: "s", Tie: experimentTie(bulk, "h1", "", "worker"),
+	})
+	experimenttest.WriteTies(t, rig.events,
+		experimentTie(shared, "h1", "a-early", "worker"),
+		experimentTie(shared, "h1", "t-first", "worker"),
+		experimentTie(shared, "h1", "t-second", "worker"),
+	)
+
+	check := func(what string, sessions [2]int64, alphaIssues int, finalPages ...string) {
+		t.Helper()
+		answer := experimentList(t, rig.handler, experimentLimited, "SBX", experimentDayWindow())
+		requireConfigured(t, what, answer.Telemetry)
+		if len(answer.Items) != 2 || answer.Items[0].Label != alpha || answer.Items[1].Label != beta {
+			t.Fatalf("%s: got labels %s, want alpha and beta", what, experimentJSON(t, answer.Items))
+		}
+		if len(answer.Pages.SessionIDs) != experimentPagesAtOnce+len(finalPages) ||
+			!slices.Equal(answer.Pages.SessionIDs[experimentPagesAtOnce:], finalPages) {
+			t.Fatalf("%s: got page starts %v, want %d initial pages followed by %v",
+				what, answer.Pages.SessionIDs, experimentPagesAtOnce, finalPages)
+		}
+		a, b := answer.Items[0], answer.Items[1]
+		got := [2]int64{experimentN(a.Sessions), experimentN(b.Sessions)}
+		t.Logf("%s: page starts %v, sessions %v, issues [%d %d]", what, answer.Pages.SessionIDs, got, a.Issues, b.Issues)
+		if got != sessions || a.Issues != alphaIssues || b.Issues != 1 {
+			t.Errorf("%s: sessions %v and issues [%d %d], want sessions %v and issues [%d 1]",
+				what, got, a.Issues, b.Issues, sessions, alphaIssues)
+		}
+	}
+	check("before relabelling", [2]int64{int64(count + 3), 3}, 2, "t-first")
+
+	hold := rig.proxy.holdHours(experimentPagesAtOnce, func(ctx context.Context) error {
+		tag, err := rig.database.Pool.Exec(ctx, `UPDATE issues SET labels = array_remove(labels, $2) WHERE key = $1`, shared, alpha)
+		if err == nil && tag.RowsAffected() != 1 {
+			return fmt.Errorf("relabelled %d issues, want one", tag.RowsAffected())
+		}
+		return err
+	})
+	rig.proxy.refuseWhere(func(statement string, params url.Values) bool {
+		return experimentHoursStatement(statement) && params.Get("param_first_id") == "t-first" && params.Get("param_end_id") == ""
+	})
+	check("relabelled before the final page splits", [2]int64{int64(count + 1), 3}, 2, "t-first", "t-second")
+	hold.requireMade(t, "alpha removed while beta stays")
+
+	rig.proxy.refuseWhere(nil)
+	check("new request after relabelling", [2]int64{int64(count), 3}, 1, "t-first")
+}
+
 func experimentHoursStatement(statement string) bool {
 	return strings.Contains(statement, experimenttest.HoursView+"(")
 }

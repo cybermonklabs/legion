@@ -28,6 +28,18 @@ type ToolTime struct {
 	Starts uint64
 }
 
+// ModelCall is a priced call with its timestamp within the fixture hour.
+type ModelCall struct {
+	At  time.Time
+	USD float64
+}
+
+// ToolCall is a tool invocation whose half-open interval falls within the fixture hour.
+type ToolCall struct {
+	Class    string
+	From, To time.Time
+}
+
 // Tie is one row of the ties table: a session tied to an issue, its periods and its version. A nil
 // EndedAt is a session still open.
 type Tie struct {
@@ -38,9 +50,9 @@ type Tie struct {
 	Periods                                        []Period
 }
 
-// Hour is one row of the hours table: one session's one hour. A nil PricedUSD is an hour whose
-// every model call is unpriced. The issue key and the tie's version are the tie's, which the view
-// takes from the ties view.
+// Hour is one row of the hours table. With UseTimedCalls, the view takes its calls from ModelFacts
+// and ToolFacts. Otherwise a nil PricedUSD means every model call is unpriced. The issue key and
+// version come from the session's tie.
 type Hour struct {
 	Host, SessionID         string
 	HourUTC                 time.Time
@@ -53,6 +65,8 @@ type Hour struct {
 	SetVersion, ToolVersion uint64
 	UsageBatch              int32
 	PublishedAt             time.Time
+	ModelFacts              []ModelCall
+	ToolFacts               []ToolCall
 }
 
 const (
@@ -88,6 +102,8 @@ type hourRow struct {
 	ToolVersion  uint64   `json:"tool_version"`
 	UsageBatch   int32    `json:"usage_batch"`
 	PublishedAt  string   `json:"published_at"`
+	ModelFacts   [][2]any `json:"model_facts,omitempty"`
+	ToolFacts    [][3]any `json:"tool_facts,omitempty"`
 }
 
 // WriteTies inserts ties into the ties table; none is no insert.
@@ -124,11 +140,19 @@ func WriteHours(t testing.TB, store *telemetrytest.Store, hours ...Hour) {
 		for c, tool := range hour.Tools {
 			tools[c] = []any{tool.Class, tool.MS, tool.Starts}
 		}
+		models := make([][2]any, len(hour.ModelFacts))
+		for n, call := range hour.ModelFacts {
+			models[n] = [2]any{call.At.UTC().Format(millisecondLayout), call.USD}
+		}
+		timedTools := make([][3]any, len(hour.ToolFacts))
+		for n, call := range hour.ToolFacts {
+			timedTools[n] = [3]any{call.Class, call.From.UTC().Format(millisecondLayout), call.To.UTC().Format(millisecondLayout)}
+		}
 		rows[i] = hourRow{Host: hour.Host, SessionID: hour.SessionID, HourUTC: hour.HourUTC.UTC().Format(secondLayout),
 			OpenMS: hour.OpenMS, States: states, Tools: tools, PricedUSD: hour.PricedUSD, ModelCalls: hour.ModelCalls,
 			Unpriced: hour.Unpriced, SessionBatch: hour.SessionBatch, SetVersion: hour.SetVersion,
 			ToolVersion: hour.ToolVersion, UsageBatch: hour.UsageBatch,
-			PublishedAt: hour.PublishedAt.UTC().Format(microsecondLayout)}
+			PublishedAt: hour.PublishedAt.UTC().Format(microsecondLayout), ModelFacts: models, ToolFacts: timedTools}
 	}
 	insert(t, store, "INSERT INTO events.experiment_session_hours_fixture FORMAT JSONEachRow\n", rows)
 }

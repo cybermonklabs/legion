@@ -2,8 +2,12 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -89,5 +93,42 @@ func TestAMergeFileGivesItsDeclarationsInBothFormsTheStoreWrites(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &file); err == nil {
 			t.Errorf("read %s = %+v, want an error", text, file)
 		}
+	}
+}
+
+func TestExperimentMergeFactsReadBothTimestampFormats(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	merged := start.Add(123 * time.Millisecond)
+	committed := start.Add(456 * time.Millisecond)
+	published := start.Add(time.Second)
+	for _, tc := range []struct {
+		name, runAt, mergedAt, committedAt string
+	}{
+		{"epoch milliseconds", `1704067201000`, `1704067200123`, `1704067200456`},
+		{"timestamp text", `"2024-01-01 00:00:01.000"`, `"2024-01-01 00:00:00.123"`, `"2024-01-01 00:00:00.456"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"kind":"merge","run_at":%s,"merged_at":%s,"committed_at":null}`+"\n"+
+					`{"kind":"commit","run_at":%s,"merged_at":null,"committed_at":%s}`+"\n",
+					tc.runAt, tc.mergedAt, tc.runAt, tc.committedAt)
+			}))
+			t.Cleanup(server.Close)
+			reader := telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "reader"}})
+			rows, err := reader.ExperimentMergeFacts(t.Context(), "TEST", "week-one", start, start.Add(time.Hour))
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("read merge facts: got %d rows, %v", len(rows), err)
+			}
+			if row := rows[0]; row.Kind != "merge" || !row.RunAt.Equal(published) || row.MergedAt == nil ||
+				!row.MergedAt.Equal(merged) || row.CommittedAt != nil {
+				t.Errorf("merge times: got %#v, want publication %v and merge %v", row, published, merged)
+			}
+			if row := rows[1]; row.Kind != "commit" || !row.RunAt.Equal(published) || row.MergedAt != nil ||
+				row.CommittedAt == nil || !row.CommittedAt.Equal(committed) {
+				t.Errorf("commit times: got %#v, want publication %v and commit %v", row, published, committed)
+			}
+		})
 	}
 }

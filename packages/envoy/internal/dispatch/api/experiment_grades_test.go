@@ -2,6 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -514,5 +517,88 @@ func TestEachGradeReadIsAskedInCoveringPiecesAndKeptByPushTime(t *testing.T) {
 	if measure := inside.Measures[0]; !slices.Equal(runIDs(measure), []string{"w4", "d1"}) {
 		t.Errorf("a run with no push time from the one piece of a whole-hour day: c-throughput = %s, want it kept first, then d1",
 			experimentGradeJSON(t, measure))
+	}
+}
+
+func TestGradeSourcePublicationRequiresAttributedListingTime(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay, experimentDay.Add(24*time.Hour)
+	listed := to.Add(time.Hour)
+	for _, tc := range []struct {
+		name, project, experiment string
+		listedAt                  *time.Time
+		wantVersion               string
+		rejected, refused         bool
+	}{
+		{name: "dated coverage", project: experimentTestProject, experiment: experimentTestID, listedAt: &listed, wantVersion: "2026-12-27T01:00:00Z"},
+		{name: "undated coverage", project: experimentTestProject, experiment: experimentTestID},
+		{name: "wrong project", project: "OTHER", experiment: experimentTestID, listedAt: &listed, rejected: true},
+		{name: "wrong experiment", project: experimentTestProject, experiment: "exp-xa", listedAt: &listed, rejected: true},
+		{name: "refused read", refused: true, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const measure = "c-throughput"
+			listing := func(project, experiment string, start, end time.Time, listedAt *time.Time) string {
+				var listedMillis *int64
+				if listedAt != nil {
+					listedMillis = new(listedAt.UnixMilli())
+				}
+				return experimentGradeJSON(t, map[string]any{
+					"kind": "coverage", "project": project, "experiment_id": experiment, "run_key": experimentTestRunKey,
+					"measure": measure, "state": "complete", "covered_from": start.UnixMilli(), "covered_until": end.UnixMilli(), "listed_at": listedMillis,
+				})
+			}
+			before := listing(experimentTestProject, experimentTestID, from.Add(-7*24*time.Hour), from, &from)
+			window := listing(tc.project, tc.experiment, from, to, tc.listedAt)
+			run := experimentGradeJSON(t, map[string]any{
+				"kind": "grade", "project": experimentTestProject, "experiment_id": experimentTestID, "run_key": experimentTestRunKey,
+				"measure": measure, "state": "graded", "run_id": "w1", "pushed_at": from.Add(time.Hour).UnixMilli(),
+				"grade_failed": 0, "checked": map[string]float64{"built.functions": 12}, "evidence": map[string]string{"build": "ok"},
+			})
+			store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("param_until") == fmt.Sprint(from.UnixMilli()) {
+					_, _ = fmt.Fprintln(w, before)
+					return
+				}
+				if tc.refused {
+					w.Header().Set("X-ClickHouse-Exception-Code", "497")
+					http.Error(w, "read refused", http.StatusForbidden)
+					return
+				}
+				_, _ = fmt.Fprintln(w, window)
+				_, _ = fmt.Fprintln(w, run)
+			}))
+			t.Cleanup(store.Close)
+			s := server{telemetry: telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetry.Login{User: "reader"}})}
+			grades, source := s.experimentGradesRead(t.Context(), experimentTestProject, experimentTestID, from, to)
+
+			if tc.wantVersion == "" {
+				if source.PublishedAt != nil || source.Version != nil {
+					t.Errorf("publication = %s, want null published_at and version", experimentGradeJSON(t, source))
+				}
+				if deref(source.Reason) == "" {
+					t.Errorf("source = %s, want a reason for the unknown publication age", experimentGradeJSON(t, source))
+				}
+			} else if source.PublishedAt == nil || !source.PublishedAt.Equal(listed) ||
+				deref(source.Version) != tc.wantVersion || source.Reason != nil {
+				t.Errorf("source = %s, want publication at %s with no reason", experimentGradeJSON(t, source), tc.wantVersion)
+			}
+			if tc.rejected {
+				if len(grades.Measures) != 0 || deref(grades.Reason) == "" || deref(source.Reason) != deref(grades.Reason) {
+					t.Errorf("grades = %s, source = %s, want no measure and the same reason on both",
+						experimentGradeJSON(t, grades), experimentGradeJSON(t, source))
+				}
+				return
+			}
+			if len(grades.Measures) != 1 || grades.Reason != nil {
+				t.Fatalf("grades = %s, want one measure and no source-wide grade reason", experimentGradeJSON(t, grades))
+			}
+			got := grades.Measures[0]
+			if len(got.Coverage) != 1 || (got.Coverage[0].ListedAt == nil) != (tc.listedAt == nil) ||
+				len(got.Runs) != 1 || got.Runs[0].BuildFunctions == nil || *got.Runs[0].BuildFunctions != 12 {
+				t.Errorf("measure = %s, want the coverage and the run's 12 built functions", experimentGradeJSON(t, got))
+			}
+		})
 	}
 }

@@ -33,6 +33,7 @@
       {
         "name": "from",
         "in": "query",
+        "required": true,
         "schema": {
           "format": "date-time",
           "type": "string"
@@ -41,6 +42,7 @@
       {
         "name": "to",
         "in": "query",
+        "required": true,
         "schema": {
           "format": "date-time",
           "type": "string"

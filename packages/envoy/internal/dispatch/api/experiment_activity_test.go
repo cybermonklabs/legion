@@ -815,27 +815,28 @@ func experimentPieces(t *testing.T, sent []experimentSent, view string) []string
 }
 
 // TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes holds the item route to a
-// window of seven days that starts at 19:09Z. The session views get the window's exact bounds. The
-// merge facts and each of the two grade reads (the window, and the seven days before it) are asked
+// window of seven days that starts at 19:09Z. The session views get the window's exact bounds,
+// so the answer counts the priced calls inside the window and clips overlapping tool calls.
+// The merge facts and each of the two grade reads (the window, and the seven days before it) are asked
 // for the whole hours that cover their interval, in two adjacent pieces of 168 hours and 1 hour,
 // as the store's reads take at most 168 whole hours. A merge, and a run, 1 ms before the window's
 // start or at its end are inside those hours but outside the window, so they are left out; at the
 // start and 1 ms before the end they are kept. The run 1 ms before the start is inside the seven
-// days before the window, so it is the measure's run before. The control reads the window that
-// starts at 19:00Z from the same store: it keeps the merge at 19:08:59.999, so the store holds the
-// row the exact window leaves out. A refusal of one piece alone leaves its read unknown with the
-// refusal while the rest is served: the merge facts' second piece, the window's second grade piece,
+// days before the window, so it is the measure's run before. Reads shifted toward either side
+// keep the seeded calls and merge that the exact window excludes on that side.
+// A refusal of one piece leaves that read unknown: the merge facts' second piece, the window's second grade piece,
 // or the second piece of the seven days before, which leaves the measure's run before unknown.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *testing.T) {
 	rig := newExperimentRig(t, "SBX")
 	label := "experiment:exp-wk"
-	experimentIssue(t, rig.handler, "SBX", label)
+	issue := experimentIssue(t, rig.handler, "SBX", label)
 	runKey := "exp-wk-r1"
 	experimenttest.WriteLaunch(t, rig.events, "SBX", "exp-wk", runKey)
 	from := experimentDay.Add(19*time.Hour + 9*time.Minute)
 	to := from.Add(7 * 24 * time.Hour)
+	storeOffHourCalls(t, rig, issue, from, to)
 	segment := experimentSegment("exp-wk", "c-throughput", 4021, "example/wk")
 	coverage := experimentCovered(segment, "v-wk")
 	coverage.CoveredFrom, coverage.CoveredUntil = new(from.Add(-8*24*time.Hour)), new(to.Add(24*time.Hour))
@@ -857,6 +858,7 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 	answer, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentWindow(from, to))
 	sent := rig.proxy.statements()[sentBefore:]
 	requireConfigured(t, label, answer.Telemetry)
+	requireOffHourCalls(t, "exact week", answer, 0.375, 2, 12, 1)
 	if want := `{"from":"2026-12-26T19:09:00Z","to":"2027-01-02T19:09:00Z"}`; experimentJSON(t, answer.Window) != want {
 		t.Errorf("the window = %s, want %s", experimentJSON(t, answer.Window), want)
 	}
@@ -915,6 +917,13 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 	if !slices.Equal(shas(control.Delivered), []string{"early", "start"}) {
 		t.Errorf("control: the window from 19:00Z delivers %s, want the merges at 19:08:59.999 and 19:09", experimentJSON(t, control.Delivered))
 	}
+	requireOffHourCalls(t, "week shifted earlier", control, 1.125, 2, 10, 2)
+
+	control, _ = experimentRead(t, rig.handler, "alice", "SBX", label, experimentWindow(from.Add(time.Minute), to.Add(time.Minute)))
+	if !slices.Equal(shas(control.Delivered), []string{"last", "end"}) {
+		t.Errorf("control: the week shifted later delivers %s, want the merges 1 ms before and at the original end", experimentJSON(t, control.Delivered))
+	}
+	requireOffHourCalls(t, "week shifted later", control, 2.25, 2, 22, 2)
 
 	millis := func(at time.Time) string { return strconv.FormatInt(at.UnixMilli(), 10) }
 	for _, tc := range []struct {
@@ -949,6 +958,44 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 	rig.proxy.refuseWhere(nil)
 }
 
+func storeOffHourCalls(t *testing.T, rig *experimentRig, issue string, from, to time.Time) {
+	t.Helper()
+	experimenttest.UseTimedCalls(t, rig.events)
+	tie := experimentTie(issue, "h1", "week", "worker")
+	tie.StartedAt, tie.EndedAt = from.Add(-time.Minute), new(to.Add(time.Minute))
+	tie.Periods = []experimenttest.Period{{FromMS: tie.StartedAt.UnixMilli(), ToMS: tie.EndedAt.UnixMilli()}}
+	experimenttest.WriteTies(t, rig.events, tie)
+	experimenttest.WriteHours(t, rig.events,
+		experimenttest.Hour{
+			Host: tie.Host, SessionID: tie.SessionID, HourUTC: from.Truncate(time.Hour), PublishedAt: *tie.EndedAt,
+			ModelFacts: []experimenttest.ModelCall{{At: from.Add(-time.Millisecond), USD: 1}, {At: from, USD: 0.125}},
+			ToolFacts: []experimenttest.ToolCall{
+				{Class: "shell", From: from.Add(-4 * time.Millisecond), To: from.Add(-time.Millisecond)},
+				{Class: "shell", From: from.Add(-2 * time.Millisecond), To: from.Add(5 * time.Millisecond)},
+			},
+		},
+		experimenttest.Hour{
+			Host: tie.Host, SessionID: tie.SessionID, HourUTC: to.Truncate(time.Hour), PublishedAt: *tie.EndedAt,
+			ModelFacts: []experimenttest.ModelCall{{At: to.Add(-time.Millisecond), USD: 0.25}, {At: to, USD: 2}},
+			ToolFacts: []experimenttest.ToolCall{
+				{Class: "shell", From: to.Add(-7 * time.Millisecond), To: to.Add(4 * time.Millisecond)},
+				{Class: "shell", From: to, To: to.Add(11 * time.Millisecond)},
+			},
+		},
+	)
+}
+
+func requireOffHourCalls(t *testing.T, what string, answer experimentActivityRead, usd float64, calls int64, toolMS, starts uint64) {
+	t.Helper()
+	if answer.Cost.USD == nil || *answer.Cost.USD != usd || answer.Cost.USDUnknown != nil || experimentN(answer.Cost.ModelCalls) != calls {
+		t.Errorf("%s cost and model calls = %s, want $%g for %d calls", what, experimentJSON(t, answer.Cost), usd, calls)
+	}
+	want := []experimentToolRead{{Class: "shell", MS: toolMS, Starts: starts}}
+	if answer.Total.ToolsUnknown != nil || !slices.Equal(answer.Total.Tools, want) {
+		t.Errorf("%s tools = %s, want %s with known duration and starts", what, experimentJSON(t, answer.Total.Tools), experimentJSON(t, want))
+	}
+}
+
 func experimentTopIDs(top []experimentSessionRead) []string {
 	ids := make([]string, 0, len(top))
 	for _, session := range top {
@@ -957,22 +1004,82 @@ func experimentTopIDs(top []experimentSessionRead) []string {
 	return ids
 }
 
+func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
+	t.Parallel()
+	to := experimentDay.Add(24 * time.Hour)
+	observed, now := to.Add(time.Minute), to.Add(2*time.Minute)
+	fresh := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "fresh", Hours: 1, PublishedAt: to}
+	lagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "lagging", Hours: 1, PublishedAt: to.Add(-time.Hour)}
+	alsoLagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "also-lagging", Hours: 1, PublishedAt: to.Add(-2 * time.Hour)}
+	for _, tc := range []struct {
+		name       string
+		ids        []string
+		hours      []telemetry.ExperimentSessionSum
+		published  time.Time
+		unread     bool
+		reasonBits []string
+	}{
+		{name: "missing hours", ids: []string{"missing"}, reasonBits: []string{"1 of 1 sessions have no hour"}},
+		{name: "missing and lagging hours beside a newer publication", ids: []string{"missing", "fresh", "lagging", "also-lagging"},
+			hours: []telemetry.ExperimentSessionSum{fresh, lagging, alsoLagging}, published: to,
+			reasonBits: []string{"1 of 4 sessions have no hour", "2 of 4 sessions were last published before"}},
+		{name: "empty read", reasonBits: []string{"no tied session", "publication"}},
+		{name: "no read", unread: true, reasonBits: []string{"no session hours were read"}},
+		{name: "current hours", ids: []string{"fresh"}, hours: []telemetry.ExperimentSessionSum{fresh}, published: to},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := experimentReading{sums: tc.hours}
+			wantObserved := now
+			if !tc.unread {
+				read.pages = []telemetry.ExperimentPage{{}}
+				read.tiesAt = observed
+				wantObserved = observed
+			}
+			for _, id := range tc.ids {
+				read.ties = append(read.ties, telemetry.ExperimentSessionTie{
+					Host: "h1", SessionID: id, IssueKey: "SBX-1", StartedAt: experimentDay, EndedAt: &to,
+				})
+			}
+			got := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, read, experimentSumsOf(read),
+				experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, now)
+			for _, item := range []struct {
+				name   string
+				source experimentSourceRead
+			}{{"sessions", got.Sessions}, {"calls", got.Calls}} {
+				source := item.source
+				if source.ObservedAt == nil || !source.ObservedAt.Equal(wantObserved) || !experimentSourceHasPublication(source, tc.published) {
+					t.Errorf("%s = %s, want observation %s and publication %v", item.name, experimentJSON(t, source), wantObserved, tc.published)
+				}
+				if len(tc.reasonBits) == 0 && source.Reason != nil {
+					t.Errorf("%s = %s, want no reason for current hours", item.name, experimentJSON(t, source))
+				}
+				for _, bit := range tc.reasonBits {
+					if !strings.Contains(deref(source.Reason), bit) {
+						t.Errorf("%s = %s, want its reason to name %q", item.name, experimentJSON(t, source), bit)
+					}
+				}
+			}
+		})
+	}
+}
+
+func experimentSourceHasPublication(source experimentSourceRead, published time.Time) bool {
+	if published.IsZero() {
+		return source.Version == nil && source.PublishedAt == nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, deref(source.Version))
+	return err == nil && at.Equal(published) && source.PublishedAt != nil && source.PublishedAt.Equal(published)
+}
+
 func requireSources(t *testing.T, answer experimentActivityRead, published time.Time, behind bool) {
 	t.Helper()
 	sources := answer.Sources
-	if sources.Sessions.ObservedAt == nil || sources.Sessions.Reason != nil {
-		t.Errorf("the sessions' source = %s, want a read time and no reason", experimentJSON(t, sources.Sessions))
-	}
-	version := func(source experimentSourceRead) bool {
-		if published.IsZero() {
-			return source.Version == nil && source.PublishedAt == nil
+	for _, source := range []experimentSourceRead{sources.Sessions, sources.Calls} {
+		if !experimentSourceHasPublication(source, published) || source.ObservedAt == nil || (source.Reason != nil) != behind {
+			t.Errorf("session-hour source = %s, want a read time, publication %v and a reason present %t",
+				experimentJSON(t, source), published, behind)
 		}
-		at, err := time.Parse(time.RFC3339Nano, deref(source.Version))
-		return err == nil && at.Equal(published) && source.PublishedAt != nil && source.PublishedAt.Equal(published)
-	}
-	if !version(sources.Sessions) || !version(sources.Calls) || sources.Calls.ObservedAt == nil || (sources.Calls.Reason != nil) != behind {
-		t.Errorf("the sessions' and calls' sources = %s and %s, want each read at a time, version and published_at %s, and the calls behind %t",
-			experimentJSON(t, sources.Sessions), experimentJSON(t, sources.Calls), published.Format(time.RFC3339Nano), behind)
 	}
 	if grades := sources.Grades; grades.ObservedAt == nil || grades.Version != nil || grades.PublishedAt != nil ||
 		deref(grades.Reason) != experimentGradesNoMeasure {
@@ -1141,6 +1248,17 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 		t.Errorf("notes = %q, want one naming the session with no hour", unbuilt.Notes)
 	}
 	requireSources(t, unbuilt, time.Time{}, true)
+
+	experimentIssue(t, rig.handler, "SBX", "experiment:empty-hours")
+	empty, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:empty-hours", experimentDayWindow())
+	requireConfigured(t, "the authorized label with no tied session", empty.Telemetry)
+	if empty.Issues.Count != 1 || empty.Pages.Read == 0 || experimentN(empty.Total.Sessions) != 0 || empty.Total.SessionsUnknown != nil ||
+		experimentN(empty.Cost.ModelCalls) != 0 || empty.Cost.CallsUnknown != nil || empty.Cost.USD != nil {
+		t.Errorf("the empty read found %d issues and read %d pages; sessions %d (%v), calls %d (%v), cost %s",
+			empty.Issues.Count, empty.Pages.Read, experimentN(empty.Total.Sessions), empty.Total.SessionsUnknown,
+			experimentN(empty.Cost.ModelCalls), empty.Cost.CallsUnknown, usdText(empty.Cost.USD))
+	}
+	requireSources(t, empty, time.Time{}, true)
 
 	early, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:before", experimentDayWindow())
 	requireConfigured(t, "the label of the session called before the window", early.Telemetry)
@@ -1314,10 +1432,11 @@ func TestALimitedMemberReadsNoExperimentSessionOfAProjectTheyDoNotSee(t *testing
 
 // The refusals of both routes, each beside the request that the same route accepts: a key that is
 // no project key, a project that does not exist, a window that is reversed, missing a bound or
-// longer than seven days (a window of exactly seven days is served); a query key the route does not
-// declare; a label whose ID breaks the rule ^[a-z][a-z0-9-]{1,29}$, or with no experiment: prefix,
-// with 400 INVALID_QUERY naming the rule, even where an issue carries it; and a label that no issue
-// of the project the caller may read carries (the label of an issue of another project included).
+// longer than seven days (a window of exactly seven days is served). An unknown query key is named
+// beside the exact declared keys of each route. The item refuses limit and include=other. A label
+// that breaks the ID rule ^[a-z][a-z0-9-]{1,29}$ or has no experiment: prefix returns 400
+// INVALID_QUERY naming the rule, even where an issue carries the label. A label on no issue the
+// caller may read in the project returns 404, including a label carried by another project's issue.
 // The collection refuses a limit out of its range with 400 INVALID_LIMIT and an offset below 0 or
 // no integer with 400 INVALID_OFFSET. The bounds are exact: a bound at half past an hour, a second
 // or a millisecond past it, inside a millisecond, or on a zone's hour that is no UTC hour is
@@ -1336,8 +1455,6 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 	reversed := experimentWindow(experimentDay.Add(time.Hour), experimentDay)
 	onlyFrom := url.Values{"from": {experimentDay.Format(time.RFC3339)}}
 	onlyTo := url.Values{"to": {experimentDay.Format(time.RFC3339)}}
-	undeclared := experimentDayWindow()
-	undeclared.Set("zz_undeclared", "1")
 	offset := url.Values{"from": {"2026-12-26T05:00:00+05:00"}, "to": {"2026-12-27T05:00:00+05:00"}}
 	halfFrom := experimentWindow(experimentDay.Add(30*time.Minute), experimentDay.Add(24*time.Hour))
 	halfTo := experimentWindow(experimentDay, experimentDay.Add(24*time.Hour+30*time.Minute))
@@ -1345,22 +1462,40 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 	milliTo := url.Values{"from": {experimentDay.Format(time.RFC3339)}, "to": {"2026-12-27T00:00:00.001Z"}}
 	insideMilli := url.Values{"from": {"2026-12-26T19:09:00.0005Z"}, "to": {"2027-01-02T19:09:00.0005Z"}}
 	halfOffset := url.Values{"from": {"2026-12-26T05:00:00+05:30"}, "to": {"2026-12-27T00:00:00Z"}}
-	for _, label := range []string{"experiment:vx", ""} {
-		route := "the item route"
-		if label == "" {
-			route = "the collection"
+	for _, route := range []struct {
+		name, label string
+		declared    []string
+		unknownKeys []string
+	}{
+		{"the item route", "experiment:vx", []string{"from", "include", "session", "to"}, []string{"zz_undeclared", "limit"}},
+		{"the collection", "", []string{"from", "limit", "offset", "session", "to"}, []string{"zz_undeclared"}},
+	} {
+		for _, key := range route.unknownKeys {
+			query := experimentDayWindow()
+			query.Set(key, "1")
+			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", route.label, query), nil, "alice")
+			refusal := decodeBody[struct {
+				Code     string   `json:"code"`
+				Key      string   `json:"key"`
+				Declared []string `json:"declared"`
+			}](t, response)
+			if response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				refusal.Key != key || !slices.Equal(refusal.Declared, route.declared) {
+				t.Errorf("%s with %s=1 answered %d %q with key %q and declared %v, want 400 QUERY_KEY_UNKNOWN with key %q and declared %v",
+					route.name, key, response.Code, refusal.Code, refusal.Key, refusal.Declared, key, route.declared)
+			}
 		}
 		for _, served := range []url.Values{experimentDayWindow(), week, offset, halfFrom, halfTo, secondFrom, milliTo, insideMilli, halfOffset} {
-			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, served), nil, "alice")
+			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", route.label, served), nil, "alice")
 			if response.Code != http.StatusOK {
-				t.Errorf("%s over %v answered %d %s, want 200: the bounds are exact", route, served, response.Code, response.Body.String())
+				t.Errorf("%s over %v answered %d %s, want 200: the bounds are exact", route.name, served, response.Code, response.Body.String())
 				continue
 			}
 			var answer struct {
 				Window experimentWindowRead `json:"window"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-				t.Fatalf("%s over %v: decode %s: %v", route, served, response.Body.String(), err)
+				t.Fatalf("%s over %v: decode %s: %v", route.name, served, response.Body.String(), err)
 			}
 			from, fromErr := time.Parse(time.RFC3339Nano, served.Get("from"))
 			to, toErr := time.Parse(time.RFC3339Nano, served.Get("to"))
@@ -1369,7 +1504,7 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 			}
 			want := `{"from":"` + from.UTC().Format(time.RFC3339Nano) + `","to":"` + to.UTC().Format(time.RFC3339Nano) + `"}`
 			if got := experimentJSON(t, answer.Window); got != want {
-				t.Errorf("%s over %v answers the window %s, want the bounds as sent, in UTC: %s", route, served, got, want)
+				t.Errorf("%s over %v answers the window %s, want the bounds as sent, in UTC: %s", route.name, served, got, want)
 			}
 		}
 		for _, refused := range []struct {
@@ -1385,13 +1520,18 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 			{"a window with no to", "SBX", onlyFrom, http.StatusBadRequest, "INVALID_QUERY"},
 			{"a window with no from", "SBX", onlyTo, http.StatusBadRequest, "INVALID_QUERY"},
 			{"a window past seven days", "SBX", longer, http.StatusBadRequest, "INVALID_QUERY"},
-			{"an undeclared query key", "SBX", undeclared, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		} {
-			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget(refused.project, label, refused.query), nil, "alice")
+			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget(refused.project, route.label, refused.query), nil, "alice")
 			if code, _ := refusalOf(t, response); response.Code != refused.status || code != refused.code {
-				t.Errorf("%s, %s: answered %d %s, want %d %s", route, refused.what, response.Code, response.Body.String(), refused.status, refused.code)
+				t.Errorf("%s, %s: answered %d %s, want %d %s", route.name, refused.what, response.Code, response.Body.String(), refused.status, refused.code)
 			}
 		}
+	}
+	included := experimentDayWindow()
+	included.Set("include", "other")
+	response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", "experiment:vx", included), nil, "alice")
+	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		t.Errorf("the item route with include=other answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
 	}
 	for _, refused := range []struct {
 		key, value, code string

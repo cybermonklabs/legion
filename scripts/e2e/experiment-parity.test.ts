@@ -1,0 +1,423 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+
+const numberJSON = JSON as typeof JSON & {
+  rawJSON(text: string): { readonly rawJSON: string };
+};
+
+const window = { from: "2026-06-01T19:09:00Z", to: "2026-06-02T01:09:00Z" };
+const clockText = "2026-06-02T02:00:00Z";
+const equivalentClockText = "2026-06-02T02:00:00.000Z";
+const source = {
+  observed_at: clockText,
+  published_at: clockText,
+  version: clockText,
+  reason: null,
+};
+
+function answer(bounds: typeof window, fileReason = clockText, runID = clockText) {
+  return {
+    window: bounds,
+    total: { sessions: 0, hours: 0 },
+    roles: [],
+    others: { hosts: [], sessions: 0 },
+    cost: {
+      usd: 0,
+      usd_unknown: null,
+      model_calls: 0,
+      unpriced: 0,
+      uncosted: 0,
+      calls_unknown: null,
+    },
+    per_proof: {
+      proofs: 0,
+      work_ms: null,
+      work_ms_reason: "no proofs",
+      usd: null,
+      usd_reason: "no proofs",
+    },
+    delivered: {
+      merges: 1,
+      proofs: 0,
+      proof_changes: 0,
+      unknown: 1,
+      reason: "a file was unread",
+      repositories: ["example/demo"],
+      days: [],
+      pulls: [
+        {
+          repo: "example/demo",
+          number: 1,
+          sha: "commit-one",
+          merged_at: bounds.from,
+          kind: "unknown",
+          changed_paths: [{ path: "Proof.lean", reason: fileReason }],
+        },
+      ],
+      commits: [],
+    },
+    grades: { measures: [], reason: "no grade listing" },
+    record: { run_id: runID, readings: [{ at: bounds.from, step: 1, values: {} }], reason: null },
+    sources: {
+      sessions: source,
+      calls: source,
+      merges: { ...source, version: "publication-one" },
+      grades: { observed_at: null, version: null, published_at: null, reason: "no grade listing" },
+      record: { ...source, published_at: bounds.from, version: bounds.from },
+    },
+  };
+}
+
+async function compare(
+  dispatch: object,
+  prototype: object,
+  recordState: "known" | "unavailable" = "known"
+) {
+  const path = "/api/v2/projects/SBX/activity/experiments/experiment:week-one";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (
+        url.searchParams.get("from") !== window.from ||
+        url.searchParams.get("to") !== window.to
+      ) {
+        return new Response(null, { status: 400 });
+      }
+      if (url.pathname === `/dispatch${path}`) return Response.json(dispatch);
+      if (url.pathname === `/prototype${path}`) return Response.json(prototype);
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const run = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "experiment-parity.ts"),
+        "--dispatch",
+        `${server.url}dispatch`,
+        "--prototype",
+        `${server.url}prototype`,
+        "--project",
+        "SBX",
+        "--label",
+        "experiment:week-one",
+        "--from",
+        window.from,
+        "--to",
+        window.to,
+        "--expect",
+        "grades=unavailable",
+        "--expect",
+        `record=${recordState}`,
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const [exitCode, stdout, stderr] = await Promise.all([
+      run.exited,
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+    ]);
+    return { exitCode, stdout, stderr };
+  } finally {
+    server.stop(true);
+  }
+}
+
+test("parity rejects two answers that agree on a rounded window", async () => {
+  const rounded = answer({ from: "2026-06-01T19:00:00Z", to: "2026-06-02T01:00:00Z" });
+  const result = await compare(rounded, rounded);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("Dispatch's /window/from");
+  expect(result.stdout).toContain("the prototype's /window/to");
+});
+
+test("parity reads offset timestamps as the requested instants", async () => {
+  const dispatch = answer(window);
+  const prototype = answer({ from: "2026-06-01T14:09:00-05:00", to: "2026-06-02T02:09:00+01:00" });
+  const result = await compare(dispatch, prototype);
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr).toBe("");
+});
+
+test("parity compares changed-path reasons and run IDs as text even when they look like times", async () => {
+  const result = await compare(
+    answer(window),
+    answer(window, equivalentClockText, equivalentClockText)
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("/delivered/pulls/0/changed_paths/0/reason");
+  expect(result.stdout).toContain("/record/run_id");
+});
+
+test.each(["without publication times", "with publication times"])(
+  "parity reports shared payload omission %s as unknown",
+  async (publication) => {
+    function metadataOnly() {
+      const { window: bounds, grades, record, sources } = answer(window);
+      if (publication === "without publication times") {
+        const { published_at: _publishedAt, ...cutoff } = source;
+        return {
+          window: bounds,
+          grades,
+          record,
+          sources: {
+            ...sources,
+            sessions: cutoff,
+            calls: cutoff,
+            merges: { ...cutoff, version: "publication-one" },
+          },
+        };
+      }
+      return { window: bounds, grades, record, sources };
+    }
+
+    const result = await compare(metadataOnly(), metadataOnly());
+    expect(result.exitCode).toBe(2);
+    for (const verdict of ["sessions", "calls", "merges", "per_proof"]) {
+      expect(result.stdout).toContain(`verdict ${verdict} UNKNOWN:`);
+    }
+  }
+);
+
+test("parity reports empty objects and bare lists as unknown payloads", async () => {
+  function emptyPayload() {
+    return {
+      ...answer(window),
+      total: {},
+      roles: [],
+      others: {},
+      cost: {},
+      delivered: {},
+      per_proof: {},
+    };
+  }
+  const result = await compare(emptyPayload(), emptyPayload());
+  expect(result.exitCode).toBe(2);
+  for (const verdict of ["sessions", "calls", "merges", "per_proof"]) {
+    expect(result.stdout).toContain(`verdict ${verdict} UNKNOWN:`);
+  }
+});
+
+test("parity reports a payload omitted by one server as different", async () => {
+  const { delivered: _delivered, ...prototype } = answer(window);
+  const result = await compare(answer(window), prototype);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict merges DIFFERENT:");
+  expect(result.stdout).toContain("/delivered/merges: Dispatch 1, prototype <absent>");
+});
+
+test("parity reports omitted per-proof payload as unknown with the three sources equal", async () => {
+  const { per_proof: _dispatch, ...dispatch } = answer(window);
+  const { per_proof: _prototype, ...prototype } = answer(window);
+  const result = await compare(dispatch, prototype);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+  for (const verdict of ["sessions", "calls", "merges"]) {
+    expect(result.stdout).toContain(`verdict ${verdict} EQUAL:`);
+  }
+});
+
+test("parity compares zero values and empty lists in populated payloads", async () => {
+  function zeroAnswer() {
+    return {
+      ...answer(window),
+      delivered: {
+        merges: 0,
+        proofs: 0,
+        proof_changes: 0,
+        unknown: 0,
+        reason: null,
+        repositories: [],
+        days: [],
+        pulls: [],
+        commits: [],
+      },
+    };
+  }
+  const result = await compare(zeroAnswer(), zeroAnswer());
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("PASS experiment-parity: 7 verdicts EQUAL");
+});
+
+test("parity keeps mismatched cutoffs unknown with both payloads populated", async () => {
+  const prototype = answer(window);
+  prototype.sources.merges.version = "publication-two";
+  const result = await compare(answer(window), prototype);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict merges UNKNOWN: sources.merges.version differs");
+  expect(result.stdout).toContain("verdict per_proof UNKNOWN: needs sessions, calls and merges");
+});
+
+test.each([0, null])("parity checks a prototype tool work value of %j", async (workMS) => {
+  const dispatch = answer(window);
+  const prototype = answer(window);
+  const tool = { class: "edit", ms: 0, starts: 0 };
+  const result = await compare(
+    {
+      ...dispatch,
+      total: {
+        ...dispatch.total,
+        tools: [{ ...tool, work_ms: null }],
+        tools_work_unknown: "session hours give no tool work by class",
+      },
+    },
+    {
+      ...prototype,
+      total: {
+        ...prototype.total,
+        tools: [{ ...tool, work_ms: workMS }],
+        tools_work_unknown: workMS === null ? "no allocation" : null,
+      },
+    }
+  );
+  if (workMS === null) {
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toContain("verdict sessions UNKNOWN:");
+    expect(result.stdout).toContain("no allocation");
+    expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+  } else {
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("verdict sessions EQUAL:");
+  }
+});
+
+function answerWithStep(step: string) {
+  const response = answer(window);
+  return {
+    ...response,
+    record: {
+      ...response.record,
+      readings: [{ at: window.from, step: numberJSON.rawJSON(step), values: {} }],
+    },
+  };
+}
+
+test.each(["9007199254740993", "9007199254740994"])(
+  "parity distinguishes an int64 step of 9007199254740992 from %s",
+  async (step) => {
+    const result = await compare(answerWithStep("9007199254740992"), answerWithStep(step));
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      `/record/readings/0/step: Dispatch 9007199254740992, prototype ${step}`
+    );
+  }
+);
+
+test("parity compares equivalent spellings of a JSON number exactly", async () => {
+  const result = await compare(
+    answerWithStep("9007199254740993"),
+    answerWithStep("9.007199254740993e15")
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict record EQUAL:");
+});
+
+function answerWithUnavailableMeasures(secondReason: string | null) {
+  return {
+    ...answer(window),
+    grades: {
+      measures: [
+        {
+          measure: "first",
+          coverage: [],
+          before: null,
+          runs: null,
+          added: null,
+          reason: "missing listing",
+        },
+        {
+          measure: "second",
+          coverage: [],
+          before: null,
+          runs: null,
+          added: null,
+          reason: secondReason,
+        },
+      ],
+      reason: null,
+    },
+  };
+}
+
+test("parity accepts a reason on each unavailable grade measure", async () => {
+  const result = await compare(
+    answerWithUnavailableMeasures("missing baseline and listing"),
+    answerWithUnavailableMeasures("no grade listing")
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict grades EQUAL: unavailable on both servers");
+});
+
+test.each([null, "  "])(
+  "parity rejects an unavailable grade measure with reason %j",
+  async (reason) => {
+    const result = await compare(
+      answerWithUnavailableMeasures(reason),
+      answerWithUnavailableMeasures(reason)
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("verdict grades DIFFERENT:");
+    expect(result.stdout).toContain("/grades/measures/1/reason");
+  }
+);
+
+test("parity rejects a blank reason beside a null grade count", async () => {
+  const withMeasures = answerWithUnavailableMeasures("no grade listing");
+  const response = {
+    ...withMeasures,
+    grades: {
+      ...withMeasures.grades,
+      measures: [
+        {
+          ...withMeasures.grades.measures[0],
+          before: {
+            build_functions: null,
+            build_proofs: null,
+            build_links: null,
+            points: null,
+            reason: "  ",
+          },
+        },
+      ],
+    },
+  };
+  const result = await compare(response, response);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict grades DIFFERENT:");
+  expect(result.stdout).toContain("/grades/measures/0/before/reason");
+});
+
+function answerWithUnavailableRecord(reason: string | null) {
+  const response = answer(window);
+  return {
+    ...response,
+    record: null,
+    sources: {
+      ...response.sources,
+      record: { observed_at: null, published_at: null, version: null, reason },
+    },
+  };
+}
+
+test.each([null, "", "  "])(
+  "parity rejects an unavailable record with reason %j",
+  async (reason) => {
+    const response = answerWithUnavailableRecord(reason);
+    const result = await compare(response, response, "unavailable");
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("verdict record DIFFERENT:");
+    expect(result.stdout).toContain("sources.record.reason");
+  }
+);
+
+test("parity accepts unavailable records that each give a reason", async () => {
+  const result = await compare(
+    answerWithUnavailableRecord("the experiment has no measurements"),
+    answerWithUnavailableRecord("no readings in the window"),
+    "unavailable"
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict record EQUAL: unavailable on both servers");
+});
