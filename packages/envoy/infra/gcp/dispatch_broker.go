@@ -53,8 +53,9 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if _, err := policy.NameToSlug(read.profile); err != nil {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile: %v", err)
 	}
-	if fields := strings.Fields(args.AgentSecretsAudience); len(fields) != 1 || fields[0] != args.AgentSecretsAudience {
-		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience", "agentSecretsAudience must name one broker audience without whitespace")
+	if holdsSpaceOrControl(args.AgentSecretsAudience) {
+		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience",
+			"agentSecretsAudience must name one broker audience, with no whitespace and no control character")
 	}
 	target, err := cipherclient.NewGitHubRepositoryTarget(read.repository)
 	if err != nil {

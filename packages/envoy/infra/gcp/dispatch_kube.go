@@ -809,9 +809,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
-		if s.verdictAppID != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
-		}
+	}
+	// A broker-backed merge window reads the verdict App's id with no App key of its own.
+	if s.verdictAppID != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 	}
 	if s.githubLinkClientSecretName != "" {
 		appEnv = append(appEnv,
@@ -990,9 +991,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
 		}
-		if s.githubRead.profile != "" {
-			audience := strings.ReplaceAll(s.agentSecretsAudience, "$", "$$")
-			readerEnv := append(s.githubRead.env(), valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_AUDIENCE", audience))
+		if readerEnv := s.githubRead.env(); len(readerEnv) > 0 {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), readerEnv...)
 		}
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady

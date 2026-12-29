@@ -52,6 +52,8 @@ An empty list is the default: the component omits the variable and the merge win
 A non-empty list requires the digest-pinned `mergeWindowImage` and is refused with `clusterOnly`.
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
+A window that reads GitHub through the broker instead of a GitHub App is set up in
+"Broker-backed GitHub reads" below, which also gives the rules that reader puts on this list.
 
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
@@ -1008,7 +1010,9 @@ it directly, never through the front door's SOCKS5 proxy, which only the NATS cl
 without `natsInCluster`: an Internet host through Cloud NAT, an in-cluster Service, or a name a
 private DNS zone on the cluster's VPC resolves to one. A name only the tailnet resolves fails at
 request time, not at boot. The URL is rendered as a plain environment variable, so one carrying a
-user, a password, a query or a fragment is refused, and no refusal quotes it.
+user, a password, a query or a fragment is refused, and no refusal quotes it. An `http` URL is
+taken here, an in-cluster Service among them, but not beside the inputs of "Broker-backed GitHub
+reads" below: those refuse any URL that is not https, except `http` on a loopback host.
 
 The broker accepts that token only once its own configuration names it, so the broker's
 deployment changes in the same deploy as this component's:
@@ -1029,6 +1033,44 @@ set the removed `agentSecretsTokenSecret` sets `agentSecretsAudience` in its pla
 deletes the SecretProviderClass `<hostname>-agent-secrets-token` and the grant
 `<hostname>-agent-secrets-token-accessor`, and the Secret Manager secret that held the old bearer
 is the consumer's to delete.
+
+#### Broker-backed GitHub reads
+
+`githubReadBrokerProfile`, `githubReadRepository`, `githubReadBrokerService` and
+`mergeWindowContentsBrokerProfile` (all plain) let Dispatch read one GitHub repository through the
+broker, with no GitHub App private key anywhere in the component, its state or the cluster. They
+need `agentSecretsUrl` and `agentSecretsAudience`, whose projected token is what Dispatch shows the
+broker.
+
+- `githubReadRepository` names the one repository, `owner/name`, rendered as
+  `DISPATCH_GITHUB_READ_REPOSITORY`.
+- `githubReadBrokerService` names the broker service the broker associates with Dispatch's
+  Kubernetes account, rendered as `DISPATCH_GITHUB_READ_BROKER_SERVICE`. The broker's
+  `BROKER_SERVICE_LOGINS` must give that service name to Dispatch's own account,
+  `system:serviceaccount:<namespace>:<hostname>`, or the broker refuses the login.
+- `githubReadBrokerProfile` names the broker profile that reads the repository, rendered as
+  `DISPATCH_GITHUB_READ_BROKER_PROFILE`.
+- `mergeWindowContentsBrokerProfile` names a second profile, with GitHub Contents read permission
+  alone, that the conflict worker fetches commits with, rendered as
+  `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE`. The component compares only the two profile
+  names; that the second reads contents alone is the broker's own setting, not this component's.
+
+The first three come together: any one of them requires the other two, `agentSecretsUrl` and
+`agentSecretsAudience`, each missing input named. With them set, the component refuses an
+`agentSecretsUrl` that is not https or http on a loopback host (the paragraph above allows any
+absolute http(s) URL without the reader; the reader does not), an `agentSecretsAudience` holding
+whitespace or a control character, a `githubReadRepository` that is no `owner/name`, a
+`githubReadBrokerService` that is no broker service name, a `githubReadBrokerProfile` or
+`mergeWindowContentsBrokerProfile` that is no profile name, the two profiles equal, an
+`appPrivateKeySecretName` or `appPrivateKeySecretKey` beside the reader, a `mergeWindowRepos`
+entry other than `githubReadRepository`, a `mergeBotModes` entry other than `off`, and any
+`mergeWindowCIGateRepos`, whose GitHub labels need a writer. A `mergeWindowContentsBrokerProfile`
+without the reader, or without a merge window, is refused too, and a merge window with the reader
+requires it. So the reader reads one repository, runs no merge bot and holds no CI gate.
+
+`verdictAppId` is accepted beside a broker-backed merge window, with no GitHub App: the window's
+reconcile reads the verdict App's id, and without it the window leaves out the checks only that App
+may post. A reader with no merge window reads the id nowhere, so that stays refused.
 
 `oidcAudience` (plain) turns on the other direction, Dispatch verifying a caller's own projected
 ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must carry and
@@ -1248,11 +1290,13 @@ others (each missing input named), an `appId` that is not digits or is outside 1
 Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` or
 `githubLinkClientSecretKey` set without the other or without `appClientId`, a
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
-Secret's key, a `verdictAppId` without the App, blank, or not a
-GitHub App id (a whole number above 0 with no leading zero),
+Secret's key, a `verdictAppId` without the App and without a broker-backed merge window, blank, or
+not a GitHub App id (a whole number above 0 with no leading zero),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
-and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
+and an `agentSecretsUrl` that is not an absolute http(s) URL with no path, which the inputs of
+"Broker-backed GitHub reads" narrow to https, or http on a loopback host, along with the other
+refusals that section lists; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or

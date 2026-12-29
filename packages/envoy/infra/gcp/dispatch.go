@@ -1881,9 +1881,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if args.VerdictAppId != nil {
+		// The verdict App's id is read by the CI reconcile pass, which needs the GitHub App's key,
+		// and by the merge window's reconcile (startup_github_loops.go, WithVerdictApp), which a
+		// broker-backed reader also runs. Without it the window leaves out the checks only the
+		// verdict App may post (cievents/window.go, verdictRefused). A reader without a window
+		// reads it nowhere, so that stays refused.
+		brokerWindow := githubRead.profile != "" && len(args.MergeWindowRepos) > 0
 		switch {
-		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
+		case len(appSet) == 0 && !brokerWindow:
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it, and without a broker-backed merge window (githubReadBrokerProfile with mergeWindowRepos), whose reconcile reads it too: set the App or that window, or leave verdictAppId out")
 		case strings.TrimSpace(*args.VerdictAppId) == "":
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
 		case !contracts.IsGithubAppID(*args.VerdictAppId):
