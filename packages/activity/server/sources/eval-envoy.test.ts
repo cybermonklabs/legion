@@ -96,7 +96,7 @@ test("grammar: the reader gives each row's declared answer", () => {
 });
 
 for (const v of versions)
-  test(`soundness under CPython ${v}: an Envoy call read from a cell is the call the cell ran, and no call read is no call ran`, () => {
+  test(`soundness under CPython ${v}: definite calls and no-call answers match the recorded execution`, () => {
     const wrong: unknown[] = [];
     for (const row of corpus) {
       const run = row.runs[v];
@@ -114,6 +114,12 @@ for (const v of versions)
           : "envoy" in answer
             ? { op: answer.envoy.op, topics: answer.envoy.topics }
             : undefined;
+      if (answer !== null && "envoy" in answer && answer.envoy.outcome === "unknown") {
+        const possible = "call" in row.expect ? short(row.expect.call) : undefined;
+        if (run.raised === null || !Bun.deepEquals(read, possible))
+          wrong.push({ id: row.id, uncertain: read, possible, raised: run.raised });
+        continue;
+      }
       if (row.limit !== undefined) {
         if (!Bun.deepEquals(read, declared(row)) || Bun.deepEquals(read, short(run.ran)))
           wrong.push({ id: row.id, limit: row.limit, read, ran: run.ran });

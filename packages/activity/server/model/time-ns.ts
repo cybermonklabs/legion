@@ -6,7 +6,8 @@ export type ExactWindow = { fromNs: Ns; toNs: Ns };
 /** Sentinel for an open end. Its negative is the sentinel for an open start. */
 export const OPEN: Ns = 2n ** 62n;
 const perMs = 1_000_000n;
-const instant = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/i;
+const instant =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/i;
 
 function supported(ns: Ns): boolean {
   return -OPEN < ns && ns < OPEN;
@@ -53,7 +54,8 @@ function parse(text: string, label: "instant" | "window bound"): Read<Ns> {
   const invalid = { missing: `${label} ${text} is not an RFC 3339 timestamp` };
   if (match === null || match[0] !== text) return invalid;
   const [, year, month, day, hour, minute, second, fraction = "", , sign, hours, minutes] = match;
-  if (fraction.length > 9) return { missing: `${label} ${text} has more than nanosecond precision` };
+  if (fraction.length > 9)
+    return { missing: `${label} ${text} has more than nanosecond precision` };
   if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return invalid;
   const offsetHours = Number(hours ?? 0);
   const offsetMinutes = Number(minutes ?? 0);
@@ -66,10 +68,12 @@ function parse(text: string, label: "instant" | "window bound"): Read<Ns> {
     date.getUTCFullYear() !== Number(year) ||
     date.getUTCMonth() !== Number(month) - 1 ||
     date.getUTCDate() !== Number(day)
-  ) return invalid;
+  )
+    return invalid;
 
   const offset = BigInt((offsetHours * 60 + offsetMinutes) * (sign === "-" ? -1 : 1));
-  const ns = BigInt(date.getTime()) * perMs + BigInt(fraction.padEnd(9, "0")) - offset * 60_000_000_000n;
+  const ns =
+    BigInt(date.getTime()) * perMs + BigInt(fraction.padEnd(9, "0")) - offset * 60_000_000_000n;
   return supported(ns) ? ns : { missing: `${label} ${text} is outside the supported range` };
 }
 

@@ -4,8 +4,8 @@ import {
   type AskGap,
   type AskSpan,
   type BackgroundJob,
-  ciRunLimitMs,
   type CutCall,
+  ciRunLimitMs,
   type DeclaredWait,
   type EnvoyCall,
   type LegionRecords,
@@ -18,8 +18,8 @@ import {
   type Span,
   type StateInterval,
   type StateSet,
-  type UnparsedCall,
   type UndecodableJob,
+  type UnparsedCall,
 } from "../model/time-split";
 import { envoyName, readEvalCell, reasons } from "./eval-envoy";
 
@@ -198,7 +198,12 @@ WHERE tool_call_id IS NOT NULL AND position(text, 'Backgrounded as job') > 0`;
   },
 
   /** The pipeline's class of each named call. */
-  callClasses(keys: readonly SessionKey[], callIds: readonly string[], since: number, window: ExactWindow) {
+  callClasses(
+    keys: readonly SessionKey[],
+    callIds: readonly string[],
+    since: number,
+    window: ExactWindow
+  ) {
     const hosts = [...new Set(keys.map((k) => k.host))];
     return `SELECT host, session_id, call_id, any(class) AS call_class
 FROM events.tool_call_days_scoped(since = ${literal(day(since))}, until = ${literal(day(ceilMs(window.toNs) - 1))},
@@ -433,7 +438,10 @@ export function messageFromRow(row: MessageRow): SessionMessage {
 
 /** A call's newest row: tool, start, failed, the command as the store keeps it (its first 4,000
  * characters), and whether it is 4,000 characters long, so may be cut (`atCut`). */
-export type CallRow = { call_id: string; newest: [string, number, boolean | null, string, boolean] };
+export type CallRow = {
+  call_id: string;
+  newest: [string, number, boolean | null, string, boolean];
+};
 
 const topicsArgs = z.object({ topics: z.array(z.string()).optional() });
 const declareWaitArgs = z.object({
@@ -518,7 +526,11 @@ export function callFromRow(
   | null {
   const [tool, at, isError, command, atCut] = row.newest;
   if (isError === true && tool !== "eval") return null;
-  const timing = { at, callId: row.call_id, outcome: isError === false ? "ok" as const : "unknown" as const };
+  const timing = {
+    at,
+    callId: row.call_id,
+    outcome: isError === false ? ("ok" as const) : ("unknown" as const),
+  };
   if (atCut && json(command) === undefined) {
     const unparsed = { unparsed: `${tool} command cut at 4,000 characters` };
     if (tool === "write") {
@@ -536,7 +548,8 @@ export function callFromRow(
     if (!args.success)
       return command.includes('"declare_wait"') ? { unparsed: "legion declare_wait" } : null;
     const wakeAtNs = parseInstant(args.data.wake_at);
-    if (typeof wakeAtNs !== "bigint") return { unparsed: `legion declare_wait wake_at: ${wakeAtNs.missing}` };
+    if (typeof wakeAtNs !== "bigint")
+      return { unparsed: `legion declare_wait wake_at: ${wakeAtNs.missing}` };
     return { declared: { ...timing, wakeAtNs, text: args.data.waiting_on ?? "" } };
   }
   if (tool === "envoy_subscribe" || tool === "envoy_unsubscribe")
@@ -590,7 +603,8 @@ export function sessionCalls(rows: readonly CallRow[]): SessionCalls {
   const cutCalls: CutCall[] = [];
   const unparsed: UnparsedCall[] = [];
   const ordered = [...rows].sort(
-    (a, b) => a.newest[1] - b.newest[1] || (a.call_id < b.call_id ? -1 : Number(a.call_id > b.call_id))
+    (a, b) =>
+      a.newest[1] - b.newest[1] || (a.call_id < b.call_id ? -1 : Number(a.call_id > b.call_id))
   );
   for (const row of ordered) {
     const call = callFromRow(row);
@@ -688,24 +702,44 @@ export function pullRequestFacts(
     const active = observedSpans(row.active);
     const merges = [...new Set(row.merged_ats.filter(validInstant))].sort((a, b) => a - b);
     const firstMerge = merges[0] ?? null;
-    const conflict = firstMerge !== null && (merges.length > 1 || active.some((span) => span.to > firstMerge));
-    const invalidSpan = [...row.active, ...row.queue].find(([from, to]) => !validInstant(from) || !validInstant(to) || from >= to);
-    const invalidMerge = row.invalid_merge_receipts.length > 0 || row.merged_ats.some((at) => !validInstant(at));
-    const corruptAt = invalidMerge ? Number.NEGATIVE_INFINITY
+    const conflict =
+      firstMerge !== null && (merges.length > 1 || active.some((span) => span.to > firstMerge));
+    const invalidSpan = [...row.active, ...row.queue].find(
+      ([from, to]) => !validInstant(from) || !validInstant(to) || from >= to
+    );
+    const invalidMerge =
+      row.invalid_merge_receipts.length > 0 || row.merged_ats.some((at) => !validInstant(at));
+    const corruptAt = invalidMerge
+      ? Number.NEGATIVE_INFINITY
       : invalidSpan !== undefined
-        ? validInstant(invalidSpan[0]) ? invalidSpan[0] : Number.NEGATIVE_INFINITY
-        : row.last_end !== null && !validInstant(row.last_end) ? Number.NEGATIVE_INFINITY : null;
-    const corruptFirst = corruptAt !== null && (!conflict || firstMerge === null || corruptAt < firstMerge);
+        ? validInstant(invalidSpan[0])
+          ? invalidSpan[0]
+          : Number.NEGATIVE_INFINITY
+        : row.last_end !== null && !validInstant(row.last_end)
+          ? Number.NEGATIVE_INFINITY
+          : null;
+    const corruptFirst =
+      corruptAt !== null && (!conflict || firstMerge === null || corruptAt < firstMerge);
     const key = `pull request ${row.pr}`;
     const stateGap = corruptFirst
-      ? { at: corruptAt, source: { input: "pullRequests" as const, key, defect: "corrupt" as const },
-          reason: invalidMerge ? `${key} has an unreadable merge occurrence` : `${key} has unreadable state bounds` }
+      ? {
+          at: corruptAt,
+          source: { input: "pullRequests" as const, key, defect: "corrupt" as const },
+          reason: invalidMerge
+            ? `${key} has an unreadable merge occurrence`
+            : `${key} has unreadable state bounds`,
+        }
       : conflict
-        ? { at: firstMerge, source: { input: "pullRequests" as const, key, defect: "conflict" as const },
-            reason: `${key} has conflicting merge and state evidence` }
+        ? {
+            at: firstMerge,
+            source: { input: "pullRequests" as const, key, defect: "conflict" as const },
+            reason: `${key} has conflicting merge and state evidence`,
+          }
         : null;
     facts.set(row.pr, {
-      queue, active, ci: attempts.get(row.pr) ?? [],
+      queue,
+      active,
+      ci: attempts.get(row.pr) ?? [],
       mergedAt: stateGap === null ? firstMerge : null,
       subscriptionCloses: [...new Set(row.close_ats ?? [])].sort((a, b) => a - b),
       closeReceipts: [...new Set(row.close_received_ats)].sort((a, b) => a - b),
@@ -715,7 +749,12 @@ export function pullRequestFacts(
   return facts;
 }
 
-export type AdmissionRow = { at_ms: number; seq: number; waiting: string[]; prior?: number | boolean };
+export type AdmissionRow = {
+  at_ms: number;
+  seq: number;
+  waiting: string[];
+  prior?: number | boolean;
+};
 
 /** For each issue, the spans in which Legion's admission snapshots list it as waiting. */
 export function admissionWaiting(rows: readonly AdmissionRow[]) {
@@ -737,30 +776,41 @@ export function admissionWaiting(rows: readonly AdmissionRow[]) {
 export type StateChangeRow = { issue_key: string; at_ms: number; seq: number; event: string };
 
 const changeEvent = z.object({
-  changes: z.array(z.object({ field: z.string(), role: z.unknown().optional(), new: z.unknown().optional() })),
+  changes: z.array(
+    z.object({ field: z.string(), role: z.unknown().optional(), new: z.unknown().optional() })
+  ),
 });
 
 /** Claim and phase changes and unreadable events, keyed by issue. */
 export function issueStates(rows: readonly StateChangeRow[]) {
-  const states = new Map<string, {
-    claims: LegionRecords["claims"][number][];
-    phases: LegionRecords["phases"][number][];
-    corrupt: LegionRecords["corrupt"][number][];
-  }>();
+  const states = new Map<
+    string,
+    {
+      claims: LegionRecords["claims"][number][];
+      phases: LegionRecords["phases"][number][];
+      corrupt: LegionRecords["corrupt"][number][];
+    }
+  >();
   for (const row of [...rows].sort((a, b) => a.at_ms - b.at_ms || a.seq - b.seq)) {
     const state = states.get(row.issue_key) ?? { claims: [], phases: [], corrupt: [] };
     const event = changeEvent.safeParse(json(row.event));
     const changes = event.success ? event.data.changes : null;
-    if (changes === null || changes.some((c) =>
-      (c.field === "claim" && (typeof c.role !== "string" || typeof c.new !== "string")) ||
-      (c.field === "phase" && typeof c.new !== "string")
-    )) state.corrupt.push({ at: row.at_ms, seq: row.seq });
-    else for (const c of changes) {
-      if (c.field === "claim" && typeof c.role === "string" && typeof c.new === "string")
-        state.claims.push({ at: row.at_ms, role: c.role, claim: c.new });
-      if (c.field === "phase" && typeof c.new === "string")
-        state.phases.push({ at: row.at_ms, phase: c.new });
-    }
+    if (
+      changes === null ||
+      changes.some(
+        (c) =>
+          (c.field === "claim" && (typeof c.role !== "string" || typeof c.new !== "string")) ||
+          (c.field === "phase" && typeof c.new !== "string")
+      )
+    )
+      state.corrupt.push({ at: row.at_ms, seq: row.seq });
+    else
+      for (const c of changes) {
+        if (c.field === "claim" && typeof c.role === "string" && typeof c.new === "string")
+          state.claims.push({ at: row.at_ms, role: c.role, claim: c.new });
+        if (c.field === "phase" && typeof c.new === "string")
+          state.phases.push({ at: row.at_ms, phase: c.new });
+      }
     states.set(row.issue_key, state);
   }
   return states;
@@ -828,7 +878,9 @@ export function askSpans(openings: readonly AskOpeningRow[], closes: readonly As
     else if (spans.length === 1) entries.push({ askId, ...first });
     else {
       const sameOpening = spans.every(({ from }) => from === first.from);
-      const at = sameOpening ? Math.min(...spans.map(({ to }) => to)) : Math.min(...spans.map(({ from }) => from));
+      const at = sameOpening
+        ? Math.min(...spans.map(({ to }) => to))
+        : Math.min(...spans.map(({ from }) => from));
       if (sameOpening && at > first.from) entries.push({ askId, from: first.from, to: at });
       entries.push({ askId, at, defect: "conflict" });
     }

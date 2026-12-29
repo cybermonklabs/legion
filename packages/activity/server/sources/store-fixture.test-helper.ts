@@ -1,7 +1,9 @@
 import { test } from "bun:test";
 import { createReader, type Params } from "./store";
 
-const hasStore = Boolean(process.env.TRANSCRIPT_STORE_URL && process.env.TRANSCRIPT_STORE_TOKEN_FILE);
+const hasStore = Boolean(
+  process.env.TRANSCRIPT_STORE_URL && process.env.TRANSCRIPT_STORE_TOKEN_FILE
+);
 export const storeTest = test.skipIf(!hasStore);
 
 export const quote = (v: string) =>

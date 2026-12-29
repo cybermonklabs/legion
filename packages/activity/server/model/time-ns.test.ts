@@ -34,8 +34,12 @@ test("parses offsets and rejects precision or instants outside the exact range",
   expect(parseInstant("1823-11-12T00:06:21.572612097Z")).toBe(-4_611_686_018_427_387_903n);
   const above = "2116-02-20T23:53:38.427387904Z";
   const below = "1823-11-12T00:06:21.572612096Z";
-  expect(parseInstant(above)).toEqual({ missing: `instant ${above} is outside the supported range` });
-  expect(parseInstant(below)).toEqual({ missing: `instant ${below} is outside the supported range` });
+  expect(parseInstant(above)).toEqual({
+    missing: `instant ${above} is outside the supported range`,
+  });
+  expect(parseInstant(below)).toEqual({
+    missing: `instant ${below} is outside the supported range`,
+  });
   expect(exactWindow(0, above)).toHaveProperty("missing");
   expect(exactWindow(below, 0)).toHaveProperty("missing");
 });
@@ -71,10 +75,22 @@ test("includes the left bound and excludes the right bound at nanosecond precisi
   const { fromNs, toNs } = window;
   const points = [999_749_000n, 999_750_000n, 1_000_000_000n, 1_000_249_000n, 1_000_250_000n];
   expect(points.map((point) => fromNs <= point && point < toNs)).toEqual([
-    false, true, true, true, false,
+    false,
+    true,
+    true,
+    true,
+    false,
   ]);
-  const intervals = [[0n, 999_750_000n], [999_750_000n, 1_000_250_000n], [1_000_250_000n, 2_000_000_000n]] as const;
-  expect(intervals.map(([start, end]) => start < toNs && fromNs < end)).toEqual([false, true, false]);
+  const intervals = [
+    [0n, 999_750_000n],
+    [999_750_000n, 1_000_250_000n],
+    [1_000_250_000n, 2_000_000_000n],
+  ] as const;
+  expect(intervals.map(([start, end]) => start < toNs && fromNs < end)).toEqual([
+    false,
+    true,
+    false,
+  ]);
   expect(exactWindow(1000, 1000)).toHaveProperty("missing");
   const overprecise = "1970-01-01T00:00:00.0000000001Z";
   expect(exactWindow(overprecise, 1000)).toEqual({
@@ -90,9 +106,15 @@ test("keeps a whole-millisecond point just below a fractional upper bound", () =
   expect(ceilMs(toNs)).toBe(13_319_751);
   const points = [4_623_250, 4_623_251, 13_319_750, 13_319_751];
   expect(points.map(nsOfMs).map((point) => fromNs <= point && point < toNs)).toEqual([
-    false, true, true, false,
+    false,
+    true,
+    true,
+    false,
   ]);
   expect(points.map((point) => ceilMs(fromNs) <= point && point < ceilMs(toNs))).toEqual([
-    false, true, true, false,
+    false,
+    true,
+    true,
+    false,
   ]);
 });

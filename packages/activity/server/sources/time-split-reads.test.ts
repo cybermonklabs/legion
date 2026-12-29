@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { nsOfMs } from "../model/time-ns";
-import { errorKind, type Span, splitSession } from "../model/time-split";
+import {
+  type DeclaredWait,
+  type EnvoyCall,
+  errorKind,
+  type Span,
+  splitSession,
+} from "../model/time-split";
 import { reasons } from "./eval-envoy";
 import { inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
 import {
@@ -85,7 +91,9 @@ test("no statement renames a column to its own name through toString", () => {
 test("whole-millisecond interval, tool, mark, span and attempt SQL keeps its original request bytes", () => {
   const scope = [{ host: "h", sessionId: "s" }];
   const exact = { fromNs: 0n, toNs: 1_000_000_000n };
-  expect(timeSplitSql.intervals(scope, exact)).toBe(`SELECT host, session_id, set_version, toString(classifier) AS classifier_version,
+  expect(
+    timeSplitSql.intervals(scope, exact)
+  ).toBe(`SELECT host, session_id, set_version, toString(classifier) AS classifier_version,
   if(empty(kept), NULL, toUnixTimestamp64Milli(arrayMin(x -> x.started_at, kept))) AS classified_from,
   if(empty(kept), NULL, toUnixTimestamp64Milli(arrayMax(x -> x.ended_at, kept))) AS classified_to,
   arrayMap(x -> (toString(x.state), toUnixTimestamp64Milli(x.started_at), toUnixTimestamp64Milli(x.ended_at),
@@ -99,7 +107,9 @@ FROM (
   WHERE outcome = 'ok'
   QUALIFY version = max(version) OVER (PARTITION BY host, session_id)
 )`);
-  expect(timeSplitSql.toolCalls(scope, exact)).toBe(`SELECT host, session_id, call_id, class, from_ms, to_ms
+  expect(
+    timeSplitSql.toolCalls(scope, exact)
+  ).toBe(`SELECT host, session_id, call_id, class, from_ms, to_ms
 FROM (
   SELECT host, session_id, call_id, class,
     greatest(toUnixTimestamp64Milli(started_at), toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS from_ms,
@@ -109,16 +119,22 @@ FROM (
   WHERE (host, session_id) IN (('h', 's'))
 )
 WHERE to_ms > from_ms AND to_ms > 0 AND from_ms < 1000`);
-  expect(timeSplitSql.marks(scope)).toBe(`SELECT host, session_id, toUnixTimestamp64Milli(assumeNotNull(ts)) AS at_ms, toString(role) AS row_role,
+  expect(
+    timeSplitSql.marks(scope)
+  ).toBe(`SELECT host, session_id, toUnixTimestamp64Milli(assumeNotNull(ts)) AS at_ms, toString(role) AS row_role,
   toString(kind) AS row_kind, if(kind = 'error', text, substringUTF8(text, 1, 300)) AS body
 FROM transcripts.messages
 PREWHERE (host, session_id) IN (('h', 's')) AND kind IN ('error', 'user')
 WHERE ts IS NOT NULL AND ((kind = 'error' AND role = 'assistant') OR (role = 'user' AND startsWith(text, 'Your previous process ended because')))`);
-  expect(timeSplitSql.spans(scope)).toBe(`SELECT host, session_id, toUnixTimestamp64Milli(started_at) AS span_from,
+  expect(
+    timeSplitSql.spans(scope)
+  ).toBe(`SELECT host, session_id, toUnixTimestamp64Milli(started_at) AS span_from,
   toUnixTimestamp64Milli(ended_at) AS span_to, parent_session, title
 FROM transcripts.sessions_latest
 WHERE (host, session_id) IN (('h', 's'))`);
-  expect(timeSplitSql.ciRuns("acme/widgets", [7], exact)).toBe(`SELECT run_id, run_attempt, pull_request, toUnixTimestamp64Milli(attempt_at) AS from_ms,
+  expect(
+    timeSplitSql.ciRuns("acme/widgets", [7], exact)
+  ).toBe(`SELECT run_id, run_attempt, pull_request, toUnixTimestamp64Milli(attempt_at) AS from_ms,
   toUnixTimestamp64Milli(completed_at) AS to_ms
 FROM events.repository_ci_runs_public(repository = 'acme/widgets',
   since = fromUnixTimestamp64Milli(toInt64(-3024000000), 'UTC'), until = fromUnixTimestamp64Milli(toInt64(1000), 'UTC'))
@@ -126,11 +142,23 @@ WHERE kind = 'pull_request' AND pull_request IN (7)`);
 });
 
 test("admission and PR statements bind their independent predecessor and lifecycle scopes", () => {
-  const admission = timeSplitSql.admission("EXA", 250, { fromNs: 300_000_000n, toNs: 1_000_000_000n });
-  expect(admission).toContain("at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')\n  ORDER BY at DESC, seq DESC LIMIT 1");
-  const prs = timeSplitSql.pullRequestSpans("acme/widgets", [7], { fromNs: 0n, toNs: 1_000_000_000n }, 2000);
+  const admission = timeSplitSql.admission("EXA", 250, {
+    fromNs: 300_000_000n,
+    toNs: 1_000_000_000n,
+  });
+  expect(admission).toContain(
+    "at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')\n  ORDER BY at DESC, seq DESC LIMIT 1"
+  );
+  const prs = timeSplitSql.pullRequestSpans(
+    "acme/widgets",
+    [7],
+    { fromNs: 0n, toNs: 1_000_000_000n },
+    2000
+  );
   expect(prs).toContain("WHERE repo = 'acme/widgets' AND pr IN (7)");
-  expect(prs).toContain("WHERE repository = 'acme/widgets' AND number IN (7) AND kind = 'pr' AND action = 'closed'");
+  expect(prs).toContain(
+    "WHERE repository = 'acme/widgets' AND number IN (7) AND kind = 'pr' AND action = 'closed'"
+  );
   expect(prs).toContain("received_at < fromUnixTimestamp64Milli(toInt64(2000), 'UTC')");
   expect(prs).not.toMatch(/now64| AS open\b/);
 });
@@ -814,22 +842,56 @@ storeTest(
     greatest(stored_from, ${args.since}) AS started_at, least(stored_to, ${args.until}) AS ended_at
   FROM ${stored}
   WHERE repo LIKE ${args.repos} AND greatest(stored_from, ${args.since}) < least(stored_to, ${args.until}))`;
-    const delivery = inline("repository String, number UInt64, kind String, action String, received_at DateTime64(3, 'UTC'), payload String", [
-      `('acme/expAa',62,'pr','closed',${ts(w)},'{"merged":"false"}')`,
-    ]);
+    const delivery = inline(
+      "repository String, number UInt64, kind String, action String, received_at DateTime64(3, 'UTC'), payload String",
+      [`('acme/expAa',62,'pr','closed',${ts(w)},'{"merged":"false"}')`]
+    );
     const named = [62, 63, 64, 66, 68];
     const rows = await runOn(timeSplitSql.pullRequestSpans(repo, named, window, to), {
       "events.pull_request_state_spans": view,
       "events.github_deliveries_public": delivery,
     });
-    expect(rows.sort((a, b) => Number(a.pr) - Number(b.pr)).map((row) =>
-      [row.pr, row.queue, row.active, row.last_end, row.close_received_ats])).toEqual([
-      [62, [[w - 2 * D, w + H / 2], [w + H / 2, w + H]], [
-        [w - 3 * D, w - 2 * D], [w - 2 * D, w + H / 2], [w + H / 2, w + H], [w + H, w + 2 * H],
-      ], w + 2 * H, []],
-      [63, [], [[w - 3 * D, w - 2 * D], [w - 2 * D, to]], to, []],
+    expect(
+      rows
+        .sort((a, b) => Number(a.pr) - Number(b.pr))
+        .map((row) => [row.pr, row.queue, row.active, row.last_end, row.close_received_ats])
+    ).toEqual([
+      [
+        62,
+        [
+          [w - 2 * D, w + H / 2],
+          [w + H / 2, w + H],
+        ],
+        [
+          [w - 3 * D, w - 2 * D],
+          [w - 2 * D, w + H / 2],
+          [w + H / 2, w + H],
+          [w + H, w + 2 * H],
+        ],
+        w + 2 * H,
+        [],
+      ],
+      [
+        63,
+        [],
+        [
+          [w - 3 * D, w - 2 * D],
+          [w - 2 * D, to],
+        ],
+        to,
+        [],
+      ],
       [64, [], [[w - 6 * D, w - 5 * D]], w - 5 * D, []],
-      [68, [[w + 4 * H, to]], [[w - D, w + 4 * H], [w + 4 * H, to]], to, []],
+      [
+        68,
+        [[w + 4 * H, to]],
+        [
+          [w - D, w + 4 * H],
+          [w + 4 * H, to],
+        ],
+        to,
+        [],
+      ],
     ]);
     const narrow = { fromNs: nsOfMs(w + 5 * H), toNs: nsOfMs(to) };
     const later = await runOn(timeSplitSql.pullRequestSpans(repo, named, narrow, to), {
@@ -903,13 +965,24 @@ test("pull-request facts keep bounded attempts, witnessed merges and only the PR
           [300, 450],
           [100, 200],
         ],
-        active: [[100, 200], [300, 450]],
+        active: [
+          [100, 200],
+          [300, 450],
+        ],
         last_end: 450,
         merged_ats: [450],
         close_received_ats: [],
         invalid_merge_receipts: [],
       },
-      { pr: 63, queue: [[500, 1000]], active: [[500, 1000]], last_end: 1000, merged_ats: [], close_received_ats: [], invalid_merge_receipts: [] },
+      {
+        pr: 63,
+        queue: [[500, 1000]],
+        active: [[500, 1000]],
+        last_end: 1000,
+        merged_ats: [],
+        close_received_ats: [],
+        invalid_merge_receipts: [],
+      },
     ],
     [
       { run_id: 1, run_attempt: 1, pull_request: 62, from_ms: 50, to_ms: 90 },
@@ -923,18 +996,27 @@ test("pull-request facts keep bounded attempts, witnessed merges and only the PR
       { from: 100, to: 200 },
       { from: 300, to: 450 },
     ],
-    active: [{ from: 100, to: 200 }, { from: 300, to: 450 }],
+    active: [
+      { from: 100, to: 200 },
+      { from: 300, to: 450 },
+    ],
     ci: [
       { from: 50, to: 90, key: "run 1 attempt 1" },
       { from: 120, to: 180, key: "run 1 attempt 2" },
     ],
-    mergedAt: 450, subscriptionCloses: [], closeReceipts: [], stateGap: null,
+    mergedAt: 450,
+    subscriptionCloses: [],
+    closeReceipts: [],
+    stateGap: null,
   });
   expect(facts.get(63)).toEqual({
     queue: [{ from: 500, to: 1000 }],
     active: [{ from: 500, to: 1000 }],
     ci: [{ from: 400, to: 3_024_000_400, key: "run 2 attempt 1" }],
-    mergedAt: null, subscriptionCloses: [], closeReceipts: [], stateGap: null,
+    mergedAt: null,
+    subscriptionCloses: [],
+    closeReceipts: [],
+    stateGap: null,
   });
   expect([...facts.keys()].sort()).toEqual([62, 63]);
   const w = T;
@@ -1234,18 +1316,37 @@ test("an unparsed call keeps its own time and input while definite neighboring c
   const declared = row("c3", "legion", wait, 30);
   const badWake = row("c4", "legion", JSON.stringify({ op: "declare_wait", wake_at: "soon" }), 40);
   const failed = row("c5", "envoy_unsubscribe", "{}", 50, true);
-  const knownSubscribe = { at: 10, callId: "c1", outcome: "ok", op: "subscribe", topics: ["a.b"] };
-  const knownWait = { at: 30, callId: "c3", outcome: "ok", wakeAtNs: 1_798_323_324_000_000_000n, text: "CI" };
+  const knownSubscribe: EnvoyCall = {
+    at: 10,
+    callId: "c1",
+    outcome: "ok",
+    op: "subscribe",
+    topics: ["a.b"],
+  };
+  const knownWait: DeclaredWait = {
+    at: 30,
+    callId: "c3",
+    outcome: "ok",
+    wakeAtNs: 1_798_323_324_000_000_000n,
+    text: "CI",
+  };
   const blindEnvoy = sessionCalls([declared, dynamic, subscribe, failed]);
   expect(blindEnvoy.envoyCalls).toEqual([knownSubscribe]);
   expect(blindEnvoy.declaredWaits).toEqual([knownWait]);
-  expect(blindEnvoy.unparsed).toEqual([{ at: 20, callId: "c2", input: "envoyCalls", reason: reasons.name }]);
+  expect(blindEnvoy.unparsed).toEqual([
+    { at: 20, callId: "c2", input: "envoyCalls", reason: reasons.name },
+  ]);
   const blindWaits = sessionCalls([subscribe, declared, badWake]);
   expect(blindWaits.envoyCalls).toEqual([knownSubscribe]);
   expect(blindWaits.declaredWaits).toEqual([knownWait]);
-  expect(blindWaits.unparsed).toEqual([{ at: 40, callId: "c4", input: "declaredWaits", reason: expect.stringContaining("wake_at") }]);
+  expect(blindWaits.unparsed).toEqual([
+    { at: 40, callId: "c4", input: "declaredWaits", reason: expect.stringContaining("wake_at") },
+  ]);
   expect(sessionCalls([subscribe, failed])).toEqual({
-    envoyCalls: [knownSubscribe], declaredWaits: [], cutCalls: [], unparsed: [],
+    envoyCalls: [knownSubscribe],
+    declaredWaits: [],
+    cutCalls: [],
+    unparsed: [],
   });
   const cutCell = (id: string, at: number) => ({
     call_id: id,
@@ -1328,7 +1429,9 @@ test("a failed eval may have run its decoded call and keeps an unknown outcome",
     { call_id: "c8", newest: ["eval", 7, true, subscribes, false] },
   ]);
   expect(session.cutCalls).toEqual([{ at: 5, tool: "eval" }]);
-  expect(session.envoyCalls).toEqual([{ at: 7, callId: "c8", outcome: "unknown", op: "subscribe", topics: ["a.b"] }]);
+  expect(session.envoyCalls).toEqual([
+    { at: 7, callId: "c8", outcome: "unknown", op: "subscribe", topics: ["a.b"] },
+  ]);
 });
 
 test("subscription calls: a write to xd://envoy_subscribe, a native call, an unsubscribe and a failed call", () => {
@@ -1356,7 +1459,7 @@ test("every call kind drops the notifications. prefix; an unsubscribe whose argu
   const short = "github.acme.exp-a.pr.62.>";
   const long = `notifications.${short}`;
   const written = (path: string, content: unknown) => JSON.stringify({ path, content });
-  const shortened = (op: "subscribe" | "unsubscribe") => ({
+  const shortened = (op: "subscribe" | "unsubscribe"): { envoy: EnvoyCall } => ({
     envoy: { at: 1000, callId: "c", outcome: "ok", op, topics: [short] },
   });
   expect(callFromRow(call("envoy_subscribe", JSON.stringify({ topics: [long] })))).toEqual(
@@ -1422,10 +1525,22 @@ test("a wake_at needs an RFC 3339 offset, as Legion's parse does; one without is
     unparsed: expect.stringContaining("wake_at"),
   });
   expect(callFromRow(wait("2026-12-26T23:15:24+01:00"))).toEqual({
-    declared: { at: 1000, callId: "c", outcome: "ok", wakeAtNs: 1_798_323_324_000_000_000n, text: "x" },
+    declared: {
+      at: 1000,
+      callId: "c",
+      outcome: "ok",
+      wakeAtNs: 1_798_323_324_000_000_000n,
+      text: "x",
+    },
   });
   expect(callFromRow(wait("2026-12-26T22:15:24.5Z"))).toEqual({
-    declared: { at: 1000, callId: "c", outcome: "ok", wakeAtNs: 1_798_323_324_500_000_000n, text: "x" },
+    declared: {
+      at: 1000,
+      callId: "c",
+      outcome: "ok",
+      wakeAtNs: 1_798_323_324_500_000_000n,
+      text: "x",
+    },
   });
 });
 
@@ -1551,19 +1666,30 @@ test("facts go by the classifier: a prior set's default [] means nothing; a next
 
 test("call decoder preserves nullable outcomes and definite direct failures", () => {
   const args = JSON.stringify({ topics: ["a.b"] });
-  expect(callFromRow({ call_id: "unknown", newest: ["envoy_subscribe", 100, null, args, false] }))
-    .toEqual({ envoy: { at: 100, callId: "unknown", outcome: "unknown", op: "subscribe", topics: ["a.b"] } });
+  expect(
+    callFromRow({ call_id: "unknown", newest: ["envoy_subscribe", 100, null, args, false] })
+  ).toEqual({
+    envoy: { at: 100, callId: "unknown", outcome: "unknown", op: "subscribe", topics: ["a.b"] },
+  });
   expect(callFromRow(call("envoy_subscribe", args, true))).toBeNull();
   expect(callFromRow(call("envoy_subscribe", args, false))).toEqual({
     envoy: { at: 1000, callId: "c", outcome: "ok", op: "subscribe", topics: ["a.b"] },
   });
-  expect(callFromRow(call("eval", cell("await tool.envoy_subscribe({'topics': ['a.b']})"), true)))
-    .toEqual({ envoy: { at: 1000, callId: "c", outcome: "unknown", op: "subscribe", topics: ["a.b"] } });
+  expect(
+    callFromRow(call("eval", cell("await tool.envoy_subscribe({'topics': ['a.b']})"), true))
+  ).toEqual({
+    envoy: { at: 1000, callId: "c", outcome: "unknown", op: "subscribe", topics: ["a.b"] },
+  });
 });
 
 test("state decoder identifies corrupt rows and retains neighboring claims and phases", () => {
   const issue = "EXA-1";
-  const event = (at_ms: number, seq: number, event: string) => ({ issue_key: issue, at_ms, seq, event });
+  const event = (at_ms: number, seq: number, event: string) => ({
+    issue_key: issue,
+    at_ms,
+    seq,
+    event,
+  });
   const state = issueStates([
     event(400, 3, '{"changes":[{"field":"claim","role":"tester","new":"idle"}]}'),
     event(500, 4, "{"),
@@ -1573,54 +1699,102 @@ test("state decoder identifies corrupt rows and retains neighboring claims and p
   expect(state).toEqual({
     claims: [{ at: 400, role: "tester", claim: "idle" }],
     phases: [{ at: 700, phase: "review" }],
-    corrupt: [{ at: 500, seq: 4 }, { at: 600, seq: 5 }],
+    corrupt: [
+      { at: 500, seq: 4 },
+      { at: 600, seq: 5 },
+    ],
   });
 });
 
 test("ask decoder keeps missing and conflicting closes with their IDs", () => {
   const opens = ["absent", "conflict", "open"].map((ask_id, i) => ({
-    session_id: "s", ask_id, issue_key: "EXA-1", at_ms: 100 + i * 100,
+    session_id: "s",
+    ask_id,
+    issue_key: "EXA-1",
+    at_ms: 100 + i * 100,
   }));
   const rows = askSpans(opens, [
     { ask_id: "conflict", from_ms: 200, to_ms: 450 },
     { ask_id: "conflict", from_ms: 200, to_ms: 350 },
     { ask_id: "open", from_ms: 300, to_ms: null },
   ]);
-  expect([...rows.values()]).toEqual([[
-    { askId: "absent", at: 100, defect: "absent" },
-    { askId: "conflict", from: 200, to: 350 },
-    { askId: "conflict", at: 350, defect: "conflict" },
-    { askId: "open", from: 300, to: MAX },
-  ]]);
+  expect([...rows.values()]).toEqual([
+    [
+      { askId: "absent", at: 100, defect: "absent" },
+      { askId: "conflict", from: 200, to: 350 },
+      { askId: "conflict", at: 350, defect: "conflict" },
+      { askId: "open", from: 300, to: MAX },
+    ],
+  ]);
 });
 
 test("job decoder retains a launch whose result did not contain a decodable job name", () => {
-  expect(jobFromRow({ job: "bg_3", launch_call: "call-1", at_ms: 20 }))
-    .toEqual({ job: "bg_3", callId: "call-1", at: 20 });
-  expect(jobFromRow({ job: "", launch_call: "call-2", at_ms: 30 }))
-    .toEqual({ undecodable: { callId: "call-2", at: 30 } });
+  expect(jobFromRow({ job: "bg_3", launch_call: "call-1", at_ms: 20 })).toEqual({
+    job: "bg_3",
+    callId: "call-1",
+    at: 20,
+  });
+  expect(jobFromRow({ job: "", launch_call: "call-2", at_ms: 30 })).toEqual({
+    undecodable: { callId: "call-2", at: 30 },
+  });
 });
 
 test("PR decoder keeps active bounds and distinguishes occurrence, receipt and conflict", () => {
   const rows = [
-    { pr: 7, queue: [[0, 100]], active: [[0, 100]], last_end: 100,
-      merged_ats: [100], close_ats: [50], close_received_ats: [75], invalid_merge_receipts: [] },
-    { pr: 8, queue: [], active: [[0, 200]], last_end: 200,
-      merged_ats: [100, 101], close_ats: [], close_received_ats: [], invalid_merge_receipts: [] },
-    { pr: 9, queue: [], active: [[0, 200]], last_end: 200,
-      merged_ats: [], close_ats: [], close_received_ats: [75], invalid_merge_receipts: [] },
+    {
+      pr: 7,
+      queue: [[0, 100]],
+      active: [[0, 100]],
+      last_end: 100,
+      merged_ats: [100],
+      close_ats: [50],
+      close_received_ats: [75],
+      invalid_merge_receipts: [],
+    },
+    {
+      pr: 8,
+      queue: [],
+      active: [[0, 200]],
+      last_end: 200,
+      merged_ats: [100, 101],
+      close_ats: [],
+      close_received_ats: [],
+      invalid_merge_receipts: [],
+    },
+    {
+      pr: 9,
+      queue: [],
+      active: [[0, 200]],
+      last_end: 200,
+      merged_ats: [],
+      close_ats: [],
+      close_received_ats: [75],
+      invalid_merge_receipts: [],
+    },
   ] satisfies PullRequestSpanRow[];
   const facts = pullRequestFacts(rows, [
     { run_id: 1, run_attempt: 1, pull_request: 10, from_ms: 0, to_ms: 200 },
   ]);
   expect(facts.get(7)).toMatchObject({
-    queue: [{ from: 0, to: 100 }], active: [{ from: 0, to: 100 }],
-    mergedAt: 100, subscriptionCloses: [50], closeReceipts: [75], stateGap: null,
+    queue: [{ from: 0, to: 100 }],
+    active: [{ from: 0, to: 100 }],
+    mergedAt: 100,
+    subscriptionCloses: [50],
+    closeReceipts: [75],
+    stateGap: null,
   });
   expect(facts.get(8)).toMatchObject({
-    mergedAt: null, stateGap: { at: 100, source: { input: "pullRequests", key: "pull request 8", defect: "conflict" } },
+    mergedAt: null,
+    stateGap: {
+      at: 100,
+      source: { input: "pullRequests", key: "pull request 8", defect: "conflict" },
+    },
   });
-  expect(facts.get(9)).toMatchObject({ mergedAt: null, closeReceipts: [75], subscriptionCloses: [] });
+  expect(facts.get(9)).toMatchObject({
+    mergedAt: null,
+    closeReceipts: [75],
+    subscriptionCloses: [],
+  });
   expect(facts.has(10)).toBe(false);
 });
 
@@ -1630,35 +1804,61 @@ test("fractional statement bounds widen to the SQL millisecond superset", () => 
   const sql = timeSplitSql.intervals(keys, halfMillisecond);
   expect(sql).toContain("toInt64(999)");
   expect(sql).toContain("toInt64(1001)");
-  const midnight = { from: 86_399_000, to: 86_400_000.25, fromNs: 86_399_000_000_000n, toNs: 86_400_000_250_000n };
+  const midnight = {
+    from: 86_399_000,
+    to: 86_400_000.25,
+    fromNs: 86_399_000_000_000n,
+    toNs: 86_400_000_250_000n,
+  };
   expect(timeSplitSql.toolCalls(keys, midnight)).toContain("until = '1970-01-02'");
 });
 
-storeTest("a whole-millisecond point remains visible between fractional SQL endpoints", async () => {
-  const worker = inline("session String, kind String, at DateTime64(3, 'UTC'), issue_key String, role String", [
-    `(${quote(sessionA)}, 'launch', ${ts(1000)}, 'EXA-1', 'tester')`,
-    `(${quote(sessionA)}, 'end', ${ts(1001)}, 'EXA-1', 'tester')`,
-  ]);
-  const rows = await runOn(timeSplitSql.workerEvents(keys, halfMillisecond), {
-    "events.legion_worker_events_public": worker,
-  });
-  expect(rows.map(({ event_kind, at_ms }) => [event_kind, at_ms])).toEqual([["launch", 1000]]);
-});
+storeTest(
+  "a whole-millisecond point remains visible between fractional SQL endpoints",
+  async () => {
+    const worker = inline(
+      "session String, kind String, at DateTime64(3, 'UTC'), issue_key String, role String",
+      [
+        `(${quote(sessionA)}, 'launch', ${ts(1000)}, 'EXA-1', 'tester')`,
+        `(${quote(sessionA)}, 'end', ${ts(1001)}, 'EXA-1', 'tester')`,
+      ]
+    );
+    const rows = await runOn(timeSplitSql.workerEvents(keys, halfMillisecond), {
+      "events.legion_worker_events_public": worker,
+    });
+    expect(rows.map(({ event_kind, at_ms }) => [event_kind, at_ms])).toEqual([["launch", 1000]]);
+  }
+);
 
-storeTest("narrow fractional SQL keeps the predecessor and last whole-millisecond point", async () => {
-  const from = Date.parse("2040-04-13T21:17:03.250Z");
-  const to = Date.parse("2040-04-13T23:41:59.750Z");
-  const bounds = { from: from + 0.25, to: to + 0.25, fromNs: nsOfMs(from) + 1n, toNs: nsOfMs(to) + 1n };
-  const source = inline("session String, kind String, at DateTime64(3, 'UTC'), issue_key String, role String", [
-    `(${quote(sessionA)}, 'launch', ${ts(from)}, 'left', 'tester')`,
-    `(${quote(sessionA)}, 'launch', ${ts(from + 1)}, 'after-left', 'tester')`,
-    `(${quote(sessionA)}, 'end', ${ts(to)}, 'before-right', 'tester')`,
-    `(${quote(sessionA)}, 'end', ${ts(to + 1)}, 'right', 'tester')`,
-  ]);
-  const rows = await runOn(timeSplitSql.workerEvents(keys, bounds), {
-    "events.legion_worker_events_public": source,
-  });
-  expect(rows.map((row) => row.issue_key).sort()).toEqual(["after-left", "before-right", "left"]);
-  expect(rows.filter((row) => nsOfMs(Number(row.at_ms)) >= bounds.fromNs).map((row) => row.issue_key).sort())
-    .toEqual(["after-left", "before-right"]);
-});
+storeTest(
+  "narrow fractional SQL keeps the predecessor and last whole-millisecond point",
+  async () => {
+    const from = Date.parse("2040-04-13T21:17:03.250Z");
+    const to = Date.parse("2040-04-13T23:41:59.750Z");
+    const bounds = {
+      from: from + 0.25,
+      to: to + 0.25,
+      fromNs: nsOfMs(from) + 1n,
+      toNs: nsOfMs(to) + 1n,
+    };
+    const source = inline(
+      "session String, kind String, at DateTime64(3, 'UTC'), issue_key String, role String",
+      [
+        `(${quote(sessionA)}, 'launch', ${ts(from)}, 'left', 'tester')`,
+        `(${quote(sessionA)}, 'launch', ${ts(from + 1)}, 'after-left', 'tester')`,
+        `(${quote(sessionA)}, 'end', ${ts(to)}, 'before-right', 'tester')`,
+        `(${quote(sessionA)}, 'end', ${ts(to + 1)}, 'right', 'tester')`,
+      ]
+    );
+    const rows = await runOn(timeSplitSql.workerEvents(keys, bounds), {
+      "events.legion_worker_events_public": source,
+    });
+    expect(rows.map((row) => row.issue_key).sort()).toEqual(["after-left", "before-right", "left"]);
+    expect(
+      rows
+        .filter((row) => nsOfMs(Number(row.at_ms)) >= bounds.fromNs)
+        .map((row) => row.issue_key)
+        .sort()
+    ).toEqual(["after-left", "before-right"]);
+  }
+);

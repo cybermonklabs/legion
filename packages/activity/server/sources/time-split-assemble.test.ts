@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
-import { nsOfMs, type ExactWindow } from "../model/time-ns";
-import { splitSession } from "../model/time-split";
+import { type ExactWindow, nsOfMs } from "../model/time-ns";
+import { type Source, splitSession } from "../model/time-split";
 import { inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
-import { type Answer, assembleSessions, type CallClassRow, type KeyedJobRow, type TimeSplitAnswers } from "./time-split-assemble";
+import {
+  type Answer,
+  assembleSessions,
+  type CallClassRow,
+  type KeyedJobRow,
+  type TimeSplitAnswers,
+} from "./time-split-assemble";
 import {
   type AdmissionRow,
   type CiRunRow,
@@ -21,7 +27,11 @@ const hours = 3_600_000;
 const ts = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
 const window = (from: number, to: number) => ({ fromNs: nsOfMs(from), toNs: nsOfMs(to) });
 const term = { from: 0, to: 2000 };
-const answer = <T>(rows: readonly T[], asked: readonly string[] = [key], covered = term): Answer<T> => ({ asked, rows, covered });
+const answer = <T>(
+  rows: readonly T[],
+  asked: readonly string[] = [key],
+  covered = term
+): Answer<T> => ({ asked, rows, covered });
 const hostRow = { host, session_id: sessionId };
 
 function base(bounds: ExactWindow = window(0, 2000)): TimeSplitAnswers {
@@ -30,20 +40,44 @@ function base(bounds: ExactWindow = window(0, 2000)): TimeSplitAnswers {
     repository: repo,
     sessions: [{ host, sessionId, issue: "EXA-1", role: "tester", kind: "worker" }],
     spans: answer([{ ...hostRow, span_from: 0, span_to: 2000, parent_session: null, title: null }]),
-    intervals: answer([{
-      ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2",
-      classified_from: 0, classified_to: 2000, in_window: [["message_wait", 0, 2000, "", []]],
-    }]),
-    marks: answer([]), edges: answer([]), last: answer([]), calls: answer([]),
-    callClasses: answer([]), jobs: answer([]), toolCalls: answer([]),
-    workerEvents: answer([{ session: "s", event_kind: "launch", at_ms: 0, issue_key: "EXA-1", worker_role: "tester" }]),
-    stateChanges: answer([{
-      issue_key: "EXA-1", at_ms: 0, seq: 1,
-      event: '{"changes":[{"field":"claim","role":"tester","new":"idle"},{"field":"phase","new":"planning"}]}',
-    }], ["EXA-1"]),
+    intervals: answer([
+      {
+        ...hostRow,
+        set_version: 1,
+        classifier_version: "r6-2026-12-22.2",
+        classified_from: 0,
+        classified_to: 2000,
+        in_window: [["message_wait", 0, 2000, "", []]],
+      },
+    ]),
+    marks: answer([]),
+    edges: answer([]),
+    last: answer([]),
+    calls: answer([]),
+    callClasses: answer([]),
+    jobs: answer([]),
+    toolCalls: answer([]),
+    workerEvents: answer([
+      { session: "s", event_kind: "launch", at_ms: 0, issue_key: "EXA-1", worker_role: "tester" },
+    ]),
+    stateChanges: answer(
+      [
+        {
+          issue_key: "EXA-1",
+          at_ms: 0,
+          seq: 1,
+          event:
+            '{"changes":[{"field":"claim","role":"tester","new":"idle"},{"field":"phase","new":"planning"}]}',
+        },
+      ],
+      ["EXA-1"]
+    ),
     admission: answer([{ at_ms: 0, seq: 1, waiting: [] }], ["EXA-1"]),
-    pullRequestSpans: answer([], ["7"]), ciRuns: answer([], ["7"]),
-    lostIntervals: answer([], ["EXA-1"]), askOpenings: answer([]), askCloses: answer([], []),
+    pullRequestSpans: answer([], ["7"]),
+    ciRuns: answer([], ["7"]),
+    lostIntervals: answer([], ["EXA-1"]),
+    askOpenings: answer([]),
+    askCloses: answer([], []),
   };
 }
 
@@ -55,12 +89,16 @@ function input(answers: TimeSplitAnswers) {
 
 function decisionAt(answers: TimeSplitAnswers, at: number) {
   const point = nsOfMs(at);
-  return splitSession(input(answers), answers.window).slices.find((slice) => slice.startNs <= point && point < slice.endNs);
+  return splitSession(input(answers), answers.window).slices.find(
+    (slice) => slice.startNs <= point && point < slice.endNs
+  );
 }
 
 test("assembly preserves unrequested, refused, answered-empty and host-qualified evidence", () => {
   const answers = base();
-  answers.marks = answer([{ ...hostRow, host: "lookalike", at_ms: 300, row_role: "assistant", row_kind: "error" }]);
+  answers.marks = answer([
+    { ...hostRow, host: "lookalike", at_ms: 300, row_role: "assistant", row_kind: "error" },
+  ]);
   answers.jobs = answer([], [key], { from: -12, to: 100 });
   answers.toolCalls = { asked: [key], refused: "fixture refused the tool rows" };
   const found = input(answers);
@@ -79,261 +117,531 @@ test("assembly passes the source of an unread, absent or corrupt span into the s
   expect(split().openUnknown).toBeNull();
   answers.spans = { asked: [key], refused: "fixture refused the span" };
   expect(split().openNs).toBeNull();
-  expect(split().openUnknown).toMatchObject({ reason: "fixture refused the span", source: { input: "span", key: "read", defect: "unread" } });
+  expect(split().openUnknown).toMatchObject({
+    reason: "fixture refused the span",
+    source: { input: "span", key: "read", defect: "unread" },
+  });
   answers.spans = answer([]);
-  expect(split().openUnknown).toMatchObject({ source: { input: "span", key: "s", defect: "absent" } });
-  answers.spans = answer([{ ...hostRow, span_from: 400, span_to: 300, parent_session: null, title: null }]);
-  expect(split().openUnknown).toMatchObject({ source: { input: "span", key: "s", defect: "corrupt" } });
+  expect(split().openUnknown).toMatchObject({
+    source: { input: "span", key: "s", defect: "absent" },
+  });
+  answers.spans = answer([
+    { ...hostRow, span_from: 400, span_to: 300, parent_session: null, title: null },
+  ]);
+  expect(split().openUnknown).toMatchObject({
+    source: { input: "span", key: "s", defect: "corrupt" },
+  });
 });
 
-const columns = "host String, session_id String, classifier String, outcome String, version UInt64, intervals Array(Tuple(state String, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), clock String, counted UInt8, wait_kind String, wait_targets Array(Tuple(kind String, target String, call_id String))))";
+const columns =
+  "host String, session_id String, classifier String, outcome String, version UInt64, intervals Array(Tuple(state String, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), clock String, counted UInt8, wait_kind String, wait_targets Array(Tuple(kind String, target String, call_id String))))";
 
-storeTest("independent narrow interval reads preserve residual classification from whole-set bounds", async () => {
-  const rows = inline(columns, [
-    `('h','s','r6-2026-12-22.2','ok',1,[('model',${ts(100)},${ts(300)},'whole',1,'',[]),('model',${ts(700)},${ts(900)},'whole',1,'',[])])`,
-  ]);
-  const split = async (bounds: ExactWindow) => {
+storeTest(
+  "independent narrow interval reads preserve residual classification from whole-set bounds",
+  async () => {
+    const rows = inline(columns, [
+      `('h','s','r6-2026-12-22.2','ok',1,[('model',${ts(100)},${ts(300)},'whole',1,'',[]),('model',${ts(700)},${ts(900)},'whole',1,'',[])])`,
+    ]);
+    const split = async (bounds: ExactWindow) => {
+      const answers = base(bounds);
+      answers.spans = answer([
+        { ...hostRow, span_from: 0, span_to: 1000, parent_session: null, title: null },
+      ]);
+      answers.intervals = answer(
+        (await runOn(timeSplitSql.intervals(keys, bounds), {
+          "events.session_state_sets": rows,
+        })) as IntervalRow[]
+      );
+      return splitSession(input(answers), bounds);
+    };
+    const wide = await split(window(0, 1000));
+    const narrow = await split(window(400, 500));
+    expect(wide.slices.find(({ startNs }) => startNs === 300_000_000n)).toMatchObject({
+      endNs: 700_000_000n,
+      member: "residual_gap",
+      ruleId: "residual",
+      sources: [],
+    });
+    expect(narrow.slices).toMatchObject([
+      {
+        startNs: 400_000_000n,
+        endNs: 500_000_000n,
+        member: "residual_gap",
+        ruleId: "residual",
+        sources: [],
+      },
+    ]);
+  },
+  30_000
+);
+
+storeTest(
+  "narrow tool-day queries can drop a prior class without moving the shared epoch position",
+  async () => {
+    const original = inline(
+      "host String, session_id String, call_id String, class String, day Date, started_at DateTime64(3, 'UTC'), seconds Float64",
+      [
+        `('h','s','X','x','1970-01-01',${ts(0)},0.100)`,
+        ...["a", "b", "c"].map(
+          (kind) =>
+            `('h','s',${quote(kind.toUpperCase())},${quote(kind)},'1970-01-01',${ts(50)},0.250)`
+        ),
+      ]
+    );
+    const split = async (bounds: ExactWindow, callIds: string[]) => {
+      const answers = base(bounds);
+      answers.spans = answer([
+        { ...hostRow, span_from: 0, span_to: 300, parent_session: null, title: null },
+      ]);
+      answers.intervals = answer([
+        {
+          ...hostRow,
+          set_version: 1,
+          classifier_version: "r6-2026-12-22.2",
+          classified_from: 0,
+          classified_to: 300,
+          in_window: [["tool_work", 0, 300, "", []]],
+        },
+      ]);
+      const rows = (await runOn(timeSplitSql.toolCalls(keys, bounds), {
+        "events.tool_call_days_scoped": original,
+      })) as ToolCallRow[];
+      expect(rows.map((row) => row.call_id).sort()).toEqual(callIds);
+      answers.toolCalls = answer(rows);
+      return splitSession(input(answers), bounds);
+    };
+    const wide = await split(window(0, 300), ["A", "B", "C", "X"]);
+    const narrow = await split({ fromNs: 150_000_000n, toNs: 150_000_001n }, ["A", "B", "C"]);
+    expect(wide.tools.map((tool) => [tool.class, tool.workNs])).toEqual([
+      ["a", 79_166_666n],
+      ["b", 79_166_667n],
+      ["c", 79_166_667n],
+      ["x", 62_500_000n],
+    ]);
+    expect(narrow.tools.map((tool) => [tool.class, tool.workNs])).toEqual([
+      ["a", 1n],
+      ["b", 0n],
+      ["c", 0n],
+    ]);
+    expect(
+      wide.slices.find((slice) => slice.startNs <= 150_000_000n && slice.endNs > 150_000_000n)
+        ?.openClasses
+    ).toEqual(["a", "b", "c"]);
+  },
+  30_000
+);
+
+storeTest(
+  "admission carries the last pre-session snapshot into a later read",
+  async () => {
+    const since = 10 * hours;
+    const snapshots = inline(
+      "project String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
+      [
+        `('EXA','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
+        `('EXA','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
+        `('EXA','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
+      ]
+    );
+    const bounds = window(since, 15 * hours);
+    const rows = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
+      "events.legion_state_events_public": snapshots,
+    })) as AdmissionRow[];
+    expect(rows.sort((a, b) => a.at_ms - b.at_ms)).toEqual([
+      { at_ms: 28_800_000, seq: 2, prior: 1, waiting: ["EXA-1"] },
+      { at_ms: 46_800_000, seq: 3, prior: 0, waiting: [] },
+    ]);
     const answers = base(bounds);
-    answers.spans = answer([{ ...hostRow, span_from: 0, span_to: 1000, parent_session: null, title: null }]);
-    answers.intervals = answer(await runOn(timeSplitSql.intervals(keys, bounds), { "events.session_state_sets": rows }) as IntervalRow[]);
-    return splitSession(input(answers), bounds);
-  };
-  const wide = await split(window(0, 1000));
-  const narrow = await split(window(400, 500));
-  expect(wide.slices.find(({ startNs }) => startNs === 300_000_000n)).toMatchObject({ endNs: 700_000_000n, member: "residual_gap", ruleId: "residual", sources: [] });
-  expect(narrow.slices).toMatchObject([{ startNs: 400_000_000n, endNs: 500_000_000n, member: "residual_gap", ruleId: "residual", sources: [] }]);
-}, 30_000);
-
-storeTest("narrow tool-day queries can drop a prior class without moving the shared epoch position", async () => {
-  const original = inline("host String, session_id String, call_id String, class String, day Date, started_at DateTime64(3, 'UTC'), seconds Float64", [
-    `('h','s','X','x','1970-01-01',${ts(0)},0.100)`,
-    ...["a", "b", "c"].map((kind) => `('h','s',${quote(kind.toUpperCase())},${quote(kind)},'1970-01-01',${ts(50)},0.250)`),
-  ]);
-  const split = async (bounds: ExactWindow, callIds: string[]) => {
-    const answers = base(bounds);
-    answers.spans = answer([{ ...hostRow, span_from: 0, span_to: 300, parent_session: null, title: null }]);
-    answers.intervals = answer([{ ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2", classified_from: 0, classified_to: 300, in_window: [["tool_work", 0, 300, "", []]] }]);
-    const rows = await runOn(timeSplitSql.toolCalls(keys, bounds), { "events.tool_call_days_scoped": original }) as ToolCallRow[];
-    expect(rows.map((row) => row.call_id).sort()).toEqual(callIds);
-    answers.toolCalls = answer(rows);
-    return splitSession(input(answers), bounds);
-  };
-  const wide = await split(window(0, 300), ["A", "B", "C", "X"]);
-  const narrow = await split({ fromNs: 150_000_000n, toNs: 150_000_001n }, ["A", "B", "C"]);
-  expect(wide.tools.map((tool) => [tool.class, tool.workNs])).toEqual([["a", 79_166_666n], ["b", 79_166_667n], ["c", 79_166_667n], ["x", 62_500_000n]]);
-  expect(narrow.tools.map((tool) => [tool.class, tool.workNs])).toEqual([["a", 1n], ["b", 0n], ["c", 0n]]);
-  expect(wide.slices.find((slice) => slice.startNs <= 150_000_000n && slice.endNs > 150_000_000n)?.openClasses).toEqual(["a", "b", "c"]);
-}, 30_000);
-
-storeTest("admission carries the last pre-session snapshot into a later read", async () => {
-  const since = 10 * hours;
-  const snapshots = inline("project String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String", [
-    `('EXA','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
-    `('EXA','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
-    `('EXA','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
-  ]);
-  const bounds = window(since, 15 * hours);
-  const rows = await runOn(timeSplitSql.admission("EXA", since, bounds), { "events.legion_state_events_public": snapshots }) as AdmissionRow[];
-  expect(rows.sort((a, b) => a.at_ms - b.at_ms)).toEqual([
-    { at_ms: 28_800_000, seq: 2, prior: 1, waiting: ["EXA-1"] },
-    { at_ms: 46_800_000, seq: 3, prior: 0, waiting: [] },
-  ]);
-  const answers = base(bounds);
-  answers.spans = answer([{ ...hostRow, span_from: since, span_to: 15 * hours, title: null, parent_session: null }]);
-  answers.intervals = answer([{ ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2", classified_from: since, classified_to: 15 * hours, in_window: [["message_wait", since, 15 * hours, "", []]] }]);
-  answers.stateChanges = answer([{
-    issue_key: "EXA-1", at_ms: 0, seq: 1,
-    event: '{"changes":[{"field":"claim","role":"tester","new":"working"},{"field":"phase","new":"testing"}]}',
-  }], ["EXA-1"]);
-  answers.admission = answer(rows, ["EXA-1"], { from: since, to: 15 * hours });
-  expect(input(answers).legion).toMatchObject({ admissionKnownFrom: 28_800_000, admissionWaiting: [{ from: 28_800_000, to: 46_800_000 }] });
-  expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
-  expect(decisionAt(answers, 14 * hours)).toMatchObject({ member: "cause_unknown", ruleId: "14", sources: [] });
-  const later = window(11 * hours, 15 * hours);
-  const laterRows = await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
-    "events.legion_state_events_public": snapshots,
-  }) as AdmissionRow[];
-  const laterAnswers = { ...answers, window: later, admission: answer(laterRows, ["EXA-1"], { from: 11 * hours, to: 15 * hours }) };
-  expect(decisionAt(laterAnswers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
-  expect(decisionAt(laterAnswers, 14 * hours)).toMatchObject({ member: "cause_unknown", ruleId: "14", sources: [] });
-  answers.admission = answer(rows.filter((row) => !row.prior), ["EXA-1"], { from: since, to: 15 * hours });
-  expect(input(answers).legion).toMatchObject({ admissionKnownFrom: 46_800_000, admissionWaiting: [] });
-  const missingAdmission = [{ input: "admission", key: "admission", defect: "absent" }];
-  expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "cause_unknown", sources: missingAdmission });
-  expect(decisionAt(answers, 14 * hours)).toMatchObject({ member: "cause_unknown", ruleId: "14", sources: [] });
-  answers.admission = answer([], ["EXA-1"], { from: since, to: 15 * hours });
-  expect(decisionAt(answers, 14 * hours)).toMatchObject({ member: "cause_unknown", sources: missingAdmission });
-}, 30_000);
+    answers.spans = answer([
+      { ...hostRow, span_from: since, span_to: 15 * hours, title: null, parent_session: null },
+    ]);
+    answers.intervals = answer([
+      {
+        ...hostRow,
+        set_version: 1,
+        classifier_version: "r6-2026-12-22.2",
+        classified_from: since,
+        classified_to: 15 * hours,
+        in_window: [["message_wait", since, 15 * hours, "", []]],
+      },
+    ]);
+    answers.stateChanges = answer(
+      [
+        {
+          issue_key: "EXA-1",
+          at_ms: 0,
+          seq: 1,
+          event:
+            '{"changes":[{"field":"claim","role":"tester","new":"working"},{"field":"phase","new":"testing"}]}',
+        },
+      ],
+      ["EXA-1"]
+    );
+    answers.admission = answer(rows, ["EXA-1"], { from: since, to: 15 * hours });
+    expect(input(answers).legion).toMatchObject({
+      admissionKnownFrom: 28_800_000,
+      admissionWaiting: [{ from: 28_800_000, to: 46_800_000 }],
+    });
+    expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
+    expect(decisionAt(answers, 14 * hours)).toMatchObject({
+      member: "cause_unknown",
+      ruleId: "14",
+      sources: [],
+    });
+    const later = window(11 * hours, 15 * hours);
+    const laterRows = (await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
+      "events.legion_state_events_public": snapshots,
+    })) as AdmissionRow[];
+    const laterAnswers = {
+      ...answers,
+      window: later,
+      admission: answer(laterRows, ["EXA-1"], { from: 11 * hours, to: 15 * hours }),
+    };
+    expect(decisionAt(laterAnswers, 12 * hours)).toMatchObject({
+      member: "agent_wait",
+      sources: [],
+    });
+    expect(decisionAt(laterAnswers, 14 * hours)).toMatchObject({
+      member: "cause_unknown",
+      ruleId: "14",
+      sources: [],
+    });
+    answers.admission = answer(
+      rows.filter((row) => !row.prior),
+      ["EXA-1"],
+      { from: since, to: 15 * hours }
+    );
+    expect(input(answers).legion).toMatchObject({
+      admissionKnownFrom: 46_800_000,
+      admissionWaiting: [],
+    });
+    const missingAdmission = [{ input: "admission", key: "admission", defect: "absent" }];
+    expect(decisionAt(answers, 12 * hours)).toMatchObject({
+      member: "cause_unknown",
+      sources: missingAdmission,
+    });
+    expect(decisionAt(answers, 14 * hours)).toMatchObject({
+      member: "cause_unknown",
+      ruleId: "14",
+      sources: [],
+    });
+    answers.admission = answer([], ["EXA-1"], { from: since, to: 15 * hours });
+    expect(decisionAt(answers, 14 * hours)).toMatchObject({
+      member: "cause_unknown",
+      sources: missingAdmission,
+    });
+  },
+  30_000
+);
 
 function states(ranges: readonly [string, number, number][]) {
-  const rows = ranges.map(([state, a, b]) => `(${quote(repo)},7,${quote(state)},${ts(a)},${ts(b)})`);
-  const columns = "repo String, pr UInt64, state String, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC')";
+  const rows = ranges.map(
+    ([state, a, b]) => `(${quote(repo)},7,${quote(state)},${ts(a)},${ts(b)})`
+  );
+  const columns =
+    "repo String, pr UInt64, state String, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC')";
   if (rows.length > 0) return inline(columns, rows);
   return `(SELECT * FROM ${inline(columns, [`(${quote(repo)},7,'queue',${ts(0)},${ts(1)})`])} WHERE 0)`;
 }
 
-function deliveries(rows: readonly [string, number, string, string, number, string][], cutoff = 2000) {
-  return inline("repository String, number UInt64, kind String, action String, received_at DateTime64(3, 'UTC'), payload String", [
-    ...rows.map(([repository, number, kind, action, at, payload]) =>
-      `(${quote(repository)},${number},${quote(kind)},${quote(action)},${ts(at)},${quote(payload)})`),
-    `('elsewhere/experiment',7,'pr','closed',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
-    `(${quote(repo)},8,'pr','closed',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
-    `(${quote(repo)},7,'pr','opened',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
-    `(${quote(repo)},7,'pr','closed',${ts(cutoff)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
-  ]);
+function deliveries(
+  rows: readonly [string, number, string, string, number, string][],
+  cutoff = 2000
+) {
+  return inline(
+    "repository String, number UInt64, kind String, action String, received_at DateTime64(3, 'UTC'), payload String",
+    [
+      ...rows.map(
+        ([repository, number, kind, action, at, payload]) =>
+          `(${quote(repository)},${number},${quote(kind)},${quote(action)},${ts(at)},${quote(payload)})`
+      ),
+      `('elsewhere/experiment',7,'pr','closed',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
+      `(${quote(repo)},8,'pr','closed',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
+      `(${quote(repo)},7,'pr','opened',${ts(1550)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
+      `(${quote(repo)},7,'pr','closed',${ts(cutoff)},'{"merged":"true","merged_at":"1970-01-01T00:00:01.100Z"}')`,
+    ]
+  );
 }
 
-async function prAnswers(bounds: ExactWindow, stateRows: string, lifecycle: string, sourceUntilMs = 2000) {
+async function prAnswers(
+  bounds: ExactWindow,
+  stateRows: string,
+  lifecycle: string,
+  sourceUntilMs = 2000
+) {
   const answers = base(bounds);
-  const rows = await runOn(timeSplitSql.pullRequestSpans(repo, [7], bounds, sourceUntilMs), {
+  const rows = (await runOn(timeSplitSql.pullRequestSpans(repo, [7], bounds, sourceUntilMs), {
     "events.pull_request_state_spans": stateRows,
     "events.github_deliveries_public": lifecycle,
-  }) as PullRequestSpanRow[];
+  })) as PullRequestSpanRow[];
   answers.pullRequestSpans = answer(rows, ["7"]);
   return answers;
 }
 
-const gap = [{ input: "pullRequests", key: "pull request 7", defect: "absent" }];
+const gap: readonly Source[] = [{ input: "pullRequests", key: "pull request 7", defect: "absent" }];
 
 function subscribe(answers: TimeSplitAnswers, at: number) {
-  answers.calls = answer([{ ...hostRow, call_id: "subscribe", newest: ["envoy_subscribe", at, false, JSON.stringify({ topics: ["github.acme.experiment.pr.7.>"] }), false] }]);
+  answers.calls = answer([
+    {
+      ...hostRow,
+      call_id: "subscribe",
+      newest: [
+        "envoy_subscribe",
+        at,
+        false,
+        JSON.stringify({ topics: ["github.acme.experiment.pr.7.>"] }),
+        false,
+      ],
+    },
+  ]);
 }
 
-storeTest("PR lifecycle witnesses are scoped to one capture and survive narrow replay", async () => {
-  const queue = states([["queue", 0, 1500]]);
-  const missing = deliveries([]);
-  const merged = deliveries([[repo, 7, "pr", "closed", 1501, '{"merged":"true","merged_at":"1970-01-01T00:00:01.500Z"}']]);
-  for (const [lifecycle, expected] of [[missing, "cause_unknown"], [merged, "idle"]] as const) {
-    for (const bounds of [window(0, 2000), window(1700, 1900)]) {
-      const answers = await prAnswers(bounds, queue, lifecycle);
-      subscribe(answers, 0);
-      const decision = decisionAt(answers, 1750);
-      expect(decision?.member).toBe(expected);
-      expect(decision?.sources).toEqual(expected === "idle" ? [] : gap);
-      if (bounds.fromNs === 0n) expect(splitSession(input(answers), bounds).sumsNs.merge_queue_wait).toBe(1_500_000_000n);
+storeTest(
+  "PR lifecycle witnesses are scoped to one capture and survive narrow replay",
+  async () => {
+    const queue = states([["queue", 0, 1500]]);
+    const missing = deliveries([]);
+    const merged = deliveries([
+      [repo, 7, "pr", "closed", 1501, '{"merged":"true","merged_at":"1970-01-01T00:00:01.500Z"}'],
+    ]);
+    for (const [lifecycle, expected] of [
+      [missing, "cause_unknown"],
+      [merged, "idle"],
+    ] as const) {
+      for (const bounds of [window(0, 2000), window(1700, 1900)]) {
+        const answers = await prAnswers(bounds, queue, lifecycle);
+        subscribe(answers, 0);
+        const decision = decisionAt(answers, 1750);
+        expect(decision?.member).toBe(expected);
+        expect(decision?.sources).toEqual(expected === "idle" ? [] : gap);
+        if (bounds.fromNs === 0n)
+          expect(splitSession(input(answers), bounds).sumsNs.merge_queue_wait).toBe(1_500_000_000n);
+      }
     }
-  }
-}, 45_000);
+  },
+  45_000
+);
 
-storeTest("an unmerged close receipt cannot establish occurrence or replace covering reopened state", async () => {
-  const reopened = states([["queue", 0, 1500], ["queue", 1600, 1900]]);
-  const lateSpan = states([["queue", 0, 1500], ["queue", 1800, 1900]]);
-  for (const [stateRows, received, expected] of [
-    [reopened, 1500, "merge_queue_wait"], [lateSpan, 1500, "cause_unknown"],
-    [reopened, 1800, "cause_unknown"],
-  ] as const) {
-    const bounds = window(1700, 1900);
-    const rows = deliveries([[repo, 7, "pr", "closed", received, '{"merged":"false"}']]);
-    const answers = await prAnswers(bounds, stateRows, rows);
-    subscribe(answers, 1700);
-    expect(decisionAt(answers, 1750)?.member).toBe(expected);
-    expect(decisionAt(answers, 1850)?.member).toBe(received === 1800 ? "cause_unknown" : "merge_queue_wait");
-    if (received === 1800) {
-      expect(decisionAt(answers, 1750)?.sources).toEqual(gap);
-      const direct = {
-        ...answers,
-        calls: answer([]),
-        intervals: answer([{
-          ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2",
-          classified_from: 0, classified_to: 2000,
-          in_window: [["message_wait", 0, 2000, "envoy", [["envoy", "github.acme.experiment.pr.7.>", "target"]]]],
-        }]) as Answer<IntervalRow>,
-      };
-      expect(decisionAt(direct, 1850)).toMatchObject({ member: "merge_queue_wait", sources: [] });
-      subscribe(answers, 1825);
-      expect(decisionAt(answers, 1850)).toMatchObject({ member: "merge_queue_wait", sources: [] });
-      if ("rows" in answers.pullRequestSpans) {
-        answers.pullRequestSpans = answer(answers.pullRequestSpans.rows.map((row) => ({ ...row, close_ats: [1500] })), ["7"]);
-      } else throw new Error("fixture did not read the PR projection");
+storeTest(
+  "an unmerged close receipt cannot establish occurrence or replace covering reopened state",
+  async () => {
+    const reopened = states([
+      ["queue", 0, 1500],
+      ["queue", 1600, 1900],
+    ]);
+    const lateSpan = states([
+      ["queue", 0, 1500],
+      ["queue", 1800, 1900],
+    ]);
+    for (const [stateRows, received, expected] of [
+      [reopened, 1500, "merge_queue_wait"],
+      [lateSpan, 1500, "cause_unknown"],
+      [reopened, 1800, "cause_unknown"],
+    ] as const) {
+      const bounds = window(1700, 1900);
+      const rows = deliveries([[repo, 7, "pr", "closed", received, '{"merged":"false"}']]);
+      const answers = await prAnswers(bounds, stateRows, rows);
       subscribe(answers, 1700);
-      expect(decisionAt(answers, 1850)).toMatchObject({ member: "merge_queue_wait", sources: [] });
-      subscribe(answers, 1400);
-      expect(decisionAt(answers, 1850)).toMatchObject({ member: "idle", sources: [] });
+      expect(decisionAt(answers, 1750)?.member).toBe(expected);
+      expect(decisionAt(answers, 1850)?.member).toBe(
+        received === 1800 ? "cause_unknown" : "merge_queue_wait"
+      );
+      if (received === 1800) {
+        expect(decisionAt(answers, 1750)?.sources).toEqual(gap);
+        const direct = {
+          ...answers,
+          calls: answer([]),
+          intervals: answer([
+            {
+              ...hostRow,
+              set_version: 1,
+              classifier_version: "r6-2026-12-22.2",
+              classified_from: 0,
+              classified_to: 2000,
+              in_window: [
+                [
+                  "message_wait",
+                  0,
+                  2000,
+                  "envoy",
+                  [["envoy", "github.acme.experiment.pr.7.>", "target"]],
+                ],
+              ],
+            },
+          ]) as Answer<IntervalRow>,
+        };
+        expect(decisionAt(direct, 1850)).toMatchObject({ member: "merge_queue_wait", sources: [] });
+        subscribe(answers, 1825);
+        expect(decisionAt(answers, 1850)).toMatchObject({
+          member: "merge_queue_wait",
+          sources: [],
+        });
+        if ("rows" in answers.pullRequestSpans) {
+          answers.pullRequestSpans = answer(
+            answers.pullRequestSpans.rows.map((row) => ({ ...row, close_ats: [1500] })),
+            ["7"]
+          );
+        } else throw new Error("fixture did not read the PR projection");
+        subscribe(answers, 1700);
+        expect(decisionAt(answers, 1850)).toMatchObject({
+          member: "merge_queue_wait",
+          sources: [],
+        });
+        subscribe(answers, 1400);
+        expect(decisionAt(answers, 1850)).toMatchObject({ member: "idle", sources: [] });
+      }
     }
-  }
-}, 45_000);
+  },
+  45_000
+);
 
-storeTest("wide and narrow CI reads agree on the finite covering extent of an attempt", async () => {
-  const start = 40 * 24 * hours;
-  const until = start + 6 * hours;
-  const stateRows = states([["approved", start, until]]);
-  const columns = "repository String, run_id UInt64, run_attempt UInt32, kind String, pull_request UInt64, attempt_at DateTime64(3, 'UTC'), completed_at Nullable(DateTime64(3, 'UTC'))";
-  const old = `(${quote(repo)},1,1,'pull_request',7,${ts(start - 35 * 24 * hours + 4 * hours)},NULL)`;
-  const covering = `(${quote(repo)},2,1,'pull_request',7,${ts(start + 5 * hours - 24 * hours)},${ts(until + hours)})`;
-  for (const [attempts, expected] of [[[old, covering], "ci_wait"], [[old], "cause_unknown"]] as const) {
-    const original = inline(columns, attempts);
-    for (const from of [start, start + 5 * hours]) {
-      const bounds = window(from, until);
-      const answers = await prAnswers(bounds, stateRows, deliveries([], until), until);
-      answers.spans = answer([{ ...hostRow, span_from: start, span_to: until, parent_session: null, title: null }]);
-      answers.intervals = answer([{ ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2", classified_from: start, classified_to: until, in_window: [["message_wait", start, until, "", []]] }]);
-      const rows = await runOn(timeSplitSql.ciRuns(repo, [7], bounds), {
-        "events.repository_ci_runs_public": (args) => `(SELECT * FROM ${original} WHERE attempt_at >= ${args.since} AND attempt_at < ${args.until})`,
-      }) as CiRunRow[];
-      expect(rows.some((row) => row.run_id === 1)).toBe(from === start);
-      answers.ciRuns = answer(rows, ["7"]);
-      subscribe(answers, start);
-      const actual = decisionAt(answers, start + 5 * hours);
-      expect(actual).toMatchObject({ endNs: nsOfMs(until), member: expected, group: "waiting",
-        sources: expected === "ci_wait" ? [] : [{ input: "ciRuns", key: "pull request 7", defect: "absent" }],
+storeTest(
+  "wide and narrow CI reads agree on the finite covering extent of an attempt",
+  async () => {
+    const start = 40 * 24 * hours;
+    const until = start + 6 * hours;
+    const stateRows = states([["approved", start, until]]);
+    const columns =
+      "repository String, run_id UInt64, run_attempt UInt32, kind String, pull_request UInt64, attempt_at DateTime64(3, 'UTC'), completed_at Nullable(DateTime64(3, 'UTC'))";
+    const old = `(${quote(repo)},1,1,'pull_request',7,${ts(start - 35 * 24 * hours + 4 * hours)},NULL)`;
+    const covering = `(${quote(repo)},2,1,'pull_request',7,${ts(start + 5 * hours - 24 * hours)},${ts(until + hours)})`;
+    for (const [attempts, expected] of [
+      [[old, covering], "ci_wait"],
+      [[old], "cause_unknown"],
+    ] as const) {
+      const original = inline(columns, attempts);
+      for (const from of [start, start + 5 * hours]) {
+        const bounds = window(from, until);
+        const answers = await prAnswers(bounds, stateRows, deliveries([], until), until);
+        answers.spans = answer([
+          { ...hostRow, span_from: start, span_to: until, parent_session: null, title: null },
+        ]);
+        answers.intervals = answer([
+          {
+            ...hostRow,
+            set_version: 1,
+            classifier_version: "r6-2026-12-22.2",
+            classified_from: start,
+            classified_to: until,
+            in_window: [["message_wait", start, until, "", []]],
+          },
+        ]);
+        const rows = (await runOn(timeSplitSql.ciRuns(repo, [7], bounds), {
+          "events.repository_ci_runs_public": (args) =>
+            `(SELECT * FROM ${original} WHERE attempt_at >= ${args.since} AND attempt_at < ${args.until})`,
+        })) as CiRunRow[];
+        expect(rows.some((row) => row.run_id === 1)).toBe(from === start);
+        answers.ciRuns = answer(rows, ["7"]);
+        subscribe(answers, start);
+        const actual = decisionAt(answers, start + 5 * hours);
+        expect(actual).toMatchObject({
+          endNs: nsOfMs(until),
+          member: expected,
+          group: "waiting",
+          sources:
+            expected === "ci_wait"
+              ? []
+              : [{ input: "ciRuns", key: "pull request 7", defect: "absent" }],
+        });
+      }
+    }
+  },
+  55_000
+);
+
+storeTest(
+  "a merge-only row ends a PR wait and later active bounds dispute an incompatible merge",
+  async () => {
+    const occurrence = deliveries([
+      [repo, 7, "pr", "closed", 1500, '{"merged":"true","merged_at":"1970-01-01T00:00:01.400Z"}'],
+    ]);
+    const missingOccurrence = deliveries([[repo, 7, "pr", "closed", 1500, '{"merged":"true"}']]);
+    const noState = states([]);
+    const laterActive = states([
+      ["queue", 0, 1400],
+      ["approved", 1800, 1900],
+    ]);
+    for (const bounds of [window(0, 2000), window(1350, 1700)]) {
+      const terminal = await prAnswers(bounds, noState, occurrence);
+      subscribe(terminal, 0);
+      expect(decisionAt(terminal, 1375)).toMatchObject({ member: "cause_unknown", sources: gap });
+      expect(decisionAt(terminal, 1600)).toMatchObject({ member: "idle", sources: [] });
+      const conflict = await prAnswers(bounds, laterActive, occurrence);
+      subscribe(conflict, 0);
+      expect(decisionAt(conflict, 1375)).toMatchObject({ member: "merge_queue_wait", sources: [] });
+      expect(decisionAt(conflict, 1600)).toMatchObject({
+        member: "cause_unknown",
+        sources: [{ input: "pullRequests", key: "pull request 7", defect: "conflict" }],
       });
     }
-  }
-}, 55_000);
-
-storeTest("a merge-only row ends a PR wait and later active bounds dispute an incompatible merge", async () => {
-  const occurrence = deliveries([[repo, 7, "pr", "closed", 1500, '{"merged":"true","merged_at":"1970-01-01T00:00:01.400Z"}']]);
-  const missingOccurrence = deliveries([[repo, 7, "pr", "closed", 1500, '{"merged":"true"}']]);
-  const noState = states([]);
-  const laterActive = states([["queue", 0, 1400], ["approved", 1800, 1900]]);
-  for (const bounds of [window(0, 2000), window(1350, 1700)]) {
-    const terminal = await prAnswers(bounds, noState, occurrence);
-    subscribe(terminal, 0);
-    expect(decisionAt(terminal, 1375)).toMatchObject({ member: "cause_unknown", sources: gap });
-    expect(decisionAt(terminal, 1600)).toMatchObject({ member: "idle", sources: [] });
-    const conflict = await prAnswers(bounds, laterActive, occurrence);
-    subscribe(conflict, 0);
-    expect(decisionAt(conflict, 1375)).toMatchObject({ member: "merge_queue_wait", sources: [] });
-    expect(decisionAt(conflict, 1600)).toMatchObject({
-      member: "cause_unknown", sources: [{ input: "pullRequests", key: "pull request 7", defect: "conflict" }],
+    const corrupt = await prAnswers(window(0, 2000), noState, missingOccurrence);
+    subscribe(corrupt, 0);
+    expect(decisionAt(corrupt, 1600)).toMatchObject({
+      member: "cause_unknown",
+      sources: [{ input: "pullRequests", key: "pull request 7", defect: "corrupt" }],
     });
-  }
-  const corrupt = await prAnswers(window(0, 2000), noState, missingOccurrence);
-  subscribe(corrupt, 0);
-  expect(decisionAt(corrupt, 1600)).toMatchObject({
-    member: "cause_unknown", sources: [{ input: "pullRequests", key: "pull request 7", defect: "corrupt" }],
-  });
-}, 45_000);
+  },
+  45_000
+);
 
-storeTest("a job launched 13 hours before a narrow read retains its build class", async () => {
-  const waitFrom = 15 * hours;
-  const launch = 2 * hours;
-  const waitTo = waitFrom + 1000;
-  const jobs = inline("host String, session_id String, kind String, ts Nullable(DateTime64(3, 'UTC')), tool_call_id Nullable(String), text String", [
-    `('h','s','tool_result',${ts(launch)},'launch','Backgrounded as job bg_3')`,
-    `('h','s','tool_result',${ts(waitFrom + 500)},'later','Backgrounded as job bg_3')`,
-    `('other-host','s','tool_result',${ts(launch)},'foreign','Backgrounded as job bg_3')`,
-  ]);
-  const classes = inline("host String, session_id String, call_id String, class String", [
-    "('h','s','launch','lean build')", "('h','s','later','other shell')",
-  ]);
-  for (const bounds of [window(0, waitTo), window(waitFrom + 300, waitTo)]) {
-    const answers = base(bounds);
-    const jobsRows = await runOn(timeSplitSql.jobs(keys, 0, bounds), { "transcripts.messages": jobs });
-    const classesRows = await runOn(timeSplitSql.callClasses(keys, ["launch", "later"], 0, bounds), { "events.tool_call_days_scoped": classes });
-    const covered = { from: 0, to: waitTo };
-    answers.spans = answer([{ ...hostRow, span_from: 0, span_to: waitTo, parent_session: null, title: null }]);
-    answers.intervals = answer([{
-      ...hostRow, set_version: 1, classifier_version: "r6-2026-12-22.2",
-      classified_from: waitFrom, classified_to: waitTo,
-      in_window: [["message_wait", waitFrom, waitTo, "command", [["command", "bg_3", "wait"]]]],
-    }]);
-    answers.jobs = answer(jobsRows as KeyedJobRow[], [key], covered);
-    answers.callClasses = answer(classesRows as CallClassRow[], [key], covered);
-    expect(decisionAt(answers, waitFrom + 350)).toMatchObject({ member: "build_wait", sources: [] });
-    if ("rows" in answers.jobs) answers.jobs = answer(answers.jobs.rows.filter((row) => row.launch_call !== "launch"), [key], covered);
-    expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
-      member: "cause_unknown", sources: [{ input: "jobs", key: "bg_3", defect: "absent" }],
-    });
-  }
-}, 45_000);
+storeTest(
+  "a job launched 13 hours before a narrow read retains its build class",
+  async () => {
+    const waitFrom = 15 * hours;
+    const launch = 2 * hours;
+    const waitTo = waitFrom + 1000;
+    const jobs = inline(
+      "host String, session_id String, kind String, ts Nullable(DateTime64(3, 'UTC')), tool_call_id Nullable(String), text String",
+      [
+        `('h','s','tool_result',${ts(launch)},'launch','Backgrounded as job bg_3')`,
+        `('h','s','tool_result',${ts(waitFrom + 500)},'later','Backgrounded as job bg_3')`,
+        `('other-host','s','tool_result',${ts(launch)},'foreign','Backgrounded as job bg_3')`,
+      ]
+    );
+    const classes = inline("host String, session_id String, call_id String, class String", [
+      "('h','s','launch','lean build')",
+      "('h','s','later','other shell')",
+    ]);
+    for (const bounds of [window(0, waitTo), window(waitFrom + 300, waitTo)]) {
+      const answers = base(bounds);
+      const jobsRows = await runOn(timeSplitSql.jobs(keys, 0, bounds), {
+        "transcripts.messages": jobs,
+      });
+      const classesRows = await runOn(
+        timeSplitSql.callClasses(keys, ["launch", "later"], 0, bounds),
+        { "events.tool_call_days_scoped": classes }
+      );
+      const covered = { from: 0, to: waitTo };
+      answers.spans = answer([
+        { ...hostRow, span_from: 0, span_to: waitTo, parent_session: null, title: null },
+      ]);
+      answers.intervals = answer([
+        {
+          ...hostRow,
+          set_version: 1,
+          classifier_version: "r6-2026-12-22.2",
+          classified_from: waitFrom,
+          classified_to: waitTo,
+          in_window: [["message_wait", waitFrom, waitTo, "command", [["command", "bg_3", "wait"]]]],
+        },
+      ]);
+      answers.jobs = answer(jobsRows as KeyedJobRow[], [key], covered);
+      answers.callClasses = answer(classesRows as CallClassRow[], [key], covered);
+      expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
+        member: "build_wait",
+        sources: [],
+      });
+      if ("rows" in answers.jobs)
+        answers.jobs = answer(
+          answers.jobs.rows.filter((row) => row.launch_call !== "launch"),
+          [key],
+          covered
+        );
+      expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
+        member: "cause_unknown",
+        sources: [{ input: "jobs", key: "bg_3", defect: "absent" }],
+      });
+    }
+  },
+  45_000
+);

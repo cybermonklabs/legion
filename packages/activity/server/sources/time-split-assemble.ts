@@ -1,10 +1,19 @@
 import { type ExactWindow, OPEN } from "../model/time-ns";
-import type { AskGap, AskSpan, LegionRecords, Missing, Read, SessionInput, Source, Span } from "../model/time-split";
+import type {
+  AskGap,
+  AskSpan,
+  LegionRecords,
+  Missing,
+  Read,
+  SessionInput,
+  Source,
+  Span,
+} from "../model/time-split";
 import {
   type AdmissionRow,
-  admissionWaiting,
   type AskCloseRow,
   type AskOpeningRow,
+  admissionWaiting,
   askSpans,
   type CallRow,
   type CiRunRow,
@@ -21,8 +30,8 @@ import {
   noOkSet,
   type PullRequestSpanRow,
   pullRequestFacts,
-  sessionCalls,
   type StateChangeRow,
+  sessionCalls,
   type ToolCallRow,
   toolCallFromRow,
   type WorkerEventRow,
@@ -49,7 +58,13 @@ export type Answer<T> =
 export type TimeSplitAnswers = {
   window: ExactWindow;
   repository: string;
-  sessions: readonly { host: string; sessionId: string; kind: SessionInput["kind"]; issue: string | null; role: string | null }[];
+  sessions: readonly {
+    host: string;
+    sessionId: string;
+    kind: SessionInput["kind"];
+    issue: string | null;
+    role: string | null;
+  }[];
   spans: Answer<SpanRow>;
   intervals: Answer<IntervalRow>;
   marks: Answer<KeyedMessageRow>;
@@ -104,16 +119,31 @@ function mapRead<T, U>(value: Read<readonly T[]>, read: (rows: readonly T[]) => 
 
 function spanFrom(rows: readonly SpanRow[], sessionId: string): Read<Span> {
   const row = rows[0];
-  if (row === undefined) return spanMissing(sessionId, "sessions_latest holds no row for the session", "absent");
+  if (row === undefined)
+    return spanMissing(sessionId, "sessions_latest holds no row for the session", "absent");
   const { span_from: from, span_to: to } = row;
-  if (from === null || to === null || to < from || !Number.isSafeInteger(from) ||
-      !Number.isSafeInteger(to) || BigInt(Math.max(Math.abs(from), Math.abs(to))) * 1_000_000n >= OPEN) {
-    return spanMissing(sessionId, `sessions_latest gives no span for the session (${from}, ${to})`, "corrupt");
+  if (
+    from === null ||
+    to === null ||
+    to < from ||
+    !Number.isSafeInteger(from) ||
+    !Number.isSafeInteger(to) ||
+    BigInt(Math.max(Math.abs(from), Math.abs(to))) * 1_000_000n >= OPEN
+  ) {
+    return spanMissing(
+      sessionId,
+      `sessions_latest gives no span for the session (${from}, ${to})`,
+      "corrupt"
+    );
   }
   return { from, to };
 }
 
-function spanMissing(sessionId: string, missing: string, defect: "absent" | "corrupt"): Missing & { source: Source } {
+function spanMissing(
+  sessionId: string,
+  missing: string,
+  defect: "absent" | "corrupt"
+): Missing & { source: Source } {
   return { missing, source: { input: "span", key: sessionId, defect } };
 }
 
@@ -147,11 +177,14 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
   const states = scoped(answers.stateChanges, (row) => row.issue_key);
   const stateByIssue = issueStates(rowsOf(answers.stateChanges));
   const admissionScope = new Set(answers.admission.asked);
-  const admissionCovered = "covered" in answers.admission ? answers.admission.covered : unavailableExtent;
-  const admission = rowsOf(answers.admission)
-    .filter((row) => row.at_ms < admissionCovered.to && (row.prior || row.at_ms >= admissionCovered.from));
+  const admissionCovered =
+    "covered" in answers.admission ? answers.admission.covered : unavailableExtent;
+  const admission = rowsOf(answers.admission).filter(
+    (row) => row.at_ms < admissionCovered.to && (row.prior || row.at_ms >= admissionCovered.from)
+  );
   const admissionByIssue = admissionWaiting(admission);
-  const admissionKnownFrom = admission.length === 0 ? null : Math.min(...admission.map((row) => row.at_ms));
+  const admissionKnownFrom =
+    admission.length === 0 ? null : Math.min(...admission.map((row) => row.at_ms));
   const lostScope = new Set(answers.lostIntervals.asked);
   const lost = indexBy(rowsOf(answers.lostIntervals), rowKey);
   const classes = indexBy(rowsOf(answers.callClasses), rowKey);
@@ -173,7 +206,9 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
     const ambiguous = (hostless.get(sessionId)?.length ?? 0) > 1;
     const readCalls = calls(key);
     const decoded = sessionCalls("missing" in readCalls ? [] : readCalls);
-    const worker = ambiguous ? { missing: "worker events do not distinguish the session's host" } : workers(key);
+    const worker = ambiguous
+      ? { missing: "worker events do not distinguish the session's host" }
+      : workers(key);
     let legion: Read<LegionRecords> | null = null;
     if (kind === "worker") {
       if ("missing" in worker) legion = worker;
@@ -189,59 +224,98 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
           const state = states(life.issue);
           const decodedState = "missing" in state ? undefined : stateByIssue.get(life.issue);
           const project = life.issue.slice(0, life.issue.lastIndexOf("-"));
-          const admissionMissing = !admissionScope.has(life.issue) && !admissionScope.has(project)
-            ? unrequested : "refused" in answers.admission ? { missing: answers.admission.refused } : undefined;
+          const admissionMissing =
+            !admissionScope.has(life.issue) && !admissionScope.has(project)
+              ? unrequested
+              : "refused" in answers.admission
+                ? { missing: answers.admission.refused }
+                : undefined;
           legion = {
             ...life,
-            claims: decodedState?.claims ?? [], phases: decodedState?.phases ?? [], corrupt: decodedState?.corrupt ?? [],
-            admissionWaiting: admissionMissing === undefined ? (admissionByIssue.get(life.issue) ?? []) : [],
+            claims: decodedState?.claims ?? [],
+            phases: decodedState?.phases ?? [],
+            corrupt: decodedState?.corrupt ?? [],
+            admissionWaiting:
+              admissionMissing === undefined ? (admissionByIssue.get(life.issue) ?? []) : [],
             admissionKnownFrom: admissionMissing === undefined ? admissionKnownFrom : null,
-            ...("missing" in state ? { stateMissing: true, stateReadMissing: state } : decodedState === undefined ? { stateMissing: true } : {}),
+            ...("missing" in state
+              ? { stateMissing: true, stateReadMissing: state }
+              : decodedState === undefined
+                ? { stateMissing: true }
+                : {}),
             ...(admissionMissing === undefined ? {} : { admissionMissing }),
           };
         }
       }
     }
-    const asks = mapRead(ambiguous ? { missing: "ask openings do not distinguish the session's host" } : openings(key), (rows) => {
-      const answer: (AskSpan | AskGap)[] = [];
-      for (const row of rows) {
-        const close = closes(row.ask_id);
-        if ("missing" in close) return close;
-        answer.push(...(askSpans([row], close).get(sessionId) ?? []));
+    const asks = mapRead(
+      ambiguous ? { missing: "ask openings do not distinguish the session's host" } : openings(key),
+      (rows) => {
+        const answer: (AskSpan | AskGap)[] = [];
+        for (const row of rows) {
+          const close = closes(row.ask_id);
+          if ("missing" in close) return close;
+          answer.push(...(askSpans([row], close).get(sessionId) ?? []));
+        }
+        return answer;
       }
-      return answer;
-    });
+    );
     const set = mapRead(sets(key), (rows) => {
       const row = newestSets(rows)[0];
-      const missing: Missing & { source: Source } = { missing: noOkSet, source: { input: "set", key: sessionId, defect: "absent" } };
+      const missing: Missing & { source: Source } = {
+        missing: noOkSet,
+        source: { input: "set", key: sessionId, defect: "absent" },
+      };
       return row === undefined ? missing : intervalsFromRow(row);
     });
     const readJobs = mapRead(jobs(key), (rows) => rows.map(jobFromRow));
     const knownJobs = "missing" in readJobs ? [] : readJobs;
     const targets = "missing" in set ? [] : set.intervals.flatMap((interval) => interval.targets);
-    const classRows = (classes.get(key) ?? []).filter((row) => classScope.has(row.call_id) || classScope.has(key));
-    const askedClasses = classScope.has(key) || classRows.length > 0 ||
+    const classRows = (classes.get(key) ?? []).filter(
+      (row) => classScope.has(row.call_id) || classScope.has(key)
+    );
+    const askedClasses =
+      classScope.has(key) ||
+      classRows.length > 0 ||
       targets.some((target) => classScope.has(target.callId)) ||
       knownJobs.some((job) => "callId" in job && classScope.has(job.callId));
-    const callClasses = !askedClasses ? unrequested
-      : "refused" in answers.callClasses ? { missing: answers.callClasses.refused }
-      : new Map(classRows.map((row) => [row.call_id, row.call_class]));
+    const callClasses = !askedClasses
+      ? unrequested
+      : "refused" in answers.callClasses
+        ? { missing: answers.callClasses.refused }
+        : new Map(classRows.map((row) => [row.call_id, row.call_class]));
     result.set(key, {
-      kind, repository: answers.repository, span: mapRead(spans(key), (rows) => spanFrom(rows, sessionId)), set,
+      kind,
+      repository: answers.repository,
+      span: mapRead(spans(key), (rows) => spanFrom(rows, sessionId)),
+      set,
       messages: mapRead(marks(key), (rows) => rows.map(messageFromRow)),
       edges: mapRead(edges(key), (rows) => rows.map(messageFromRow)),
-      lastMessage: mapRead(last(key), ([row]) => row === undefined ? null : { at: row.last_row[0], role: row.last_row[1], kind: row.last_row[2] }),
+      lastMessage: mapRead(last(key), ([row]) =>
+        row === undefined
+          ? null
+          : { at: row.last_row[0], role: row.last_row[1], kind: row.last_row[2] }
+      ),
       envoyCalls: "missing" in readCalls ? readCalls : decoded.envoyCalls,
       declaredWaits: "missing" in readCalls ? readCalls : decoded.declaredWaits,
       cutCalls: decoded.cutCalls,
       unparsed: decoded.unparsed,
-      jobs: readJobs, callClasses, pullRequests: pr, legion,
-      lostIntervals: issue === null || !lostScope.has(issue) ? unrequested
-        : "refused" in answers.lostIntervals ? { missing: answers.lostIntervals.refused }
-        : (lost.get(key) ?? []).map(lostIntervalFromRow),
+      jobs: readJobs,
+      callClasses,
+      pullRequests: pr,
+      legion,
+      lostIntervals:
+        issue === null || !lostScope.has(issue)
+          ? unrequested
+          : "refused" in answers.lostIntervals
+            ? { missing: answers.lostIntervals.refused }
+            : (lost.get(key) ?? []).map(lostIntervalFromRow),
       asks: asks as SessionInput["asks"],
       toolCalls: mapRead(toolCalls(key), (rows) => rows.map(toolCallFromRow)),
-      covered: { jobs: "covered" in answers.jobs ? answers.jobs.covered : unavailableExtent, admission: admissionCovered },
+      covered: {
+        jobs: "covered" in answers.jobs ? answers.jobs.covered : unavailableExtent,
+        admission: admissionCovered,
+      },
     });
   }
   return result;

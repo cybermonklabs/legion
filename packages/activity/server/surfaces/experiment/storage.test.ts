@@ -80,6 +80,7 @@ test("experiment refresh binds whole milliseconds when the window starts inside 
   const captured: Params[] = [];
   const store: StoreReader = async function* (sql, params) {
     if (sql === toolHoursSql) captured.push(params);
+    yield* [];
   };
   using db = new Database(":memory:");
   for (const migration of migrations) db.exec(migration.sql);
