@@ -36,8 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -45,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const stepModelsReply = "Standing by for the daemon's next task."
@@ -83,6 +80,7 @@ type stepModelsEvent struct {
 	token  claim.Token
 	step   int
 	report chan string
+	live   chan struct{}
 }
 
 type stepModelsStandin struct {
@@ -100,6 +98,7 @@ type stepModelsStandin struct {
 	mu                 sync.Mutex
 	next, step, inStep int
 	inTurn             bool
+	identity           string
 	list               []servedResponse
 	asking             int
 	running            int
@@ -189,6 +188,9 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		}
 		completes = place == 3 && script.ended
 		startsSubagent = place == 2
+		if place == 1 && !script.ended && s.events != nil && !s.observed(req.Context(), step) {
+			return
+		}
 		report := ""
 		if completes && s.events != nil {
 			var told bool
@@ -196,7 +198,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 				return
 			}
 		}
-		answer, turnEnded = s.answerAt(turn.tools, script, place, report)
+		answer, turnEnded = s.answerAt(turn.tools, script, place, report, s.identityOf())
 	}
 
 	if completes && partner != nil && !s.awaitQuiet(req.Context(), partner) {
@@ -257,6 +259,21 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, b
 	}
 }
 
+func (s *stepModelsStandin) observed(asked context.Context, step int) bool {
+	live := make(chan struct{})
+	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, live: live}) {
+		return asked.Err() == nil
+	}
+	select {
+	case <-live:
+		return true
+	case <-s.stopped:
+		return true
+	case <-asked.Done():
+		return false
+	}
+}
+
 func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
 	for changed := partner.unsettled(); changed != nil; changed = partner.unsettled() {
 		select {
@@ -280,7 +297,27 @@ func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepMo
 	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.served, stop, blocks...) }
 }
 
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
+func (s *stepModelsStandin) identityOf() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identity
+}
+
+func stepModelsIdentityIn(text string) string {
+	_, object, found := strings.Cut(text, stepModelsIdentityLine)
+	if !found {
+		return ""
+	}
+	var identity json.RawMessage
+	if json.NewDecoder(strings.NewReader(object)).Decode(&identity) != nil {
+		return ""
+	}
+	return string(identity)
+}
+
+const stepModelsIdentityLine = "Task report identity: "
+
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report, identity string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
 	switch {
 	case place == 1:
 		return s.blocks("tool_use",
@@ -293,6 +330,15 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it.", "report": report}
 		if script.verdict != "" {
 			completion["verdict"] = script.verdict
+		}
+		if identity != "" {
+			var carried map[string]any
+			if json.Unmarshal([]byte(identity), &carried) == nil {
+				completion["task_report"] = carried
+			}
+		}
+		if script.verdict == "fail" {
+			completion["failed_tasks"] = []string{stepModelsTask}
 		}
 		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), false
 	case place == 3:
@@ -333,6 +379,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 			return -1, stepModelsStep{}, 0
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
+		s.identity = stepModelsIdentityIn(turn.text)
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -584,9 +631,8 @@ var stepModelsToolCalls atomic.Uint64
 const stepModelsSpareProvider = "stepmodelsspare"
 
 const (
-	stepModelsClaudeModel    = "claude-model"
-	stepModelsClaudeSetModel = "anthropic/" + stepModelsClaudeModel
-	stepModelsCaptureServed  = "claude-served-model"
+	stepModelsClaudeModel   = "claude-model"
+	stepModelsCaptureServed = "claude-served-model"
 )
 
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
@@ -597,6 +643,8 @@ const (
 )
 
 const stepModelsTask = "a"
+
+const stepModelsCheckTask = "t"
 
 const stepModelsChainBound = 25 * time.Minute
 
@@ -646,6 +694,8 @@ type stepModelsLive struct {
 	architects                                      map[claim.Token]*stepModelsArchitect
 	seen                                            map[claim.Token]api.OperatorClaim
 	chained                                         bool
+	observations                                    []stepModelsObservation
+	sessions                                        map[claim.Token][]stepModelsSession
 	compared                                        *stepModelsCompared
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
@@ -734,7 +784,7 @@ func (r *stepModelsLive) token(key string, role claim.Role) claim.Token {
 
 func (r *stepModelsLive) setModelOf(pane *stepModelsStandin) string {
 	if pane.harness == runtime.BackendClaude {
-		return stepModelsClaudeSetModel
+		return stepModelsClaudeModel
 	}
 	return standinModel(pane.name)
 }
@@ -772,11 +822,13 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 			t.Fatalf("%s is not on PATH: %v", tool, err)
 		}
 	}
-	proof := newLiveProofOn(t, workflowNATS(t))
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
 	proof.cfg.Project = "SM" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 4
 	proof.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleTester: runtime.BackendClaude}
+	proof.cfg.Models = stepModelsPlanModels()
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -791,6 +843,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		events:         make(chan stepModelsEvent, 16),
 		done:           make(chan struct{}),
 		overlays:       map[claim.Token][]string{},
+		sessions:       map[claim.Token][]stepModelsSession{},
 		architects:     map[claim.Token]*stepModelsArchitect{},
 		seen:           map[claim.Token]api.OperatorClaim{},
 	}
@@ -817,10 +870,9 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.note("%s at %s", strings.TrimSpace(string(version)), binary)
 	}
 
-	r.dispatch = startHandoffDispatch(t, r.root)
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
+	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
+		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
+	}), client: &http.Client{Timeout: 10 * time.Second}}
 	r.cfg.DispatchURL = r.dispatch.base
 
 	r.legion = buildProofLegion(t, r.root, r.work)
@@ -841,7 +893,6 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.initWorkspace(issue)
 	}
 	r.serveGitHub()
-	r.seed()
 	r.boot()
 	for _, issue := range r.issues {
 		r.architects[issue.architect] = r.meetArchitect(issue)
@@ -866,6 +917,8 @@ func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 func (r *stepModelsLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
+	r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, ""
+	r.dispatch.acceptProofsAt(r.dispatch.base)
 	r.dispatch.user(http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
@@ -885,7 +938,7 @@ func (r *stepModelsLive) setUpDispatch() {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)
 		}
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key,
-			map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
+			map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue.key, issue.spec, issue.rank, issue.lastSeq = created.Key, created.PrimaryArtifactID, created.Rank, created.LastSeq
 		number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 		if err != nil {
@@ -931,15 +984,19 @@ func (r *stepModelsLive) serveStandins() {
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
 		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, implementer+standinModelID, implementer+standinModelID,
-			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
+			stepModelsBriefOf(stepModelsTask, issue.key, claim.RoleImplementer), issue.implementer, script[0], r.events, r.done)
 		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, stepModelsClaudeModel, stepModelsClaudeModel,
-			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+			stepModelsBriefOf(stepModelsCheckTask, issue.key, claim.RoleTester), issue.tester, script[1], r.events, r.done)
 		implementerPane.pairWith(testerPane)
 		testerPane.pairWith(implementerPane)
 		r.panes[issue.implementer], r.panes[issue.tester] = implementerPane, testerPane
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	t.Cleanup(func() { close(r.done) })
+}
+
+func stepModelsBriefOf(task, issue string, role claim.Role) string {
+	return fmt.Sprintf("Work on task %s of %s as %s.", task, issue, role)
 }
 
 func (r *stepModelsLive) ompStandins() []*modelStandin {
@@ -1008,7 +1065,8 @@ func claudeStandinEnvironment(url string) []string {
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
-	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
+	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
+	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
 	r.rt.overlays = func(token claim.Token) []string {
 		if overlays, driven := r.overlays[token]; driven {
@@ -1117,31 +1175,45 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (r *stepModelsLive) seed() {
-	t := r.t
-	t.Helper()
-	ctx := context.Background()
-	for _, issue := range r.issues {
-		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
-				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
-				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
-			})
+type stepModelsAdmission struct {
+	phase, status, dispatchStatus string
+	generation                    uint64
+	seq                           int64
+	slots                         int
+	active                        bool
+	snapshotStatus                string
+	snapshotRevision              int64
+	labeled, open                 bool
+}
 
-		}); err != nil {
-			t.Fatalf("seed %s: %v", issue.key, err)
+func (r *stepModelsLive) admissionOf(issue *stepModelsIssue) stepModelsAdmission {
+	r.top.Helper()
+	ctx := context.Background()
+	read := stepModelsAdmission{}
+	read.active = slices.Contains(r.d.state().Admission.Active, issue.key)
+	if err := store.TransactWith(ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := r.records.Issue(ctx, tx, issue.key)
+		if err != nil {
+			return err
 		}
-		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", issue.key, err)
+		if held != nil {
+			read.phase, read.status, read.dispatchStatus = string(held.Phase), held.Status, held.DispatchStatus
+			read.generation, read.seq = held.Generation, held.LastDispatchSeq
 		}
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: issue.architect, Project: r.project, Tree: issue.key, Issue: issue.key, Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		}); err != nil {
-			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
-		}
+		return tx.QueryRow(ctx, "select count(*) from slots where issue = $1", issue.key).Scan(&read.slots)
+	}); err != nil {
+		r.top.Fatalf("read the admission of %s: %v", issue.key, err)
 	}
+	var snapshot struct {
+		Status   string `json:"status"`
+		Revision int64  `json:"revision"`
+		Labeled  bool   `json:"labeled"`
+		Open     bool   `json:"open"`
+	}
+	r.workflowOf(issue, &snapshot)
+	read.snapshotStatus, read.snapshotRevision = snapshot.Status, snapshot.Revision
+	read.labeled, read.open = snapshot.Labeled, snapshot.Open
+	return read
 }
 
 func (r *stepModelsLive) boot() {
@@ -1160,6 +1232,7 @@ func (r *stepModelsLive) overrides() overrides {
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
+	o.environ = sharedScratchBroker().withDaemonIdentity(o.environ)
 	return o
 }
 
@@ -1168,9 +1241,44 @@ type stepModelsArchitect struct {
 	sh              *shim
 }
 
+func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmission {
+	t := r.top
+	t.Helper()
+	var read stepModelsAdmission
+	admitted := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
+		read = r.admissionOf(issue)
+		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
+			read.status == "in_progress" && read.dispatchStatus == "in_progress" && read.snapshotStatus == "in_progress" &&
+			read.labeled && read.open && read.seq >= issue.lastSeq && read.snapshotRevision >= read.seq && read.generation == 1
+	})
+	switch {
+	case admitted:
+	case read.phase == "":
+		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsWait)
+	case read.phase != string(phase.Admitted):
+		r.top.Fatalf("%s stands in %s after its admission, want admitted", issue.key, read.phase)
+	case read.slots != 1 || !read.active:
+		r.top.Fatalf("%s holds %d admission slots and the daemon's active admission is %t, want one slot held actively", issue.key, read.slots, read.active)
+	case read.status != "in_progress" || read.dispatchStatus != "in_progress" || read.snapshotStatus != "in_progress":
+		r.top.Fatalf("%s stands at status %q, dispatch status %q and workflow status %q after its admission, want in_progress at each",
+			issue.key, read.status, read.dispatchStatus, read.snapshotStatus)
+	case !read.labeled || !read.open:
+		r.top.Fatalf("%s's workflow reads labeled %t and open %t, want both of an admitted issue", issue.key, read.labeled, read.open)
+	case read.seq < issue.lastSeq || read.snapshotRevision < read.seq:
+		r.top.Fatalf("%s was created at sequence %d, the daemon read sequence %d and the workflow stands at revision %d: the launch would judge a stale read",
+			issue.key, issue.lastSeq, read.seq, read.snapshotRevision)
+	case read.generation != 1:
+		r.top.Fatalf("%s stands at generation %d after its admission, want 1", issue.key, read.generation)
+	}
+	r.note("%s was admitted by the daemon: phase %s, status %s, one slot held, the daemon's active admission holds it, and its workflow stands at revision %d, at or past the daemon's read %d of its spec",
+		issue.key, read.phase, read.status, read.snapshotRevision, read.seq)
+	return read
+}
+
 func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchitect {
 	t := r.top
 	t.Helper()
+	r.awaitAdmission(issue)
 	var spec runtime.SpawnSpec
 	r.await("the daemon's launch of "+string(issue.architect), stepModelsWait, func() bool {
 		launches := r.rt.LaunchesOf(issue.architect)
@@ -1260,13 +1368,6 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
-			got := r.d.state().Issues[issue.key]
-			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
-		})
-		r.note("read back: %s stands held for its stopped task", issue.key)
-	}
-	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
 	r.chained = true
@@ -1280,7 +1381,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 		} `json:"artifact"`
 	}
 	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester")}, http.StatusCreated, &created)
+		map[string]string{"name": "plan.md", "content": r.planText(issue)}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
 	}
@@ -1289,7 +1390,26 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the plan's registration", "register_plan of %s's plan = %d %s, want 200", issue.key, status, body)
 	}
-	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
+	r.note("%s's architect gave version 1 of plan.md %s: task %s on %s as implementer and task %s on %s as tester",
+		issue.key, created.Artifact.ID, stepModelsTask, r.implementerModel(issue), stepModelsCheckTask, stepModelsClaudeModel)
+}
+
+func (r *stepModelsLive) implementerModel(issue *stepModelsIssue) string {
+	return standinModel("smimplementer" + strings.ToLower(issue.name))
+}
+
+func stepModelsPlanModels() []string {
+	models := []string{stepModelsClaudeModel}
+	for _, name := range []string{"A", "B"} {
+		models = append(models, standinModel("smimplementer"+strings.ToLower(name)))
+	}
+	return models
+}
+
+func (r *stepModelsLive) planText(issue *stepModelsIssue) string {
+	return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" model=%q merges=\"false\"}\nImplement the change %s asks for.\n:::\n\n"+
+		":::plan_task{#%s role=\"tester\" model=%q needs=%q attests=%q}\nCheck the implementation. If the check fails, name the implementation as the failed task.\n:::\n",
+		stepModelsTask, r.implementerModel(issue), issue.key, stepModelsCheckTask, stepModelsClaudeModel, stepModelsTask, stepModelsTask)
 }
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
@@ -1300,15 +1420,14 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
 	}
-	var stands string
-	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {
-		stands = string(r.d.state().Issues[issue.key].Phase)
-		return stands != "" && stands != string(phase.Admitted)
+	r.await(issue.key+"'s first task launch once its gate opened", stepModelsWait, func() bool {
+		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
-	if stands != string(phase.Implementing) {
-		r.fails("the first step", "%s's gate opened and it stands in %s, want implementing, its plan's first step", issue.key, stands)
+	if launched := r.rt.LaunchesOf(issue.tester); len(launched) > 0 {
+		r.fails("the first step", "%s's gate opened and its tester launched first, want task %s's implementer, the plan's first task", issue.key, stepModelsTask)
 	}
-	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
+	r.note("%s's gate opened: the daemon launched task %s's implementer first, and %s stands in %s",
+		issue.key, stepModelsTask, issue.key, r.d.state().Issues[issue.key].Phase)
 }
 
 func (r *stepModelsLive) driveTurns() {
@@ -1330,6 +1449,11 @@ func (r *stepModelsLive) driveTurns() {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
+			if event.live != nil {
+				r.observe(issue, event.token, "live before the step's first response")
+				close(event.live)
+				continue
+			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
 				event.report <- r.stepReport(issue, event)
@@ -1343,6 +1467,107 @@ func (r *stepModelsLive) driveTurns() {
 			ended(fmt.Sprintf("the chain's bound of %s ran out", stepModelsChainBound))
 		}
 	}
+}
+
+type stepModelsObservation struct {
+	Kind       string    `json:"kind"`
+	Issue      string    `json:"issue"`
+	Task       string    `json:"task"`
+	Claim      string    `json:"claim"`
+	Session    string    `json:"session,omitempty"`
+	Launch     uint64    `json:"launch,omitempty"`
+	Attempt    string    `json:"attempt,omitempty"`
+	Ordinal    int       `json:"ordinal,omitempty"`
+	Retired    bool      `json:"retired,omitempty"`
+	AskedAt    time.Time `json:"askedAt"`
+	AnsweredAt time.Time `json:"answeredAt"`
+	Status     int       `json:"status,omitempty"`
+	Why        string    `json:"why,omitempty"`
+}
+
+type stepModelsSession struct {
+	Session, File string
+}
+
+func (r *stepModelsLive) workflowOf(issue *stepModelsIssue, into any) {
+	r.t.Helper()
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	status, answer := r.dispatch.do(request)
+	if status != http.StatusOK {
+		r.t.Fatalf("Dispatch GET the workflow of %s = %d %s, want 200", issue.key, status, answer)
+	}
+	if err := json.Unmarshal(answer, into); err != nil {
+		r.t.Fatalf("decode the workflow of %s: %v", issue.key, err)
+	}
+}
+
+func (r *stepModelsLive) keepSession(token claim.Token, held api.OperatorClaim) {
+	if held.Session == "" || held.SessionFile == "" {
+		return
+	}
+	kept := r.sessions[token]
+	if slices.ContainsFunc(kept, func(seen stepModelsSession) bool { return seen.Session == held.Session }) {
+		return
+	}
+	r.sessions[token] = append(kept, stepModelsSession{Session: held.Session, File: held.SessionFile})
+}
+
+func (r *stepModelsLive) observe(issue *stepModelsIssue, token claim.Token, why string) string {
+	r.t.Helper()
+	seen, state := r.observation(issue, token, why)
+	r.observations = append(r.observations, seen)
+	return state
+}
+
+func (r *stepModelsLive) observation(issue *stepModelsIssue, token claim.Token, why string) (stepModelsObservation, string) {
+	r.t.Helper()
+	role := claim.RoleImplementer
+	task := stepModelsTask
+	if token == issue.tester {
+		role, task = claim.RoleTester, stepModelsCheckTask
+	}
+	asked := time.Now().UTC()
+	var snapshot struct {
+		Attempts []struct {
+			ID         string `json:"id"`
+			Task       string `json:"task"`
+			Current    bool   `json:"current"`
+			Definition struct {
+				Role string `json:"role"`
+			} `json:"definition"`
+			Launches []struct {
+				Number  uint64 `json:"number"`
+				Session string `json:"session"`
+				Retired bool   `json:"retired"`
+			} `json:"launches"`
+		} `json:"attempts"`
+	}
+	r.workflowOf(issue, &snapshot)
+	answered := time.Now().UTC()
+	seen := stepModelsObservation{Kind: "launch", Issue: issue.key, Task: task, Claim: string(token), AskedAt: asked, AnsweredAt: answered, Why: why}
+	state := "none"
+	ordinal := 0
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Task != task || len(attempt.Launches) == 0 {
+			continue
+		}
+		ordinal++
+		if attempt.Definition.Role != string(role) || !attempt.Current {
+			continue
+		}
+		launch := attempt.Launches[len(attempt.Launches)-1]
+		seen.Attempt, seen.Ordinal, seen.Launch, seen.Session, seen.Retired = attempt.ID, ordinal, launch.Number, launch.Session, launch.Retired
+		state = "live"
+		if launch.Retired {
+			state = "retired"
+		}
+	}
+	seen.Why = why + ": " + state
+	return seen, state
 }
 
 func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
@@ -1368,6 +1593,7 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	if event.token == issue.tester {
 		word = "test"
 	}
+	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
 		event.token, event.step+1, held.Session, word, issue.head)
 	return string(headBody(issue.key, word, issue.head))
@@ -1388,13 +1614,32 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
 			stepModelsWait, event.token, state, pane.where())
 	}
+	r.keepSession(event.token, r.seen[event.token])
+	r.observe(issue, event.token, "live after the step's last response")
+	task := stepModelsTask
+	if event.token == issue.tester {
+		task = stepModelsCheckTask
+	}
+	grant := r.architectGrant(issue)
+	asked := time.Now().UTC()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
-		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
+		api.TaskStopRequest{GrantID: grant, Issue: issue.key, Task: task}, false)
+	answered := time.Now().UTC()
+	r.observations = append(r.observations, stepModelsObservation{
+		Kind: "stop", Issue: issue.key, Task: task, Claim: string(event.token), AskedAt: asked, AnsweredAt: answered, Status: status,
+	})
 	if status != http.StatusOK {
-		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
+		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, task, status, body)
 	}
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
-		event.token, event.step+1, issue.key, stepModelsTask)
+		event.token, event.step+1, issue.key, task)
+	r.await("Dispatch to retire the stopped launch of "+issue.key+"'s task "+task, stepModelsWait, func() bool {
+		seen, state := r.observation(issue, event.token, "after the stop")
+		if state == "retired" {
+			r.observations = append(r.observations, seen)
+		}
+		return state == "retired"
+	})
 }
 
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
@@ -1445,17 +1690,24 @@ func (r *stepModelsLive) keepEvidence() {
 	for _, listed := range r.d.claims() {
 		if _, driven := r.panes[listed.Token]; driven && listed.SessionFile != "" {
 			r.seen[listed.Token] = listed
+			r.keepSession(listed.Token, listed)
 		}
 	}
 	agents := map[string]stepModelsAgent{}
 	for _, issue := range r.issues {
 		for _, token := range []claim.Token{issue.implementer, issue.tester} {
 			pane := r.panes[token]
-			name := "transcript-" + string(token) + ".jsonl"
-			if held, ok := r.seen[token]; !ok || held.SessionFile == "" {
+			kept := r.sessions[token]
+			if len(kept) == 0 {
 				r.t.Errorf("the run saw no session file of %s, so the evidence holds no transcript of it", token)
-			} else if err := copyEvidenceFile(held.SessionFile, r.evidenceFileAt(name)); err != nil {
-				r.t.Errorf("keep the transcript of %s: %v", token, err)
+			}
+			var transcripts, sessions []string
+			for i, held := range kept {
+				name := fmt.Sprintf("transcript-%s-%d.jsonl", token, i+1)
+				if err := copyEvidenceFile(held.File, r.evidenceFileAt(name)); err != nil {
+					r.t.Errorf("keep the transcript of %s's session %s: %v", token, held.Session, err)
+				}
+				transcripts, sessions = append(transcripts, name), append(sessions, held.Session)
 			}
 			var responseWindows [][2]time.Time
 			for _, response := range pane.servedList() {
@@ -1463,15 +1715,23 @@ func (r *stepModelsLive) keepEvidence() {
 					responseWindows = append(responseWindows, [2]time.Time{response.StartedAt, response.EndedAt})
 				}
 			}
-			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows}
+			first := ""
+			if len(transcripts) > 0 {
+				first = transcripts[0]
+			}
+			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: first, Transcripts: transcripts,
+				Sessions: sessions, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows}
 		}
 	}
 	r.writeEvidenceJSON("agents.json", agents)
+	r.writeEvidenceJSON("observations.json", r.observations)
 }
 
 type stepModelsAgent struct {
 	Harness         runtime.Backend `json:"harness"`
 	Transcript      string          `json:"transcript"`
+	Transcripts     []string        `json:"transcripts,omitempty"`
+	Sessions        []string        `json:"sessions,omitempty"`
 	SetModel        string          `json:"setModel"`
 	ResponseWindows [][2]time.Time  `json:"responseWindows,omitempty"`
 }
@@ -1514,6 +1774,10 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 	token := r.token(issue.key, role)
 	pane := r.panes[token]
 	model := r.setModelOf(pane)
+	task := stepModelsTask
+	if role == claim.RoleTester {
+		task = stepModelsCheckTask
+	}
 	if issue.lines == nil {
 		r.fails("the read of the records", "`dispatch steps --issue %s` holds no record this check can read: %v\n%s", issue.key, issue.readErr, issue.printed)
 	}
@@ -1525,25 +1789,74 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 	if line.ended == "running" {
 		r.fails("the record's end", "the record of %s's %s attempt %d is still running", issue.key, role, attempt)
 	}
-	start, end, err := r.readsOf(issue, line)
+	if line.task != task || line.kind != "step" || line.step != 1 {
+		r.fails("the task identity", "the record of %s's %s attempt %d names task %s, kind %s and place %d, want task %s, kind step and place 1",
+			issue.key, role, attempt, line.task, line.kind, line.step, task)
+	}
+	if line.agent != string(token) {
+		r.fails("the record's agent", "the record of %s's %s attempt %d names the agent %s, want the claim %s", issue.key, role, attempt, line.agent, token)
+	}
+	wantResult := stepModelsResultOf(endedBy, role)
+	if line.ended == "" || line.result != wantResult {
+		r.fails("the record's result", "the record of %s's %s attempt %d ends %s with the result %q, want %q",
+			issue.key, role, attempt, line.ended, line.result, wantResult)
+	}
+	served := r.servedInRecord(pane, line)
+	if len(served) < 3 {
+		r.fails("the served count", "%s's stand-in served %d responses of its own conversation while its %s attempt %d ran, want at least 3",
+			token, len(served), role, attempt)
+	}
+	answered := map[string]int{}
+	for _, response := range served {
+		answered[response.Model]++
+	}
+	if len(answered) != 1 || answered[pane.served] != len(served) {
+		r.fails("the served models", "%s's stand-in served %v while its %s attempt %d ran, want %d responses of %s alone",
+			token, answered, role, attempt, len(served), pane.served)
+	}
+	if line.setModel != model {
+		r.fails("the record's set model", "the record of %s's %s attempt %d says set %s, want the plan's choice %s",
+			issue.key, role, attempt, line.setModel, model)
+	}
+	if !stepModelsNamesModel(line.model, pane.served) {
+		r.fails("the record's model", "the record of %s's %s attempt %d names the model %s, want the model its stand-in served, %s",
+			issue.key, role, attempt, line.model, pane.served)
+	}
+	r.note("the record of %s's %s attempt %d holds task %s, set %s, model %s and the result %s; its stand-in served %d responses of %s while it ran",
+		issue.key, role, attempt, line.task, line.setModel, line.model, line.result, len(served), pane.served)
+}
+
+func stepModelsResultOf(endedBy string, role claim.Role) string {
+	switch {
+	case endedBy == stepModelsEndedByStop:
+		return "stopped"
+	case role == claim.RoleTester:
+		return "failed"
+	}
+	return "passed"
+}
+
+func stepModelsNamesModel(named, served string) bool {
+	return named == served || strings.HasSuffix(named, "/"+served)
+}
+
+func (r *stepModelsLive) servedInRecord(pane *stepModelsStandin, line stepLine) []servedResponse {
+	r.t.Helper()
+	started, err := time.Parse(time.RFC3339Nano, line.started)
 	if err != nil {
-		r.fails("the step's two reads", "%v", err)
+		r.fails("the record's start", "the record's start %q: %v", line.started, err)
 	}
-	r.note("the daemon's log: the start read at %s (read %d of generation %d), the end read at %s (read %d), endedBy %q",
-		start.ReadAt.Format(time.RFC3339Nano), start.Read, start.Generation, end.ReadAt.Format(time.RFC3339Nano), end.Read, end.EndedBy)
-	if end.EndedBy != endedBy {
-		r.fails("endedBy", "the end line of %s's %s attempt %d says endedBy %q, want %q", issue.key, role, attempt, end.EndedBy, endedBy)
+	ended, err := time.Parse(time.RFC3339Nano, line.ended)
+	if err != nil {
+		r.fails("the record's end", "the record's end %q: %v", line.ended, err)
 	}
-	n := pane.mainResponsesBetween(start.ReadAt, end.ReadAt)
-	r.note("%s's stand-in served %d responses of its own conversation between the two reads", token, n)
-	if n < 3 {
-		r.fails("the served count", "%s's stand-in served %d responses of its own conversation between the step's reads, want at least 3", token, n)
+	var served []servedResponse
+	for _, response := range pane.servedList() {
+		if response.main() && !response.StartedAt.Before(started) && !response.EndedAt.After(ended) {
+			served = append(served, response)
+		}
 	}
-	want := fmt.Sprintf("%s=%d(100%%)", model, n)
-	if line.setModel != model || line.answered != want {
-		r.fails("the record's models", "the record of %s's %s attempt %d says set %s answered %s, want set %s answered %s",
-			issue.key, role, attempt, line.setModel, line.answered, model, want)
-	}
+	return served
 }
 
 func stepModelsLineOf(lines []stepLine, role claim.Role, attempt int) (stepLine, bool) {
@@ -1553,68 +1866,6 @@ func stepModelsLineOf(lines []stepLine, role claim.Role, attempt int) (stepLine,
 		}
 	}
 	return stepLine{}, false
-}
-
-type stepModelsRead struct {
-	Msg        string    `json:"msg"`
-	Issue      string    `json:"issue"`
-	Task       string    `json:"task"`
-	Kind       string    `json:"kind"`
-	Place      int       `json:"place"`
-	StartedAt  time.Time `json:"startedAt"`
-	Side       string    `json:"side"`
-	Generation uint64    `json:"generation"`
-	Read       int64     `json:"read"`
-	ReadAt     time.Time `json:"readAt"`
-	EndedBy    string    `json:"endedBy"`
-}
-
-func (r *stepModelsLive) readsOf(issue *stepModelsIssue, line stepLine) (start, end stepModelsRead, err error) {
-	started, err := time.Parse(time.RFC3339Nano, line.started)
-	if err != nil {
-		return start, end, fmt.Errorf("the record's start %q: %v", line.started, err)
-	}
-	reads, err := readStepModelsReads(r.evidenceFileAt("daemon.jsonl"))
-	if err != nil {
-		return start, end, err
-	}
-	var starts, ends []stepModelsRead
-	for _, read := range reads {
-		apart := read.StartedAt.Sub(started)
-		if read.Issue != issue.key || read.Task != line.task || read.Kind != line.kind || read.Place != line.step ||
-			apart <= -time.Microsecond || apart >= time.Microsecond {
-			continue
-		}
-		switch read.Side {
-		case "start":
-			starts = append(starts, read)
-		case "end":
-			ends = append(ends, read)
-		}
-	}
-	if len(starts) != 1 || len(ends) != 1 {
-		return start, end, fmt.Errorf("the daemon's log holds %d start and %d end lines %q of %s's record %q, want one of each",
-			len(starts), len(ends), usedReadMessage, issue.key, line.text)
-	}
-	return starts[0], ends[0], nil
-}
-
-func readStepModelsReads(path string) ([]stepModelsRead, error) {
-	lines, err := readStepModelsJSONLines(path)
-	if err != nil {
-		return nil, err
-	}
-	var reads []stepModelsRead
-	for _, raw := range lines {
-		var read stepModelsRead
-		if json.Unmarshal(raw.text, &read) == nil && read.Msg == usedReadMessage {
-			reads = append(reads, read)
-		}
-	}
-	if len(reads) == 0 {
-		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, len(lines))
-	}
-	return reads, nil
 }
 
 type stepModelsJSONLine struct {
@@ -1654,7 +1905,8 @@ func (r *stepModelsLive) compare(agents string, extra ...string) stepModelsCompa
 	for _, issue := range r.issues {
 		args = append(args, "--issue", issue.key)
 	}
-	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents)
+	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents,
+		"--observations", r.evidenceFileAt("observations.json"), "--receipts", r.evidenceFileAt("standin-served.json"))
 	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
 	return stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
 }
