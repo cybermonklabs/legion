@@ -174,7 +174,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, _, err := s.sinceHorizon(r.Context(), referencesSinceWait)
+	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

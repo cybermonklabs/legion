@@ -30,8 +30,6 @@ const messageReplyPreviewRunes = 160
 
 const oldDeliverySpan = 60 * 24 * time.Hour
 
-var recipientColumns = []string{"event_id", "addressee_kind", "addressee", "reason", "place", "person_words", "at_commit", "event_at"}
-
 type eventOwner struct {
 	issue    int
 	document int
@@ -211,13 +209,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The agents' answers read lists a session's items from event_recipients, so each delivery's
-	// event gets the rows the catch-up pass writes for an event an older build published
-	// (store.CatchUpRecipients); a schema from before event_recipients holds none.
-	hasRecipients, err := schemaCarriesTable(ctx, r.database, "event_recipients")
-	if err != nil {
-		return err
-	}
 	columns := append(slices.Clone(eventColumns), "published_destinations")
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -234,7 +225,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
-			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
 				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
 				if err != nil {
@@ -246,14 +236,8 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
-				for place, session := range planned.sessions {
+				for _, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
-					if hasRecipients {
-						recipients = append(recipients, []any{
-							planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
-							true, false, planned.at,
-						})
-					}
 				}
 				issueKey, artifactID := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
@@ -261,13 +245,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
 			}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows)); err != nil {
-				return err
-			}
-			if len(recipients) == 0 {
-				return nil
-			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"event_recipients"}, recipientColumns, pgx.CopyFromRows(recipients))
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
 			return err
 		}); err != nil {
 		return err
