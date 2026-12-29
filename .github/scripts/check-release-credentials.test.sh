@@ -2601,6 +2601,8 @@ for action in private-names-packed-plugin private-names-release-notes; do
   mkdir -p "$production/.github/actions/$action"
   cp -- "$script_dir/../actions/$action/action.yml" "$production/.github/actions/$action/action.yml"
 done
+reservation_helper=.github/scripts/release-reserve-plan.sh
+cp -- "$script_dir/../../$reservation_helper" "$production/$reservation_helper"
 run_check "$production"
 check "the checked-in publication workflows satisfy the credential policy" "$(is "$status" 0)"
 
@@ -2640,6 +2642,12 @@ PY
 production_fault "$BACKFILL" reserve_releases reserve helper
 check "a different script cannot run under the reservation credential" "$(is "$status" 1)"
 check "the reservation check names its required helper" "$(contains "$out" "must run only the checkout's release-reserve-plan.sh after checkout")"
+mutate "$production/$reservation_helper" $'set -euo pipefail\n' $'set -euo pipefail\ngo version\n'
+run_check "$production"
+check "dependency code inside the checked-in reservation helper is refused" "$(is "$status" 1)"
+check "the reservation check names the helper and the command" \
+  "$(contains "$out" "uses release-reserve-plan.sh, which runs 'go'; dependency code")"
+cp -- "$script_dir/../../$reservation_helper" "$production/$reservation_helper"
 for family in pi_envoy pi_legion pi_dispatch claude; do
   for fault in absent wrong; do
     production_fault "$WORKER" publish "${family}_release" "$fault"

@@ -23,6 +23,7 @@ tool_harness_test(
     data = [
         ".github/actions/private-names-packed-plugin/action.yml",
         ".github/actions/private-names-release-notes/action.yml",
+        ".github/scripts/release-reserve-plan.sh",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
     ] + glob([".github/workflows/*.y*ml"]),
@@ -38,6 +39,7 @@ tool_harness_test(
         ".github/actions/private-names-packed-plugin/action.yml",
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/check-release-credentials.sh",
+        ".github/scripts/release-reserve-plan.sh",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/aws-provider.yaml",

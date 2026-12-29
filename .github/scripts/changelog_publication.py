@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from changelog_publication_probe import run_helpers
-from workflow_conditions import condition_text
+from workflow_conditions import OPEN, condition_text
 
 
 WORKFLOW_DIRECTORY = Path(".github/workflows")
@@ -59,6 +59,11 @@ def publication_inventory(registry):
     return inventory
 
 
+def binding_text(value):
+    # GitHub only evaluates an unwrapped expression in an if condition.
+    return condition_text(value) if isinstance(value, str) and value.startswith(OPEN) else ""
+
+
 def when(item, expected, detail):
     require(condition_text(item.get("if")) == expected and "continue-on-error" not in item, detail)
 
@@ -98,7 +103,7 @@ def check_planning(workflow, inventory):
         require(shell_words(step.get("run", "")) == [f'"$GITHUB_WORKSPACE/.github/scripts/release-{helper}.sh"'],
                 f"release {stage} step must run its checkout helper as its only command")
         steps[stage] = step
-    require(condition_text(steps["reserve"].get("env", {}).get("PLAN")) == "needs.plan_releases.outputs.plan",
+    require(binding_text(steps["reserve"].get("env", {}).get("PLAN")) == "needs.plan_releases.outputs.plan",
             "release reservation helper must consume the actual planner output")
     exported = {key: field["value"] for key, field in workflow_call(workflow)["outputs"].items()}
     for stage, outputs, suffix, source in (
@@ -113,11 +118,11 @@ def check_planning(workflow, inventory):
         require(not extra, f"{', '.join(sorted(extra))} has no changelog inventory entry for {stage} family coverage")
         for family in inventory:
             output = family + suffix
-            require(condition_text(outputs[output]) == f"{source}.{output}",
+            require(binding_text(outputs[output]) == f"{source}.{output}",
                     f"release family {family} has a disconnected {stage} output")
-        require(condition_text(outputs.get("plan")) == f"{source}.plan", f"{stage} must export the publication plan")
+        require(binding_text(outputs.get("plan")) == f"{source}.plan", f"{stage} must export the publication plan")
         if suffix == "_state":
-            require(condition_text(outputs.get("worker_any_reserved")) == f"{source}.worker_any_reserved",
+            require(binding_text(outputs.get("worker_any_reserved")) == f"{source}.worker_any_reserved",
                     f"{stage} must export worker reservation readiness")
     return plan, steps["plan"]
 
@@ -150,13 +155,34 @@ def check_callers(release, publishers):
         needs(job, ["plan_and_reserve", *dependencies], f"{detail} has disconnected build or plan dependencies")
         require(job.get("uses") == "./.github/workflows/" + workflow, f"{detail} has the wrong reusable workflow")
         for key, expression in forwarding.items():
-            require(condition_text(job["with"].get(key)) == expression, f"{detail} has a disconnected {key} input")
+            require(binding_text(job["with"].get(key)) == expression, f"{detail} has a disconnected {key} input")
     for workflow in publishers[1:]:
         definition = workflow_call(workflow)["inputs"].get("release_plan", {})
         require(definition.get("type") == "string" and definition.get("default") == "{}" and not definition.get("required"),
                 "reusable publisher needs an inactive release_plan object")
     jobs = [workflow["jobs"]["publish"] for workflow in publishers]
     require("if" not in jobs[0] and "continue-on-error" not in jobs[0], "worker publishing job must remain enabled")
+    readiness = by_id(jobs[0], "worker_ready", "worker publishing job needs its readiness check")
+    when(
+        readiness,
+        f"!cancelled() && steps.validated.outcome == 'success' && {CURRENT_SOURCE} && "
+        "steps.source.outputs.pi_envoy == 'true' && steps.source.outputs.pi_legion == 'true' && "
+        "steps.source.outputs.claude == 'true' && fromJSON(inputs.builds).worker_image.result == 'success' && "
+        f"{WORKER_PLAN}.legion_embed_ready && (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') && "
+        "(env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy_release.outcome == 'success')) && "
+        "(env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion_release.outcome == 'success')) && "
+        "(env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))",
+        "Worker readiness must follow successful builds, source checks and eligible plugin publication",
+    )
+    require(binding_text(jobs[0].get("outputs", {}).get("worker")) == "steps.worker_ready.outputs.ready",
+            "Worker publishing job must export the readiness result")
+    indexes = publishers[1]["jobs"]["publish_indexes"]
+    when(indexes, "github.event_name == 'push'", "Listener commit-index job must run on a push")
+    index = by_id(indexes, "listener", "Listener commit-index job needs its Listener index")
+    when(index, f"inputs.version == '' || ({CURRENT_SOURCE})",
+         "Listener commit-index publication must allow an inactive version and check an active source")
+    require(binding_text(indexes.get("outputs", {}).get("digest")) == "steps.listener.outputs.digest",
+            "Listener commit-index job must export the Listener index digest")
     when(jobs[1], "always() && !cancelled() && github.event_name == 'push' && inputs.version != '' && "
          "needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''",
          "Listener release job must follow successful commit indexes and an active release")
@@ -192,7 +218,7 @@ def check_publisher_conditions(job, family, row, download, publish):
             require(job["steps"].index(step) > job["steps"].index(publish),
                     f"{detail} {step_id} must follow publication")
         pin = by_id(job, "listener_pin", f"{detail} needs its comparison pin")
-        require(condition_text(pin["env"].get("RELEASE_TAG")) == row + ".tag" and
+        require(binding_text(pin["env"].get("RELEASE_TAG")) == row + ".tag" and
                 shell_words(pin.get("run", "")) == shell_words('"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$RELEASE_TAG"'),
                 f"{detail} must advance the comparison pin at the planned tag")
     elif family == "envoy_infra":
@@ -215,8 +241,15 @@ def check_publisher_conditions(job, family, row, download, publish):
             download_condition = f"!cancelled() && {outcome(family + '_package')}"
             inputs = [eligible, downloaded, outcome(family + "_npm")]
         if family == "pi_dispatch":
+            lookup = by_id(job, "pi_dispatch_exists", f"{detail} needs its npm package lookup")
+            when(lookup,
+                 " && ".join([eligible, outcome("npm"), outcome("pi_dispatch_names"), downloaded, scan_ok]),
+                 "Pi Dispatch package lookup must follow the source, package and notes checks")
             exists = [outcome("pi_dispatch_exists"), "steps.pi_dispatch_exists.outputs.eligible == 'true'"]
             npm = by_id(job, "pi_dispatch_npm", f"{detail} needs the eligible npm publish step")
+            position = job["steps"].index
+            require(position(download) < position(lookup) < position(npm) < position(publish),
+                    f"{detail} must download its notes and look up the package before publishing")
             when(npm, " && ".join([eligible, *exists]), f"{detail} npm write requires a successful package lookup")
             inputs.extend(exists)
     when(download, download_condition, f"{detail} has the wrong notes download condition")
@@ -225,8 +258,8 @@ def check_publisher_conditions(job, family, row, download, publish):
         scan_start = download_condition if family == "legion_envoy" else f"!cancelled() && {downloaded}"
         when(scan, f"{scan_start} && {row}.notes == 'true'", f"{detail} has the wrong deployment private-name condition")
         require(scan.get("uses") == "./.github/actions/private-names-release-notes" and
-                condition_text(scan["with"].get("artifact")) == row + ".notes_artifact" and
-                condition_text(scan["with"].get("private-name-terms")) == "secrets.PRIVATE_NAME_TERMS" and
+                binding_text(scan["with"].get("artifact")) == row + ".notes_artifact" and
+                binding_text(scan["with"].get("private-name-terms")) == "secrets.PRIVATE_NAME_TERMS" and
                 job["steps"].index(scan) < job["steps"].index(publish),
                 f"{detail} must scan its planned artifact before publication")
         inputs.append(scan_ok)
@@ -259,12 +292,12 @@ def check_artifacts(workflow, inventory, release, publishers):
         upload_path = "${{ runner.temp }}/release-notes/" + family + "/release-notes.md"
         uploads = [step for step in plan["steps"] if uses(step, "actions/upload-artifact") and
                    (step.get("with", {}).get("path") == upload_path or
-                    condition_text(step.get("with", {}).get("name")) == row + ".notes_artifact")]
+                    binding_text(step.get("with", {}).get("name")) == row + ".notes_artifact")]
         require(len(uploads) == 1, f"{detail} needs one notes upload from the plan")
         [upload] = uploads
         used_uploads.add(id(upload))
         require(plan["steps"].index(plan_step) < plan["steps"].index(upload) and upload["with"].get("path") == upload_path and
-                condition_text(upload["with"].get("name")) == row + ".notes_artifact" and upload["with"].get("if-no-files-found") == "error",
+                binding_text(upload["with"].get("name")) == row + ".notes_artifact" and upload["with"].get("if-no-files-found") == "error",
                 f"{detail} needs one notes upload from the plan")
         when(upload, row + f".skip == 'false' && {row}.superseded == 'false'", f"{detail} has the wrong notes upload condition")
         publisher_index, step_id, assets = PUBLISHERS[family]
@@ -273,7 +306,7 @@ def check_artifacts(workflow, inventory, release, publishers):
         download = by_id(job, f"download_{family}_notes", f"{detail} needs one notes download from the plan")
         download_path = "${{ runner.temp }}/notes/" + family
         row = f"{WORKER_PLAN}.{family}" if publisher_index in (0, 3) else REUSABLE_PLAN
-        require(uses(download, "actions/download-artifact") and condition_text(download["with"].get("name")) == row + ".notes_artifact" and
+        require(uses(download, "actions/download-artifact") and binding_text(download["with"].get("name")) == row + ".notes_artifact" and
                 download["with"].get("path") == download_path,
                 f"{detail} needs one notes download from the plan")
         used_downloads.add(id(download))
@@ -282,14 +315,14 @@ def check_artifacts(workflow, inventory, release, publishers):
         command = shell_words(publish.get("run", ""))
         env = publish.get("env", {})
         require(len(command) >= 7 and command[5] == '"$RELEASE_TAG"' and
-                condition_text(env.get("RELEASE_TAG")) == row + ".tag", f"{detail} publisher must pass the planned tag")
+                binding_text(env.get("RELEASE_TAG")) == row + ".tag", f"{detail} publisher must pass the planned tag")
         require(command[6] == '"$RELEASE_NOTES_FILE"' and env.get("RELEASE_NOTES_FILE") == download_path + "/release-notes.md",
                 f"{detail} publisher must pass the downloaded notes file")
         expected = '"$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" '
         expected += '"$RELEASE_NOTES_SHA256" "$RELEASE_NOTES_PRESENT" "$RELEASE_TAG" "$RELEASE_NOTES_FILE" ' + assets
         require(command == shell_words(expected), f"{detail} publisher has an unexpected command or release asset argument")
         for key, field in (("FAMILY", "family"), ("SHA256", "notes_sha256"), ("PRESENT", "notes")):
-            require(condition_text(env.get(f"RELEASE_NOTES_{key}")) == row + "." + field,
+            require(binding_text(env.get(f"RELEASE_NOTES_{key}")) == row + "." + field,
                     f"{detail} publisher must consume the planned {field}")
         require(steps.index(download) < steps.index(publish), f"{detail} must download before publication")
         check_publisher_conditions(job, family, row, download, publish)

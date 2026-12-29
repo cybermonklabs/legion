@@ -449,6 +449,11 @@ def action_uses(uses: str, seen: set[Path]) -> list[str]:
     return found
 
 
+def shell_dependency_code(run: str) -> str | None:
+    commands = dict.fromkeys(filter(None, map(dependency_command, commands_of(run))))
+    return "runs " + ", ".join(commands) if commands else None
+
+
 def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
     """How the step runs dependency code (`runs 'bun'`, `uses 'actions/setup-go@…'`, `runs its body
     under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None."""
@@ -465,14 +470,8 @@ def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Pa
         interpreter, _ = shell_of(step, job, workflow)
         if interpreter not in SHELLS:
             found.append(f"runs its body under shell '{interpreter}', not bash or sh")
-        else:
-            commands = []
-            for words in commands_of(run):
-                what = dependency_command(words)
-                if what and what not in commands:
-                    commands.append(what)
-            if commands:
-                found.append("runs " + ", ".join(commands))
+        elif what := shell_dependency_code(run):
+            found.append(what)
     return " and ".join(found) or None
 
 
@@ -618,6 +617,16 @@ def check_job(
                     and "if" not in step and "continue-on-error" not in step
                     and shell_of(step, job, workflow)[0] in SHELLS
                     and any(is_checkout(prior) for prior in steps[:index])):
+                helper = resolved(CHECKOUT / RESERVE_PLAN)
+                try:
+                    source = helper.read_text() if helper and helper.is_relative_to(CHECKOUT) else None
+                except (OSError, UnicodeError):
+                    source = None
+                if source is None:
+                    problem(path, line_of(step, job_line),
+                            "job 'reserve_releases' needs a readable release-reserve-plan.sh from the checkout")
+                elif found := shell_dependency_code(source):
+                    dependency.append((index, step, f"uses release-reserve-plan.sh, which {found}"))
                 continue
             problem(path, line_of(step, job_line),
                     "job 'reserve_releases' step 'reserve' must run only the checkout's release-reserve-plan.sh after checkout")

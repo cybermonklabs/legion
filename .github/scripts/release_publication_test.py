@@ -113,6 +113,46 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     check_artifacts(workflow, inventory, release, publishers)
 
+    def test_bindings_require_wrapped_github_actions_expressions(self):
+        for field, message in (
+            ("PLAN", "must consume the actual planner output"),
+            ("RELEASE_TAG", "publisher must pass the planned tag"),
+            ("private-name-terms", "must scan its planned artifact"),
+            ("release_plan", "has a disconnected release_plan input"),
+        ):
+            with self.subTest(field=field):
+                workflow, inventory, release, publishers = self.fixtures()
+                listener = publishers[1]["jobs"]["publish"]
+                if field == "PLAN":
+                    mapping = step_named(workflow["jobs"]["reserve_releases"], "reserve")["env"]
+                elif field == "RELEASE_TAG":
+                    mapping = step_named(listener, "listener_release")["env"]
+                elif field == "private-name-terms":
+                    mapping = step_named(listener, "listener_notes")["with"]
+                else:
+                    mapping = release["jobs"]["envoy_publish"]["with"]
+                original = mapping[field]
+                self.assertTrue(original.startswith("${{") and original.endswith("}}"), original)
+                mapping[field] = original[3:-2].strip()
+                with self.assertRaisesRegex(ValueError, message):
+                    check_artifacts(workflow, inventory, release, publishers)
+
+    def test_direct_publication_prerequisites_cannot_silently_skip(self):
+        for gate, message in (
+            ("pi_dispatch_exists", "Pi Dispatch package lookup must follow"),
+            ("worker_ready", "Worker readiness must follow"),
+            ("publish_indexes", "Listener commit-index job must run"),
+        ):
+            with self.subTest(gate=gate):
+                workflow, inventory, release, publishers = self.fixtures()
+                if gate == "publish_indexes":
+                    target = publishers[1]["jobs"][gate]
+                else:
+                    target = step_named(publishers[0]["jobs"]["publish"], gate)
+                target["if"] = False
+                with self.assertRaisesRegex(ValueError, message):
+                    check_artifacts(workflow, inventory, release, publishers)
+
 
 class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
     def guard_source(self):
@@ -138,7 +178,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
         root, scripts = self.guard_source()
         helper = scripts / "release-reserve-plan.sh"
         source = helper.read_text()
-        call = 'reservation=$("$scripts/release-create.sh" --reserve "$tag" < /dev/null)'
+        call = 'reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" < /dev/null)'
         self.assertEqual(source.count(call), 1)
         for family in SITES:
             with self.subTest(family=family):

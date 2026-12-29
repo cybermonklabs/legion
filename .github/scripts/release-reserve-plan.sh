@@ -3,7 +3,6 @@ set -euo pipefail
 
 test "$GITHUB_EVENT_NAME" = push
 test "$GITHUB_REF" = refs/heads/main
-scripts="$GITHUB_WORKSPACE/.github/scripts"
 plan=$PLAN
 
 rows=$(jq -er '
@@ -32,7 +31,7 @@ while IFS=$'\t' read -r family superseded skip tag; do
   elif [ "$skip" = true ]; then
     state=skipped
   else
-    reservation=$("$scripts/release-create.sh" --reserve "$tag" < /dev/null)
+    reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" < /dev/null)
     case "$reservation" in
       state=reserved|state=deferred) state=${reservation#state=} ;;
       *) printf '::error::%s has no recognized reservation state.\n' "$family" >&2; exit 1 ;;

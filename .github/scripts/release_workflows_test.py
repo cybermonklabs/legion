@@ -212,7 +212,10 @@ def expression_text(value):
 
 def eval_expr(condition, context, successful=True, cancelled=False):
     text = expression_text(condition)
-    return bool(re.search(r"\b(always|success|cancelled)\s*\(", text)), evaluate(parsed_expression(text), context, successful, cancelled)
+    explicit_status = bool(re.search(r"\b(always|success|cancelled)\s*\(", text))
+    if not explicit_status and not successful:
+        return False, False
+    return explicit_status, evaluate(parsed_expression(text), context, successful, cancelled)
 
 
 def read_values(node, context):
