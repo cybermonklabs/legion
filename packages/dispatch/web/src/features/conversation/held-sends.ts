@@ -32,6 +32,7 @@ import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { partyMention } from "../refs/party-mention";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   endedWithoutVerdict,
   keyExpired,
@@ -169,7 +170,9 @@ function rereadAfter(
     if (request.edit === undefined) {
       keys.push(comments);
       if (inInbox && request.replyTo?.parentKind === "comment") {
-        keys.push(["comment", request.replyTo.id]);
+        keys.push(commentQuery(request.replyTo.id).queryKey);
+      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+        keys.push(messageQuery(owner.issueKey, request.replyTo.id).queryKey);
       }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
