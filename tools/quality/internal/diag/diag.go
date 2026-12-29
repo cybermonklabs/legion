@@ -1,4 +1,3 @@
-// Package diag holds one tool's findings and compares a base side's with a head side's.
 package diag
 
 import (
@@ -8,7 +7,6 @@ import (
 	"strings"
 )
 
-// Finding is one diagnostic of one tool, on one side.
 type Finding struct {
 	Tool    string
 	Rule    string
@@ -18,23 +16,14 @@ type Finding struct {
 	Anchor  string
 }
 
-// Delta is what a change did to one tool's findings. New and Unchanged carry head values;
-// Fixed carries base values.
 type Delta struct {
 	New, Fixed, Unchanged []Finding
 }
 
-// Key is a finding's identity on both sides: its tool, rule, path, message and anchor, joined
-// with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
-// finding.
 func (f Finding) Key() string {
 	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor}, "\x00")
 }
 
-// Compare matches base and head findings as multisets of Key, after mapping each base Path
-// through renames (old path to new path). Of b equal findings at the base and h at the head,
-// min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each list is in
-// path and line order, and within one key the findings earliest in the file are the matched ones.
 func Compare(base, head []Finding, renames map[string]string) Delta {
 	base, head = sorted(base), sorted(head)
 	baseKeys := make([]string, len(base))
@@ -85,8 +74,6 @@ func sorted(findings []Finding) []Finding {
 	return out
 }
 
-// AnchorIn is line's text in content with surrounding whitespace trimmed.
-// Line 0 or a line past the file's end gives "".
 func AnchorIn(content []byte, line int) string {
 	if line <= 0 {
 		return ""

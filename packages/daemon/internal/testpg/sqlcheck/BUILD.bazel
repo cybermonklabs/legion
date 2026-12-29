@@ -2,8 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sqlcheck",
-    # It checks the statements a test's pools send, and testpg, which only tests may depend on,
-    # puts it on them.
     testonly = True,
     srcs = [
         "calls.go",
@@ -22,12 +20,13 @@ go_library(
     deps = [
         "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_pganalyze_pg_query_go_v6//parser",
     ],
 )
 
 go_test(
     name = "sqlcheck_test",
+    size = "small",
     srcs = ["classify_test.go"],
     embed = [":sqlcheck"],
 )

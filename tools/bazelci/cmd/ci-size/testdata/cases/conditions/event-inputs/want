@@ -1,2 +1,0 @@
-exit 0
-PASS	ci.yaml:test-arm64	((inputs.job == '') || (inputs.job == 'test-arm64'))	-

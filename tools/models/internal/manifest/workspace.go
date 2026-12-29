@@ -17,14 +17,6 @@ import (
 	"syscall"
 )
 
-// GoWorkspace is the repository-local module closure needed by a Go check.
-// Directories are repository-relative; Go is the highest go line of the root
-// go.work and the members.
-// Directories holds the members, the modules the caller named and those the
-// root go.work uses, and each module a local replacement names in the root
-// go.work or in a member's go.mod, at any version. Go itself decides which of
-// those replacements a build applies, so a module listed here may be one Go
-// never reads: a copy and a selection too many, never a module missing.
 type GoWorkspace struct {
 	Directories  []string
 	Inputs       []string
@@ -87,24 +79,104 @@ func goJSON(ctx context.Context, dir string, args []string, value any) error {
 	return nil
 }
 
-// Workspace reads Go's own JSON, not a second parser for go.mod or go.work.
-// It follows every local replacement of the root go.work and of the members'
-// go.mod files, whether or not Go applies it; a replacement in the go.mod of
-// a module Go reached through one is not followed, since Go reads none there.
-func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace, error) {
-	return workspace(ctx, root, "", nil, nil, modules...)
+func ModuleDirectory(root, directory string) (string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	return moduleDirectory(root, directory, nil)
 }
 
-// InTree reads patched metadata, relocating original absolute replacements
-// before resolving them so discovery never reads the original module's files.
-// The copy plan came from the checkout before the patch, so a patched file may
-// name a module the tree holds only part of, or none of: fill copies each
-// module the patched workspace reaches and w did not, from the checkout the
-// tree was copied from, and the walk reads the module there. A pin the patch
-// names is copied before the patch, so a module's go.mod in the tree does not
-// say the tree holds the module. fill copies each link it meets as a link and
-// returns those links, which the walk then follows, so that what each leads to
-// is copied too and CopyLinks makes the link as the kernel reads it.
+func moduleDirectory(root, directory string, record func(string)) (string, error) {
+	root = filepath.Clean(root)
+	full := directory
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(root, full)
+	}
+	full = filepath.Clean(full)
+	if !Within(root, full) {
+		return "", outside(directory)
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Go working directory %s is not a directory", directory)
+	}
+	for dir := full; ; dir = filepath.Dir(dir) {
+		pin := filepath.Join(dir, "go.mod")
+		if record != nil {
+			record(pin)
+		}
+		info, err := os.Stat(pin)
+		if err == nil {
+			resolved, err := filepath.EvalSymlinks(pin)
+			if err != nil {
+				return "", err
+			}
+			if !Within(root, resolved) {
+				name, _ := filepath.Rel(root, pin)
+				return "", fmt.Errorf("Go module file %s resolves to %s, outside the repository", name, resolved)
+			}
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("Go module file %s is not a regular file", pin)
+			}
+			return filepath.Rel(root, dir)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if dir == root {
+			return "", fmt.Errorf("Go working directory %s has %w", directory, errNoModule)
+		}
+	}
+}
+
+var errNoModule = errors.New("no enclosing go.mod within the repository")
+
+func ToolsModule(root string) (string, error) {
+	owner, err := ModuleDirectory(root, "tools")
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNoModule) {
+		return "", nil
+	}
+	return owner, err
+}
+
+func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return GoWorkspace{}, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return GoWorkspace{}, err
+	}
+	owners := make([]string, 0, len(modules))
+	for _, directory := range modules {
+		full := directory
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(root, full)
+		}
+		if link, err := linkOn(root, full); err != nil {
+			return GoWorkspace{}, err
+		} else if link != "" {
+			name, _ := filepath.Rel(root, full)
+			return GoWorkspace{}, memberUnderLink(name, link)
+		}
+		owner, err := moduleDirectory(root, directory, nil)
+		if err != nil {
+			return GoWorkspace{}, err
+		}
+		owners = append(owners, owner)
+	}
+	return workspace(ctx, root, "", nil, nil, owners...)
+}
+
 func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path string) ([]string, error)) (GoWorkspace, error) {
 	return workspace(ctx, tree, w.root, w.Directories, fill, w.roots...)
 }
@@ -153,8 +225,12 @@ func memberUnderLink(member, link string) error {
 
 func linkedMember(root, module string, uses func() ([]string, error)) error {
 	members := []string{module}
-	if RegularFile(filepath.Join(root, "tools", "go.mod")) {
-		members = append(members, "tools")
+	tools, err := ToolsModule(root)
+	if err != nil {
+		return err
+	}
+	if tools != "" {
+		members = append(members, tools)
 	}
 	used, err := uses()
 	if err != nil {
@@ -308,10 +384,6 @@ func (w *GoWorkspace) resolve(path string) (string, error) {
 	return current, nil
 }
 
-// Resolve returns the repository-relative path the kernel reads name from,
-// name being repository-relative too, and records each link it passes through
-// and each directory a ".." goes up from, so a copy of the workspace leads
-// where the kernel reads.
 func (w *GoWorkspace) Resolve(name string) (string, error) {
 	resolved, err := w.resolve(filepath.Join(w.root, name))
 	if err != nil {
@@ -320,9 +392,6 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 	return filepath.Rel(w.root, resolved)
 }
 
-// ModulePins lists each workspace module's go.mod and go.sum, including
-// absent pins and the targets of linked pins. Resolve records the links
-// themselves in Inputs.
 func (w *GoWorkspace) ModulePins() ([]string, error) {
 	pins := make([]string, 0, 2*len(w.Directories))
 	for _, dir := range w.Directories {
@@ -545,12 +614,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 	return result, nil
 }
 
-// CopyLinks preserves immediate link targets and relative link text. Absolute
-// targets are re-rooted into the copy without flattening replacement chains.
-// It creates each directory a ".." goes up from, which no copied module holds,
-// so the copied links lead where the kernel reads. Each link replaces what the
-// tree holds at its path, which for a copy that follows no link is at most
-// the link itself.
 func (w GoWorkspace) CopyLinks(tree string) error {
 	for _, name := range slices.Sorted(maps.Keys(w.left)) {
 		if err := os.MkdirAll(filepath.Join(tree, name), 0o755); err != nil {
@@ -573,24 +636,6 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 	return nil
 }
 
-// Write places a workspace at tree, naming each module directory under base:
-// the tree's own copies for a scratch tree, the source modules for a caller
-// that reads the repository in place, such as the Go package listing. Its use
-// lines are the members, in the root go.work's order, and its replace lines
-// the root go.work's own, so Go itself applies them, and the replacements of
-// the members' go.mod files, which a scratch tree copies (see Mirror), by its
-// own rules: the go.work's over the go.mod files', and which member's applies
-// or whether two conflict by the order of the use lines.
-//
-// In a scratch tree each replace line keeps the checkout's spelling: only
-// the root prefix of an absolute path changes. Go compares replacement
-// paths as text, so cleaning the suffix could introduce or hide a conflict.
-// Go also puts a replacement's path as written into a test main's
-// build information, whose compile action ID hashes it, so a test that
-// imports a module through an absolute replacement compiles its test main
-// again in each tree; a relative one gives every tree the same text. The use
-// lines name directories inside the tree relative to it: Go reads a member's
-// directory as an absolute path whatever its form.
 func (w GoWorkspace) Write(tree, base string) error {
 	name := func(directory string) string {
 		full := filepath.Join(base, directory)
@@ -625,7 +670,21 @@ func (w GoWorkspace) Write(tree, base string) error {
 			fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
 		}
 	}
-	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
+	// A staged go.work can retain a read-only mode or be a link. Replace
+	// its directory entry without writing through it or changing its mode.
+	tmp, err := os.CreateTemp(tree, ".go.work-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(text.String()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(tree, "go.work"))
 }
 
 func (w GoWorkspace) absoluteReplacement(path, directory, base string) (string, error) {
@@ -654,15 +713,6 @@ func localPath(relative string) string {
 	return "./" + relative
 }
 
-// Mirror points a scratch tree's copies of the members' go.mod files at the
-// tree. Go reads a relative replacement path from the member's directory,
-// which the tree holds where the checkout does, so the copy keeps its text and
-// leads where the checkout does. For an absolute path, Mirror changes only
-// the root prefix. Go compares raw paths for an exact version across members.
-// An unversioned go mod edit -replace rewrites every line for that module,
-// including exact versions. Mirror drops them all and writes them back by
-// exact key, starting with the unversioned line. It clears GOFLAGS because
-// an entry such as -json would print the go.mod instead of writing it.
 func (w GoWorkspace) Mirror(ctx context.Context, tree string) error {
 	for _, member := range slices.Sorted(maps.Keys(w.rewrites)) {
 		edits := slices.Clone(w.rewrites[member])

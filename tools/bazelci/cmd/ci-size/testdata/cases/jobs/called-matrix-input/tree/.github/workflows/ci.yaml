@@ -1,6 +1,0 @@
-on: [pull_request, merge_group]
-jobs:
-  suite:
-    uses: ./.github/workflows/called.yaml
-    with:
-      legs: ${{ github.event_name == 'merge_group' && '[1, 2, 3, 4]' || '[1, 2]' }}

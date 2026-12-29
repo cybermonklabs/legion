@@ -1,51 +1,161 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
-/**
- * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
- */
-export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
+export interface MarginAsksRead {
+  readonly everyAskAtOnce: boolean;
+  readonly issueRead: boolean;
+  readonly reached: boolean;
+}
+
+interface AsksRead {
+  readonly queryKey: readonly unknown[];
+  readonly queryFn: () => Promise<AskWithTrees[]>;
+}
+
+const NO_ASKS: AskWithTrees[] = [];
+
+function everyAskRead(key: string): AsksRead {
+  return { queryKey: issueAsksQuery(key).queryKey, queryFn: () => api.listIssueAsks(key, "all") };
+}
+
+function scopedRead(
+  owner: MarginOwner | undefined,
+  artifactID: string | undefined,
+  everyAskAtOnce: boolean
+): AsksRead | undefined {
+  if (owner === undefined) return undefined;
+  if (owner.kind === "document") {
+    return {
+      queryFn: () => api.listArtifactAsks(owner.artifactId, "all"),
+      queryKey: ["artifact", owner.artifactId, "asks"],
+    };
+  }
+  if (everyAskAtOnce) return everyAskRead(owner.key);
+  return artifactID === undefined
+    ? issueOpenAsksQuery(owner.key)
+    : issueDocumentAsksQuery(owner.key, artifactID);
+}
+
+export function useAnsweredAsks(
+  owner: MarginOwner | undefined,
+  artifactID: string | undefined,
+  read: MarginAsksRead
+) {
   const freshness = useNewIssuePageFreshness();
-  // The issue's rows carry more fields than the artifact's, and AskWithTrees declares the
-  // optional write_recipients of a write's answer, so neither list type is the other's subtype
-  // and the query's data type is named here as the type both lists are assignable to.
+  const client = useQueryClient();
+  const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
+  const issueKey = owner?.kind === "issue" ? owner.key : undefined;
+  const reachedEvery =
+    issueKey === undefined || read.everyAskAtOnce || !read.reached
+      ? undefined
+      : everyAskRead(issueKey);
   const query = useQuery<AskWithTrees[]>({
-    enabled: owner !== undefined,
-    queryFn: () => {
-      if (owner === undefined) {
-        throw new Error("Answered asks require a margin owner.");
-      }
-      return owner.kind === "document"
-        ? api.listArtifactAsks(owner.artifactId, "all")
-        : api.listIssueAsks(owner.key, "all");
-    },
-    queryKey:
-      owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "asks"]
-        : ["asks", owner?.kind === "issue" ? owner.key : undefined],
+    enabled: scoped !== undefined && (owner?.kind === "document" || read.issueRead),
+    queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
+    queryKey: scoped?.queryKey ?? ["asks", undefined],
     ...freshness,
+    notifyOnChangeProps: "all",
   });
+  const every = useQuery<AskWithTrees[]>({
+    enabled: reachedEvery !== undefined,
+    queryFn: reachedEvery?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
+    queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
+    ...freshness,
+    notifyOnChangeProps: "all",
+  });
+  const scopedAsks = query.data ?? NO_ASKS;
+  const everyAsk = reachedEvery === undefined ? undefined : every.data;
+  const readTime = (read: AsksRead | undefined) =>
+    client instanceof DispatchQueryClient && read !== undefined
+      ? client.askListReadTime(read.queryKey)
+      : undefined;
+  const answers = (read: AsksRead | undefined) =>
+    client instanceof DispatchQueryClient && read !== undefined
+      ? client.askListAnswers(read.queryKey)
+      : undefined;
+  const scopedTime = readTime(scoped);
+  const everyTime = readTime(reachedEvery);
+  const scopedAt = scopedTime?.startedAt ?? query.dataUpdatedAt;
+  const everyAt = everyTime?.startedAt ?? every.dataUpdatedAt;
+  const everyStartedLater =
+    everyTime !== undefined && scopedTime !== undefined
+      ? everyTime.startedOrder > scopedTime.startedOrder
+      : everyAt > scopedAt;
+  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyStartedLater);
+  const preferred = preferEvery ? everyAsk : scopedAsks;
+  const alternate = preferEvery ? scopedAsks : everyAsk;
+  const preferredAt = preferEvery ? everyAt : scopedAt;
+  const alternateAt = preferEvery ? scopedAt : everyAt;
+  const preferredTime = preferEvery ? everyTime : scopedTime;
+  const alternateTime = preferEvery ? scopedTime : everyTime;
+  const alternateLandedAt =
+    alternateTime?.landedAt ?? (preferEvery ? query.dataUpdatedAt : every.dataUpdatedAt);
+  const overlapping =
+    preferredTime !== undefined && alternateTime !== undefined
+      ? preferredTime.startedOrder < alternateTime.landedOrder
+      : preferredAt <= alternateLandedAt;
+  const preferredAnswers = answers(preferEvery ? reachedEvery : scoped);
+  const alternateAnswers = answers(preferEvery ? scoped : reachedEvery);
+  const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
+    if (alternate === undefined) {
+      return {
+        all: preferred,
+        listed: preferred,
+        listedReadAt: () => preferredAt,
+        listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
+      };
+    }
+    const byId = new Map(preferred.map((ask) => [ask.id, ask]));
+    const fromAlternate = new Set<string>();
+    for (const ask of alternate) {
+      const current = byId.get(ask.id);
+      if (
+        current === undefined ||
+        (overlapping && current.state === "open" && ask.state === "answered" && ask.answer !== null)
+      ) {
+        byId.set(ask.id, ask);
+        fromAlternate.add(ask.id);
+      }
+    }
+    const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
+    return {
+      all,
+      listed: overlapping ? all : preferred,
+      listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
+      listedAnswered: (id: string) =>
+        (fromAlternate.has(id) ? alternateAnswers : preferredAnswers)?.has(id) === true,
+    };
+  }, [
+    alternate,
+    alternateAnswers,
+    alternateAt,
+    overlapping,
+    preferred,
+    preferredAnswers,
+    preferredAt,
+  ]);
   const asks = useMemo(
     () =>
       owner?.kind === "document"
-        ? (query.data ?? [])
-        : (query.data ?? []).filter((ask) => ask.anchor?.artifact_id === artifactID),
-    [artifactID, owner?.kind, query.data]
+        ? all
+        : all.filter((ask) => ask.anchor?.artifact_id === artifactID),
+    [all, artifactID, owner?.kind]
   );
 
   return {
-    /** Every ask of the owner, unfiltered: what the Pinned tab resolves a pinned ask from. */
-    all: query.data ?? [],
+    all,
     asks,
-    error: query.isError ? query : undefined,
+    error: query.isError ? query : every.isError ? every : undefined,
+    listed,
+    listedAnswered,
+    listedReadAt,
     pending: query.isPending,
-    /** When the list last answered, a client time (`dataUpdatedAt`), 0 before any answer. */
-    updatedAt: query.dataUpdatedAt,
   };
 }

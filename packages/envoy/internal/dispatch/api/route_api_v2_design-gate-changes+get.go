@@ -8,9 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/design-gate-changes", Auth: authAny, Versions: onlyV2,
-		// The handler binds the caller's viewer itself (getDesignGateChanges, by the gate's one
-		// read of it), and the path names no row.
+		Method: http.MethodGet, Pattern: "/design-gate-changes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:    sightFiltered,
 		Resource: "design-gate-changes", Kind: kindReport, Read: readNoHistory,
 		Description: "The changes of issues' design-gate records in a UTC day, oldest first by changed_at and then id: " +

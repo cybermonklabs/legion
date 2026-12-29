@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// QueueOrder answers the entries of groups in queue order, by the place GitHub numbers each one
-// (QueueEntry.Position), and for each group how many of those entries stand up to and including
-// its last entry. The order of groups alone is not the queue's order (QueueRead). Where the places
-// are not 1 to the number of entries, each once, as a read torn across pages while the queue moved
-// leaves them, it answers no order and why, by the merge window's rule (mergewindow.QueueDisorder).
 func QueueOrder(groups []QueueGroup) (entries []QueueEntry, ends []int, disorder string) {
 	type placed struct {
 		entry *QueueEntry
@@ -43,11 +38,6 @@ func QueueOrder(groups []QueueGroup) (entries []QueueEntry, ends []int, disorder
 	return entries, ends, ""
 }
 
-// CumulativeMembers answers, for each group, the entries in queue order (QueueOrder) up to and
-// including the group's last entry: its own entries and every entry ahead of them. Where QueueOrder
-// gives the read no order, every group's prefix is empty, so no caller binds members from it.
-// Prefixes share one backing slice, but appending to one cannot overwrite another. A caller
-// that changes or filters entries must copy its prefix first; no entries are filtered here.
 func CumulativeMembers(groups []QueueGroup) [][]QueueEntry {
 	if len(groups) == 0 {
 		return nil

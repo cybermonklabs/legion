@@ -20,16 +20,24 @@ type renameMergeGitHub struct {
 	calls int
 }
 
-func (g *renameMergeGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+func (g *renameMergeGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	if owner != "cybermonklabs" || repo != "legion" {
-		g.t.Fatalf("read former or guessed repository %s/%s", owner, repo)
+	for _, p := range pulls {
+		if p.Owner != "cybermonklabs" || p.Repo != "legion" {
+			g.t.Fatalf("read former or guessed repository %s/%s", p.Owner, p.Repo)
+		}
 	}
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head", Base: "main", Mergeable: mergestate.Conflicting}
+	return conflictingRead(pulls, "head"), nil
+}
+
+func oneInstallation(context.Context, string, string) (int64, error) { return 1, nil }
+
+func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Read {
+	read := mergestate.Read{Answers: map[mergestate.PullRequest]mergestate.Answer{}, Sent: true}
+	for _, p := range pulls {
+		read.Answers[p] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: head, Base: "main", Mergeable: mergestate.Conflicting}
 	}
-	return out, nil
+	return read
 }
 
 //nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
@@ -73,7 +81,7 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 	gh := &renameMergeGitHub{t: t}
 	canonical := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 		return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 			if p.Owner != "cybermonklabs" || p.Repo != "legion" {
 				return nil, fmt.Errorf("catalog has no former repository %s/%s", p.Owner, p.Repo)
@@ -84,7 +92,7 @@ func formerNameNotice(t *testing.T, current string) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	reader.Pass(t.Context())
+	reader.ResolveTopics(t.Context())
 	reader.Pass(t.Context())
 	now = now.Add(mergestate.ConfirmWait)
 	reader.Pass(t.Context())
@@ -115,7 +123,6 @@ func formerNameNotice(t *testing.T, current string) {
 	if more, err := consumer.Fetch(1, nats.MaxWait(100*time.Millisecond)); len(more) != 0 || err != nats.ErrTimeout {
 		t.Fatalf("notice repeated: messages=%d err=%v", len(more), err)
 	}
-	// Following both names must remain one session and one discovery target.
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_rename", MachineID: "machine-1"}, []string{oldTopic, mergestate.Topic(canonical)}); err != nil {
 		t.Fatal(err)
 	}

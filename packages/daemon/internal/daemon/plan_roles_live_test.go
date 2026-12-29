@@ -1,101 +1,28 @@
 //go:build e2e
 
-// The live proof's driver of a role an owner's plan defines: the owner of an issue writes plan.md
-// with a role block, prober of the type testing on the model prober-model, through the real
-// `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the
-// implementer, then the prober with the plan's prompt on the plan's model, then the retro and the
-// merge. scripts/e2e/plan-roles.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against.
-//
-// Nothing of a role's path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, so the role block
-// of each version is read by Dispatch's own parser. The daemon is the whole daemon (run, through
-// startDaemonLogging) with dispatch_url at that server and the listed
-// models [prober-model], so register_plan reads the plan's version and its blocks from Dispatch with
-// the daemon's own client and judges the role's model against that list, and each step record goes
-// through the daemon's outbox to the real route. The issues walk as the package's whole-daemon test
-// of a role a plan defines walks them (walkImplementerProber, plan_roles_test.go). The owner writes
-// with the real CLI under bun in its own session, and the reader of the steps is the same CLI as a
-// person of the project, with the personal token Dispatch minted for that person
-// (stepRecordsLive.cli).
-//
-// What is stood in for lies outside the role: GitHub's REST API (stepRecordsGitHub), the Apps'
-// tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
-// plays, each answering with the model its launch's spec named.
-//
-// Dispatch's block-schema manifest reads plan_role from version 13, its since, and this build
-// creates it (pmdoc/schema/blocks.json): the owner writes the role block through the real CLI, and
-// the driver proves the daemon reads the stored plan's role and runs it. The first check holds the
-// schema Dispatch serves to one that creates plan_role (requirePlanRoleCreatable,
-// plan_roles_test.go), so a build or a store that stages the type fails there and not on a write.
 package daemon
 
 import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// planRolesLive is one run of the proof: the rig over the run's issues and the person's CLI over the
-// same rig.
 type planRolesLive struct {
 	*planRolesRig
 	reads *stepRecordsLive
 }
 
-// TestPlanRolesLive drives the proof's checks against one booted daemon and one Dispatch, over three
-// issues of one project: the first walks its owner's plan, which defines prober and names
-// `implementer prober`; the second, the control, is given the same task with no role block; the
-// third is given prober on the model other-model, which the deployment does not list.
-//
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-func TestPlanRolesLive(t *testing.T) {
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
-	proof.cfg.Models = []string{planProberModel}
-	root := liveCLICheckout(t)
-	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
-	l := &planRolesLive{planRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
-	l.reads.mintReader("plan-roles-reader")
-	runs, noBlock, otherModel := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with the listed models %v",
-		l.dispatch.base, l.cfg.Project, liveRepo, runs, noBlock, otherModel, l.cfg.DispatchURL, l.cfg.ListedModels())
-
-	l.on(runs)
-	l.check("plan-role-creatable", func() {
-		l.requirePlanRoleCreatable()
-		l.note("GET /api/v1/schema/blocks serves plan_role as a type this build creates")
-	})
-	var plan string
-	l.check("role-block-stored", func() { plan = l.roleBlockStored() })
-	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
-	l.check("control-no-role-block", func() {
-		l.on(noBlock)
-		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines.")
-	})
-	l.check("model-not-listed", func() {
-		l.on(otherModel)
-		l.refused(planWithProber("other-model", true), "step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model.")
-	})
-}
-
-// roleBlockStored is the owner's session, the architect's claim of the walk's issue, writing plan.md
-// on the issue (planWithProber: the role block prober of the type testing on prober-model, then task
-// a `implementer prober`) through the real `dispatch artifact` command, which prints the document's
-// reference `dispatch://<KEY>/artifact/plan-md`, and the daemon's own client reading it back at
-// version 1 with its blocks (GET /api/v1/artifacts/{id}/versions/1?blocks=true): the block
-// plan_role prober with type=testing, model=prober-model and the prompt as its body, and the block
-// plan_task a. The document's id, which register_plan takes, is the one the issue's own read of its
-// documents names for that slug (GET /api/v1/issues/{key}/summary). It answers that id.
 func (l *planRolesLive) roleBlockStored() string {
 	t := l.t
 	t.Helper()
@@ -151,56 +78,6 @@ func (l *planRolesLive) roleBlockStored() string {
 	return id
 }
 
-// planRoleRuns is the owner giving version 1 of plan, before the gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and prober. The issue then walks `implementer prober` (walkImplementerProber),
-// and `dispatch steps --issue <KEY>`, run as the person, prints step 1 implementer of the type
-// implementation, then step 2 prober of the type testing with the model prober-model, then the
-// retro and the merge, each ended passed, and no other run.
-func (l *planRolesLive) planRoleRuns(plan string) {
-	t := l.t
-	t.Helper()
-	status, body := l.registerPlan(plan, 1)
-	if status != http.StatusOK {
-		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
-	}
-	var taken api.PlanRegisterResponse
-	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber)}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and prober", body)
-	}
-	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of %s on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
-	if err := l.walkImplementerProber(); err != nil {
-		t.Fatal(err)
-	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
-	var out string
-	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		var code int
-		out, code = l.reads.steps()
-		if code != 0 {
-			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
-		}
-		if err = planRoleLinesHold(l.key, out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
-		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
-	}
-	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
-}
-
-// planRoleLinesHold says whether out, what `dispatch steps --issue <issue>` printed, is exactly the
-// four runs of task a under a header of one task (taskLinesHold): step 1 implementer of the type
-// implementation, step 2 prober of the type testing, the retro and the merge, each attempt 1, with
-// an agent, ended passed; and whether step 1 names the model stand-in/model and step 2 the model
-// prober-model. The error names the first run that is missing or wrong.
 func planRoleLinesHold(issue, out string) error {
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
@@ -223,8 +100,6 @@ func planRoleLinesHold(issue, out string) error {
 	return nil
 }
 
-// refused is the owner giving version 1 of a plan.md whose text is text with register_plan: 409
-// PLAN_REFUSED with the reason reason for task a, and no plan rows on the walk's issue.
 func (l *planRolesLive) refused(text, reason string) {
 	t := l.t
 	t.Helper()
@@ -247,4 +122,66 @@ func (l *planRolesLive) refused(text, reason string) {
 		t.Fatalf("the refused plan left %d rows in issue_plans and plan_roles on %s, want none", rows, l.key)
 	}
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
+}
+
+func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
+	t.Helper()
+	const concepts = "docs/site/src/content/docs/legion/concepts.md"
+	doc, err := os.ReadFile(filepath.Join(root, concepts))
+	if err != nil {
+		t.Fatalf("read %s from the test checkout: %v", concepts, err)
+	}
+	_, section, ok := strings.Cut(string(doc), "\n### The plan of an issue\n")
+	if !ok {
+		t.Fatalf("%s has no plan section", concepts)
+	}
+	_, fenced, ok := strings.Cut(section, "\n```markdown\n")
+	if !ok {
+		t.Fatalf("%s has no plan example", concepts)
+	}
+	markdown, _, ok := strings.Cut(fenced, "\n```\n")
+	if !ok {
+		t.Fatalf("%s has no end to its plan example", concepts)
+	}
+
+	id := live.document("plan.md", strings.ReplaceAll(markdown, "WIDGETS-42", live.key)+"\n")
+	status, body := live.registerPlan(id, 1)
+	if status != http.StatusOK {
+		t.Fatalf("register the documented plan %s version 1 = %d %s", id, status, body)
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := live.personRead("/api/v2/issues/"+live.key+"/workflow", &snapshot); err != nil {
+		t.Fatalf("read the selected documented plan: %v", err)
+	}
+	selected := snapshot.Plan
+	if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != id ||
+		selected.Version == nil || *selected.Version != 1 || len(selected.Tasks) != 5 {
+		t.Fatalf("selected documented plan = %+v, want the five tasks of document %s version 1", selected, id)
+	}
+	want := []struct {
+		id, role, agent string
+		needs, attests  []string
+		merges          *bool
+	}{
+		{id: "a", role: "implementer", agent: "inventory-json", merges: new(false)},
+		{id: "b", role: "implementer", agent: "inventory-cli", merges: new(false)},
+		{id: "j", role: "joiner", agent: "inventory-join", needs: []string{"a", "b"}, merges: new(true)},
+		{id: "t", role: "tester", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
+		{id: "r", role: "reviewer", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
+	}
+	for _, expected := range want {
+		index := slices.IndexFunc(selected.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == expected.id })
+		if index < 0 {
+			t.Fatalf("selected documented plan has no task %s: %+v", expected.id, selected.Tasks)
+		}
+		task := selected.Tasks[index]
+		if task.BlockID == "" || task.Role != expected.role || task.Agent != expected.agent ||
+			!slices.Equal(task.Needs, expected.needs) || !slices.Equal(task.Attests, expected.attests) {
+			t.Fatalf("task %s = %+v, want role %q, agent %q, needs %v and attests %v", task.ID, task, expected.role, expected.agent, expected.needs, expected.attests)
+		}
+		if !reflect.DeepEqual(task.Merges, expected.merges) {
+			t.Fatalf("task %s did not retain the documented separate-merge choice", task.ID)
+		}
+	}
+	t.Logf("Dispatch selected five documented tasks at version 1 of %s; J needs A and B, and T and R need J and attest A, B and J", id)
 }

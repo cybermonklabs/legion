@@ -10,27 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// CapHistoryClient is the one client that writes HistoryBelowDecodeCap's history, and the client a
-// rebuild of that history retires.
 const CapHistoryClient = 7
 
-// HistoryBelowDecodeCap is the history whole versions leave a document, as uploads write them,
-// until one more version would pass capItems, the items ygo decodes in one update (docs'
-// MaxUpdateItems). Each version is lead, then 4,096 paragraphs of one letter, parsed over the tree
-// before it so lead's paragraphs keep their block ids (pmdoc.ParseForWrite) and written into the
-// same document (pmdoc.Update); the live state keeps every item the versions before it deleted. It
-// is one update of CapHistoryClient, as compaction folds such rows. Every version adds the same
-// items, so the versions that fit are counted from the first two, and the margin left under the
-// cap is room for a comment's mark and margin record but less than one more version.
 func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 	t.Helper()
 	const margin = 64
 	writer := crdt.New(crdt.WithClientID(CapHistoryClient))
 	fragment := writer.GetXmlFragment("prosemirror")
 	var tree *pmdoc.Node
-	write := func(index int) {
+	update := func(index int, markdown string) {
 		t.Helper()
-		markdown := lead + "\n\n" + strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096)
 		next, err := pmdoc.ParseForWrite(markdown, tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", index+1, err)
@@ -39,6 +28,13 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 			t.Fatalf("write version %d: %v", index+1, err)
 		}
 		tree = next
+	}
+	write := func(index int) {
+		t.Helper()
+		if index > 0 {
+			update(index, lead)
+		}
+		update(index, lead+"\n\n"+strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096))
 	}
 	write(0)
 	first := updateItems(t, crdt.EncodeStateAsUpdateV1(writer, nil))

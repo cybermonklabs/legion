@@ -173,7 +173,7 @@ func sourceOf(t *testing.T, c checker.Command) string {
 	return strings.TrimSpace(string(data))
 }
 
-func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
+func TestExhaustiveWithoutJavaNamesTheBazelRouteForBaselineAndFault(t *testing.T) {
 	s, m := searchFixture(t)
 	s.java = false
 	m.Faults = []manifest.Fault{{Name: "no-guard", Violates: "mutex"}}
@@ -187,9 +187,8 @@ func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
 	}
 	for _, row := range s.results.Rows {
 		line := row.Line()
-		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "go -C tools run ./models/cmd/models job fixture --depth ci --stage exhaustive --image ") ||
-			!strings.Contains(line, " | kubectl -n <the build namespace> create -f -") ||
-			!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "run the model's Bazel test") ||
+			!strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
 			t.Fatal(line)
 		}
 	}
@@ -353,7 +352,7 @@ func TestSimulationOnlyEndsDecidedPropertiesWithPass(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+			s.Tools = func(java bool) (map[string]string, error) {
 				if java {
 					t.Fatal("simulate-only run requested Java")
 				}
@@ -525,15 +524,13 @@ func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 	}
 }
 
-// The simulate and exhaustive stages run side by side, so the simulation may or may not have run when
-// the interrupt lands; either way a witness that another entry's simulation reached ends with no pass.
 func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "reached", Kind: "witness"}, {Name: "missed", Kind: "witness"}}
 	m.Depths["ci"].Exhaustive.Module = "other"
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var mu sync.Mutex
@@ -575,5 +572,38 @@ func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	}
 	if !slices.Equal(ended, []string{"mutex:pass", ":fail"}) {
 		t.Fatalf("end events = %v, want a completed hold and a failed package", ended)
+	}
+}
+
+func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, required string
+		want                   int
+	}{
+		{"optional miss", "picked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", "picked", 0},
+		{"required miss", "picked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", "missed", 1},
+		{"short share", "picked was observed in 2 trace(s) out of 49 explored\nmissed was observed in 0 trace(s) out of 49 explored\n", "picked", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{
+				{Name: "safe", Kind: "hold", Stage: "inductive"},
+				{Name: "picked", Kind: "witness"},
+				{Name: "missed", Kind: "witness", Stage: "simulate"},
+			}
+			part := manifest.Leg{Part: manifest.PartWitness, Shard: 1, Shards: 2, Seed: "0x100000051a7", Samples: 50, Members: []string{tc.required}}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				for _, arg := range []string{"--seed=0x100000051a7", "--max-samples=50", "--max-steps=12", "safe", "picked", "missed"} {
+					if !slices.Contains(c.Args, arg) {
+						t.Errorf("checker missing %q: %v", arg, c.Args)
+					}
+				}
+				return checker.Output{Text: "[warning] No violation found, but no trace reached missed\n" + tc.output}
+			}
+			s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}, Leg: part}, nil)
+			if status := s.results.ExitCode(); status != tc.want {
+				t.Fatalf("part status=%d, want %d: %v", status, tc.want, s.results.Rows)
+			}
+		})
 	}
 }

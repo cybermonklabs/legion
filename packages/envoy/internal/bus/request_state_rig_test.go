@@ -44,7 +44,7 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	t.Cleanup(proxy.Restore)
 	t.Cleanup(hold.Restore)
 	conn := client.Connection()
-	js, err := conn.JetStream(nats.MaxWait(testwait.Remaining(t, ownWaitSpare)))
+	js, err := conn.JetStream(nats.MaxWait(testwait.Remaining(t, ownWaitSpare())))
 	if err != nil {
 		t.Fatalf("open JetStream on the client's connection: %v", err)
 	}
@@ -85,7 +85,7 @@ func respondToRooms(t *testing.T, url string, rooms *Rooms) *roomResponder {
 	}); err != nil {
 		t.Fatalf("subscribe the responder to %s: %v", roomStateSubject, err)
 	}
-	if err := responder.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := responder.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder's subscription: %v", err)
 	}
 	return responder
@@ -97,7 +97,7 @@ func (r *roomResponder) again(t *testing.T) {
 	if err := r.conn.Publish(query.Reply, SealRoomForTest(r.rooms, query.Reply, []byte(stateValue))); err != nil {
 		t.Fatalf("send the reply again: %v", err)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reply sent again: %v", err)
 	}
 }

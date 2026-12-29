@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// A deployment that runs virtual-mode pods has its boot probe hold the image's jj to the vws
-// working copy (`legion probe-image --virtual-workspace`), so an image whose jj cannot register a
-// virtual workspace refuses the daemon's boot rather than every virtual pod's workspace-init. The
-// control is the same deployment with no virtual block, whose probe passes the flag to nothing,
-// since its images carry the fork release's jj.
 func TestTheImageProbeOfAVirtualDeploymentChecksItsJJ(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -27,6 +22,31 @@ func TestTheImageProbeOfAVirtualDeploymentChecksItsJJ(t *testing.T) {
 			command := containerNamed(t, r.probeManifest(probeSandboxName, ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
 			if got := slices.Contains(command, "--virtual-workspace"); got != tc.want {
 				t.Fatalf("the probe pod runs %q; --virtual-workspace there is %t, want %t", command, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheBlockWorkProbeOfASeparateWorkerImageIsNotVirtual(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		separate bool
+		want     bool
+	}{
+		{"a separate Block work worker image", true, false},
+		{"control: Block work runs the project image, so its one probe checks the virtual pods too", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := sandboxRuntime(t, virtualSandbox(testVirtual()))
+			p := ImageProbe{Contract: 5, RoleReferences: testRoleReferences, blockWork: true, image: r.image}
+			if tc.separate {
+				p.image = testWorkDiskWorkerImage
+			}
+			command := containerNamed(t, r.probeManifest(probeSandboxName, p, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
+			if got := slices.Contains(command, "--virtual-workspace"); got != tc.want {
+				t.Fatalf("the Block work probe runs %q; --virtual-workspace there is %t, want %t", command, got, tc.want)
 			}
 		})
 	}

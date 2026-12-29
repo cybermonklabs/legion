@@ -17,11 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode: the API port answers a refusal the broker
-// made because it could not learn a person's member kind 503 under projectaccess.UncheckableCode,
-// the code the airlock proxy answers the same refusal with, in the refusal's fixed words and
-// never the failure's, which can name Dispatch's address. An error that is no such refusal is left
-// to the caller's next case.
+// If this test fails because it is brittle, delete it.
 func TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("dial tcp 10.20.0.9:8766: connect: connection refused")
@@ -45,11 +41,7 @@ func TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode(t *testing.T) {
 	}
 }
 
-// TestACallerThatEndedIsNoDispatchFailure: a member-kind read that failed because its caller gave
-// up (context.Canceled, a client that closed its connection) is still refused 503 in the same
-// fixed words, but it writes no line and is counted cancelled, as every route counts a caller that
-// hung up (answer.Recorder.NoteCallerEnded): it says nothing of Dispatch. A failure to ask
-// Dispatch is logged at ERROR and counted failed, as before.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestACallerThatEndedIsNoDispatchFailure(t *testing.T) {

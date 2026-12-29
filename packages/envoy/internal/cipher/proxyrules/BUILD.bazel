@@ -1,6 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "proxyrules",
@@ -13,33 +15,39 @@ go_library(
     deps = ["//packages/envoy/internal/fold"],
 )
 
+_TEST_DATA = glob(["testdata/**"])
+
+MODEL_TESTS = [
+    "FuzzAirlock",
+    "TestModelAgreesOnHostShapes",
+]
+
 go_test(
     name = "proxyrules_test",
     size = "small",
     srcs = [
         "airlock_fuzz_test.go",
         "airlock_test.go",
+        "github_profile_test.go",
         "scope_test.go",
     ],
     args = [
         "-test.skip",
-        anchored([
-            "FuzzAirlock",
-            "TestModelAgreesOnHostShapes",
-        ]),
+        anchored(MODEL_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = _TEST_DATA,
     embed = [":proxyrules"],
-    deps = ["//packages/envoy/internal/fold"],
+    shared_inner = True,
+    deps = [
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/fold",
+    ],
 )
 
-# keep
-go_srcs(
-    name = "formal_model_go_srcs",
-    testonly = True,
-    deps = [":proxyrules_test"],
-)
+_GO_COMPARISON = model_go_case_cap("formal_model_airlock", None)
 
+# The runner builds and checks the Lean model and compares it with Go on the host-shape
+# rows and seed corpus, using a writable copy of its declared inputs.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -52,35 +60,33 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "airlock",
     ],
-    data = [
-        ":all_files",
-        ":formal_model_go_srcs",
-        "//:.github/ci-tools.yaml",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/mergestate:all_files",
-        "//packages/envoy/internal/store:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//packages/envoy/modelreplay/deliverypromise:all_files",
-        "//packages/envoy/modelreplay/fixturelock:tree",
-        "//packages/envoy/modelreplay/roleepoch:tree",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tests/models:tree",
-        "//tools:tree",
+    data = _GO_COMPARISON.data + _TEST_DATA + [
+        ":proxyrules_test_inner",
+        "//:MODULE.bazel",
+        "//bazel/go:test2json",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
+    env = _GO_COMPARISON.env | {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :proxyrules_test_inner)",
+        "import_path": "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+        "model": "airlock",
+        "module": "packages/envoy",
+        "package": "./internal/cipher/proxyrules",
+        "run": anchored(MODEL_TESTS),
+        "tags": ["testhooks"],
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
+        "go-case-cap",
+        "resources:memory:8000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "go",
+        "git",
+        "go_sdk",
         "jq",
         "lean",
         "source_tree",

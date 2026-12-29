@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestDaemonDelegationTrade(t *testing.T) {
 	t.Parallel()
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithAccessLifetime(time.Hour))

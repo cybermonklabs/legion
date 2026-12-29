@@ -1,13 +1,3 @@
-// An issue that the release before this one left mid-walk goes on under this release, and the
-// helpers the whole-daemon walks of a plan's roles share (plan_roles_test.go): the plan.md an owner
-// gives, the step records a walk waits for, and the store of an earlier release.
-//
-// Each test boots the whole daemon (startDaemonWithin) over the package's broker, the real store,
-// the real outbox and the real Dispatch of this package's tests (startScratchDispatchOn), and walks
-// each issue through the transports production has, as the step records' walks do (stepRecordsRig,
-// step_records_test.go). What is stood in for lies outside the walk: GitHub's REST API
-// (stepRecordsGitHub), and the panes, which the fake runtime launches and the test plays, each
-// answering with the model its launch's spec named (stepClaimant.answer).
 package daemon
 
 import (
@@ -16,19 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,82 +22,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
-	// deploymentTaskText is the text of the one task of each plan an owner gives here, which every
-	// task the walk sends a step of that plan holds.
 	deploymentTaskText = "Make the change the issue asks for, and leave it ready for its checks."
-	// deploymentRating and deploymentReason are the rating each retro here gives the plan, and its
-	// reason (stepRecordsRig.retro).
-	deploymentRating = 4
-	deploymentReason = "The plan fit the work."
+	deploymentRating   = 4
+	deploymentReason   = "The plan fit the work."
 )
 
-// An issue that the release before a deployment could define a role left at testing goes on under
-// this release. The store holds every migration below this release's deployment_roles, applied by
-// hand (storeBelow), and the record of one issue at testing, written with plain SQL in that
-// release's columns: its task a at step 2 of the owner's plan `implementer tester reviewer`, the
-// implementer's step done and the tester's claim a launch the earlier daemon began
-// (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them, and the
-// whole daemon boots on it. The earlier release's launch ran the legacy roles, so the tester's
-// relaunch under this release's catalog ends the earlier run stopped and opens a second attempt of
-// the same step (the engine's splitAtProfile). The tester's pass in that attempt moves the task to
-// step 3 at reviewing, the issue goes on to its merge, its retro rates the plan 4 with its reason,
-// and the read of its steps names the retro with that rating and that reason. The merge moves the
-// issue to verifying, and the read of its checks the merge queues closes it, since its close waits
-// for nothing; the test waits for done there, since the way back of the deployment's roles, the
-// transaction in the header of the deployment_roles migration as an operator copies it out, writes
-// the phase check of the release before, which holds no verifying. The way back then succeeds on
-// that store with the daemon stopped.
-//
-// The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
-// Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
-// control drops plan_tasks.position in readWalk (Place: record.TaskPlace{Kind: task.Place.Kind}),
-// leaving placeIn unable to match the task's place; the tester's pass then moves nothing and the
-// walk fails waiting for reviewing.
-func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
-	t.Parallel()
-	r := newEarlierReleaseRig(t, deploymentRolesMigration)
-	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
-		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
-	}
-	r.review("APPROVED", phase.Retro)
-	r.retro()
-	r.merge()
-	r.waitPhase(phase.Done)
-	waitDeploymentSteps(r.stepRecordsRig, "a", false, []deploymentStepWant{
-		{kind: "step", step: 2, role: "tester", typ: "testing", result: "stopped"},
-		{kind: "step", step: 2, attempt: 2, role: "tester", typ: "testing", model: stepRecordsModel},
-		{kind: "step", step: 3, role: "reviewer", typ: "review", model: stepRecordsModel},
-		{kind: "retro", role: "implementer"},
-		{kind: "merge", role: "merger"},
-	})
-
-	r.d.stop()
-	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, deploymentRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("the way back of the deployment's roles on the store whose issue of the release before ran to done: %v", err)
-	}
-	var recorded int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version = $1`,
-		r.migrationVersion).Scan(&recorded); err != nil {
-		t.Fatalf("read the version row of the deployment's roles after the way back: %v", err)
-	}
-	if recorded != 0 {
-		t.Fatalf("after the way back the store records the version %d %d times, want none", r.migrationVersion, recorded)
-	}
-}
-
-// deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
-// whose text is deploymentTaskText.
 func deploymentPlanOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
 }
 
-// takeTask waits for the daemon's next task of c's claim, starts the turn that works it with its
-// model answering first, as stepClaimant.take does, and answers the task's text.
 func takeTask(c *stepClaimant) string {
 	c.r.t.Helper()
 	var prompt shimwire.Prompt
@@ -127,9 +48,6 @@ func takeTask(c *stepClaimant) string {
 	return prompt.Message
 }
 
-// deploymentStepWant is one record of a task's read: its kind, its place, its attempt (1 where it
-// names none), its role and type, its result (passed where it names none), and, for a record of
-// kind step that names one, the model that answered it.
 type deploymentStepWant struct {
 	kind             string
 	step, attempt    int
@@ -137,9 +55,6 @@ type deploymentStepWant struct {
 	result           string
 }
 
-// deploymentStepsRead is the read of an issue's steps, as Dispatch answers GET
-// /api/v1/issues/{key}/steps, the read `dispatch steps` makes, with the rating a retro's record
-// carries and its reason.
 type deploymentStepsRead struct {
 	Tasks []struct {
 		Task  string               `json:"task"`
@@ -147,17 +62,12 @@ type deploymentStepsRead struct {
 	} `json:"tasks"`
 }
 
-// deploymentStepRead is one record of the read: stepRecordRead's fields, with the rating a retro
-// gives the plan and its reason.
 type deploymentStepRead struct {
 	stepRecordRead
 	Rating       *int    `json:"rating"`
 	RatingReason *string `json:"rating_reason"`
 }
 
-// waitDeploymentSteps waits for the read of r's issue to hold each record of want, of task, and,
-// with exact, no other record; the retro carries deploymentRating and deploymentReason. It fails
-// with deploymentStepsHold's last answer.
 func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []deploymentStepWant) {
 	r.t.Helper()
 	var last error
@@ -173,10 +83,6 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 	}
 }
 
-// deploymentStepsHold says whether read holds each record of want, each of task, at its attempt,
-// ended with its result, with an agent, each of kind step that names a model with its type, its
-// session and that model, and the retro with deploymentRating and deploymentReason; with exact, it
-// holds no other record. The error names the first record that is missing or wrong.
 func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymentStepWant, exact bool) error {
 	var records []deploymentStepRead
 	for _, listed := range read.Tasks {
@@ -209,7 +115,6 @@ func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymen
 	return nil
 }
 
-// deref is what p points at, or nil, as a value a message prints.
 func deref[T any](p *T) any {
 	if p == nil {
 		return nil
@@ -217,69 +122,13 @@ func deref[T any](p *T) any {
 	return *p
 }
 
-// deploymentRolesMigration ends the name of this release's migration of the deployment's roles,
-// the first one of the release. It is found by its name rather than its number, so the store of
-// the release before is the same whatever number a later merge gives it.
 const deploymentRolesMigration = "_deployment_roles.up.sql"
 
-// earlierReleaseRig is the walk's rig on the store an earlier release leaves, with its one issue at
-// testing, and the version of the migration the store stops below, whose way back a test can run.
 type earlierReleaseRig struct {
 	*stepRecordsRig
 	migrationVersion int
 }
 
-// newEarlierReleaseRig is the store an earlier release leaves, every migration below the one whose
-// name ends below (storeBelow), seeded with one issue at testing (seedEarlierReleaseIssue), migrated to
-// this release's schema, with the daemon booted on it at the real Dispatch of this package's tests
-// and the issue's architect and tester resumed in the sessions the earlier daemon recorded.
-func newEarlierReleaseRig(t *testing.T, below string) *earlierReleaseRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn, version := storeBelow(t, below)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 4
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
-		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, migrationVersion: version}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Earlier release"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	const title = "An issue of the release before goes on"
-	created, spec := r.approvedIssue(title)
-	status := workflow.PhaseStatus(phase.Testing)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number), retroBefore: true})
-	r.on(created.Key)
-	r.github.open("legion/"+r.key, r.number)
-	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the earlier release left to this release's schema: %v", err)
-	}
-	r.boot()
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {
-		r.resume(role, sessions[role])
-	}
-	return r
-}
-
-// storeBelow is a database of this test's own carrying every embedded migration whose version
-// is below the one whose name ends below, applied by hand in version order (applyMigrationsByHand):
-// with deploymentRolesMigration, the schema of the release before a deployment could define a role;
-// with planRolesMigration (plan_roles_test.go), the schema of the release before a plan could
-// define one. It answers the store, its URL and the version of the migration whose name ends below.
 func storeBelow(t *testing.T, below string) (*store.Store, string, int) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_earlier_release")
@@ -311,21 +160,10 @@ func storeBelow(t *testing.T, below string) (*store.Store, string, int) {
 	return st, dsn, first
 }
 
-// earlierReleaseSession is a session the earlier daemon recorded on a claim: its id and its file.
 type earlierReleaseSession struct {
 	id, file string
 }
 
-// seedEarlierReleaseIssue writes the walk's issue as the release before leaves it at testing, with
-// plain SQL in its columns: the root handed to Legion, its tree under the workflow, its design gate
-// open on spec, its primary document, which the person approved at version 1 (approvedIssue), so
-// the read of Dispatch before the merger's start finds the approval (designGateStandsInDispatch),
-// its slot, its open pull request of the task a, the owner's plan `implementer tester reviewer` at
-// version 1 with its task a running at step 2 (plan_tasks.running_kind step, position 2), the count
-// of starts of steps 1 and 2, the implementer's phases row of its done step 1, the tester's row
-// raised at entry 1 for step 2, and the claims of the architect and the tester, each a launch the
-// earlier daemon began in the session it recorded, which the boot resumes. It answers those
-// sessions.
 func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, seq int64, spec string) map[claim.Role]earlierReleaseSession {
 	t := r.t
 	t.Helper()
@@ -359,10 +197,6 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 	exec("the implementer's row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, pass, verdict, summary,
 		last_handoff, completed_at, step_task, step_place) values ($1, 'implementer', $2, $3, 0, 0, '', 'implemented', $4,
 		now() - interval '2 hours', 'a', 1)`, key, implementer, stepRecordsHead, "implement-record-"+key)
-	// The tester's entry carries the resume task the earlier daemon stored for it, in the shape the
-	// workflow composes a resume of testing (workflow's Engine.ResumeTask): the engine reads this
-	// release's columns, which the store the earlier release left does not hold yet, so the text is
-	// written here.
 	testerTask := fmt.Sprintf("Continue %s. Issue: %s. Phase: %s. Working copy: branch %s. Resume the existing phase work.",
 		title, key, phase.Testing, claim.IssueBranch(key))
 	exec("the tester's row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
@@ -383,10 +217,6 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 	return sessions
 }
 
-// resume is the pane of role's claim on the walk's issue coming up in the launch the boot made of
-// it: the launch resumes the session the earlier daemon recorded, and the pane says hello with the
-// launch's boot token, registers in that session and says ready, as the plugin of the deployed
-// release does.
 func (r *earlierReleaseRig) resume(role claim.Role, kept earlierReleaseSession) {
 	t := r.t
 	t.Helper()
@@ -422,22 +252,17 @@ func (r *earlierReleaseRig) resume(role claim.Role, kept earlierReleaseSession) 
 	r.claims[token] = c
 }
 
-// taskPlace is where the walk's issue's task a stands, as its plan_tasks row holds it: the kind of
-// the act it runs and its position.
 func (r *earlierReleaseRig) taskPlace() (string, int) {
 	r.t.Helper()
 	var kind string
 	var position int
-	if err := r.st.Pool().QueryRow(context.Background(), `select running_kind, position from plan_tasks
+	if err := r.st.Pool().QueryRow(context.Background(), `select running_kind, position from retained_tasks
 		where issue = $1 and generation = 1 and task = 'a'`, r.key).Scan(&kind, &position); err != nil {
 		r.t.Fatalf("read where %s's task a stands: %v", r.key, err)
 	}
 	return kind, position
 }
 
-// wayBackOf is the way back the header of the embedded migration whose name ends suffix carries,
-// as migrations.WayBack reads it: the header's last paragraph, the transaction an operator runs. A
-// header with no way back stops the test, since running nothing would pass.
 func wayBackOf(t *testing.T, suffix string) string {
 	t.Helper()
 	all, err := migrations.All()

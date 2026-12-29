@@ -1,5 +1,3 @@
-// How the repeat-answer tests read an answer and the copy the stream holds for it.
-
 package main
 
 import (
@@ -14,15 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldAnswer is a send's or a publish's answer as these tests read it: the limitedAnswer (status,
-// body, the request's record line), with the envelope the body carries.
 type heldAnswer struct {
 	limitedAnswer
 	envelope contracts.Envelope
 }
 
-// held reads the envelope out of answer's body. An answer that carries none, a refusal, reads as
-// the zero envelope.
 func held(t *testing.T, answer limitedAnswer) heldAnswer {
 	t.Helper()
 	read := heldAnswer{limitedAnswer: answer}
@@ -32,8 +26,6 @@ func held(t *testing.T, answer limitedAnswer) heldAnswer {
 	return read
 }
 
-// heldCopy is the one copy the stream holds on subject, read with client under the shared wait's
-// context, and fails the test unless the stream holds exactly one.
 func heldCopy(t *testing.T, client *bus.Client, subject string) contracts.Envelope {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), client, subject)
@@ -50,9 +42,6 @@ func heldCopy(t *testing.T, client *bus.Client, subject string) contracts.Envelo
 	return kept
 }
 
-// requireHeld fails unless the answer is a 200 whose envelope is kept, field for field (its
-// event_id, its issued_at, its body and every other field), whose duplicate is duplicate, and
-// whose record line names kept's event_id.
 func (a heldAnswer) requireHeld(t *testing.T, what string, kept contracts.Envelope, duplicate bool) {
 	t.Helper()
 	a.requireStatus(t, what, http.StatusOK)
@@ -68,11 +57,6 @@ func (a heldAnswer) requireHeld(t *testing.T, what string, kept contracts.Envelo
 	}
 }
 
-// requireKeyTaken fails unless the answer is status with duplicate and kept's event_id and times
-// (issued_at, expires_at, kept_at), and carries none of what kept's sender wrote or who it is: no
-// payload, payload_summary, payload_ref, source, source_session or sender, and not words, which
-// that sender wrote. It is the answer a caller that reads the key-taken answer
-// (listenerwire.ReadsKeyTaken) gets for repeating another sender's key (requestSender.answer).
 func (a heldAnswer) requireKeyTaken(t *testing.T, what string, status int, kept contracts.Envelope, words string) {
 	t.Helper()
 	a.requireStatus(t, what, status)
@@ -90,13 +74,6 @@ func (a heldAnswer) requireKeyTaken(t *testing.T, what string, status int, kept 
 	}
 }
 
-// requireOwnEnvelope fails unless the answer is status with duplicate and the envelope the
-// request built: an event_id that is not kept's, the asker's session and its own words asked,
-// whole by the envelope schema every client release parses (listenerwire.Envelope.Validate, which
-// @legion/contracts' EnvelopeSchema mirrors), and none of what kept's sender wrote (words); and
-// unless the request's record line names kept's event_id and the asker's session without text.
-// This is the answer a caller that does not read the key-taken answer gets for repeating another
-// sender's key (requestSender.answer), the one a listener before that answer gave every repeat.
 func (a heldAnswer) requireOwnEnvelope(t *testing.T, what string, status int, kept contracts.Envelope, words, session, asked string) {
 	t.Helper()
 	a.requireStatus(t, what, status)
@@ -116,9 +93,6 @@ func (a heldAnswer) requireOwnEnvelope(t *testing.T, what string, status int, ke
 	requireNoCallerPayload(t, a.line, words, asked)
 }
 
-// heldForward is the one forward the stream holds on holder's agent subject, as the role route
-// answers it: with the forward mark, which it must carry, taken off its dedupe key
-// (roleForwardDedupePrefix).
 func heldForward(t *testing.T, client *bus.Client, holder string) contracts.Envelope {
 	t.Helper()
 	forward := heldCopy(t, client, contracts.LegacyAgentSubject(holder))
@@ -129,8 +103,6 @@ func heldForward(t *testing.T, client *bus.Client, holder string) contracts.Enve
 	return forward
 }
 
-// expectsReplyOf is the expects_reply of answer's body, which must be a 200, as the body wrote
-// it: "" where the answer omits the field.
 func expectsReplyOf(t *testing.T, what string, answer limitedAnswer) string {
 	t.Helper()
 	answer.requireStatus(t, what, http.StatusOK)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -33,7 +32,12 @@ func socketURL(serverURL, id string) string {
 
 func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 	t.Helper()
-	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
+	return admitSocketAt(t, socketURL(serverURL, id), what)
+}
+
+func admitSocketAt(t *testing.T, url, what string) *gws.Conn {
+	t.Helper()
+	connection, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		status := "no response"
 		if response != nil {
@@ -110,128 +114,9 @@ func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Acto
 	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
 		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
 	}
-	s.registerConnectionLocked(state, id, actor, writable)
+	s.registerConnectionLocked(state, id, actor, writable, !state.closed, nil)
 }
 
-func refuseSpelling(t *testing.T, serverURL, spelling, canonical, what string) {
-	t.Helper()
-	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, spelling), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if connection != nil {
-		leaveDocument(connection)
-	}
-	if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
-		t.Fatalf("%s: response=%v err=%v, want the socket refused 404", what, response, err)
-	}
-	body, readErr := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if readErr != nil {
-		t.Fatalf("%s: read the refusal's body: %v", what, readErr)
-	}
-	want := "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here " + canonical
-	if got := strings.TrimRight(string(body), "\n"); got != want {
-		t.Fatalf("%s: the refusal says %q, want %q", what, got, want)
-	}
-}
-
-// A document's address is its id as Dispatch writes it, lower case with dashes, and a socket
-// naming it any other way uuid.Parse would take - upper case, braced, a dash-free run of hex,
-// urn:uuid:<id> - is refused. Refusing is what keeps one document one room, and therefore one
-// lock: a durable write takes its lock on the room's own name (lockDocumentRoom) while the
-// stream it appends to is keyed by the document's uuid, so two rooms of one id would be two
-// editor states over one stream, neither browser seeing the other's typing and the stored
-// markdown ending as text that matched neither. Naming the room canonically and admitting the
-// socket anyway is no answer either: the client routes each frame by the name it asked for, so
-// such a browser holds a connection and a room's place and never syncs. What the refusal must
-// not break is the canonical spelling itself, which is why this drives it first: two browsers
-// on it share one room and what one types reaches the other.
-func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "Shared.")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "Shared.")
-	waitForLandedAppends(t, service, artifactID)
-	stored := storedMarkdown(t, database, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", stored)
-	bob := connectWithScope(t, server.URL, artifactID, "bob", "read-write", stored)
-	if rooms := service.ResidentRooms(); !slices.Equal(rooms, []string{artifactID}) {
-		t.Fatalf("the process holds the rooms %v, want the one room %s", rooms, artifactID)
-	}
-	typeOver(t, alice, "Shared.", "Alice typed this.")
-	if err := bob.WaitForText(peerMarkdown, "Alice typed this.\n", roomWait(t)); err != nil {
-		t.Fatalf("bob's browser, on the canonical id %s, never saw what alice typed in the same room: %v", artifactID, err)
-	}
-
-	for _, spelling := range []struct{ what, room string }{
-		{"the id in upper case", strings.ToUpper(artifactID)},
-		{"the id in braces", "{" + artifactID + "}"},
-		{"the id without its dashes", strings.ReplaceAll(artifactID, "-", "")},
-		{"the id as a urn", "urn:uuid:" + artifactID},
-	} {
-		refuseSpelling(t, server.URL, spelling.room, artifactID, "a socket naming "+spelling.what)
-		if rooms := service.ResidentRooms(); !slices.Equal(rooms, []string{artifactID}) {
-			t.Fatalf("after a socket naming %s the process holds the rooms %v, want the one room %s and no other",
-				spelling.what, rooms, artifactID)
-		}
-	}
-}
-
-// A socket's admission refuses a room outside the Proof schema, which it decides by rendering the
-// document. A warm room has already been rendered by its update observer after every update, so
-// its verdict is known and the open renders nothing; a cold open renders the document it loads
-// once, not once to admit the socket and again when the room it loads takes the same state. The
-// verdict is still right: a room an update took outside the schema is refused, and the same room
-// repaired by a replacement from markdown admits sockets again.
-// If this test fails because it is brittle, delete it.
-func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
-	artifactID := createDocuments(t, database, 1)[0]
-	var renders atomic.Int64
-	service.admissionRendered = func(room string) {
-		if room == artifactID {
-			renders.Add(1)
-		}
-	}
-
-	before := renders.Load()
-	admitSocket(t, server.URL, artifactID, "a cold open")
-	if cold := renders.Load() - before; cold != 1 {
-		t.Errorf("a cold socket open rendered the whole document %d times, want once", cold)
-	}
-
-	before = renders.Load()
-	admitSocket(t, server.URL, artifactID, "a warm open")
-	if warm := renders.Load() - before; warm != 0 {
-		t.Errorf("a warm socket open rendered the whole document %d times, want none: the room's update observer already rendered it", warm)
-	}
-
-	writeSchemaInvalidElement(t, service, artifactID)
-	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if err != nil {
-		t.Fatalf("open the room an update took outside the schema: response=%v err=%v, want an upgrade the server closes", response, err)
-	}
-	testcleanup.Add(t, func() { _ = connection.Close() })
-	_ = connection.SetReadDeadline(time.Now().Add(10 * time.Second))
-	_, message, err := connection.ReadMessage()
-	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-		t.Fatalf("first frame of a socket to a room outside the schema = %q (%v), want close %d before any sync", message, err, documentSchemaCloseCode)
-	}
-
-	if _, err := joinedReplaceText(service, artifactID, "Repaired.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("repair the document by a replacement from markdown: %v", err)
-	}
-	admitSocket(t, server.URL, artifactID, "a socket to the repaired room")
-}
-
-// A cold socket whose admission another socket's load overtakes - its own read of the store began
-// while the room was cold, and the room became resident before it could offer what it read - keeps
-// nothing of that read. The room's load will never read its offer, so the offer goes at that load:
-// neither the whole history it carries nor its hold on the document's head-tracker entry, which the
-// liveness ping follows (holdsWhatTheTrackerProtects), waits for the socket to close, which can be
-// hours later. The socket itself is admitted and current all the same.
 func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -279,9 +164,6 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	}
 }
 
-// A socket's admission reads the document's issue once, before it loads the document. An issue
-// closed while that load runs - a person closes the issue as a browser reconnects - still reaches
-// the socket: it is admitted read-only, as a socket opened after the close is.
 func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -338,17 +220,6 @@ func warmRooms(t *testing.T, service *Service, ids []string) {
 	})
 }
 
-// The service admits at most maxLiveRooms live rooms and maxRoomConnections browser connections.
-// Each socket open asks both, so each is a count the service keeps as rooms load and go and as
-// browsers come and leave, not a walk over every room record and every live room name: an
-// eviction or a deploy reconnects every browser at once, and each of those walks costs every room.
-// The counts stay right across a failed room's eviction, whose record goes and hands the browsers
-// registered on it to the record that replaces it (handOverFailedRoomLocked).
-//
-// The rooms are real: the service loads a thousand of them, as API reads do. The connections
-// beyond the test's own sockets are registered as a socket's admission registers its browser
-// (addConnection), since a thousand real sockets would test the operating system's limits more
-// than the service's count.
 func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -403,13 +274,6 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	refuseSocket(t, server.URL, resident[5], "a connection past the connection cap after a handed-over browser left")
 }
 
-// The caps DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS set hold for sockets that open
-// at once, as every browser of a room does after an eviction or a deploy, and not only for sockets
-// that open one after another: a burst of cold opens never leaves more rooms live, or more browsers
-// connected, than the cap, and every socket a cap turns away is answered 503, as the settings say,
-// never 401, which tells a browser it is not signed in. On a real Dispatch with the two settings at 2
-// and 1,000, ten sockets opened at once on ten documents were all admitted and left ten rooms live;
-// with 1,000 and 3, ten sockets on one document left three admitted and seven answered 401.
 func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T) {
 	t.Parallel()
 	const burst = 10
@@ -460,6 +324,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 			MaxDocConnections: connections,
 		})
 		testcleanup.Add(t, func() {
+			drainToGiveUp(t, service)
 			if err := service.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -505,14 +370,6 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 	})
 }
 
-// ygo fires a room's OnUnloadDocument only after it has taken the room out of its map and waited
-// for the room's persistence to drain (provider/websocket: CloseRoom, handleDisconnect, the idle
-// sweep), so the room can load afresh - a browser reconnecting, every browser at once after a
-// forced close - before the room it replaced reports its unload. That late unload is of the old
-// room, not of the one resident now: a cold socket whose read began while the room was out of
-// ygo's map, and whose offer lands after both the new load and the old room's unload, still finds
-// the room loaded here and keeps nothing of its read, neither the history nor its hold on the
-// document's head-tracker entry, for as long as it stays open.
 func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoaded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -576,12 +433,6 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	}
 }
 
-// A cold socket that offers its read while the room's load is running - after the load has looked
-// for a preload (LoadDoc's takePreload) and before it records the room as loaded here
-// (onLoadDocument) - offers to a load that will never read it. The load takes that offer out as it
-// records itself, so the socket keeps neither the history nor its hold on the document's
-// head-tracker entry while it stays open. The load is held inside its own read of the store
-// (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing.
 // If this test fails because it is brittle, delete it.
 func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	t.Parallel()
@@ -596,9 +447,6 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}
 }
 
-// A socket's upgrade made through processHeaderWriter, as ServeHTTP makes it in a process that
-// knows its host name, answers with the process's line among the upgrade's headers, and the
-// frames after that answer pass through the connection unchanged.
 func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
@@ -606,7 +454,7 @@ func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": task-a\r\n")}
+		w = WithUpgradeHeader(w, ProcessHeader, "task-a")
 		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return

@@ -16,25 +16,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimFieldsIssue is LEGION-208 in testing, the issue of these tests.
 func claimFieldsIssue() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 }
 
-// A hook prompt names the claim of the agent that works its role's step in the round the move
-// opened (record.HookPrompt.Claim): here the agent of key a, `…-implementer`, on the tester's step.
-// The control is the tester's own claim working its step, whose prompt carries no `claim` key.
 func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		step  string
 		agent claim.Role
+		ranAs claim.Role
 		want  claim.Token
 	}{
 		{name: "a keyed agent on the tester's step", step: "tester:a", agent: claim.RoleImplementer, want: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)},
 		{name: "the tester's own claim", step: "tester", agent: claim.RoleTester},
+		{name: "the tester's own claim where a reviewer ran under an earlier plan", step: "tester", agent: claim.RoleReviewer, ranAs: claim.RoleReviewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,7 +44,13 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: wakeTokenOf(t, issue.Key, tc.agent),
 				StepTask: "a", StepPlace: 2, Entry: 1})
 			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
-				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, true)
+				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, tc.ranAs == "")
+			if tc.ranAs != "" {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), `update step_starts set role = $2 where issue = $1 and task = 'a' and (attempt).place = 2`, issue.Key, string(tc.ranAs))
+					return err
+				})
+			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			hook := Hook{Name: "review-again", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleTester}, Prompt: "Test it again."}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -75,11 +79,6 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step is that step's (intake.ClaimFailed.
-// Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
-// tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), starts nothing. When the failure names key a's claim, worker_lost resends
-// the step's entry to that claim. Neither failure holds the issue.
 func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
@@ -117,9 +116,6 @@ func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	}
 }
 
-// A fact of a role's own claim names no claim (intake.NamedClaim, as ClaimFailedOf builds it), as a
-// row of a role's own claim names none: with no plan that names a key, no fact names a claim. A
-// fact of a keyed agent's claim names it.
 func TestAFactOfARolesOwnClaimNamesNoClaim(t *testing.T) {
 	t.Parallel()
 	own := wakeTokenOf(t, "LEGION-208", claim.RoleTester)

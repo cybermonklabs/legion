@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a plan-defined role's claim (checker) and two keyed
-// agents of one role (implementer-1, implementer-2) each have their sessions carried in
-// UnpushedRead.Sessions, while another issue's claim is left out.
 func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,10 +53,10 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}{
 		{checker, "LEGION-208", claim.Role("checker"), supervise.StateReady, "ses_checker"},
 		{impl1, "LEGION-208", claim.RoleImplementer, supervise.StateIdle, "ses_impl_1"},
-		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateRetired, "ses_impl_2"},
+		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateQueued, "ses_impl_2"},
 		{otherIssue, "LEGION-209", claim.RoleImplementer, supervise.StateIdle, "ses_other_issue"},
 	} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
 			Role: tc.role, Generation: 1, Session: tc.session, State: tc.state}); err != nil {
 			t.Fatalf("seed claim %s: %v", tc.token, err)
 		}
@@ -68,7 +67,7 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: checker, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.Role("checker"), Generation: 1, Session: "ses_checker", State: supervise.StateReady, Locator: workingPane(checker)}, ""); err != nil {
+		Role: claim.Role("checker"), Generation: 1, Session: "ses_checker", State: supervise.StateReady, Locator: workingPane(checker)}); err != nil {
 		t.Fatal(err)
 	}
 	pods := &releasePods{}
@@ -87,20 +86,6 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}
 }
 
-// The release's read of an issue's workspace carries whether the issue's merge merged
-// (runtime.UnpushedRead.Merged), which decides the trailer term the shim counts the issue's commits
-// by, and the issue's merge is the pull request of the task that merges, the one task of its plan
-// that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
-// LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
-// at its merge. b took legion/LEGION-208.b at its start and a, which started after it in this
-// record, the issue's own branch legion/LEGION-208 (record.Store.AssignTaskBranch); a's pull
-// request is #43 and b's #45. With a's #43 merged and b's #45 open the read carries not merged;
-// once b's #45 merged too it carries merged. The cases run in that order because a write that does
-// not say merged, onto a row that merged, writes nothing (record.Store.PutPullRequest): GitHub
-// merges a pull request once.
-//
-// The fault it catches is another task's pull request read as the issue's merge (its control: the
-// read of the issue's own pull request, the row of its branch, which is a's #43).
 func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,7 +185,7 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 		}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
 			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
 				Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateWorking,
-				Locator: workingPane(spec.token), ActivityAt: reported}, "")
+				Locator: workingPane(spec.token), ActivityAt: reported})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,7 +294,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 			}
 			pair.m.Wait()
 		}
-		// Neither agent is in a turn now, yet impl2 has not answered, so the release keeps waiting.
 		select {
 		case raw := <-records.finished:
 			t.Fatalf("the release finished after only %s answered, while %s had not: %s", impl1, impl2, raw)
@@ -401,70 +385,56 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 				lineJSON(line), impl1, impl2)
 		}
 	})
-}
-
-// heldBy names a keyed claim beside its role ("role (agent)") when its agent name differs from its
-// role, so two suspended agents of one role are distinct rather than reading "implementer, implementer".
-func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	own := mustClaimToken(t, issue, claim.RoleImplementer)
-	impl1, err := claim.AgentToken("legion", issue, claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerA, err := claim.AgentToken("legion", issue, claim.Agent("worker-a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := func(token claim.Token, role claim.Role, by supervise.SuspendSource) supervise.ClaimView {
-		return supervise.ClaimView{Claim: supervise.Claim{
-			Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
-			State: supervise.StateSuspended, SuspendedBy: by,
-		}}
-	}
-	for _, tc := range []struct {
-		name   string
-		claims []supervise.ClaimView
-		want   string
-	}{
-		{
-			name:   "a role's own claim names the role alone",
-			claims: []supervise.ClaimView{held(own, claim.RoleImplementer, supervise.SuspendedByOperator)},
-			want:   "an operator suspended its implementer",
-		},
-		{
-			name: "two keyed agents of one role name each agent beside its role",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(impl2, claim.RoleImplementer, supervise.SuspendedByOperator),
-			},
-			want: "an operator suspended its implementer (implementer-1), implementer (implementer-2)",
-		},
-		{
-			name: "operator and controller holds over keyed agents name each holder and agent",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(workerA, claim.RoleTester, supervise.SuspendedByController),
-			},
-			want: "an operator suspended its implementer (implementer-1), and the controller suspended its tester (worker-a)",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := heldBy(tc.claims); got != tc.want {
-				t.Fatalf("heldBy = %q, want %q", got, tc.want)
+	t.Run("an answer whose generation ends before the claim records it records nothing", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, m1, _, askedCh := setup(t, 5*time.Second, func(mark *projectRelease, token claim.Token) {
+			if hook := mark.runningHook(); hook != nil {
+				hook.reached(token)
 			}
 		})
-	}
+		checkAsks(t, testwait.Receive(t, "the release to enqueue both agents' asks", askedCh))
+		run := r.current()
+		if run == nil {
+			t.Fatal("no release runs")
+		}
+
+		run.mu.Lock()
+		answered := make(chan error, 1)
+		go func() { answered <- r.Answer(context.Background(), impl1, "ses_impl_1", 1, passedOverHead) }()
+		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "the answer to pass its generation check and wait for the release's asks", func() bool {
+			stacks := make([]byte, 1<<20)
+			for _, goroutine := range strings.Split(string(stacks[:goruntime.Stack(stacks, true)]), "\n\n") {
+				if strings.Contains(goroutine, "(*releaseRun).askOf(") && strings.Contains(goroutine, "TestTheReleaseAsksAndWaitsForEachAgentOfOneRole") {
+					return true
+				}
+			}
+			return false
+		})
+		loc := m1.Claim().Locator
+		if loc == nil {
+			run.mu.Unlock()
+			t.Fatal("the first agent records no process")
+		}
+		if err := m1.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone}}); err != nil {
+			run.mu.Unlock()
+			t.Fatalf("relaunch the first agent: %v", err)
+		}
+		relaunched := m1.Claim().Generation
+		run.mu.Unlock()
+		err := <-answered
+
+		if relaunched != 2 {
+			t.Fatalf("the relaunch left the first agent at generation %d, want 2; the test proves nothing", relaunched)
+		}
+		if !errors.Is(err, claim.StaleGeneration) {
+			t.Errorf("the answer of generation 1, which ended before the claim recorded it, returned %v, want the stale-generation refusal", err)
+		}
+		if ask, ok := run.askOf(impl1); !ok || ask.AnsweredAt != nil {
+			t.Errorf("the release's ask of %s after that answer = %+v (asked %t), want it unanswered", impl1, ask, ok)
+		}
+	})
 }
 
-// The update_ask executor publishes a running project release's ask to the Envoy topic of the
-// claim named on the row (payload.ClaimOf) and reports that same token to the release's reached
-// hook; an ask without Claim still goes to the role's own token.
 func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -513,8 +483,6 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	}
 }
 
-// A dry run lists every running keyed agent of a pod it would ask with each entry's own claim
-// token, and reads the pod through the picked keyed claim.
 func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -537,7 +505,7 @@ func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateReady,
-			Locator: workingPane(spec.token), ActivityAt: reported}, ""); err != nil {
+			Locator: workingPane(spec.token), ActivityAt: reported}); err != nil {
 			t.Fatal(err)
 		}
 	}

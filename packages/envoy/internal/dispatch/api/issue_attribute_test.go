@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -16,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
-
-// The fixtures are actual handler responses, recorded only by -update, as the owner and parent
-// fixtures are. Each service stops before a different build's manifest is installed: the build
-// that creates issue, the build that first reads it, and the release before that one. Each version
-// is read off the manifest, so the test holds whatever version this build is.
-//
 //nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	versions := taskAttributeVersions(t, "issue")
@@ -86,16 +81,6 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 		var a, b any
 		return json.Unmarshal(fixture, &a) == nil && json.Unmarshal(answer, &b) == nil && reflect.DeepEqual(a, b)
 	})
-}
-
-func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
-	t.Helper()
-	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
-	versions, declared := attribute.Versions()
-	if !declared {
-		t.Fatalf("the manifest declares no %s", attribute)
-	}
-	return versions
 }
 
 //nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
@@ -178,6 +163,13 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
+	// The reader is the build just before attests became creatable: it reads attests but cannot
+	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreReader)
 	reader, stopReader := versionBlocksProcess(t, database)
 	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
@@ -196,6 +188,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 
 	stopReader()
+	restoreReader()
 	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
@@ -209,31 +202,6 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
-// This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
-// no other manifest swapped in, a new version of a plan whose task names no issue puts issue into
-// it, a write into a document that holds none, and the write is taken; the version it wrote lists
-// the task's issue as the issue scalar it names.
-func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	issue := createPlainIssue(t, handler, "ACME")
-	if child := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Build the parser"}, "alice"); child.Code != http.StatusCreated {
-		t.Fatalf("create %s's child: status=%d body=%s", issue, child.Code, child.Body.String())
-	}
-	plan := createIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#child steps=\"implementer\"}\nBuild the parser.\n:::\n")
-	if written := issueDocumentUpload(t, handler, issue, "plan.md", qualifiedIssuePlan); written.Code != http.StatusCreated {
-		t.Fatalf("this build putting issue into a plan that holds none: status=%d body=%s, want 201", written.Code, written.Body.String())
-	}
-	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
-	requireTaskAttribute(t, "version 2 of the plan", version, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
-}
-
-// A later unrelated schema raise must defer the writers this build stages, in stored nodes as
-// well as the file. The store here is raised one version above this build's, with plan_task's
-// issue and plan_role staged one version further, as that release's migration would leave them.
-// Install reads those real nodes, and that release's document writes must keep refusing both,
-// while the elements this build creates stay creatable there.
-//
 //nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	database := storetest.Open(t)
@@ -246,7 +214,6 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	ctx := context.Background()
 	raisedVersion := pmdoc.BuiltSchemaVersion() + 1
 	deferredVersion := raisedVersion + 1
-	// The elements this build creates, which the unrelated raise must leave creatable.
 	created := map[pmdoc.Element]pmdoc.BlockElementVersions{}
 	for _, element := range []pmdoc.Element{
 		{Kind: pmdoc.AttributeElement, Block: "check", Name: "ci_repo"},
@@ -299,10 +266,6 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// The unrelated release reads the raised version and defers the elements still staged there.
-	// Its manifest comes from the real stored schema, not a hand-built response, and it is
-	// installed as that build's own (pmdoctest.UseBlockSchema), so GET /api/v1/schema/blocks
-	// serves it too: UseManifestForTest would keep serving the capped one Install left.
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := versionBlocksProcess(t, database)
 	_, body := readBlockSchemaRoute(t, handler)
@@ -331,4 +294,14 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
+}
+
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
 }

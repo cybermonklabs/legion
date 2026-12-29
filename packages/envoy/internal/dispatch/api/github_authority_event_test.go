@@ -42,8 +42,6 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.Gi
 	}
 }
 
-// Each simulated process has its own real shared LISTEN connection and hot cache.
-// Gate the second dial to keep the process offline across an event without using sleeps.
 func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, served *server) (disconnect func(), reconnect func()) {
 	compared := make(chan struct{}, 16)
 	served.githubSnippets.compared = func() {
@@ -59,7 +57,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	gate := make(chan struct{})
 	var once sync.Once
 	var pid uint32
-	attempt := 0 // Only the hub goroutine calls Dial.
+	attempt := 0
 	hub := &pglisten.Hub{Owner: "GitHub authority event test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		attempt++
 		if attempt > 1 {
@@ -88,7 +86,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	})
 	testwait.Receive(t, "authority listener connected", connected)
 	testwait.Receive(t, "initial generation comparison finished", compared)
-	firstPID := pid // The connected channel synchronizes the first Dial's write.
+	firstPID := pid
 	return func() {
 			if _, err := rig.database.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, firstPID); err != nil {
 				t.Fatal(err)

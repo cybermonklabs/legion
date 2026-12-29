@@ -1,20 +1,3 @@
-/**
- * The export surface of `@legion/contracts`, measured rather than read: every name an entry
- * exports, what kind of thing it is, and, for a zod schema, whether it refuses a key it does not
- * declare. Strictness is judged by behaviour alone - the schema is handed a value carrying a key
- * it cannot know, and the verdict is whether the answer holds an `unrecognized_keys` issue - so
- * nothing here depends on how zod spells a schema internally.
- *
- * `export-surface.test.ts` holds the surface of `main` as a committed snapshot and compares this
- * reading of the working tree against it, because the names this package exports are what a
- * branch's callers compile against: a name that was the tolerant reading of a bus frame and
- * becomes the exact one still compiles at every call site and then refuses frames it used to
- * accept. This module is test support; `index.ts` does not re-export it.
- *
- * Regenerate the snapshot with:
- *
- *     cd packages/contracts && bun run src/export-surface.ts
- */
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,21 +5,14 @@ import ts from "typescript";
 
 export type ExportKind = "schema:strict" | "schema:tolerant" | "function" | "constant" | "type";
 
-/** One entry's names, and the entries of the package: `index.ts` is everything
- *  `@legion/contracts` re-exports; `legion-api.ts` and `envoy-native.ts` are two subpaths it does
- *  not, which a caller must import by subpath. */
 export type EntrySurface = Readonly<Record<string, ExportKind>>;
 
 export type ExportSurface = Readonly<Record<string, EntrySurface>>;
 
 export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts", "envoy-native.ts"] as const;
 
-/** The key handed to every schema: a name no contract declares, so an answer that names it as
- *  unrecognized is a schema that refuses what it does not know. */
 const PROBE_KEY = "__export_surface_probe__";
 
-/** One issue of a failed parse, in the shape every zod version reports: enough to tell an
- *  unrecognized key from a missing field, and to fill the missing field in and ask again. */
 interface ParseIssue {
   readonly code?: unknown;
   readonly path?: readonly (string | number)[];
@@ -56,16 +32,12 @@ interface Parser {
   readonly safeParse: (value: unknown) => ParseAnswer;
 }
 
-/** Whether `value` parses: a zod schema is recognised by the one method this module calls on it,
- *  never by its class or its internals, so a schema from another copy of zod reads the same. */
 function parserOf(value: unknown): Parser | null {
   if (typeof value !== "object" || value === null) return null;
   if (!("safeParse" in value) || typeof value.safeParse !== "function") return null;
   return value as Parser;
 }
 
-/** What a value of the type the issue asks for looks like, or undefined when the issue says
- *  nothing a filler can be built from (a refinement, a shape nobody can guess). */
 function filler(issue: ParseIssue): unknown {
   if (issue.code === "invalid_value" && issue.values !== undefined && issue.values.length > 0) {
     return issue.values[0];
@@ -98,8 +70,6 @@ function filler(issue: ParseIssue): unknown {
   }
 }
 
-/** A union reports its branches' issues under itself; the first branch is the one a filler
- *  follows, since filling every branch at once builds a value no branch accepts. */
 function flatten(issues: readonly ParseIssue[]): ParseIssue[] {
   const flat: ParseIssue[] = [];
   for (const issue of issues) {
@@ -115,15 +85,11 @@ function flatten(issues: readonly ParseIssue[]): ParseIssue[] {
   return flat;
 }
 
-/** Writes `value` at `keys` in `probe`, building the objects and arrays on the way. False when
- *  the path is the root (which would throw the probe key away) or already holds something. */
 function place(probe: Record<string, unknown>, keys: readonly (string | number)[], value: unknown) {
   if (keys.length === 0) return false;
   let cursor: Record<string | number, unknown> = probe;
   for (const key of keys.slice(0, -1)) {
     const held = cursor[key];
-    // A container is written where there is none, so the step below always lands in one; the
-    // compiler cannot follow that write, hence the one assertion.
     const next =
       typeof held === "object" && held !== null ? held : typeof key === "number" ? [] : {};
     cursor[key] = next;
@@ -135,13 +101,6 @@ function place(probe: Record<string, unknown>, keys: readonly (string | number)[
   return true;
 }
 
-/**
- * Whether a schema refuses a key it does not declare. The probe starts as an object holding only
- * `PROBE_KEY`; while the answer refuses it for some other reason, the fields that reason names
- * are filled in and the probe is handed over again, so a schema whose required fields hide the
- * verdict still gives it. A schema that never answers either way reads as tolerant: it is the
- * answer a reader of the bus is given.
- */
 function strictness(parser: Parser): "schema:strict" | "schema:tolerant" {
   const probe: Record<string, unknown> = { [PROBE_KEY]: true };
   for (let round = 0; round < 24; round += 1) {
@@ -160,8 +119,6 @@ function strictness(parser: Parser): "schema:strict" | "schema:tolerant" {
   return "schema:tolerant";
 }
 
-/** Every name an entry exports, and which of them have a value behind them: a name that is only
- *  a type has none, and no amount of importing the module will show it. */
 function exportedNames(entry: string): { readonly names: string[]; readonly values: Set<string> } {
   const program = ts.createProgram([entry], {
     target: ts.ScriptTarget.ES2022,
@@ -189,8 +146,6 @@ function exportedNames(entry: string): { readonly names: string[]; readonly valu
 
 async function readEntry(entry: string): Promise<EntrySurface> {
   const { names, values } = exportedNames(entry);
-  // The entry is chosen at runtime - this module reads the working tree and a copy of another
-  // revision in a temporary directory - so the specifier cannot be static.
   const loaded = (await import(entry)) as Record<string, unknown>;
   const surface: Record<string, ExportKind> = {};
   for (const name of names) {
@@ -223,11 +178,6 @@ function run(command: string[], cwd: string): string {
   return answer.stdout.toString();
 }
 
-/**
- * Copies this package's sources at `revision` into a temporary directory and reads their surface
- * there. The working tree is never checked out over: the copy borrows this one's `node_modules`,
- * so it resolves the same zod.
- */
 async function surfaceAt(revision: string, repoRoot: string): Promise<ExportSurface> {
   const copy = mkdtempSync(path.join(tmpdir(), "contracts-export-surface-"));
   const srcDir = path.join(copy, "src");

@@ -12,6 +12,7 @@ shift 5
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 mkdir -p "$events_dir"
+events_dir=$(mktemp -d "$events_dir/go-test-events.XXXXXX")
 
 shards=${TEST_TOTAL_SHARDS:-1}
 shard=${TEST_SHARD_INDEX:-0}
@@ -42,10 +43,9 @@ run_case() {
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  if ! jq -es --arg name "$name" '
+  if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     any(.[]; .Test == $name and
-      (.Action == "pass" or
-       (.Action == "skip" and $name == "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream")))
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass)" >&2
     return 1
@@ -67,7 +67,7 @@ for package; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )); then
+      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
         continue
       fi
       run_case "$path" "$binary" "$name" || failed=1
@@ -91,4 +91,5 @@ if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
   exit 1
 fi
+"$root/packages/envoy/scripts/go-test-report.sh" "$failed" "$events_dir"/*.jsonl || failed=1
 exit "$failed"

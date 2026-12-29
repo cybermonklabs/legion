@@ -1,7 +1,3 @@
-// Package vcs is the branch owner's checkout as the carry sees it: a git checkout or a jj
-// workspace, colocated or not. Each adapter refuses a tree the carry did not start from, names
-// the branch head and the target, and writes the one tree the carry computed, or its conflict,
-// into the checkout without a second merge of its own.
 package vcs
 
 import (
@@ -17,24 +13,16 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// Outcome is what a run left in the checkout, for the Next line that tells the author what to do.
 type Outcome int
 
 const (
-	// Committed is a clean carry's merge, made.
 	Committed Outcome = iota
-	// Staged is a clean carry's merge left for the author to commit (--no-commit).
 	Staged
-	// Conflicted is a merge left with conflicts for the author to resolve.
 	Conflicted
-	// Applied is a move map applied to the checkout's head as uncommitted changes.
 	Applied
-	// ByHand is a carry legion-carry cannot make: the author merges the target by hand.
 	ByHand
 )
 
-// Checkout is one checkout the carry writes into. Every refusal is a *refuse.Refusal, and every
-// failure after the first write is a *refuse.Failure whose Next undoes what was written.
 type Checkout interface {
 	Root() string
 	Repo() *gitx.Repo
@@ -48,10 +36,6 @@ type Checkout interface {
 	Next(o Outcome, m Merge) string
 }
 
-// Merge is one merge the carry writes: its tree, the branch head H and the target commit U it
-// joins, the target as the run named it, and, for a merge git's merge-tree left conflicted,
-// every unmerged entry it reported and the move maps whose shared file it holds whole. For a
-// conflict, Tree's conflicted files hold diff3 marker text.
 type Merge struct {
 	Tree, Head, Upstream, Target string
 	Stages                       []gitx.Stage
@@ -60,20 +44,11 @@ type Merge struct {
 	Unsplit                      []SplitRecovery
 }
 
-// Companion is a path at the repository root that holds the original native conflict the patch
-// of map Map left at the real path Real. In merge-tree's numbering its stage 1 is the patch
-// preimage, its stage 2, the target slot, the patch postimage, and its stage 3, the branch slot,
-// your branch's input; a side the patch conflict lacks is missing. Settled is true when a settle
-// rule resolved the final conflict at Real, leaving Real settled while the companion still holds
-// the patch's conflict.
 type Companion struct {
 	Path, Real, Map string
 	Settled         bool
 }
 
-// SplitRecovery is the recovery of one map merged whole. Patched maps split with KindOnly to
-// avoid replaying a patch into an entry whose boundary moved. FormatPending requires the
-// standard formatter and dependency checks before the split result is committed.
 type SplitRecovery struct {
 	ID                      string
 	KindOnly, FormatPending bool
@@ -93,7 +68,6 @@ func invalidMergeTreeStage(number int, path string) error {
 	return fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", number, refuse.Path(path))
 }
 
-// Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {
 	var paths []string
 	for _, s := range m.Stages {
@@ -104,8 +78,6 @@ func (m Merge) Paths() []string {
 	return paths
 }
 
-// FormattingRecovery names the standard-tool steps shared by patch-conflict reports and the
-// instructions for a patched map's kind-only whole-file recovery.
 const FormattingRecovery = "finish the standard buildozer, native Gazelle and buildifier steps and the native dependency/build checks as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit"
 
 func unsplitRecovery(m Merge, root string, jj bool) (chain, note string) {
@@ -153,8 +125,6 @@ func unsplitRecovery(m Merge, root string, jj bool) (chain, note string) {
 	return steps.String(), fmt.Sprintf(", which finishes the merge and then, for each map merged whole (%s), splits its whole shared file into the move's layout with legion-carry apply and commits that; push nothing before it has run: the merge alone holds each such file whole, as before its move", names.String())
 }
 
-// Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
-// not, or a git checkout, a git worktree nested in a jj workspace included.
 func Detect(ctx context.Context, dir string) (Checkout, error) {
 	repo, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -174,7 +144,7 @@ var pointing = []string{
 func run(ctx context.Context, dir string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
-	for _, kv := range os.Environ() {
+	for _, kv := range append(os.Environ(), gitx.CommandEnv(ctx)...) {
 		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(pointing, name) {
 			cmd.Env = append(cmd.Env, kv)
 		}
@@ -188,8 +158,6 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// ShellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
-// holds.
 func ShellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

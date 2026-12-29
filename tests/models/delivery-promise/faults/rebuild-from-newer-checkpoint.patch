@@ -1,7 +1,7 @@
-# rebuild-from-newer-checkpoint: the rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose record survived is never copied again, which violates deliveredOrGap.
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -995,7 +995,7 @@
+@@ -725,7 +725,7 @@
          clients' = written._2,
          fanout' = {
            ...fanout, copyFences: copyFences, barredFrom: barredFrom,

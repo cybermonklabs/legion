@@ -3,17 +3,34 @@ set +x
 set -euo pipefail
 umask 077
 
+newest_claude_release() {
+  local checkout rows tags tag commit
+  checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
+  rows=$(git -C "$checkout" ls-remote --tags origin 'refs/tags/claude-envoy-v*') || return 1
+  tags=$(jq -Rr 'split("\t")[1] // empty | select(test("^refs/tags/claude-envoy-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) | ltrimstr("refs/tags/")' \
+    <<<"$rows" | sort -rV) || return 1
+  tag=$(GITHUB_REPOSITORY=cybermonklabs/legion \
+    bash "$checkout/packages/envoy/scripts/newest-public-release.sh" <<<"$tags") || return 1
+  [ -n "$tag" ] || { printf 'FAIL setup: the remote has no public stable claude-envoy release\n' >&2; return 1; }
+  commit=$(jq -Rsr --arg tag "refs/tags/$tag" \
+    'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' <<<"$rows") || return 1
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || { printf 'FAIL setup: the released Claude tag names no commit\n' >&2; return 1; }
+  printf '%s %s\n' "$tag" "$commit"
+}
+claude_release=''
+if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then claude_release=$(newest_claude_release); fi
+
 systemd_runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for name in $(compgen -e); do
   case $name in
-    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
+    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOCACHE | GOMODCACHE | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
     LIVE_STOP_CLAUDE_GATEWAY | ANTHROPIC_BASE_URL | LIVE_STOP_CLAUDE_KEY_FILE | LIVE_STOP_CLAUDE_MODEL | LIVE_STOP_CLAUDE_TMUX | LIVE_STOP_CLAUDE_KIND) ;;
     *) unset "$name" ;;
   esac
 done
 export -n LEGION_TEST_PG_DSN
 claude_gateway=${LIVE_STOP_CLAUDE_GATEWAY:-${ANTHROPIC_BASE_URL:-}}
-claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/model-gateway-key/key}
+claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/operator/token}
 unset ANTHROPIC_BASE_URL LIVE_STOP_CLAUDE_GATEWAY LIVE_STOP_CLAUDE_KEY_FILE
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 started=$SECONDS
@@ -86,7 +103,7 @@ tool_home=${HOME:-}
 unset XDG_CACHE_HOME
 export HOME="$work/home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work"
 cache=${cache:-$work/cache}
-export GOCACHE="$cache/go-build" GOMODCACHE="$cache/go-mod" BUN_INSTALL_CACHE_DIR="$cache/bun"
+export GOCACHE="${GOCACHE:-$cache/go-build}" GOMODCACHE="${GOMODCACHE:-$cache/go-mod}" BUN_INSTALL_CACHE_DIR="$cache/bun"
 export GOFLAGS=-modcacherw
 export CGO_ENABLED=0
 export GOMAXPROCS=2
@@ -234,7 +251,7 @@ archive "$head" "$work/head"
 archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
 if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
-for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
+for part in dispatch-live-stop dispatch-log-line live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
 cp -- "$root/scripts/e2e/claude-bridge-stop-probe.ts" "$work/head/scripts/e2e/"
@@ -317,19 +334,11 @@ if [[ ,${LIVE_STOP_ONLY:-}, == *,claude-* ]]; then
     ) >"$evidence/logs/claude-base-build.log" 2>&1 || fail 'the pre-change Claude plugin or bridge did not build'
   fi
   if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then
-    git -C "$root" ls-remote --tags origin 'refs/tags/claude-envoy-v*' >"$work/claude-tags"
-    newest=$(cut -f2 "$work/claude-tags" | sort -V |
-      jq -Rsr 'split("\n") | map(select(test("^refs/tags/claude-envoy-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | last // empty')
-    [ -n "$newest" ] || fail 'the remote has no stable claude-envoy release'
-    claude_release_commit=$(jq -Rsr --arg tag "$newest" \
-      'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' \
-      "$work/claude-tags")
-    [[ $claude_release_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the released Claude tag names no commit'
-    claude_release_tag=${newest#refs/tags/}
+    read -r claude_release_tag claude_release_commit <<<"$claude_release"
     claude_release_version=${claude_release_tag#claude-envoy-v}
     claude_release_asset=sjawhar-claude-envoy-$claude_release_version.tgz
     claude_release_url="https://github.com/cybermonklabs/legion/releases/download/$claude_release_tag/$claude_release_asset"
-    printf '%s %s\n%s\n' "$newest" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
+    printf 'refs/tags/%s %s\n%s\n' "$claude_release_tag" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
     curl --fail --silent --show-error --location --max-time 120 \
       "$claude_release_url" -o "$work/$claude_release_asset" >"$evidence/logs/claude-released-package.log" 2>&1 ||
       fail 'the published Claude package did not download; see claude-released-package.log'

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A client built without WithRateLimitClock bounds the write of a limit to the shared ledger on
-// the real clock, which the synctest bubble fakes, as a deployment's does.
 func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	_, pemText := githubtest.Key(t)
@@ -29,7 +27,7 @@ func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {
 		defer cancelRecord()
 		ended := make(chan error, 1)
 		go func() {
-			<-record.Done() // A blocked ledger write gives up only when its real context ends.
+			<-record.Done()
 			ended <- record.Err()
 		}()
 

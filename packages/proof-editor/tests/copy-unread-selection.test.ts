@@ -3,15 +3,12 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import { copySelection } from "./paste";
 import { withTwoEditors } from "./two-editors";
 
-/** The members of prosemirror-view's `DOMObserver` these rows set: its queue of DOM changes
- *  taken off its `MutationObserver` and not read yet, and the timer of a read it put off. */
 interface ObserverInternals {
   queue: object[];
   flushingSoon: number;
   flushSoon(): void;
 }
 
-/** The page's selection by its two ends. */
 interface PageSelection {
   anchor: Node | null;
   anchorOffset: number;
@@ -19,7 +16,6 @@ interface PageSelection {
   focusOffset: number;
 }
 
-/** What a copy wrote, and the page's selection right before and right after it. */
 interface CopyAfterMove {
   text: string;
   html: string;
@@ -36,9 +32,6 @@ function pageSelection(selection: Selection): PageSelection {
   };
 }
 
-/** Copies from a read-only editor whose browser selection moved from `alpha` to `beta` with no
- *  `selectionchange` delivered, after `wait` put the DOM observer in the state a row names. A
- *  read-only view reads no DOM change, so a queued record's content does not matter. */
 async function copyAfterUnreadMove(
   wait: (observer: ObserverInternals) => void
 ): Promise<CopyAfterMove> {
@@ -66,7 +59,6 @@ async function copyAfterUnreadMove(
         selection.removeAllRanges();
         selection.addRange(range);
         expect(selection.toString()).toBe("beta");
-        // prosemirror-view declares no `domObserver` field on `EditorView` (`domObserverOf` says).
         const internals = view as unknown as { domObserver: ObserverInternals };
         wait(internals.domObserver);
         expect(view.state.doc.textBetween(view.state.selection.from, view.state.selection.to)).toBe(
@@ -94,8 +86,6 @@ test("a read-only editor copies the browser selection before selectionchange arr
 });
 
 test("a read-only editor copies the browser selection while a DOM change waits unread", async () => {
-  // A DOM change waits in the queue, and ProseMirror put its read off to its 20 ms timer
-  // (`flushSoon`): `flush` returns while that timer is set.
   const copied = await copyAfterUnreadMove((observer) => {
     observer.queue.push({ type: "attributes" });
     observer.flushSoon();
@@ -104,9 +94,6 @@ test("a read-only editor copies the browser selection while a DOM change waits u
 });
 
 test("a read-only editor copies the browser selection while a DOM change it stopped observing waits", async () => {
-  // What `DOMObserver.stop` leaves when its `MutationObserver` held a change it had not delivered:
-  // the change in the queue, read by a plain `setTimeout` and not by `flushSoon`'s timer, so
-  // `flushingSoon` stays -1 and only a read that does not wait on the queue takes the selection.
   const copied = await copyAfterUnreadMove((observer) => {
     observer.queue.push({ type: "attributes" });
     expect(observer.flushingSoon).toBe(-1);

@@ -2,74 +2,63 @@ package webhook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
+	"sync/atomic"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies has GitHubHandler publish, when on is true, the copy of each CI delivery on
-// GitHub's lane (publishCICopy), as ENVOY_GITHUB_CI_COPIES asks (GitHubWebhook.CICopies). Off, or
-// without the option, the route publishes no copy, and each delivery publishes only its other
-// envelopes.
-func WithCICopies(on bool) GitHubOption {
-	return func(o *githubOptions) { o.ciCopies = on }
+// WithCICopies enables the dedicated CI copy and receipt streams. epoch returns
+// the cached identity of the copy stream, bus.StreamEpoch of its creation time,
+// or 0 when none is known. read asks the stream's leader for the identity of
+// the stream that exists when it answers (0 when there is none). It must send
+// its own request even while another read is in progress, since each copy calls
+// it after the copy's acknowledgement. read may update the cache that epoch
+// returns: the listener's read does so only when no other read holds the
+// cache's lock, so the cache can lag the answer of a concurrent read.
+func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
+	return func(o *githubOptions) {
+		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil
+		if on {
+			o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = epoch, read, new(atomic.Bool)
+		}
+	}
 }
 
-// WithStatusApp names appID the App whose webhook alone may deliver a `status` the route publishes
-// a copy of (githubAppWebhook): the merge window's App, ENVOY_MERGE_WINDOW_APP_ID
-// (GitHubWebhook.MergeWindowAppID). A route without the option, or with an empty appID, publishes
-// no status's copy. The copy carries GitHub's body and not the hook target headers, so no reader of
-// it can tell afterwards which webhook delivered it.
+// WithStatusApp names the App whose webhook may record and copy commit statuses.
+// An empty App ID disables both paths for statuses.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }
 
-// githubAppWebhook reports whether a delivery's hook target headers, targetType and targetID, name
-// the webhook of the App appID: integration and the App's id. The signature does not cover those
-// headers, but a forged pair can only make the listener publish a status GitHub signed. An empty
-// appID names no App.
 func githubAppWebhook(targetType, targetID, appID string) bool {
 	return appID != "" && targetType == "integration" && targetID == appID
 }
 
-// carriesCopy reports whether the route publishes the copy of a delivery of event that the hook
-// targetType and targetID delivered: none while the copies are off (WithCICopies), and then every
-// CI kind's, but a status's only from the App the route names (WithStatusApp).
 func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
-	return o.ciCopies && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
+	return o.ciCopyEpoch != nil && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
 }
 
-// copyIsThePublish reports whether a stored copy of a delivery of event is the delivery's publish,
-// which makes its github delivery outcome published: a workflow_job's or a workflow_run's, whose
-// copy takes the CI lane's place. Every other CI kind's outcome is what it is without the copy.
 func copyIsThePublish(event string) bool {
 	return event == contracts.GithubWorkflowJob || event == contracts.GithubWorkflowRun
 }
 
 type storedCIPublisher interface {
-	PublishStoredEachWithin(context.Context, contracts.Envelope, time.Duration, func(string, bool, bool)) (uint64, error)
+	PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error)
 }
 
-// publishCICopy publishes, through publisher within ctx, the copy GitHub's lane carries of the
-// delivery input names whole (contracts.GithubCICopy), with an event and trace id of its own, raw
-// being its body as GitHub sent it, where the route carries it (carriesCopy, from the delivery's
-// hook targetType and targetID), and reports whether it published a copy and whether the route
-// may go on to answer the delivery: true unless the publish failed. published gives, for the
-// copy's dedupe key, what is told of each topic the copy was put on, as the route's other
-// publishes are. A copy past the connected server's max payload (bus.ErrTooLarge) is published as
-// the marker that names the delivery without its body (contracts.GithubCICopyMarker), since the
-// same body would fail again on every redelivery. A publish that fails is logged and answered as
-// the route's own publish is, as `github publish` through failures, so the listener's
-// `publish-failure` and `webhook-refused` alarms count it and GitHub's redelivery can send the
-// delivery again, which the stream's duplicate window keeps to one copy.
 func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, publisher Publisher,
-	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID string,
-	published func(key string) func(topic string, duplicate, resent bool)) (copied, ok bool) {
+	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
+	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (copied, ok bool) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return false, true
 	}
@@ -78,43 +67,132 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	if !copied {
 		return false, true
 	}
+	delivery := item
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
-	if !ok {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher"), failedOn{input.Delivery, input.Event, item.Topic})
+	if !ok || o.readCICopyEpoch == nil {
+		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	sequence, err := store.PublishStoredEachWithin(ctx, item, contracts.GitHubCICopyTTL, published(item.DedupeKey))
+	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
+	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
+		logPublish := published(item.DedupeKey)
+		return func(topic string, duplicate, resent bool, bytes int) {
+			logPublish(topic, duplicate, resent)
+			if !duplicate && bytes > 0 && series != nil {
+				series.Observe(float64(bytes))
+			}
+		}
+	}
+	sizes := o.ciCopySizes[input.Event]
+	// The acknowledgement names the stream and the sequence, not which
+	// incarnation of the stream (its creation epoch) took the copy. A cached
+	// epoch can predate a replacement, and a read alone can finish after one.
+	// So take the epoch before the publish and ask the stream's leader again after the
+	// acknowledgement: a deleted stream never returns, so the same epoch on both
+	// sides is the stream that took this sequence. Otherwise answer 503, store
+	// no receipt, and let the redelivery copy the delivery again.
+	epoch := o.ciCopyEpoch()
+	var err error
+	if epoch <= 0 {
+		epoch, err = o.readCICopyEpoch(ctx)
+	}
+	if epoch <= 0 {
+		if err == nil {
+			err = errors.New("CI copy stream identity is unavailable")
+		}
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
-		sequence, err = store.PublishStoredEachWithin(ctx, marker, contracts.GitHubCICopyTTL, published(marker.DedupeKey))
+		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
+	if err != nil {
+		// A failed publish can follow a replacement, so read the epoch again.
+		o.refreshAfterFailedCopy(ctx)
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
+		if err == nil {
+			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
+		}
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	input.EventID, input.TraceID = id.New(), id.New()
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
 	if err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	// A duplicate can name a copy that already expired. Keep its original sequence; the
-	// receipt's own publish time must not be passed off as the raw copy's store time.
-	input.EventID, input.TraceID = id.New(), id.New()
-	receipt, err := contracts.GitHubCIReceiptFor(input, sequence)
-	if err == nil {
-		var receiptSequence uint64
-		duplicate := false
-		receiptSequence, err = store.PublishStoredEachWithin(ctx, receipt, contracts.GitHubCIReceiptTTL, func(_ string, alreadyStored, _ bool) {
-			duplicate = alreadyStored
-		})
-		// After a broker restart, an expired raw copy can be stored again while its receipt
-		// still exists. That duplicate receipt already records the delivery's original copy.
-		if err == nil && (receiptSequence == 0 || !duplicate && receiptSequence <= sequence) {
-			err = fmt.Errorf("CI receipt sequence %d does not follow raw copy sequence %d", receiptSequence, sequence)
-		}
+	receiptID := ciWebhookStoreKey(secret, receipt.DedupeKey)
+	resultOnly := func(_ string, duplicate, resent bool, _ int) {
+		publishedResult(duplicate, resent)
 	}
-	if err != nil {
-		topic := receipt.Topic
-		if topic == "" {
-			topic = item.Topic
-		}
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, topic})
+	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
+	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, receiptID, resultOnly); err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, dispatchReceipt.Topic})
 		return true, false
 	}
+	if o.ciSessionFollowers == nil {
+		return true, true
+	}
+	followed, err := o.ciSessionFollowers(ctx, delivery.Topic)
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, delivery.Topic})
+		return true, false
+	}
+	if followed {
+		reference := contracts.GitHubCICopyReference(delivery, receipt)
+		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, resultOnly); err != nil {
+			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, reference.Topic})
+			return true, false
+		}
+		if _, err = store.PublishStoredEachWithin(ctx, receipt, bus.Stream, receiptID, resultOnly); err != nil {
+			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, receipt.Topic})
+			return true, false
+		}
+	}
 	return true, true
+}
+
+// refreshAfterFailedCopy reads the copy stream's epoch after a copy publish
+// failed, since the failure can follow a replacement of the stream. The 503
+// waits for the read, so the read keeps to the request's deadline. While NATS
+// is unreachable every publish fails and every read waits its whole timeout,
+// so at most one of these reads runs at a time; a failure during it sends none.
+func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
+	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer o.ciCopyRefreshing.Store(false)
+	_, _ = o.readCICopyEpoch(ctx)
+}
+
+func ciWebhookStoreKey(secret, key string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("envoy-ci-publish-id\x00" + key))
+	return "ci-webhook." + hex.EncodeToString(mac.Sum(nil))
+}
+
+func WithCISessionFollowers(match func(context.Context, string) (bool, error)) GitHubOption {
+	return func(o *githubOptions) { o.ciSessionFollowers = match }
+}
+
+func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {
+	return func(o *githubOptions) {
+		if histogram == nil {
+			return
+		}
+		o.ciCopySizes = map[string][2]*metrics.HistogramSeries{}
+		for _, family := range []string{"workflow_job", "workflow_run", "check_run", "check_suite", "merge_group", "status", "pull_request"} {
+			o.ciCopySizes[family] = [2]*metrics.HistogramSeries{
+				histogram.Series([2]string{"family", family}, [2]string{"kind", "copy"}),
+				histogram.Series([2]string{"family", family}, [2]string{"kind", "marker"}),
+			}
+		}
+	}
 }

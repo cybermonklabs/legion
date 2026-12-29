@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The seed creates named meaning-vector partitions before writing vectors. A server's first
-// partition pass therefore moves no seeded vectors and queues no owner repairs.
 func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -41,8 +39,6 @@ func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	}
 }
 
-// A database migrated by an earlier release has no meaning-vector table. The same seed path must
-// still work there, as it does when the command is run with --no-migrate.
 func TestSeedSkipsMeaningPartitionsOnAnOlderSchema(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

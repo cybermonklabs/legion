@@ -6,13 +6,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueGatedStepsStatement reads the steps in the first issue-detail batch. At a cut,
-// unqualified projects and issues resolve to their shadows.
 const issueGatedStepsStatement = `
 	select ` + inboxsql.IssueGateSteps + ` from issues i join projects p on p.key = i.project_key where i.key = $1
 `
@@ -31,8 +31,6 @@ type approvalGateDocuments struct {
 	primary, verification displaymodel.ApprovalGateLine
 }
 
-// approvalGate builds the same lines for an issue and its Inbox rows. Missing documents
-// leave their lines in place; an ungated issue has just its primary document and no step name.
 func approvalGate(steps []string, documents approvalGateDocuments) []displaymodel.ApprovalGateLine {
 	if len(steps) == 0 {
 		return []displaymodel.ApprovalGateLine{documents.primary}
@@ -50,7 +48,6 @@ func approvalGate(steps []string, documents approvalGateDocuments) []displaymode
 	return lines
 }
 
-// issueApprovalGate uses the documents and approvals already loaded by the issue read.
 func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
@@ -67,11 +64,9 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	return approvalGate(steps, documents)
 }
 
-// queueApprovalGates fills gates for the issues on the answered page. The batch's last
-// callback uses the review and request facts read by its first two statements.
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
-	if len(keys) == 0 {
-		return nil
+	if keys == nil {
+		keys = []string{}
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -94,14 +89,11 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	return gates
 }
 
-// gateInput is what one issue's approval gate is built from: its steps and its gate documents.
 type gateInput struct {
 	steps     []string
 	documents approvalGateDocuments
 }
 
-// addGateVersion reads one row of inboxsql.GateVersions into inputs, each document's approval by
-// the state rule every gate read applies (applyApprovals) over facts.
 func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInput) error {
 	var key string
 	var steps []string
@@ -129,7 +121,6 @@ func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInp
 	return nil
 }
 
-// fillGates puts each issue's lines into gates, by approvalGate.
 func fillGates(gates map[string][]displaymodel.ApprovalGateLine, inputs map[string]*gateInput) {
 	for key, input := range inputs {
 		gates[key] = approvalGate(input.steps, input.documents)
@@ -145,13 +136,99 @@ func approvalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateL
 	}
 }
 
-// registerApprovalGateTrees registers the reason of each approval of gate with reader. The rows of
-// one issue share its gate and the approvals it points at, so a page registers each gate once and
-// resolve fills every row.
 func registerApprovalGateTrees(reader *displayTreeReader, gate []displaymodel.ApprovalGateLine) {
 	for _, line := range gate {
 		if line.Approval != nil {
 			reader.textOf(&line.Approval.ReasonTree, line.Approval.Reason)
 		}
 	}
+}
+
+type workflowApprovalBasis struct {
+	Required bool                    `json:"required" required:"true"`
+	Approved bool                    `json:"approved" required:"true"`
+	Cited    []workflowApprovalInput `json:"cited" nullable:"false" required:"true"`
+	Revision int64                   `json:"revision" required:"true"`
+}
+
+type workflowApprovalInput struct {
+	ArtifactID string `json:"artifact_id" required:"true"`
+	Name       string `json:"name" required:"true"`
+	Version    int    `json:"version" required:"true"`
+	Approved   bool   `json:"approved" required:"true"`
+}
+
+func readWorkflowApproval(ctx context.Context, tx pgx.Tx, issue string) (workflowApprovalBasis, error) {
+	basis := workflowApprovalBasis{Approved: true, Cited: []workflowApprovalInput{}}
+	batch := &pgx.Batch{}
+	gates := queueApprovalGates(ctx, batch, []string{issue})
+	batch.Queue(`select i.last_seq::bigint + p.last_seq from issues i join projects p on p.key = i.project_key where i.key = $1`, issue).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&basis.Revision) })
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return workflowApprovalBasis{}, err
+	}
+	lines := gates[issue]
+	var ids []string
+	for _, line := range lines {
+		if line.Step == "" {
+			continue
+		}
+		basis.Required = true
+		if line.ArtifactID != nil && line.Approval != nil && line.Approval.LatestVersion > 0 {
+			ids = append(ids, *line.ArtifactID)
+		}
+	}
+	if !basis.Required {
+		return basis, nil
+	}
+	live, err := readWorkflowApprovalDocuments(ctx, tx, ids)
+	if err != nil {
+		return workflowApprovalBasis{}, err
+	}
+	for _, line := range lines {
+		if line.Step == "" {
+			continue
+		}
+		id := deref(line.ArtifactID)
+		name, found := live[id]
+		if !found {
+			basis.Approved = false
+			continue
+		}
+		approved := line.Approval.State == "approved"
+		basis.Approved = basis.Approved && approved
+		basis.Cited = append(basis.Cited, workflowApprovalInput{
+			ArtifactID: id, Name: name, Version: line.Approval.LatestVersion, Approved: approved,
+		})
+	}
+	return basis, nil
+}
+
+func readWorkflowApprovalDocuments(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := `select artifacts.id::text, artifacts.name from artifacts` + docs.ArtifactDeletionJoin + `
+		where artifacts.id = any(($1::text[])::uuid[]) and artifact_deletions.deleted_at is null
+		and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+	args := []any{ids}
+	if viewerHidesRows(ctx) {
+		viewer, _ := viewerFrom(ctx)
+		query += ` and ` + access.DocumentClause("artifacts", "$2")
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	documents := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		documents[id] = name
+	}
+	return documents, rows.Err()
 }

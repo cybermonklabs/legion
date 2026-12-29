@@ -4,32 +4,27 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serviceReplicas maps the IPv4 and IPv6 loopback addresses of one name to distinct
-// ClickHouse processes. The reader still connects to a single name, as in a deployment.
-func serviceReplicas(t testing.TB, options Options) []helper.Server {
+func serviceReplicas(t testing.TB, options Options) []Server {
 	t.Helper()
 	if options.NATSURL == "" || options.ReaderBinary == "" || os.Getenv("SVCCTL_PORT") == "" {
 		t.Fatal("two ClickHouse replicas need a JetStream service, a reader binary and the service controller")
 	}
-	addresses, err := net.DefaultResolver.LookupHost(t.Context(), "localhost")
-	if err != nil || !slices.Contains(addresses, "127.0.0.1") || !slices.Contains(addresses, "::1") {
-		t.Fatalf("localhost must resolve to both ClickHouse replicas (127.0.0.1 and ::1); got %v: %v", addresses, err)
+	http1, http2 := os.Getenv("TELEMETRY_REPLICA_HTTP_1"), os.Getenv("TELEMETRY_REPLICA_HTTP_2")
+	if http1 == "" || http2 == "" || options.replicaNative[0] == "" || options.replicaNative[1] == "" {
+		t.Fatal("both managed ClickHouse replicas need HTTP and native addresses")
 	}
-	return []helper.Server{
-		{Name: "clickhouse-1", URL: os.Getenv("TELEMETRY_REPLICA_HTTP_1"), Native: net.JoinHostPort("127.0.0.1", options.replicaNativePort)},
-		{Name: "clickhouse-2", URL: os.Getenv("TELEMETRY_REPLICA_HTTP_2"), Native: net.JoinHostPort("::1", options.replicaNativePort)},
+	return []Server{
+		{Name: "clickhouse-1", URL: http1, Native: options.replicaNative[0]},
+		{Name: "clickhouse-2", URL: http2, Native: options.replicaNative[1]},
 	}
 }
 
@@ -56,7 +51,7 @@ func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 	}
 }
 
-func awaitServiceReplica(t testing.TB, server helper.Server) {
+func awaitServiceReplica(t testing.TB, server Server) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()

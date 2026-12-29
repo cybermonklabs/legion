@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// GitHubRepositoryTarget is the request location for exactly one GitHub repository.
 type GitHubRepositoryTarget struct {
 	owner, name string
 	locations   []string
@@ -39,7 +38,6 @@ func (t GitHubRepositoryTarget) Matches(owner, name string) bool {
 	return len(t.locations) == 1 && fold.EqualASCII(t.owner, owner) && fold.EqualASCII(t.name, name)
 }
 
-// GitHubInstallation is a broker-released GitHub installation token and its usable lifetime.
 type GitHubInstallation struct {
 	ID        int64     `json:"installation_id"`
 	Token     string    `json:"token"`
@@ -47,8 +45,6 @@ type GitHubInstallation struct {
 	GrantID   uuid.UUID `json:"-"`
 }
 
-// GitHubRepositoryGrant requests a profile for exactly target and takes only its direct,
-// structured installation release, never an account-wide or incomplete grant.
 func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile string, target GitHubRepositoryTarget) (GitHubInstallation, error) {
 	if profile == "" || len(target.locations) != 1 {
 		return GitHubInstallation{}, errors.New("a GitHub repository grant needs a profile and repository target")

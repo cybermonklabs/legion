@@ -20,16 +20,15 @@ import (
 // Delivery is one attempt GitHub recorded for the App's webhook
 // (`GET /app/hook/deliveries`). A redelivery is a new attempt under the original GUID.
 type Delivery struct {
-	ID          int64     `json:"id"`
-	GUID        string    `json:"guid"`
-	DeliveredAt time.Time `json:"delivered_at"`
-	Redelivery  bool      `json:"redelivery"`
-	Status      string    `json:"status"`
-	StatusCode  int       `json:"status_code"`
-	Event       string    `json:"event"`
-	// Action is empty for events that carry none (GitHub serves null).
-	Action       string `json:"action"`
-	RepositoryID int64  `json:"repository_id"`
+	ID           int64     `json:"id"`
+	GUID         string    `json:"guid"`
+	DeliveredAt  time.Time `json:"delivered_at"`
+	Redelivery   bool      `json:"redelivery"`
+	Status       string    `json:"status"`
+	StatusCode   int       `json:"status_code"`
+	Event        string    `json:"event"`
+	Action       string    `json:"action"`
+	RepositoryID int64     `json:"repository_id"`
 }
 
 // DeliveryPage is one page of the App webhook's attempts, newest first, and the link of the page
@@ -39,10 +38,8 @@ type DeliveryPage struct {
 	Next     string
 }
 
-// deliveriesPath is the App webhook's listing, under the client's API base.
 const deliveriesPath = "/app/hook/deliveries"
 
-// deliveriesPerPage is GitHub's largest page of the listing.
 const deliveriesPerPage = 100
 
 // ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
@@ -107,8 +104,6 @@ func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, e
 	return page, nil
 }
 
-// deliveriesCursor is the cursor link names, refused as ErrPageLink naming the link unless the
-// link names the deliveries listing at the client's API origin and base path, and a cursor.
 func (c *Client) deliveriesCursor(link string) (string, error) {
 	parsed, err := url.Parse(link)
 	if err != nil || !c.isAPIOrigin(parsed) || parsed.Path != strings.TrimSuffix(c.apiOrigin.Path, "/")+deliveriesPath {
@@ -161,23 +156,27 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
-// A held error is a limit already recorded for Scope in the limits every process shares
-// (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
-// limit has left, and Recorded is when that limit was last recorded.
+// Incomplete marks a refusal whose body GitHub cut off before its end. Body then holds only the
+// bytes that arrived, which are never GitHub's whole refusal: the error's text and Message leave
+// them out, and a reader that decides on Body or Status checks Incomplete first.
+//
+// A held error is a limit for Scope that the client read from the shared ledger or learned
+// from GitHub while a request waited for its REST permit: the request was never sent, Status
+// and Body are empty, Wait is the remaining hold, and Recorded identifies when it was learned.
 //
 // A held error's text names the limit by Scope and Recorded, never by Wait: a caller that keeps
 // the text and compares it with the last one (the architecture importer's one sync_failed event
 // per failure) reads one limit as one failure however much of it has passed, and a new or
 // extended limit as a new failure. Anything that needs the remaining wait reads Wait.
 type RateLimitError struct {
-	Status   int
-	Wait     time.Duration
-	Body     string
-	Scope    string
-	Held     bool
-	Recorded time.Time
-	// Wording from the provider's GraphQL error envelope or headers, never from query data.
-	wording string
+	Status     int
+	Wait       time.Duration
+	Body       string
+	Scope      string
+	Held       bool
+	Incomplete bool
+	Recorded   time.Time
+	wording    string
 }
 
 func (e *RateLimitError) Error() string {
@@ -188,20 +187,23 @@ func (e *RateLimitError) Error() string {
 	if e.Status/100 == 2 {
 		return withBody(limitAnswered(e.Status, e.Wait), e.wording)
 	}
+	if e.Incomplete {
+		return fmt.Sprintf("%s; GitHub cut its body off after %d bytes", limitAnswered(e.Status, e.Wait), len(e.Body))
+	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
 }
 
-// limitAnswered is the text of a limit GitHub answered with status and asked wait for, up to its
-// body: the head of a RateLimitError's text, and of the cause the client notes for such a limit
-// (failedAnswer).
 func limitAnswered(status int, wait time.Duration) string {
 	return fmt.Sprintf("rate-limited by GitHub (status %d), next request in %s", status, wait)
 }
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
-// Body of a 2xx GraphQL limit (responseMessage).
+// Body of a 2xx GraphQL limit (responseMessage), and for an Incomplete error's cut-off bytes.
 func (e *RateLimitError) Message() string {
+	if e.Incomplete {
+		return ""
+	}
 	return responseMessage([]byte(e.Body))
 }
 
@@ -220,18 +222,61 @@ func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
-// rateLimitAt is RateLimit with the wait read against now.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
 	limited, _ := classifyLimitAt(status, header, body, now)
 	return limited
 }
 
 func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
-	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+	kind, wait := classifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
 	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
+}
+
+func classifyLimit(status int, header http.Header, body []byte, now time.Time) (githubrate.LimitKind, time.Duration) {
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		body = limitText(body)
+	}
+	return githubrate.ClassifyLimit(status, header, body, now)
+}
+
+func limitText(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' && trimmed[0] != '[' {
+		return body
+	}
+	reader := json.NewDecoder(bytes.NewReader(body))
+	var text []byte
+	for {
+		token, err := reader.Token()
+		var syntax *json.SyntaxError
+		switch {
+		case errors.As(err, &syntax):
+			return body
+		case err != nil:
+			return append(text, unfinishedString(body[reader.InputOffset():])...)
+		}
+		if value, ok := token.(string); ok {
+			text = append(append(text, value...), '\n')
+		}
+	}
+}
+
+func unfinishedString(rest []byte) []byte {
+	rest = bytes.TrimLeft(rest, " \t\r\n:,")
+	if len(rest) == 0 || rest[0] != '"' {
+		return nil
+	}
+	partial := rest[1:]
+	for cut := len(partial); cut >= 0 && cut >= len(partial)-6; cut-- {
+		var text string
+		if json.Unmarshal(append(append([]byte{'"'}, partial[:cut]...), '"'), &text) == nil {
+			return []byte(text)
+		}
+	}
+	return nil
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -281,14 +326,13 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
 
-// graphQLRateLimitAt is GraphQLRateLimit with the wait read against now.
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
-	return readGraphQLLimitEvidence(body, status/100 == 2).pacingLimit(status, header, body, now)
+	return readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, now)
 }
 
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
-	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
+	if kind, wait := classifyLimit(status, header, body, now); kind != githubrate.NoLimit {
 		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
@@ -307,7 +351,7 @@ func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body [
 		return limited, true
 	case spent || exhausted:
 		return limited, false
-	default: // a Retry-After at 200, the one way past the check above with neither of those
+	default:
 		return limited, true
 	}
 }
@@ -317,21 +361,23 @@ type graphQLLimitEvidence struct {
 	wording string
 }
 
-// Decode only when there is a possible rate-limit marker, and classify only the provider's
-// error envelope. A repository can name those same markers under data.
-func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidence {
-	if !bytes.Contains(body, []byte(githubrate.GraphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
+func readGraphQLLimitEvidence(status int, body []byte) graphQLLimitEvidence {
+	keepWording := status/100 == 2
+	if !bytes.Contains(body, []byte(githubrate.GraphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) && !bytes.Contains(body, []byte(`\u`)) {
 		return graphQLLimitEvidence{}
 	}
 	var envelope struct {
-		Message string `json:"message"`
-		Errors  []struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"errors"`
+		Message string              `json:"message"`
+		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		return graphQLLimitEvidence{}
+		if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && githubrate.NamesSecondaryLimit(limitText(body)) {
+			return graphQLLimitEvidence{kind: githubrate.SecondaryLimit}
+		}
+		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
+		if envelope.Message == "" && len(envelope.Errors) == 0 {
+			return graphQLLimitEvidence{}
+		}
 	}
 	var evidence graphQLLimitEvidence
 	var parts []string
@@ -362,6 +408,80 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 	return evidence
 }
 
+type graphQLErrorEntry struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+func cutOffGraphQLEnvelope(body []byte) (message string, entries []graphQLErrorEntry) {
+	reader := json.NewDecoder(bytes.NewReader(body))
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return "", nil
+	}
+	for {
+		key, err := reader.Token()
+		name, named := key.(string)
+		if err != nil || !named {
+			return message, entries
+		}
+		if name != "errors" {
+			var member json.RawMessage
+			if err := reader.Decode(&member); err != nil {
+				return message, entries
+			}
+			var text string
+			if name == "message" && json.Unmarshal(member, &text) == nil {
+				message = text
+			}
+			continue
+		}
+		if open, err := reader.Token(); err != nil || open != json.Delim('[') {
+			return message, entries
+		}
+		for reader.More() {
+			entry, whole := cutOffGraphQLEntry(reader)
+			if whole || entry != (graphQLErrorEntry{}) {
+				entries = append(entries, entry)
+			}
+			if !whole {
+				return message, entries
+			}
+		}
+		if closed, err := reader.Token(); err != nil || closed != json.Delim(']') {
+			return message, entries
+		}
+	}
+}
+
+func cutOffGraphQLEntry(reader *json.Decoder) (graphQLErrorEntry, bool) {
+	var entry graphQLErrorEntry
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return entry, false
+	}
+	for reader.More() {
+		key, err := reader.Token()
+		if err != nil {
+			return entry, false
+		}
+		var value json.RawMessage
+		if err := reader.Decode(&value); err != nil {
+			return entry, false
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			continue
+		}
+		switch key {
+		case "type":
+			entry.Type = text
+		case "message":
+			entry.Message = text
+		}
+	}
+	_, err := reader.Token()
+	return entry, err == nil
+}
+
 func (e graphQLLimitEvidence) limitWording(header http.Header) string {
 	if e.wording != "" {
 		return e.wording
@@ -375,12 +495,8 @@ func (e graphQLLimitEvidence) limitWording(header http.Header) string {
 	return strings.Join(parts, "; ")
 }
 
-// limitHeaders are the headers GitHub names a GraphQL limit with, as its documentation spells
-// them.
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
-// limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
-// reading.
 func (c *Client) limitNow() time.Time {
 	return c.limitClock.Now()
 }
@@ -403,8 +519,6 @@ func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
-// shownBodyRunes is how many runes of GitHub's text a line or an error shows (ShownBody): the
-// start of the text, where GitHub writes the `message` of a refusal, in a line of bounded length.
 const shownBodyRunes = 512
 
 // ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
@@ -448,17 +562,6 @@ func ShownBody[Body ~string | ~[]byte](body Body) string {
 	return head
 }
 
-// shownErrMost is the longest text ShownErr answers, 4,414 bytes: two texts as ShownBody shows
-// them, and 256 bytes for the words of the error's type around them. A text ShownBody shows is at
-// most 2,079 bytes: shownBodyRunes runes of at most utf8.UTFMax bytes each, and `… (<n> bytes)`
-// for the largest n, 9223372036854775807 (math.MaxInt64). The text of each type that ShownErr cuts
-// the fields of holds at most two cut fields: a url.Error's URL and its cause, a time.ParseError's
-// Value and ValueElem or its Value and Message, and a json.UnmarshalTypeError's literal. In the
-// usual case, the text is inside the bound and still names each field and reason. A field that
-// the text escapes can make the text longer. Package time writes each byte below 0x20 or past
-// ASCII as \xNN and puts a \ before each " and \, and a url.Error quotes its URL with %q. ShownErr
-// cuts whole each error whose text is still longer after it cuts the fields (shownErr), so no
-// answer passes the bound, whatever field is long.
 const shownErrMost = 2*(shownBodyRunes*utf8.UTFMax+len("… (9223372036854775807 bytes)")) + 256
 
 // ShownErr is err as the errors of this package show it, cut once where it enters such an error,
@@ -511,11 +614,6 @@ func ShownErr(err error) error {
 	return shown
 }
 
-// shownErr is ShownErr(err), and cut is whether shown is an error other than err. shown starts as
-// err, and the nil case answers nil and false. The case of each type whose fields it cuts
-// replaces shown only where it cuts a field, and every such case ends at the check of shownErrMost
-// after the switch. The *url.Error case reads cut for its cause and never compares two errors,
-// since == panics on two errors of one type that Go cannot compare.
 func shownErr(err error) (shown error, cut bool) {
 	shown = err
 	switch e := err.(type) {
@@ -534,8 +632,6 @@ func shownErr(err error) (shown error, cut bool) {
 			shown, cut = &c, true
 		}
 	case *json.UnmarshalTypeError:
-		// at is where the literal starts: after the kind and its space, or at 0 where Value has no
-		// space.
 		at := strings.IndexByte(e.Value, ' ') + 1
 		if literal := ShownBody(e.Value[at:]); literal != e.Value[at:] {
 			c := *e
@@ -555,9 +651,6 @@ func shownErr(err error) (shown error, cut bool) {
 	return shown, cut
 }
 
-// shownError is an error ShownErr cut whole: text is, as ShownBody shows it, err's text, or the
-// text of err with its fields cut where that text is longer than shownErrMost. ShownErr makes the
-// text once, when it makes the error. Unwrap is err.
 type shownError struct {
 	err  error
 	text string
@@ -592,7 +685,7 @@ func (e *shownError) Temporary() bool {
 // with no credential. The status alone says what went wrong, an answer other than the one its
 // reader expected, so no marker stands in for the body, and every text that carries no body has
 // the one shape. Every error of this package that words such an answer words it so, and so does
-// any other package's (cireconcile's query).
+// any other package's (cmd/dispatch's merge-state query, mergebotgithub's land writes).
 func StatusText[Body string | []byte](status int, body Body) string {
 	head := "status " + strconv.Itoa(status)
 	if status/100 == 2 {
@@ -601,11 +694,6 @@ func StatusText[Body string | []byte](status int, body Body) string {
 	return withBody(head, body)
 }
 
-// withBody is head, then `: ` and body as ShownBody shows it when body is not empty: the one rule
-// of every text of an answer this package words (StatusText, RateLimitError, failedAnswer). An
-// answer with no body ends at its head, since a loop notes such a text as it is and GET /healthz
-// serves it as a read's cause, where a `: ` with nothing after it says nothing. A body is bounded
-// because a response may hold 1 MiB, and a line that logs the text writes it whole.
 func withBody[Body string | []byte](head string, body Body) string {
 	if len(body) == 0 {
 		return head
@@ -622,7 +710,6 @@ func CheckResponse(status int, header http.Header, body []byte) error {
 	return checkStatus(status, body)
 }
 
-// checkStatus checks a response that has already been classified for rate limits.
 func checkStatus(status int, body []byte) error {
 	if status == http.StatusOK {
 		return nil

@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1Issues = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerIssueCreator},
 	Sight:   sightOpenOnly,
 	Description: fmt.Sprintf("Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over %d characters is 400 CAP_EXCEEDED. "+
 		"unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is "+
@@ -60,17 +60,12 @@ var _ = declareRoute(routeDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler:   (*server).createIssue,
-	Successor: successorIs(http.MethodPost, "/issues"),
-	// The issue create is the one write of a project's own objects whose project its address
-	// does not name: createIssue reads it from the body and makes the check itself.
+	Handler:    (*server).createIssue,
+	Successor:  successorIs(http.MethodPost, "/issues"),
 	WriteClass: scopeProjectInBody,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
-		// A ref whose external issue already has a Dispatch issue answers that issue, 200.
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
-		// A 409 is a possible duplicate, or a create under a closed parent that a closed issue of a
-		// project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists holds (parent_status_rule.go).
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: issueDuplicateError{}},
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},

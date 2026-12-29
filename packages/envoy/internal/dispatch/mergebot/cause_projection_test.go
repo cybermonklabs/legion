@@ -69,7 +69,6 @@ func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) 
 const (
 	bazelBuildFailureStart = `{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"build"}}
 `
-	// Bazel omits success when false, as in the captured TargetCompleted in tools/bazelci/bep.
 	bazelFailedCompletion = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"k8"}}},"children":[{"actionCompleted":{"label":"//:bad","primaryOutput":"bad.out"}}],"completed":{"failureDetail":{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
 `
 	bazelBuildFailureFinish = `{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
@@ -238,8 +237,6 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			if file != nil {
 				file.OOMKills = &OOMKills{Machine: new(0)}
 			}
-			// The GitHub artifact adapter supplies no file when the stream is cut. A file
-			// without inputs must not cause either route to call Changes on this reader.
 			reads := bazelRunFailures{failures: RunFailures{Jobs: []FailedJob{{
 				Name: CICheck, Evidence: FailedTargetEvidence{File: file},
 			}}}}
@@ -251,7 +248,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{})
+			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,5 +265,30 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBaseDispatchRequiresReadableNonExecutionInputs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		inputs   string
+		eligible bool
+	}{
+		{`{}`, true},
+		{`{"request_id":"r","migration-base":"previous","fresh":false,"daily-comparison":"false","job":"","two-builds-previous":""}`, true},
+		{`{"fresh":true}`, false},
+		{`{"fresh":"true"}`, false},
+		{`{"daily-comparison":true}`, false},
+		{`{"job":"ci"}`, false},
+		{`{"two-builds-previous":"previous"}`, false},
+		{`{"job":null}`, false},
+		{`{"new-input":false}`, false},
+		{``, false},
+		{`null`, false},
+		{`[]`, false},
+	} {
+		if got := eligibleMainInputs(json.RawMessage(tc.inputs)); got != tc.eligible {
+			t.Errorf("inputs %q: eligible = %t, want %t", tc.inputs, got, tc.eligible)
+		}
 	}
 }

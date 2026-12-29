@@ -1,7 +1,6 @@
-package main
+//go:build testhooks
 
-// The log lines an unchanged heartbeat writes, read at Info as the listener's one logger writes
-// them, and the edge listener the heartbeat rows register at.
+package main
 
 import (
 	"encoding/json"
@@ -25,20 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAnUnchangedHeartbeatLogsNoInfoLine reads the listener's log at Info, its routes' lines and
-// its stores' (the interest and role claim registry's, the session registry's and the
-// known-session store's, which main hands the same logger, store.WithLogger), each into a buffer
-// the race detector reads safely (logtest.Buffer). A full registration writes its one Info line,
-// listener subscribe; an unchanged heartbeat writes no Info line about its session in three rows: a
-// plain heartbeat, a heartbeat whose renewal loses its compare-and-swap to a claim another process
-// of the session landed under it (store.Registry's dropped-renewal line), and a heartbeat on an
-// edge listener whose role claim view cannot be served, so its release of the roles of other
-// projects scans the role bucket (store.Registry's scan line). Each row requires its heartbeat to
-// take the unchanged path by registerBody's two oracles, and that the event its row is about
-// happened: the renewal's one conditional update lost to the claim that now stands, and the scan's
-// read of the role bucket on the wire.
 func TestAnUnchangedHeartbeatLogsNoInfoLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -56,16 +44,12 @@ func TestAnUnchangedHeartbeatLogsNoInfoLine(t *testing.T) {
 	}
 }
 
-// heartbeatLogs are the two logs of one listener a row reads: its routes' (the delivery harness's,
-// listenerDeliveryHarness.logs) and its stores', each at Info.
 type heartbeatLogs struct {
 	routes, stores *logtest.Buffer
 }
 
-// mark is where each log ends now.
 func (l heartbeatLogs) mark() [2]int { return [2]int{l.routes.Len(), l.stores.Len()} }
 
-// infoSince is every line the logs took past from that is written at Info and names sessionID.
 func (l heartbeatLogs) infoSince(from [2]int, sessionID string) []string {
 	var lines []string
 	for index, logs := range []*logtest.Buffer{l.routes, l.stores} {
@@ -82,8 +66,6 @@ func (l heartbeatLogs) infoSince(from [2]int, sessionID string) []string {
 	return lines
 }
 
-// storesLogged is what a listener's stores are opened with so each writes its lines at Info into
-// logs, as main hands them its one logger (logging.Logger.Slog).
 func storesLogged(logs io.Writer) causeRigConfig {
 	logger := logging.NewWithWriter("test", logs).Slog()
 	return causeRigConfig{
@@ -93,8 +75,6 @@ func storesLogged(logs io.Writer) causeRigConfig {
 	}
 }
 
-// requireOneSubscribeLine fails the row unless logs took, past from, exactly one Info line naming
-// sessionID, the registration's own listener subscribe.
 func requireOneSubscribeLine(t *testing.T, logs heartbeatLogs, from [2]int, sessionID, what string) {
 	t.Helper()
 	lines := logs.infoSince(from, sessionID)
@@ -103,7 +83,6 @@ func requireOneSubscribeLine(t *testing.T, logs heartbeatLogs, from [2]int, sess
 	}
 }
 
-// requireNoInfoLine fails the row unless logs took, past from, no Info line naming sessionID.
 func requireNoInfoLine(t *testing.T, logs heartbeatLogs, from [2]int, sessionID, what string) {
 	t.Helper()
 	if lines := logs.infoSince(from, sessionID); len(lines) > 0 {
@@ -111,7 +90,6 @@ func requireNoInfoLine(t *testing.T, logs heartbeatLogs, from [2]int, sessionID,
 	}
 }
 
-// logsRowPlain is the row of a plain heartbeat, and of the full registration before it.
 func logsRowPlain(t *testing.T) {
 	stores := &logtest.Buffer{}
 	c := newCauseCase(t, storesLogged(stores))
@@ -128,9 +106,6 @@ func logsRowPlain(t *testing.T) {
 	}
 }
 
-// logsRowRenewalRaced is the row of a heartbeat whose renewal of the session's claim loses its one
-// conditional update to a claim another process of the session landed after the renewal read the
-// record (racingRoleClaimUpdate), which the renewal drops (store.Registry.renewRoleClaim).
 func logsRowRenewalRaced(t *testing.T) {
 	const role = "heartbeat-logs-raced"
 	stores := &logtest.Buffer{}
@@ -161,8 +136,6 @@ func logsRowRenewalRaced(t *testing.T) {
 		t.Fatalf("encode the claim that wins the race: %v", err)
 	}
 	racing := &racingRoleClaimUpdate{KeyValue: roleKV}
-	// The hook runs inside the renewal's bucket call, on bus.BoundedOn's goroutine, so a failure
-	// there is reported and the call goes on.
 	racing.beforeFirstUpdate = func(kv natsgo.KeyValue) {
 		if _, err := kv.Put(key, record); err != nil {
 			t.Errorf("land the claim that wins the race: %v", err)
@@ -182,11 +155,58 @@ func logsRowRenewalRaced(t *testing.T) {
 	requireNoInfoLine(t, logs, from, s.id, what)
 }
 
-// logsRowEdgeScan is the row of a heartbeat on an edge listener whose role claim view cannot be
-// served (refuseRoleClaimView), so the release of the session's claims of roles of other projects
-// that every edge registration runs falls back to a scan of the role bucket
-// (store.Registry.ReleaseRefusedRoleClaims). The scan reads the bucket through a consumer of its
-// own, whose create the row's wire reads.
+// TestARenewalRefusedAsSupersededLogsTheStandingClaimsEpochOnBothPaths reads the line the
+// registration route writes of each renewal it was refused as superseded, which both paths write
+// from the one LogEvent call, at the path's level. The session's process holds a role whose claim
+// carries epoch E, and each registration states E-1 for it. On the full path the answer refuses
+// the role superseded, and exactly one Info line says so, carrying the epoch the registration
+// stated (stated_holder_epoch, E-1) and the epoch of the claim that refused it (holder_epoch, E).
+// On the unchanged path the answer still refuses it, and no Info line names the session: that
+// path writes the line at Debug (registrationLogLevel), which this logger does not keep.
+func TestARenewalRefusedAsSupersededLogsTheStandingClaimsEpochOnBothPaths(t *testing.T) {
+	t.Parallel()
+	const role = "heartbeat-logs-superseded"
+	stores := &logtest.Buffer{}
+	c := newCauseCase(t, storesLogged(stores))
+	logs := heartbeatLogs{routes: c.a.harness.logs, stores: stores}
+	s := newCauseSession(t, "logs_superseded", "notifications.team.logs")
+	s.body = s.body.with("client_instance_id", holdingProcess)
+	c.register(t, s, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.a.postOK(t, "/v1/roles/set", string(claim))
+	standing := epochLeaderClaim(t, c.a.harness.registry, role)
+	if standing.HolderSessionID != s.id || standing.ClientInstanceID != holdingProcess || standing.HolderEpoch() <= 1 {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", standing, role, s.id, holdingProcess)
+	}
+	stated := standing.HolderEpoch() - 1
+	s.body = s.body.with("holder_epochs", map[string]uint64{role: stated})
+	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
+
+	before := len(supersededRenewalLines(t, c.a, s.id))
+	what := fmt.Sprintf("the full registration stating epoch %d for %s", stated, role)
+	answer := c.register(t, s, what, wantFullPath)
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v", what, refusals, superseded)
+	}
+	if lines := supersededRenewalLines(t, c.a, s.id)[before:]; len(lines) != 1 || lines[0].Level != "INFO" ||
+		lines[0].Stated == nil || *lines[0].Stated != stated || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != standing.HolderEpoch() {
+		t.Errorf("%s wrote the lines %q, want exactly one at INFO carrying stated_holder_epoch %d and holder_epoch %d, the epoch of the claim that refused it",
+			what, lines, stated, standing.HolderEpoch())
+	}
+
+	from := logs.mark()
+	what = fmt.Sprintf("the unchanged heartbeat stating epoch %d for %s", stated, role)
+	answer = c.register(t, s, what, wantUnchangedPath)
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v", what, refusals, superseded)
+	}
+	requireNoInfoLine(t, logs, from, s.id, what)
+}
+
 func logsRowEdgeScan(t *testing.T) {
 	url := testnats.URL(t)
 	stores := &logtest.Buffer{}
@@ -222,11 +242,6 @@ func logsRowEdgeScan(t *testing.T) {
 	requireNoInfoLine(t, logs, from, s.id, what)
 }
 
-// newEdgeHeartbeatRig is an edge listener serving PRIV (newEdgeRigServingOn) on the server at url,
-// with what the heartbeat rows read of it: its known-session store, opened as main opens one, its
-// own productionCheckCounters, read through the registry it answers, and its stores' lines at Info
-// in stores. One that owns keeps its machine's durable binding, which an edge rig takes as it is
-// built; one that does not gives it back at once, before any session registers.
 func newEdgeHeartbeatRig(t *testing.T, url string, owns bool, stores io.Writer) (*edgeRig, *metrics.Registry) {
 	t.Helper()
 	client := relayRigClient(t, url)
@@ -245,10 +260,6 @@ func newEdgeHeartbeatRig(t *testing.T, url string, owns bool, stores io.Writer) 
 	return rig, met
 }
 
-// edgeRegistration sends s's body as its registration through rig's whole stack under token, and
-// requires want of it by registerBody's two oracles, the registration counter by path on met and
-// the CONSUMER.INFO of s's consumer the wire carried while it ran. It answers the registration's
-// answer and the wire's log length when the registration began.
 func edgeRegistration(t *testing.T, rig *edgeRig, met *metrics.Registry, wire *causeWire, s *causeSession, token, what string, want causeWant) (subscribeAnswer, int) {
 	t.Helper()
 	body := s.encoded(t, s.body)

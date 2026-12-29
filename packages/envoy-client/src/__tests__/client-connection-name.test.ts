@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import { clientBuild, clientConnectionName, natsConnectionOptions } from "../nats-connection";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
 
@@ -30,6 +30,7 @@ test("the connection name the server sees ends with the build-commit stamp's bui
   expect(hub.answered.map((a) => a.name)).toEqual([`omp-ses_name legion@${COMMIT}`]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a plugin with no stamp names its release's version, and one run from source names no build", () => {
   const missing = join(makeDirectory(), "build-commit");
   expect(clientBuild(missing, { name: "@sjawhar/claude-envoy", version: "6.0.0" })).toBe(

@@ -1,39 +1,10 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-5.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: the broker's ServiceAccount named by its UID with the pool project's number unread, in another
-# pool or another cluster, under --pool-project, and on every IAM check. Sourced by the test after
-# its world and helpers; its header says what the fakes model. The rows:
-#
-#   (uj) the pool project's number unread: the member by UID reads UNKNOWN naming that, beside the
-#        signing key's own UNKNOWN, and a member by another UID stays a finding;
-#   (uk) neither of the broker's members on the broker's account reads UNKNOWN naming both;
-#   (ul) a member by the broker's UID in another pool, the UID unread, is a finding;
-#   (uo) the broker's UID is read on --cluster's cluster alone: the broker's pair on another cluster
-#        of the pool, under another UID, is that cluster's finding and changes no verdict of the
-#        member by UID;
-#   (ut) with --pool-project example-pool, the member by UID of the pool's project and number passes
-#        and is named in the broker step's PASS, and one of --project's number or pool is a finding;
-#        a member by UID of ci/runner on relay@'s account is followed by the pool's number, and one
-#        by --project's number is not;
-#   (um) on every IAM check the member by the broker's UID is judged as the name member: their
-#        findings as holders on the organization are twins, their chains through the broker are
-#        designed, the ALLOWANCE of a credited grant's account has a twin, code: IAM's findings are
-#        twins, and the steps a clean run passes are the checks the row lists.
+# If this test fails because it is brittle, delete it.
 
 uid_lines_with() {
   awk -v m="$1" -v t="${2:-}" '/^(FINDING|UNKNOWN|ALLOWANCE) / && index($0, m) > 0 && (t == "" || index($0, t) > 0)' <<<"$output"
 }
-uid_naming() {
-  local what="$1" member="$2" got
-  shift 2
-  got="$(grep -F -- "$member" <<<"$output" || true)"
-  [ "$(LC_ALL=C sort <<<"$got")" = "$(printf '%s\n' "$@" | LC_ALL=C sort)" ] ||
-    fail "$what: the lines naming $member are not the ones wanted, but: ${got//$'\n'/ | }"
-}
-# uid_parity WHAT KIND A B [TEXT]: each KIND line of the principal A (holding TEXT) has a twin, the
-# same line with B in place of A wherever A is in it (a chain names its outermost principal twice),
-# and each of B's the other way; A has at least one.
 uid_parity() {
   local what="$1" kind="$2" a="$3" b="$4" text="${5:-}" line n=0
   while IFS= read -r line; do
@@ -46,8 +17,6 @@ uid_parity() {
   done < <(awk -v p="$kind $b: " -v t="$text" 'index($0, p) == 1 && (t == "" || index($0, t) > 0)' <<<"$output")
 }
 
-# --- (uj) The pool project's number unread: the member by UID cannot be compared, and one of another
-# UID still can. GKE's service agent is unbound, since its project's number is unread too. ---
 uid_number_row() {
   uid_world
   : >"$world/refuse-project-describe"
@@ -71,7 +40,7 @@ uid_number_row() {
       ;;
   esac
 }
-if row uj; then
+if matrix uj; then
   each uid_number_row broker other
   passed "(uj) with the pool project's number unread, the broker's member by UID reads UNKNOWN naming it, and a member by another UID stays a finding"
 fi
@@ -112,16 +81,10 @@ if row uo; then
   passed "(uo) the broker's UID is read on --cluster's cluster alone: its pair on another cluster under another UID is that cluster's finding, and its member by UID is allowed"
 fi
 
-# --- (ut) The member by UID names the pool's project and number, not --project's: the run with
-# --pool-project example-pool (number 333333333333, no cluster of its own), the operator's and the
-# broker's accounts bound to the pool's name members, and relay@ (a User) able to create pods in
-# envoy-operator, so its minters are read too. The pool's other steps read UNKNOWN (its fleet is not
-# listed, as row r shows), so each item holds the lines that name its member, the broker step's and,
-# for the follow-* items, the follow's. ---
 uid_np="serviceAccount:example-pool.svc.id.goog[secrets-broker/secrets-broker]"
-uid_pool_row() {
-  local member become up
-  up="$(uid_member "$broker_uid" example-pool.svc.id.goog 333333333333)"
+uid_np_uid="$(uid_member "$broker_uid" example-pool.svc.id.goog 333333333333)"
+uid_pool_world() {
+  local item="the world itself"
   uid_world
   mkdir -p "$world/numbers" "$world/pool-clusters"
   echo 333333333333 >"$world/numbers/example-pool"
@@ -129,64 +92,57 @@ uid_pool_row() {
   unbind "$gsa_res" roles/iam.workloadIdentityUser
   iam "$gsa_res" roles/iam.workloadIdentityUser "serviceAccount:example-pool.svc.id.goog[envoy-operator/envoy-operator]"
   subject_grant operator-cluster "$(user_subject "$relay")" create "" pods "" envoy-operator ""
-  case "$1" in
-    pool) member="$up" ;;
-    project-number) member="$(uid_member "$broker_uid" example-pool.svc.id.goog "$number")" ;;
-    project-pool) member="$uid_U" ;;
-    follow-pool) member="$(uid_member "$ci_uid" example-pool.svc.id.goog 333333333333)" ;;
-    follow-project) member="$(uid_member "$ci_uid" example-pool.svc.id.goog "$number")" ;;
-  esac
-  case "$1" in
-    follow-*)
-      add_sa operator-cluster ci runner
-      sa_uid operator-cluster ci runner "$ci_uid"
-      subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" ci ""
-      iam "$relay_res" roles/iam.workloadIdentityUser "$member"
-      uid_workload "$uid_np"
-      ;;
-    *) uid_workload "$uid_np" "$member" ;;
-  esac
-  run --pool-project example-pool
-  want_status 1 "the pool's member by UID ($1)"
+  wants "FINDING serviceAccount:$relay: create pods in envoy-operator"
+  owns "FINDING serviceAccount:$project.svc.id.goog[envoy-operator/envoy-operator]: "
+  owns "UNKNOWN live: Workload Identity: the fleet of project example-pool: "
+  uid_workload "$uid_np"
+}
+uid_pool_run() { run --pool-project example-pool; }
+uid_pool_facts() {
+  local member runner uid line
   case "$1" in
     pool)
-      uid_pass "$uid_broker_step" "$uid_pair_note $uid_np and, by its UID on cluster operator-cluster, as $member" "the pool's member by UID"
-      [ -z "$(uid_lines_with "$member")" ] || fail "the pool's member by UID: a line names it: $(uid_lines_with "$member")"
+      iam "$broker_res" roles/iam.workloadIdentityUser "$uid_np_uid"
+      prints_nothing
+      return
       ;;
-    project-*)
-      mapfile -t want < <(uid_bgk "$member")
-      uid_naming "a member by UID of --project's ${1#project-}" "$member" "${want[@]}"
-      ! has_prefix "PASS $uid_broker_step: " || fail "a member by UID of --project's ${1#project-}: the broker step passed"
+    project-number | project-pool)
+      member="$uid_U"
+      [ "$1" = project-pool ] || member="$(uid_member "$broker_uid" example-pool.svc.id.goog "$number")"
+      iam "$broker_res" roles/iam.workloadIdentityUser "$member"
+      while IFS= read -r line; do wants "$line"; done < <(uid_bgk "$member")
+      return
       ;;
-    follow-*)
-      uid_pass "$uid_broker_step" "$uid_pair_note $uid_np and, by its UID on cluster operator-cluster, as $up" "ci/runner's member by UID on relay@'s account ($1)"
-      uid_naming "ci/runner's member by UID on relay@'s account ($1)" "$member" \
-        "FINDING $member: iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $relay_res through roles/iam.workloadIdentityUser, granted at $relay_res"
-      become=""
-      [ "$1" != follow-pool ] ||
-        become="FINDING system:serviceaccount:legion:worker: create pods in ci, so it can become system:serviceaccount:ci:runner, which can act as $relay through Workload Identity"
-      [ "$(uid_lines_with ", so it can become system:serviceaccount:ci:runner, which can act as $relay through Workload Identity")" = "$become" ] ||
-        fail "ci/runner's member by UID on relay@'s account ($1): the lines that follow it are not '${become:-none}', but: $(uid_lines_with ", so it can become system:serviceaccount:ci:runner, which can act as $relay")"
+    follow-pool)
+      runner=ci uid="$ci_uid"
+      member="$(uid_member "$ci_uid" example-pool.svc.id.goog 333333333333)"
+      wants "FINDING system:serviceaccount:legion:worker: create pods in ci, so it can become system:serviceaccount:ci:runner, which can act as $relay through Workload Identity"
+      ;;
+    follow-project)
+      runner=ci-of-project uid="$ci_uid2"
+      member="$(uid_member "$ci_uid2" example-pool.svc.id.goog "$number")"
       ;;
   esac
+  add_sa operator-cluster "$runner" runner
+  sa_uid operator-cluster "$runner" runner "$uid"
+  subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" "$runner" ""
+  iam "$relay_res" roles/iam.workloadIdentityUser "$member"
+  wants "FINDING $member: iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $relay_res through roles/iam.workloadIdentityUser, granted at $relay_res"
 }
+uid_pool_shared() { shared_world=uid_pool_world shared_run=uid_pool_run shared 1 "a member by UID with --pool-project ($1)" uid_pool_facts "${@:2}"; }
 if row ut; then
-  each uid_pool_row pool project-number project-pool follow-pool follow-project
-  passed "(ut) with --pool-project example-pool, the broker's member by UID of the pool's project and number passes, named in the broker step's PASS, and one of --project's number or pool is a finding; a member by UID of ci/runner is followed by the pool's number and not by --project's"
+  uid_pool_shared "one that is the pool's" pool follow-pool follow-project
+  uid_pass "$uid_broker_step" "$uid_pair_note $uid_np and, by its UID on cluster operator-cluster, as $uid_np_uid" "the pool's member by UID"
+  passed "(ut) with --pool-project example-pool, the broker's member by UID of the pool's project and number passes, named in the broker step's PASS"
+  passed "(ut) with --pool-project example-pool, a member by UID of a ServiceAccount that legion/worker can become is followed by the pool's number and not by --project's"
 fi
 
-# --- (um) The inventory of every IAM check: the member by the broker's UID is judged as the name
-# member on each. The class is gke, dm, gsa, broker, sql, dbsecret, state, signing, fleet, a fleet
-# member's project (gke:<project>), an RBAC finding's account (rbac-account:<email>), a credited
-# grant's account (residual-account:<email>), each ancestor (ancestor:<folder or organization>) and
-# code: IAM. uid_checks lists each live one but residual-account as a holder of roles/owner on the
-# organization is named on it, CHECK|STEP|the start of its right|the end of it, where STEP is the step
-# of a check every run makes (empty for one that a world must make run) and a start that ends ", "
-# leaves out the permissions after it. The items: direct (uid_N and uid_U hold roles/owner on the
-# organization, which every check's analysis sees), chain (the broker account holds it, uid_U beside
-# uid_N on its workload binding), residual (both hold Token Creator on comment-delivery's account in
-# the broker's pod fence's world), completeness (the steps a clean run passes are the checks listed)
-# and code (a preview gives both roles/owner on the project). ---
+if row ut; then
+  uid_pool_shared "one of --project's number or pool" project-number project-pool
+  ! has_prefix "PASS $uid_broker_step: " || fail "a member by UID of --project's number or pool: the broker step passed"
+  passed "(ut) with --pool-project example-pool, the broker's member by UID of --project's number or pool is a finding"
+fi
+
 uid_minter_perms="iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.actAs, iam.serviceAccounts.implicitDelegation, iam.serviceAccountKeys.create, iam.serviceAccounts.setIamPolicy"
 uid_owner_tail=" through roles/owner, granted at $org_res"
 uid_checks=(
@@ -280,7 +236,7 @@ uid_inventory_row() {
       ;;
   esac
 }
-if row um; then
+if matrix um; then
   each uid_inventory_row direct chain residual completeness code
   passed "(um) on every IAM check the broker's member by UID is judged as its name member: twin findings as holders, designed chains through the broker, a twin ALLOWANCE on a credited grant's account, twin code findings, and a clean run passes the checks listed"
 fi

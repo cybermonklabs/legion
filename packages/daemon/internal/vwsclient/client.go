@@ -1,6 +1,3 @@
-// Package vwsclient is Legion's client of vwsd's pod sockets (lattice.vws.v1): the admin socket
-// `workspace-init provision --virtual` asks for the sidecar's state and mounts the issue's
-// workspace through, and the path of the record socket jj's vws working copy reads changes from.
 package vwsclient
 
 import (
@@ -16,36 +13,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// RunDir is the directory a virtual-mode pod's vwsd serves its sockets in, on the `vws` volume the
-// sidecar, workspace-init and the roles mount at /vws.
 const RunDir = "/vws/run"
 
-// maxFrame bounds the length of an answer the client reads. A status answer lists one entry for
-// each mount, and a mount answer is a few numbers, so no answer vwsd sends comes near it; a length
-// past it is refused before a byte of its body is read.
 const maxFrame = 1 << 20
 
-// Client calls vwsd's admin socket in one run directory, one request per connection, each message
-// a 4-byte big-endian length and then an Envelope.
 type Client struct {
 	run string
 }
 
-// New is the client of the vwsd that serves its sockets in run (RunDir in a pod).
 func New(run string) *Client { return &Client{run: run} }
 
-// RecordSocket is the socket jj's vws working copy reads a workspace's record of changes from
-// (`jj workspace add --vws-record`).
 func (c *Client) RecordSocket() string { return filepath.Join(c.run, "record.sock") }
 
-// AdminDir is the directory of the run directory that holds the admin socket, and nothing else:
-// role-init hides that directory from every role (internal/launcher's hideAdminSocket), and a
-// mount over the socket file itself would go when vwsd unlinks it on a restart.
 const AdminDir = "admin"
 
 func (c *Client) adminSocket() string { return filepath.Join(c.run, AdminDir, "admin.sock") }
 
-// Error is an Error vwsd answered in place of a result.
 type Error struct {
 	Code    vwsv1.Error_Code
 	Message string
@@ -53,8 +36,6 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("vwsd answered %s: %s", e.Code, e.Message) }
 
-// Status is the sidecar's state: READY, or UNAVAILABLE with the first step of its start that
-// failed.
 func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
 	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Status{Status: &vwsv1.StatusRequest{}}})
 	if err != nil {
@@ -67,8 +48,6 @@ func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
 	return status, nil
 }
 
-// Mount has vwsd mount request's workspace: the commit's tree as the lower layer, an empty upper
-// directory, and the overlay at the workspace path.
 func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1.MountResult, error) {
 	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Mount{Mount: request}})
 	if err != nil {
@@ -81,9 +60,6 @@ func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1
 	return mounted, nil
 }
 
-// call sends request on a connection of its own to the admin socket and reads the one answer, a
-// Response or an Error (Error). ctx ends the dial and, through the connection's close, any read or
-// write it is waiting in.
 func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Response, error) {
 	socket := c.adminSocket()
 	var dialer net.Dialer
@@ -111,7 +87,6 @@ func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Respo
 	return response, nil
 }
 
-// exchange writes envelope as one frame on conn and reads one frame back.
 func exchange(conn io.ReadWriter, envelope *vwsv1.Envelope) (*vwsv1.Envelope, error) {
 	body, err := proto.Marshal(envelope)
 	if err != nil {

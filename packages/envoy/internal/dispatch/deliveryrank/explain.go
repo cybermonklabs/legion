@@ -7,11 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// rankExplanation retains the solver's graph only for an across-project answer. Paths and
-// transitive input sets are materialized directly into that answer, not for Load or LoadEach.
 type rankExplanation struct {
 	inputs map[string]*rankInput
-	done   map[string][]string // Readable done dependents of each input, one stored link away.
+	done   map[string][]string
 }
 
 func (explanation *rankExplanation) readDone(ctx context.Context, tx pgx.Tx, readable Readable) error {
@@ -72,8 +70,6 @@ func (explanation *rankExplanation) describe(entry *OrderEntry) {
 	if !entry.Inherits {
 		return
 	}
-	// The solver has already chosen the ultimate source. Among lenders that pass that same
-	// source, key bytes choose a stable explanation only; they never affect rank comparison.
 	for input := root; input.base.Issue != entry.RankSource; {
 		var next *rankInput
 		for _, lender := range input.lenders {

@@ -162,7 +162,6 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
   ).toBeInViewport();
   await expectDraftAndPlace(left, secondDraft, secondPlace);
 
-  // Both panes mark replies read, even though only the left pane holds the keyboard.
   await left.focus();
   await expect(page).toHaveTitle(second.name);
   const firstReply = "First pane's stored reply.";
@@ -186,11 +185,9 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
   await expectPane(right, first);
   await expect(page).toHaveURL(liveAddress(second, first));
   await page.goBack();
-  // The Inbox can select a new reply and update its query once Back returns there.
   await expect(page).toHaveURL((url) => url.pathname === "/");
   await expect(column).toHaveCount(0);
 
-  // A standalone address opens one pane. An ordinary rail click here would restore the split.
   await page.goto(liveAddress(second));
   await expectPane(left, second);
   await openAgentFromRail(page, first.id);

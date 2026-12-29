@@ -2,8 +2,6 @@ package mcpbridge
 
 import "encoding/json"
 
-// mockServerConfig returns a minimal config whose one server runs the binary at scriptPath, the
-// mock MCP server of testdata/mock_mcp_server.
 func mockServerConfig(scriptPath string) string {
 	cfg := map[string]any{
 		"servers": []map[string]any{

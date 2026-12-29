@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A keyed agent works the tester's step in the claim it started on the implementer's step, and the
-// tester's phases row names that claim. Each supervise row the workflow writes for that agent names
-// its claim (record.SuperviseRequest.Claim), and reaches it: the start delivers to its claim rather
-// than starting a second session of the key, and the step's stop suspends it. An update round's ask
-// of that agent names its claim (record.UpdateAsk.Claim) and reaches it. An ask that names no
-// claim, as the sweep writes the tester's own claim's and as the release before wrote every row,
-// reaches the tester's own token (record.ClaimOrOwn): a fresh tester an earlier version of the plan
-// started still holds its claim in the pod, and its ask must not reach key a's agent, which the
-// round asks on its own row. The asks run while key a's agent is ready, before the step's stop: a
-// claim the daemon suspended is published no ask (supervise's UpdateAskSuspended).
 func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,7 +67,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"})
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
 	}
@@ -112,7 +102,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("ready key a's agent: %v", err)
 	}
 
-	// Key a's agent's ask names its claim, the worker on the tester's step.
 	ask := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
 	if err := runner.execute(ctx, ask); err != nil {
 		t.Fatalf("the update ask: %v", err)
@@ -122,10 +111,8 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
 	}
 
-	// The tester's own claim of an earlier version of the plan records the round too, and its ask
-	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
 	before := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
@@ -138,30 +125,22 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
 	}
 
-	// The step's stop names key a's agent, the claim the record gives the tester's step.
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
 		Generation: 1}, time.Now())
 	stop.ID = 58
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the tester's step stop: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
-		t.Fatalf("key a's claim after the tester's step stop = %s, want suspended", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("key a's claim after the tester's step stop = %s, want queued, its session ended", got)
 	}
 }
 
-// LEGION-208 has left tree LEGION-207 for a tree of its own, and two claims of its tester's role
-// still stand in the old tree: key a's agent, which the tester's phases row names on the step, and
-// the tester's own claim of an earlier version of the plan. A suspend of the old tree
-// (stopInLeftTree) stops the claim it names, and a suspend that names none, as the release before
-// wrote every row, stops the tester's own claim (record.SuperviseRequest.ClaimOf); the other claim
-// runs on either way.
 func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 	t.Parallel()
 	const oldTree = "LEGION-207"
 	for _, tc := range []struct {
-		name string
-		// names is whether the suspend row names key a's claim.
+		name  string
 		names bool
 	}{
 		{name: "a row naming the claim", names: true},
@@ -189,7 +168,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
+			request := record.SuperviseRequest{Op: "end_session", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree of LEGION-207 lingers"}
 			stopped, runs := own, keyed
 			if tc.names {
@@ -199,7 +178,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 				t.Fatalf("the old tree's suspend of the tester: %v", err)
 			}
-			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateSuspended, runs: supervise.StateReady} {
+			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateQueued, runs: supervise.StateReady} {
 				machine, _ := sup.Machine(token)
 				if got := machine.Claim().State; got != want {
 					t.Fatalf("%s after the old tree's suspend of the tester = %s, want %s: the suspend reaches %s alone", token, got, want, stopped)
@@ -209,14 +188,6 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 	}
 }
 
-// A request for every claim of an issue but some (workflow's everyClaim) writes one row for each
-// stored claim it reaches, naming the claim only where it is not its role's own token. Here the
-// agent of key a, `…-implementer`, works the tester's step and is excepted, as a close spares the
-// claim whose work goes on after it; the tester's own claim and a second keyed agent holding the
-// tester's role, `…-reviewer`, are reached. The executor stops the claim a row names and, for the
-// row that names none, the tester's own claim (record.SuperviseRequest.ClaimOf), and spares the
-// excepted claim. Read as the worker on the tester's step, the row naming none would stop the
-// excepted agent and leave the tester's own claim running.
 func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -239,13 +210,13 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	for _, named := range []claim.Token{"", other} {
-		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
+		request := record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
 			Reason: "LEGION-208 is parked"}
 		if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)
 		}
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateSuspended, other: supervise.StateSuspended,
+	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateQueued, other: supervise.StateQueued,
 		excepted: supervise.StateReady} {
 		machine, _ := sup.Machine(token)
 		if got := machine.Claim().State; got != want {
@@ -254,11 +225,6 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	}
 }
 
-// A hook prompt reaches the claim it names (record.HookPrompt.Claim): here the agent of key a,
-// `…-implementer`, which the workflow read as the worker on the tester's step. A row with no
-// `claim` member, as a release before wrote every row, reaches the tester's own claim
-// (record.ClaimOrOwn), whatever claim the phases row names on the step when it runs; read as no
-// claim at all, it would be published to no claim's topic.
 func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -301,13 +267,6 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 	}
 }
 
-// A phase-ended message reaches the claim its row names (record.PhaseEnded.Claim), the agent that
-// worked the role's step when the move into awaiting_children ended it: here the agent of key a,
-// `…-implementer`, stopped on the tester's step. The executor reads the row and not the record,
-// so the message goes to that agent though a later entry of the step names another claim by the
-// time the row runs, here key b's, `…-reviewer`. A row with no `claim` member, as the workflow
-// writes the row of the tester's own claim and as a release before wrote every row, reaches the
-// tester's own claim (record.ClaimOrOwn), whatever claim the phases row names on the step.
 func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -317,9 +276,8 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload string
-		// step is the claim the tester's phases row names on its step when the row runs.
-		step claim.Token
-		want claim.Token
+		step    claim.Token
+		want    claim.Token
 	}{
 		{name: "a row naming the keyed agent", payload: `{"role":"tester","claim":"` + string(keyed) +
 			`","from":"testing","to":"awaiting_children","reason":"` + endedByTheWait.Reason + `"}`, step: later, want: keyed},

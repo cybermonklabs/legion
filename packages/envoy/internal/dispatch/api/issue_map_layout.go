@@ -10,16 +10,14 @@ import (
 )
 
 const (
-	// issueMapCardBound is the most cards the map draws: over it, the answer holds too_many.
 	issueMapCardBound = 200
-	// issueMapWalkBound is the most descendant issues the map read walks.
 	issueMapWalkBound = 10000
 )
 
-// issueMapNode is one issue of the subtree below the map's root, as the route's walk reads it.
-// Parent is the key of the issue above it, the root's own key for a child. Priority,
-// ResolvedPriority and PriorityFrom are the issue read's, resolved in SQL; the layout reads
-// them only for drawn cards.
+// issueMapPlanNeedsKind is the kind of a link, and of the arrow it lifts to, from a stored
+// qualified need of the waiter's selected plan; a blocked_by link and its arrow state no kind.
+const issueMapPlanNeedsKind = "plan_needs"
+
 type issueMapNode struct {
 	Key              string
 	Parent           string
@@ -33,19 +31,15 @@ type issueMapNode struct {
 	UpdatedAt        time.Time
 }
 
-// issueMapLink is one blocked-by link whose waiter is in the subtree: Waiter waits on Target.
 type issueMapLink struct {
 	Waiter, Target string
+	Kind           string
 }
 
-// issueMapOutsideIssue is an issue outside the subtree that a link of the subtree waits on.
 type issueMapOutsideIssue struct {
 	Key, Title, Status string
 }
 
-// issueMapResponse is GET /api/v1/issues/{key}/map and GET /api/v2/issues/{key}/map. Lanes,
-// Arrows and Outside are always present, as [] when they hold nothing; TooMany is present only
-// over issueMapCardBound drawn cards, and the three lists are then empty.
 type issueMapResponse struct {
 	Lanes   []issueMapLane    `json:"lanes"`
 	Arrows  []issueMapArrow   `json:"arrows"`
@@ -53,16 +47,11 @@ type issueMapResponse struct {
 	TooMany *issueMapTooMany  `json:"too_many,omitempty"`
 }
 
-// issueMapLane is a child with children of its own, at Head, and the cards of its children; the
-// first lane's Head is null and its cards are the children that have no children.
 type issueMapLane struct {
 	Head  *issueMapHead  `json:"head"`
 	Cards []issueMapCard `json:"cards"`
 }
 
-// issueMapHead is a lane's head and the common fields of every drawn card. SubtreeDone,
-// SubtreeTotal and ActiveAt are the values the issue read gives a child (model.IssueChild):
-// its subtree, itself included, every status.
 type issueMapHead struct {
 	Key              string            `json:"key"`
 	Title            string            `json:"title"`
@@ -76,60 +65,36 @@ type issueMapHead struct {
 	Claim            *model.IssueClaim `json:"claim,omitempty"`
 }
 
-// issueMapCard stands in a dependency column of its lane. Group is absent unless the card
-// waits on other cards of its lane in a loop: it then names the loop's other cards, by key.
 type issueMapCard struct {
 	issueMapHead
 	Column int      `json:"column"`
 	Group  []string `json:"group,omitempty"`
 }
 
-// issueMapArrow runs from a card to a card that waits on it. Links counts the blocked-by links
-// below the two cards that give it.
 type issueMapArrow struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Links int    `json:"links"`
+	Kind  string `json:"kind,omitempty"`
 }
 
-// issueMapOutside is an issue outside the subtree that cards wait on, and those cards' keys.
 type issueMapOutside struct {
-	Key        string   `json:"key"`
-	Title      string   `json:"title"`
-	Status     string   `json:"status"`
-	WaitedOnBy []string `json:"waited_on_by"`
+	Key          string   `json:"key"`
+	Title        string   `json:"title"`
+	Status       string   `json:"status"`
+	WaitedOnBy   []string `json:"waited_on_by"`
+	PlanNeededBy []string `json:"plan_needed_by,omitempty"`
 }
 
-// issueMapTooMany stands in the answer for lanes past issueMapCardBound: the count of drawn cards.
 type issueMapTooMany struct {
 	Cards int `json:"cards"`
 }
 
-// issueMapPlace is where an issue of the subtree stands: its depth below the root, the child at
-// or above it, and the drawn card it maps to: itself down to a grandchild, the grandchild above
-// it deeper down.
 type issueMapPlace struct {
 	depth       int
 	child, card string
 }
 
-// layoutIssueMap lays out the map of root's tree from nodes, the issues below root; links, the
-// blocked-by links whose waiter is one of them; and outside, by key, the issues outside the
-// subtree that those links wait on. It reads no store: the route's walk reads what it lays out.
-// The order of its input decides nothing.
-//
-// The drawn cards are root's children and grandchildren. A child with children heads a
-// lane of its children. The children that have none are the first lane, which has no head and
-// is left out when it holds no card. Each card counts its own subtree, as issueChildrenStatement
-// counts a child.
-//
-// Each issue maps to the drawn card at or above it, and a link gives an arrow from its target's
-// card to its waiter's card, unless both map to one card. Links that give one arrow add
-// to its count, and an arrow each way stays an arrow each way. A link whose target is outside the
-// subtree names the waiter's card on that outside issue. A target that is neither in the
-// subtree nor in outside gives nothing, since the map has nothing of it to draw.
-//
-// Over issueMapCardBound drawn cards, the answer holds too_many and three empty lists.
 func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, outside map[string]issueMapOutsideIssue) issueMapResponse {
 	answer := issueMapResponse{Lanes: []issueMapLane{}, Arrows: []issueMapArrow{}, Outside: []issueMapOutside{}}
 	places, reached := placeIssueMapNodes(root, nodes)
@@ -144,9 +109,6 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 		return answer
 	}
 
-	// A lane is keyed by its head, and the first lane by "", which is no issue's key; laneOf is
-	// the lane of each card that is no head. The walk reaches each issue after the issues above
-	// it, so the cards an issue counts toward stand before it is counted.
 	cards := make(map[string]*issueMapCard, drawn)
 	ranks := make(map[string]string, drawn)
 	laneCards := map[string][]*issueMapCard{}
@@ -209,10 +171,6 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	return answer
 }
 
-// placeIssueMapNodes walks nodes down from root, a level at a time, and answers where each issue
-// it reaches stands, with the indexes of those issues in nodes in the order it reached them. An
-// issue it does not reach from root, and a second node of a key it reached, stand nowhere, so a
-// parent chain that loops back to root or to an issue already walked ends there.
 func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapPlace, []int) {
 	below := make(map[string][]int, len(nodes))
 	for i, node := range nodes {
@@ -231,7 +189,6 @@ func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapP
 	for _, i := range below[root] {
 		reach(i, issueMapPlace{depth: 1, child: nodes[i].Key, card: nodes[i].Key})
 	}
-	// reached grows as the walk goes, so the loop reads its length at each step.
 	for next := 0; next < len(reached); next++ {
 		parent := nodes[reached[next]].Key
 		above := places[parent]
@@ -246,8 +203,6 @@ func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapP
 	return places, reached
 }
 
-// countIssueMapNode counts node in card's subtree as issueChildrenStatement's rollup does: one
-// more issue, one more done issue when its status is done, and the newest updated_at.
 func countIssueMapNode(card *issueMapCard, node issueMapNode) {
 	card.SubtreeTotal++
 	if node.Status == "done" {
@@ -258,13 +213,14 @@ func countIssueMapNode(card *issueMapCard, node issueMapNode) {
 	}
 }
 
-// liftIssueMapLinks lifts each link to the drawn cards at or above its two ends, as
-// layoutIssueMap says, and answers the arrows sorted by from then to, and the outside issues
-// sorted by key, each with the keys of the cards that wait on it, sorted, each once.
+// liftIssueMapLinks lifts each link to an arrow between the cards that hold its ends, one arrow
+// for each kind of link between two cards, or names its target outside the walk: a blocked_by
+// link's waiter in waited_on_by, a plan need's in plan_needed_by.
 func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, outside map[string]issueMapOutsideIssue) ([]issueMapArrow, []issueMapOutside) {
-	type arrowEnds struct{ from, to string }
+	type arrowEnds struct{ from, to, kind string }
 	counts := map[arrowEnds]int{}
 	waiters := map[string]map[string]bool{}
+	planWaiters := map[string]map[string]bool{}
 	for _, link := range links {
 		waiter, ok := places[link.Waiter]
 		if !ok {
@@ -272,37 +228,50 @@ func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, ou
 		}
 		if target, ok := places[link.Target]; ok {
 			if target.card != waiter.card {
-				counts[arrowEnds{from: target.card, to: waiter.card}]++
+				counts[arrowEnds{from: target.card, to: waiter.card, kind: link.Kind}]++
 			}
 			continue
 		}
 		if _, ok := outside[link.Target]; ok {
-			if waiters[link.Target] == nil {
-				waiters[link.Target] = map[string]bool{}
+			by := waiters
+			if link.Kind == issueMapPlanNeedsKind {
+				by = planWaiters
 			}
-			waiters[link.Target][waiter.card] = true
+			if by[link.Target] == nil {
+				by[link.Target] = map[string]bool{}
+			}
+			by[link.Target][waiter.card] = true
 		}
 	}
 	arrows := make([]issueMapArrow, 0, len(counts))
 	for ends, count := range counts {
-		arrows = append(arrows, issueMapArrow{From: ends.from, To: ends.to, Links: count})
+		arrows = append(arrows, issueMapArrow{From: ends.from, To: ends.to, Links: count, Kind: ends.kind})
 	}
-	slices.SortFunc(arrows, func(a, b issueMapArrow) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To)) })
-	named := make([]issueMapOutside, 0, len(waiters))
-	for _, key := range slices.Sorted(maps.Keys(waiters)) {
+	slices.SortFunc(arrows, func(a, b issueMapArrow) int {
+		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To), cmp.Compare(a.Kind, b.Kind))
+	})
+	targets := maps.Clone(waiters)
+	for key := range planWaiters {
+		if targets[key] == nil {
+			targets[key] = map[string]bool{}
+		}
+	}
+	named := make([]issueMapOutside, 0, len(targets))
+	for _, key := range slices.Sorted(maps.Keys(targets)) {
 		issue := outside[key]
-		named = append(named, issueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
-			WaitedOnBy: slices.Sorted(maps.Keys(waiters[key]))})
+		entry := issueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
+			WaitedOnBy: slices.Sorted(maps.Keys(waiters[key]))}
+		if entry.WaitedOnBy == nil {
+			entry.WaitedOnBy = []string{}
+		}
+		if by := planWaiters[key]; by != nil {
+			entry.PlanNeededBy = slices.Sorted(maps.Keys(by))
+		}
+		named = append(named, entry)
 	}
 	return arrows, named
 }
 
-// placeIssueMapColumns sets the column and the group of each card of one lane, from
-// arrows, each of which joins two of the lane's cards. The cards that wait on each other in a
-// loop, a strongly connected component of two or more cards, are a group: each names the others,
-// sorted, and the group stands in one column, as one card does. A card or group stands in column
-// 0 when it waits on no other card of its lane, else one column after the latest card of its
-// lane, outside it, that it waits on.
 func placeIssueMapColumns(lane []*issueMapCard, arrows []issueMapArrow) {
 	index := make(map[string]int, len(lane))
 	for i, card := range lane {
@@ -319,8 +288,6 @@ func placeIssueMapColumns(lane []*issueMapCard, arrows []issueMapArrow) {
 			componentOf[card] = c
 		}
 	}
-	// issueMapComponents answers a component only after each component it waits on, so the
-	// columns of those are set when its own is read.
 	columns := make([]int, len(components))
 	for c, members := range components {
 		for _, card := range members {
@@ -345,10 +312,6 @@ func placeIssueMapColumns(lane []*issueMapCard, arrows []issueMapArrow) {
 	}
 }
 
-// issueMapComponents answers the strongly connected components of the graph in which card i
-// waits on each card of waitsOn[i], by Tarjan's algorithm. It answers each component after every
-// component that one of its cards waits on. Its recursion is as deep as the longest chain of
-// waits, which is at most the cards of one lane, and a lane holds at most issueMapCardBound.
 func issueMapComponents(waitsOn [][]int) [][]int {
 	const unvisited = -1
 	index := make([]int, len(waitsOn))
@@ -398,7 +361,6 @@ func issueMapComponents(waitsOn [][]int) [][]int {
 	return components
 }
 
-// compareIssueMapPriorities orders two resolved priorities P0 first, with none last.
 func compareIssueMapPriorities(a, b *int) int {
 	switch {
 	case a == nil && b == nil:

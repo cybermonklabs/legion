@@ -28,6 +28,8 @@ var fieldRegistryCases = []fieldRegistryCase{
 	{"dispatch_claim", "claim", "reverse", []string{"DELETE " + fieldClaim, "PUT " + fieldClaim}, [][]string{{"PUT " + fieldClaim}, {"DELETE " + fieldClaim}}, ""},
 	{"dispatch_follow", "link", "not_undone", []string{"PUT " + fieldAskFollower}, [][]string{nil}, "followed_by"},
 	{"dispatch_unfollow", "link", "not_undone", []string{"DELETE " + fieldAskFollower}, [][]string{nil}, "followed_by"},
+	{"dispatch_suggest", "document", "reject_suggestion", []string{"POST /api/v2/issues/{key}/comments", "POST /api/v2/artifacts/{id}/comments"}, [][]string{{"PUT /api/v2/comments/{id}/state"}, nil}, "anchored_to"},
+	{"dispatch_doc_edit", "document", "not_undone", []string{"POST /api/v2/artifacts/{id}/edits"}, [][]string{nil}, "mentions"},
 }
 
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
@@ -55,7 +57,6 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 				if want.relation != "" && !slices.Contains(row.Relations, want.relation) {
 					t.Errorf("row %d has relations %v, want %q", index, row.Relations, want.relation)
 				}
-				// Keep the red control compilable before E1 introduces the typed metadata.
 				undoRoutes := reflect.ValueOf(row).FieldByName("UndoRoutes")
 				if !undoRoutes.IsValid() || !reflect.DeepEqual(undoRoutes.Interface(), want.undoRoutes[index]) {
 					t.Errorf("row %d undo routes = %v, want %v", index, undoRoutes, want.undoRoutes[index])
@@ -106,7 +107,6 @@ func TestTheAgentsCatalogueHoldsNoWriteTool(t *testing.T) {
 	for _, item := range fieldRegistryCases {
 		tool, found := goingtools.Lookup(item.tool)
 		if !found {
-			// TestEveryWriteToolNamesItsRoutes independently fails on a missing binding.
 			continue
 		}
 		if _, err := candidateReadForTest(t.Context(), doer, item.tool, tool.Spec.Example); err == nil {

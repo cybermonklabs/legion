@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// A version captured from the live room is written from the room's tree, and a browser peer can
-// leave a carriage return that no line feed follows in that tree: in a text, a code span, a code
-// block or inline HTML. pmdoc's readers of stored text read a raw lone CR as a line ending, so no
-// such version stores one. A CR in a text is kept as a character reference, which every reader
-// decodes to the CR the room holds; a CR in code or in raw HTML, where no reference is read, is
-// stored as a line feed. SnapshotVersion and NamedVersion each write such a version, and each
-// reader of stored text reads it as the text want spells it reads, block ids aside.
 func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

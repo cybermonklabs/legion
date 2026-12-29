@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// githubFixtureBody is the fixture of scripts/fixtures/github named name, as the file holds it, and
-// the same body decoded as the webhook route decodes it.
 func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name))
@@ -26,11 +24,40 @@ func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	return raw, body
 }
 
-// Each CI kind's delivery has one copy, a valid envelope on notifications.github.<owner>.<repo>.ci.
-// <event>.<action> (a status's state in place of its action), keyed on its delivery, whose payload
-// is the body as GitHub sent it, every byte of it. A pull request that does not move through the
-// merge queue, an event that is no CI kind, a status that names no state and a body that holds no
-// object named as its event have none.
+func TestGitHubCICopyReceiptRequiresDedicatedStreamEpoch(t *testing.T) {
+	_, body := githubFixtureBody(t, "recorded/workflow_job-completed.json")
+	input := GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: "receipt-test", Body: body}
+	const epoch int64 = 1797856935123456
+	item, err := GitHubCIReceiptForCopy(input, 17, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const subject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+	dedicated := GitHubCIReceiptForDispatch(Envelope{Topic: "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed"}, item)
+	receipt, err := DecodeGitHubCIReceipt(subject, dedicated)
+	if err != nil || receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawEpoch != epoch || receipt.RawSequence != 17 {
+		t.Fatalf("decoded dedicated receipt = %+v, %v", receipt, err)
+	}
+	for _, invalid := range []int64{0, -1} {
+		if _, err := GitHubCIReceiptForCopy(input, 17, invalid); err == nil {
+			t.Errorf("copy constructor accepted epoch %d", invalid)
+		}
+	}
+
+	untagged := strings.Replace(item.Payload, `,"raw_epoch":1797856935123456`, "", 1)
+	if untagged == item.Payload {
+		t.Fatalf("receipt has no integer raw_epoch field: %s", item.Payload)
+	}
+	dedicated.Payload = untagged
+	if _, err := DecodeGitHubCIReceipt(subject, dedicated); err == nil {
+		t.Error("dedicated decoder accepted a receipt without an epoch")
+	}
+	item.Payload = untagged
+	if receipt, err := DecodeGitHubCIReceipt(item.Topic, item); err != nil || receipt.RawEpoch != 0 || receipt.RawSequence != 17 {
+		t.Errorf("legacy notification receipt = %+v, %v", receipt, err)
+	}
+}
+
 func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -93,7 +120,6 @@ func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	}
 }
 
-// copyMarkerOf is the marker that stands for the copy of input's delivery (GithubCICopyMarker).
 func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	t.Helper()
 	copied, ok := GithubCICopy(input, nil)
@@ -103,10 +129,6 @@ func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason
 	return GithubCICopyMarker(copied, input, bodyBytes, reason)
 }
 
-// A marker names what a reader needs to read the object of its delivery once: a status's id, its
-// commit and its context, by which GitHub reads it; a check run's id and head commit, with its
-// name, id and status in the envelope's summary; and a pull request's head, its head's sha. Only a
-// status's marker names an object by name.
 func TestACICopyMarkerNamesItsDeliverysObject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -160,9 +182,6 @@ func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return routing.Match(filter, subject) })
 }
 
-// GitHub's filters without the CI copies take, of every repository or of one, each kind of
-// GithubTopicKinds right after the repository and with more tokens after it, and no subject under
-// the ci kind, the copies' among them; a repository's take no other repository's.
 func TestGitHubFiltersWithoutCITakeEveryKindButTheCopies(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, GithubCIKind) {
@@ -187,9 +206,6 @@ func TestGitHubFiltersWithoutCITakeEveryKindButTheCopies(t *testing.T) {
 	}
 }
 
-// A session's topic of GitHub's lane whose kind token is a wildcard follows every kind but the CI
-// copies' (GithubSessionTopics): its expansion takes pr.7 and no copy, while the topic as written
-// takes both; a topic that names a kind, ci among them, and one outside the lane stay as written.
 func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 	t.Parallel()
 	pr := GithubSubject("acme", "widgets", "pr.7")

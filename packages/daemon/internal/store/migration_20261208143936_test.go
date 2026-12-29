@@ -14,21 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// stepCommitsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const stepCommitsVersion = 20261208143936
 
-// stepCommitsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const stepCommitsRelease = "the release that names the commits of each step's run"
 
-// stepCommitsAddedFields are the fields this migration's release added to the step record the
-// release before decodes: the commits its run started and ended at (record.StepRecord.StartCommit
-// and EndCommit).
 var stepCommitsAddedFields = []string{"StartCommit", "EndCommit"}
 
-// storedCommits is the start and the end commit of the issue's latest run of place as the record
-// reads them (record.Run.StartCommit and EndCommit).
 func storedCommits(t *testing.T, store *Store, place record.StepPlace) (string, string) {
 	t.Helper()
 	var run record.Run
@@ -42,22 +33,6 @@ func storedCommits(t *testing.T, store *Store, place record.StepPlace) (string, 
 	return run.StartCommit, run.EndCommit
 }
 
-// 20261208143936 adds step_starts.start_commit and step_starts.end_commit, the commits a run's
-// start named and its end named (record.Run.StartCommit and EndCommit), each the empty string for
-// none. On a fresh database it applies after 20261207052831_step_runs, whose stamp is lower, so the
-// rows it finds are runs: a run a release before it wrote reads with no commit, and so does every
-// row such a release inserts after the upgrade, since it names no such column.
-//
-// The way back, the last paragraph of the migration's header (migrations.WayBack), takes the keys
-// startCommit and endCommit, which the release before decodes strictly and knows nothing of, off
-// each queued step_record row and off each kept start (step_starts.record), which the roll forward
-// of a rollback below the release that records each step copies into a step record; it leaves every
-// other key and every other row, drops the two columns, deletes the version row, and runs again
-// with no error. The roll forward then runs the migration again, which gives every row the
-// defaults.
-//
-// The control is the release before's strict decode of the end and the kept start as this release
-// wrote them (decodeWithout): it refuses the commits, and after the way back it takes both.
 func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,8 +54,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	)
 	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
-	// The release before's start names each column it writes, and none of the new ones is among
-	// them.
 	exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 		values ('LEGION-208', 1, 'default', 'step', 3, 1, $1, $2, 'open', $3, 0, 'legion/LEGION-208', 'tester')`, tester, started,
 		`{"id":"`+recordID+`","task":"default","step":3,"kind":"step","role":"tester","type":"testing","agent":"`+tester+`","generation":1}`)
@@ -99,9 +72,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 		t.Fatalf("the start of the release before names the commits %q and %q, want none", start, end)
 	}
 
-	// The start and the end of the tester's run as this release writes them: the start keeps its
-	// commit on the row and in its kept write, the end its own on the row, and the queued end names
-	// both. Beside it stands an end that names no commit.
 	exec(`update step_starts set start_commit = $1, end_commit = $2, run = 'ended',
 		record = record || jsonb_build_object('startCommit', $1::text) where issue = 'LEGION-208'`, startCommit, endCommit)
 	end := `{"id":"` + recordID + `","task":"default","step":3,"kind":"step","role":"tester","type":"testing","agent":"` + tester + `",` +
@@ -125,6 +95,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 		t.Fatalf("control: the kept start %v decodes as the release before reads it, want it refused for its start commit", kept)
 	}
 
+	restorePositionalStorage(t, store)
 	for run := 1; run <= 2; run++ {
 		exec(wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 		for _, column := range []string{"start_commit", "end_commit"} {
@@ -156,8 +127,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 			[]byte(kept[0]), "startCommit")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want step commits and retained task history", applied, err)
 	}
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
 		t.Fatalf("after the roll forward the start reads as %s, want %s", got, want)
@@ -167,24 +138,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	}
 }
 
-// A database main migrated recorded 20261208143936_step_commits, and every other migration of
-// main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
-// step runs, out of the order of their stamps, over rows that hold their commits, and then the
-// migrations above them that were never on main (notOnMainVersions), including the tree fence
-// that protects step_sign_offs, the fences on shared_return_reports and on the worker events'
-// tables, and the blocker merge acceptances its triggers guard. The step-run migration changes
-// step_starts in place, so each old row keeps its start and end commits, and record.Run reads them.
-// A rollback to main first removes the fence on the worker events' tables, the blocker merge
-// tables, the fence on shared_return_reports and the tree fence, then rolls back
-// the other migrations in reverse order. When the step-run way back folds
-// step_starts to the latest run of each place, the commits still stand.
-// Both the second rollback and the roll forward preserve those commits. A rollback past the
-// step commits drops both columns; rolling forward again keeps the runs and claims but they
-// name no commit.
-//
-// The faults it catches are a step-run migration or way back that names a commit column, which a
-// database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
-// keys the rows by their runs or folds them back.
 func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -192,6 +145,10 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	all = slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version > workerEventsFenceVersion && migration.Version != obsoleteHoldsVersion &&
+			migration.Version != obligationTimersRemovedVersion
+	})
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 	if len(mains) != len(all)-len(notOnMainVersions) {
 		t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)
@@ -216,9 +173,6 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	reviewing4 := record.StepPlace{Task: "default", Kind: "step", Place: 4}
-	// The issue reviews as main's release left it, with no plan rows: its tester's run ended,
-	// naming the commits its start and its end named, its reviewer's run open, naming its start's
-	// commit alone, and the issue's own pull request on its branch.
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-208', 'LEGION-208', 'LEGION', 'reviewing', 'reviewing', 1, 'in_progress', 'A', 1)`)
 	exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record, start_commit, end_commit)
@@ -252,8 +206,10 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("%s, the run of %+v names the commits %q and %q, want %q and %q", when, place, gotStart, gotEnd, start, end)
 		}
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the upgrade", testing3, testStart, testEnd)
 	readsCommits("after the upgrade", reviewing4, reviewStart, "")
+	restorePositionalStorage(t, store)
 
 	const folded = `select concat_ws(' ', place, starts, agent, run, quote_literal(start_commit), quote_literal(end_commit))
 		from step_starts where issue = 'LEGION-208' order by place`
@@ -261,12 +217,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
+	timersRemovedWayBack := wayBackOf(t, obligationTimersRemovedVersion, "the release that removes the obligation timers")
 	workerEventsFenceWayBack := wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease)
 	blockerMergeWayBack := wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges")
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack,
+		execAll(t, store, timersRemovedWayBack, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease), workerEventsFenceWayBack, blockerMergeWayBack,
+			sharedReturnReportsFenceWayBack, fenceWayBack,
 			wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
 			wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
 			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
@@ -284,10 +242,13 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
 		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
+	restorePositionalStorage(t, store)
 
-	execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
+	execAll(t, store, timersRemovedWayBack, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease), workerEventsFenceWayBack, blockerMergeWayBack,
+		sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
@@ -304,6 +265,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
+	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the full roll forward", testing3, "", "")
 	readsCommits("after the full roll forward", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {

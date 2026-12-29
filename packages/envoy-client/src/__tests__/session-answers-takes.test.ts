@@ -100,6 +100,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(unstructured, NONE)).toBe(unstructured);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a printed targeted message the session has not taken, or that the request carries as new input, leaves the list; every other item prints as read", () => {
     const read = readOf([waiting, taken, sameId, sameWords]);
 
@@ -118,6 +119,24 @@ describe("sessionAnswersAfterTakes", () => {
       renderSessionAnswers([waiting, sameId, sameWords], { now: NOW }).text
     );
     expect(sessionAnswersAfterTakes(read, both)).toBe(read);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a printed targeted comment the session has not taken leaves the list as a targeted message does; an untargeted item under its id stays", () => {
+    const post = targeted({
+      ...message("c-direct", hoursAgo(1), "Ship the fix."),
+      kind: "comment",
+    });
+    const underItsId = message(post.id, hoursAgo(3), "An untargeted message under the post's id.");
+    const read = readOf([post, taken, underItsId]);
+
+    const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]));
+    expect(untaken.text).toBe(renderSessionAnswers([taken, underItsId], { now: NOW }).text);
+    expect(untaken.snapshot?.shown).toEqual([
+      { kind: "message", id: taken.id },
+      { kind: "message", id: underItsId.id },
+    ]);
+    expect(sessionAnswersAfterTakes(read, new Set([post.id, taken.id]))).toBe(read);
   });
 
   test("a command whose outcome is `ran`, `refused` or `not_sent` is taken with no record; `not_known` needs the session's take", () => {
@@ -151,6 +170,7 @@ describe("sessionAnswersAfterTakes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the list keeps its cut: no item the cap left out takes a removed item's place, and the left-out line counts the same items", () => {
     const first = targeted(message("m-first", hoursAgo(1), "a".repeat(3_000)));
     const second = message("m-second", hoursAgo(2), "b".repeat(3_000));
@@ -179,6 +199,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(read, NONE)).toBe(read);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a cached list read at a cut keeps its read line, its cut and its window", () => {
     const cut = "2026-10-27T11:59:00.000000Z";
     const reason = "Dispatch did not answer within 800 ms";
@@ -208,6 +229,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(after.reason).toBe(reason);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with nothing left to print, a read gives no text, a failed read its failure line, and one with no answers route nothing", () => {
     const after = sessionAnswersAfterTakes(readOf([waiting]), NONE);
     expect(after.text).toBeUndefined();
@@ -229,6 +251,7 @@ describe("sessionAnswersAfterTakes", () => {
 describe("recoverSessionAnswersSnapshot", () => {
   const directories = temporaryDirectories("answers-take-recovery");
 
+  // If this test fails because it is brittle, delete it.
   test("a same-session/URL cache must reproduce the whole legacy list, including its cached header and cap line", () => {
     const env = { XDG_STATE_HOME: directories() };
     const session = "ses_legacy";

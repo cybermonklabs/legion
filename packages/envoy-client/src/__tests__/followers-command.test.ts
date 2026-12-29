@@ -70,6 +70,7 @@ function requests(dispatch: FakeDispatchFetch): string[] {
 }
 
 describe("dispatch followers --comment", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints each session the thread lists, then no longer the one that left", async () => {
     const routes: Record<string, unknown> = {
       [THREAD_FOLLOWERS]: { followers: [writer, follower] },
@@ -105,6 +106,7 @@ describe("dispatch followers --comment", () => {
     expect(result.text).toBe(`Thread of comment ${COMMENT}: 0 followers`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session the issue's spec credits prints spec as its how", async () => {
     const dispatch = fakeDispatchFetch({
       routes: { [THREAD_FOLLOWERS]: { followers: [writer, specWriter] } },
@@ -136,6 +138,7 @@ describe("dispatch followers --comment", () => {
     expect(messageFor(error)).toBe(`COMMENT_NOT_FOUND: no comment has the id ${COMMENT}`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a bare prefix", PREFIX, [`GET /api/v1/comments/${PREFIX}`]],
     [
@@ -186,6 +189,7 @@ describe("dispatch followers --comment", () => {
 });
 
 describe("dispatch followers --issue", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints each subscriber Dispatch lists, then none once it is gone", async () => {
     const routes: Record<string, unknown> = { [ISSUE_SUBSCRIBERS]: [subscriber] };
     const dispatch = fakeDispatchFetch({ routes });
@@ -218,6 +222,27 @@ describe("dispatch followers --issue", () => {
     const result = await runFollowers(dispatch, { issue: "LEG-1" });
 
     expect(result.text).toBe(["LEG-1: 1 subscribers", "ses-gone - -"].join("\n"));
+  });
+
+  test("marks a subscriber with an open request to end its subscription, and no other", async () => {
+    const leaving: Subscriber = {
+      ...subscriber,
+      session_id: "ses-leaving",
+      live: false,
+      state: "stopped",
+      unsubscribe_requested: true,
+    };
+    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: [subscriber, leaving] } });
+
+    const result = await runFollowers(dispatch, { issue: "LEG-1" });
+
+    expect(result.text).toBe(
+      [
+        "LEG-1: 2 subscribers",
+        "ses-subscriber live Watch LEG-1 land",
+        "ses-leaving stopped Watch LEG-1 land (unsubscribe requested)",
+      ].join("\n")
+    );
   });
 
   test("an external reference prints the key Dispatch resolves it to", async () => {

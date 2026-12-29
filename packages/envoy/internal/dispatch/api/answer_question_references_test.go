@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An answer reads its ask's question again with the whole grammar, so a bare key the question
-// named before its issue existed is the question's edge to that issue once the issue exists and
-// the ask is answered: the issue's creation writes nothing of the ask, and the answer's
-// resolution of the question finds the issue.
 func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -37,12 +33,6 @@ func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T
 	}
 }
 
-// An answer that leaves its ask's question citing what it cited leaves the question's references
-// as they stood, each row whole, and settles every row the ask owes a reference queue: the whole
-// grammar's, the forms queue, and the three a delete from that one relays into, the Decisions
-// page's two and the store forms'. Each row is written before the answer as a build before this
-// one, or a migration's seed, leaves it, and the answer owes the forms queue the ask again itself
-// (the asks trigger on its answer).
 func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -75,14 +65,12 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 	}
 }
 
-// askReferenceQueues is every queue that owes a source an index of its references: the whole
-// grammar's, the forms queue, and the three a delete from the forms queue relays into.
 var askReferenceQueues = []string{
 	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
+	refs.RefsResultFormsOwed.Table(), refs.RefsOneSourceOwed.Table(), refs.RefsOneSourceSeedOwed.Table(),
 	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 
-// askRefRows is every refs row of the ask, each whole as Postgres spells the row.
 func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -98,7 +86,6 @@ func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	return written
 }
 
-// oweAskEveryReferenceQueue writes the ask's row of each reference queue (askReferenceQueues).
 func oweAskEveryReferenceQueue(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
 	for _, queue := range askReferenceQueues {
@@ -109,7 +96,6 @@ func oweAskEveryReferenceQueue(t *testing.T, database *store.Store, askID string
 	}
 }
 
-// askOwedQueues is each reference queue that holds a row of the ask (askReferenceQueues).
 func askOwedQueues(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	var owed []string

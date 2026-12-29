@@ -1,4 +1,3 @@
-// Package checker runs a checker in a separate process group and captures its output.
 package checker
 
 import (
@@ -28,12 +27,10 @@ type Output struct {
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
 
-// TimedOutAfter is the problem of a command that its own timeout stopped.
 func TimedOutAfter(timeout time.Duration) string {
 	return fmt.Sprintf("timed out after %gs", timeout.Seconds())
 }
 
-// TimedOut reports a command that its own timeout stopped, not its context.
 func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
@@ -66,7 +63,6 @@ func (env Env) PrependPath(dir string) {
 	env["PATH"] = dir + string(os.PathListSeparator) + path
 }
 
-// LookPath uses the child's PATH, including tools installed for just this run.
 func (env Env) LookPath(name string) (string, error) {
 	if env == nil || env["PATH"] == os.Getenv("PATH") || strings.ContainsRune(name, filepath.Separator) {
 		return exec.LookPath(name)
@@ -83,10 +79,6 @@ func (env Env) LookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
 
-// Interrupted is the Problem of a command the interrupt stopped or kept from
-// starting. A command whose exit Capture collected before the interrupt came
-// reports its own outcome, so a caller reads from the outcome, not from the
-// context, whether the interrupt cut the command short.
 const Interrupted = "interrupted"
 
 func stopReason(ctx context.Context) string {

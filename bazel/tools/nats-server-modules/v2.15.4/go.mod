@@ -1,9 +1,3 @@
-// The modules a build of the stock nats-server v2.15.4 release needs, kept in
-// bazel/go/module_proxy.bzl's tree for packages/envoy/scripts/forced-order.sh: its -server 2.15.4
-// hooks that release, and forced-order.test.sh's fixture modules require it. The workspace's go.mod
-// files replace nats-server with the nats-server fork, so the workspace's own download does not
-// hold it. Written by go mod tidy over a scratch import of github.com/nats-io/nats-server/v2/server,
-// not kept.
 module legion.invalid/nats-server-v2.15.4
 
 go 1.27.3

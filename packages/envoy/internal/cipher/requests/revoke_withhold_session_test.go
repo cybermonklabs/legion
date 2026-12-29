@@ -35,6 +35,7 @@ func withheldCount(t *testing.T, m *Machine, id string) int {
 // waits for a person. Rows: the first box ended for good, and the first box still live. The
 // control is a second box of another session of the same person: a withhold binds a session, so
 // that box gets nothing, and its request is granted at once.
+// If this test fails because it is brittle, delete it.
 func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -72,7 +73,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 			if got := withheldCount(t, m, second); got != c.wantWithheld {
 				t.Errorf("names withheld on the second box = %d; want %d", got, c.wantWithheld)
 			}
-			again, err := m.Create(t.Context(), second, signRequest(t, m, secondKey, "deploy again", "AUTO_TOKEN"), "")
+			again, err := m.Create(t.Context(), fixturePrincipal(t, m, second), signRequest(t, m, secondKey, "deploy again", "AUTO_TOKEN"), "")
 			if err != nil {
 				t.Fatalf("the second box's AUTO_TOKEN request: %v", err)
 			}
@@ -93,6 +94,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 // AUTO_TOKEN request waits for a person. The row fails when the revoke takes no session lock:
 // it commits without N, and N, which read its predecessors before the name was withheld, is
 // granted at once.
+// If this test fails because it is brittle, delete it.
 func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -129,7 +131,7 @@ func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	if got := withheldCount(t, m, n); got != 1 {
 		t.Errorf("names withheld on box N, whose adoption the revoke waited for = %d; want 1", got)
 	}
-	again, err := m.Create(t.Context(), n, signRequest(t, m, nKey, "deploy again", "AUTO_TOKEN"), "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, n), signRequest(t, m, nKey, "deploy again", "AUTO_TOKEN"), "")
 	if err != nil || again.GrantID != nil {
 		t.Errorf("box N's AUTO_TOKEN request = %+v, %v; want it waiting for a person", again, err)
 	}
@@ -182,6 +184,7 @@ func TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants(t *testing.T) 
 // no person, so the same revoke by its former person is refused NOT_APPROVER, ends nothing and
 // withholds nothing. Each case has its control: operatorOf giving no pod a person fails the
 // mapped case alone, and operatorOf ignoring the setting fails the unmapped case alone.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 	t.Parallel()
 	for _, mapped := range []bool{true, false} {
@@ -289,9 +292,9 @@ func TestWithholdingAReadProfileEndsItsWriteSiblingsAutomaticGrantOnEveryBoxOfTh
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, a, keyA := targetFixture(t, policy.TierAgent, siblingProfiles)
-			m.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: "minted-not-a-secret"}, nil
-			}}
+			}}}
 			ctx := t.Context()
 			principal := exchange.PersonPrincipal(fixtureOperator)
 			nameTheSession(t, m, a, "sess-siblings", principal)

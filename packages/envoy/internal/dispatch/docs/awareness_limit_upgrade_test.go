@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// The per-socket bound holds on a real websocket upgrade, not only on a connection a test hands
-// the filter: a socket that announces ten awareness clients reaches the other readers of its room,
-// on its own process and on the other, as maxAwarenessClientsPerSocket of them. gorilla reads an
-// upgraded connection through the buffered reader the hijack returns. The gorilla this module's
-// go.mod requires resets that reader onto the connection the hijack returns, which
-// awarenessLimitWriter's Hijack makes the filter, after it resets the reader onto the filter
-// itself, so every frame the socket sends passes through the filter.
 func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

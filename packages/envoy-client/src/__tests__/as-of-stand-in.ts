@@ -418,7 +418,16 @@ function results(when: When): Answered {
             ),
           },
           when,
-          ["compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"]
+          [
+            "compared_with",
+            "compared_nothing",
+            "pass_stands",
+            "ci",
+            "ci_unread",
+            "version",
+            "sha256",
+            "repo",
+          ]
         )
       ),
     },
@@ -427,11 +436,13 @@ function results(when: When): Answered {
       "/checks/*/compared_nothing",
       "/checks/*/pass_stands",
       "/checks/*/ci",
+      "/checks/*/ci_unread",
       "/checks/*/results/*/commit_stands",
       "/checks/*/results/*/currency",
       "/checks/*/version",
       "/checks/*/sha256",
       "/checks/*/results/*/check_words_moved",
+      "/checks/*/repo",
     ],
   };
 }

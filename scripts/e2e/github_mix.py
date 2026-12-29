@@ -10,11 +10,11 @@ import subprocess
 import sys
 import time
 
-# An issue's branch or a task branch of its plan (packages/daemon/internal/claim/branch.go,
-# BranchTask) as a push subject spells it: the subject segment turns each dot into an underscore,
-# so legion/<KEY>.<slug>.<give> arrives as legion/<KEY>_<slug>_<give>.
+
+
+
 ISSUE_BRANCH = re.compile(r'legion/[A-Z][A-Z0-9]*-[0-9]+(?:_[a-z0-9][a-z0-9-]{0,39}(?:_(?:[2-9]|[1-9][0-9]+))?)?')
-# The words of a slug's shape that are no task's slug (claim.notSlugs).
+
 NOT_TASK_BRANCH = re.compile(r'_(?:lock|removing|join)(?:_|$)')
 
 
@@ -111,7 +111,7 @@ def count_mix(webhook, settlements, start, end, filters, queries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--to', help='run start in UTC; defaults to the current time')
-    parser.add_argument('--project', default='theorem-agent-infra')
+    parser.add_argument('--project', required=True, help='Google Cloud project to read listener logs from')
     parser.add_argument('--subject-filter', action='append', dest='filters')
     args = parser.parse_args()
     end = parse_time(args.to) if args.to else time.time_ns()

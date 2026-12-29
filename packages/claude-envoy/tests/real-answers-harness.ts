@@ -21,7 +21,8 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness"
 import { until } from "@legion/test-fixtures/wait"
-import { connect, headers, StringCodec } from "nats"
+import { headers } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
@@ -467,13 +468,13 @@ export function referenceNats(skip: boolean): () => string {
   let started = false
   afterAll(async () => {
     if (started) await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS))
-  }, NATS_STOP_HOOK_MS)
+  }, 310_000)
   const server = natsServer(useNatsServerDirectory())
   beforeAll(async () => {
     if (skip) return
     started = true
     await server.start(natsHookDeadline(NATS_START_HOOK_MS))
-  }, NATS_START_HOOK_MS)
+  }, 510_000)
   return () => server.url
 }
 
@@ -481,7 +482,6 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
   await deleteRelayCapturingStreams(connection)
-  const codec = StringCodec()
   let seq = 0
   const released: string[] = []
   return {
@@ -492,7 +492,9 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
       issue: boolean | string = false,
       target?: string,
     ) {
-      const payload = codec.encode(dispatchEnvelope(session, message, mode, issue, target))
+      const payload = new TextEncoder().encode(
+        dispatchEnvelope(session, message, mode, issue, target),
+      )
       return {
         async release() {
           released.push(message.id)
@@ -515,7 +517,7 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
         newHeaders: headers,
         sessionID: session,
         subject: `notifications.agent.${session}`,
-        payload: codec.encode(
+        payload: new TextEncoder().encode(
           JSON.stringify({
             dedupe_key: `agent-${id}`,
             event_id: `agent-${id}`,

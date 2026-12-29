@@ -5,32 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// GET /api/v1/issues/{key}/map and GET /api/v2/issues/{key}/map answer the map of one issue
-// tree: its children and grandchildren as lane heads and cards, the blocked-by arrows lifted from
-// their whole subtrees, and the outside issues those cards wait on. The walk reads through the
-// request's pool and issues_parent_key, at most 10,000 distinct descendants plus one to detect
-// overflow; overflow answers 422 MAP_TOO_LARGE with found and limit. The walk never revisits the
-// root or a key on its path, so a stored parent cycle cannot spend the bound on repeated issues.
-// At most 200 children and grandchildren are drawn; more answer too_many.cards and empty lanes,
-// arrows and outside. The cards' counts and active_at match the issue read's children; their
-// resolved priority and source issue (priority_from) come from the shared SQL terms in refs.
-// layoutIssueMap groups loops of lifted dependencies without dropping or reversing arrows. This
-// read serves no history.
-
-// The limit on the outer read stops the recursive walk without sorting or aggregating its
-// whole result. Carrying the row's values through the walk avoids a second read of each issue.
-// Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
-// every descendant once. The outer limit therefore counts unique issues even in a parent cycle.
-//
-// Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
-// across every work-table row instead of using issues_parent_key to find each parent's children.
-// OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
@@ -73,9 +56,6 @@ type issueMapRows struct {
 }
 
 func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx, key := r.Context(), r.PathValue("key")
 	rows, err := s.readIssueMap(ctx, key)
 	if err != nil {
@@ -92,11 +72,8 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
-// Materialize the reads before returning so layout and response writes hold no connection.
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
-	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
-	// must not leave a card in its old lane with the priority or links of its new tree.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err
@@ -178,8 +155,28 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
+	// The stored qualified needs of the walked issues' selected plans are waits as blocked_by
+	// links are: each gives an arrow of its own kind, or names its target outside the walk.
+	var planNeeds []workflowstore.QualifiedNeedEdge
+	second.Queue(workflowstore.QualifiedNeedsOfStatement, walked).Query(func(rows pgx.Rows) error {
+		var err error
+		planNeeds, err = workflowstore.ScanQualifiedNeedEdges(rows)
+		return err
+	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
+	}
+	// A need that names an issue the viewer may not see gives no arrow, no outside card and no
+	// plan_needed_by entry, and counts in no arrow's links.
+	planNeeds, err = withoutUnseenQualifiedNeeds(ctx, tx, planNeeds)
+	if err != nil {
+		return issueMapRows{}, err
+	}
+	for _, edge := range planNeeds {
+		links = append(links, issueMapLink{Waiter: edge.Waiter, Target: edge.Target, Kind: issueMapPlanNeedsKind})
+		if _, reached := indexes[edge.Target]; !reached {
+			outsideKeys[edge.Target] = true
+		}
 	}
 	outside := map[string]issueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {
@@ -204,4 +201,24 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 	}
 	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
+}
+
+// withoutUnseenQualifiedNeeds takes out of edges each stored qualified need whose waiter or target
+// the request's viewer may not see (hiddenIssueKeys), and keeps the rest in their order. It reads
+// sight once, and only for a viewer who does not see every row and an edge to check.
+func withoutUnseenQualifiedNeeds(ctx context.Context, q store.Queryer, edges []workflowstore.QualifiedNeedEdge) ([]workflowstore.QualifiedNeedEdge, error) {
+	if len(edges) == 0 || !viewerHidesRows(ctx) {
+		return edges, nil
+	}
+	keys := make([]string, 0, 2*len(edges))
+	for _, edge := range edges {
+		keys = append(keys, edge.Waiter, edge.Target)
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(edges, func(edge workflowstore.QualifiedNeedEdge) bool {
+		return hidden[edge.Waiter] || hidden[edge.Target]
+	}), nil
 }

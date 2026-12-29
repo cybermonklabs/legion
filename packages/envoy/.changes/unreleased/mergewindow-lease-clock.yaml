@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  The merge window's evaluator counts the limits of its lease calls and of its pass record on its own clock, as it does most of its other times. In production that is the real clock, so nothing changes there. A test that uses the window's test harness no longer loses a pass because a database call took more than 5 seconds.
+custom:
+  Issue: mergewindow-lease-clock

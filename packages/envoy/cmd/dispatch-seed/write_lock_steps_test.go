@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const seedLockWait = 20 * time.Second
@@ -32,23 +33,6 @@ const (
 	seedProjectionStatement = "insert into comments"
 )
 
-// TestTheSeedsCommentWriteTakesTheStoreLockOrder holds one batch of the seed's comment write
-// (writeComments) to the lock order written on api/inbox_read.go's markInboxReadThreads, against
-// a real Postgres. The batch takes no owner row and appends no event: it writes the comments'
-// nodes and their author's person node in one graphstore.Write, which appends the tuples those
-// nodes carry right after them, and only then writes the comments rows whose foreign key names
-// the nodes. It takes fewer steps than the order lists, as the publisher's record does, and the
-// steps it takes come in the order's order.
-//
-// Each step is proven by holding the row it takes in a second transaction and reading where the
-// batch's own backend waits: the statement it is stopped on names the step, and the tables it
-// holds locks on name every step it has already run, since Postgres keeps a table lock until the
-// transaction ends. Holding the issue's row does not stop the batch, so it takes no owner row.
-// Holding its three nodes stops it at each in ascending (kind, id), whatever order the batch
-// lists them in, and before it has touched graph_tuples or comments. Its tuples carry the
-// sentinel, which no repeat key covers, so a held copy of one does not stop it either. Holding
-// the id of its first comments row stops it at that insert, by which time it holds graph_nodes
-// and graph_tuples, the two steps before it.
 // If this test fails because it is brittle, delete it.
 func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
@@ -251,9 +235,10 @@ func (f *seedLockFixture) startBatch(t *testing.T) (uint32, chan error) {
 
 func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint32, done chan error, what string) int {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(seedLockWait)
-	for {
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
+	var queuedBehind int
+	if !testwait.Holds(seedLockWait, testwait.Poll, func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting for any holder: %v", what, err)
@@ -268,27 +253,28 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 				t.Fatalf("inspect the locks %s waits on: %v", what, err)
 			}
 			if queued {
-				return index
+				queuedBehind = index
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s queued behind no holder within %s", what, seedLockWait)
-		}
-		time.Sleep(2 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("%s queued behind no holder within %s", what, seedLockWait)
 	}
+	return queuedBehind
 }
 
 func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint32, done chan error, held, why string) {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(seedLockWait)
-	for {
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
+	if !testwait.Holds(seedLockWait, testwait.Poll, func() bool {
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Fatalf("the batch while another transaction holds %s: %v", held, err)
 			}
-			return
+			return true
 		default:
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, pid)
@@ -299,10 +285,9 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 			t.Fatalf("the batch queued behind the holder of %s, waiting on %q with locks on %v: %s",
 				held, seedLockStatement(t, f.database, pid), seedLockTables(t, f.database, pid), why)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the batch did not finish within %s while another transaction holds %s", seedLockWait, held)
-		}
-		time.Sleep(2 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("the batch did not finish within %s while another transaction holds %s", seedLockWait, held)
 	}
 }
 
@@ -386,12 +371,14 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 
 func requireSeedLockCommitted(t *testing.T, done chan error) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the batch: %v", err)
 		}
-	case <-time.After(seedLockWait):
+	case <-ctx.Done():
 		t.Fatalf("the batch did not finish within %s after its holders let go", seedLockWait)
 	}
 }

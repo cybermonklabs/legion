@@ -5,6 +5,8 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import { dispatchLogLineRefusal } from "./dispatch-log-line";
+import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -150,7 +152,6 @@ type EarlierTurns = {
 };
 
 export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
-export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
 const excludedMarkers = [
   "CONVERSATION-SHELL-EXCLUDED",
   "CONVERSATION-SYSTEM-PROMPT-ONLY",
@@ -982,13 +983,14 @@ export class MainReference {
 }
 
 export function dispatchLogRefusals(log: string): string[] {
-  const lines = log.split("\n");
-  return lines.filter(
-    (line) =>
-      line.includes("level=ERROR") ||
-      (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
-      /\bstatus=[45]\d\d\b/.test(line)
-  );
+  return log.split("\n").filter((line) => {
+    const request = dispatchRequestLine(line);
+    if (request !== undefined) {
+      const status = requestNumber(request.status);
+      return status !== undefined && status >= 400 && status < 600;
+    }
+    return dispatchLogLineRefusal(line);
+  });
 }
 
 export type HistoryProbeRecord = Pick<
@@ -1262,6 +1264,7 @@ export async function checkPhase({
   cases,
   mode,
   baseline,
+  rejectPiAnswerLists = false,
   globalPrivateValues,
   pages,
   historyOffered = true,
@@ -1276,6 +1279,7 @@ export async function checkPhase({
   cases: Check[];
   mode: "frame" | "replay";
   baseline: boolean;
+  rejectPiAnswerLists?: boolean;
   globalPrivateValues?: readonly string[];
   pages?: number;
   historyOffered?: boolean;
@@ -1399,6 +1403,13 @@ export async function checkPhase({
       eventOnlyMarkers.some(
         (marker) => value.includes(marker) && !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
       )) ||
+    (!baseline &&
+      rejectPiAnswerLists &&
+      (value.includes("Envoy Dispatch answers context") ||
+        value.includes("[Dispatch: what people wrote to this session in the last 72 hours,") ||
+        value.includes(
+          "[Dispatch: people's answers from the last 72 hours could not be read ("
+        ))) ||
     (!baseline &&
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));

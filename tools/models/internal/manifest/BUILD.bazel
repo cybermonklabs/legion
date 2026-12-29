@@ -6,6 +6,8 @@ go_library(
         "depth.go",
         "family.go",
         "fault.go",
+        "fit.go",
+        "fit_order.go",
         "legs.go",
         "manifest.go",
         "models.go",
@@ -16,6 +18,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
     visibility = ["//tools/models:__subpackages__"],
+    deps = ["//tools/models/internal/checker"],
 )
 
 go_test(
@@ -24,9 +27,14 @@ go_test(
     srcs = [
         "family_test.go",
         "fault_module_test.go",
+        "fit_test.go",
+        "inductive_test.go",
         "manifest_test.go",
         "reads_test.go",
+        "test_fault_test.go",
     ],
+    data = ["//tests/models:manifest.json"],  # keep
     deadline = 30,  # keep
     embed = [":manifest"],
+    tools = ["go"],  # keep
 )

@@ -65,10 +65,6 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	}
 }
 
-// SettleStageEraHalves consumes, with the reason stage_era, each half not consumed yet of every
-// ended split of the repository that land did not start: one stage started, and one from before
-// the start mode was recorded. A split land started keeps its halves pending, and so does another
-// repository's split. A second settlement changes nothing.
 func TestSettleStageEraHalvesConsumesOnlyHalvesOfSplitsLandDidNotStart(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)

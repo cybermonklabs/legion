@@ -9,12 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// A pod role whose key directory is set must not trade with a fresh key if its role key cannot be
-// read: that key would not match its broker registration.
 func TestNatsprobeRefusesAnUnreadablePodRoleKeyBeforeTrade(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -11,4 +11,8 @@ the Envoy envelope and subjects, the Dispatch specs the `dispatch` command is bu
 
 - Declare a new wire field in every nested `z.object` that reads it: a zod object drops the keys it does not declare.
 
+- See [Import rules](ARCHITECTURE.md#import-rules) for Zod and lazy schemas and [Envoy client architecture](../envoy-client/ARCHITECTURE.md#decisions) for the Dispatch helper import boundary.
+
+- When adding a module that acts on import, list it in `sideEffects` in `package.json`.
+
 - Change a Dispatch spec's `example` with its argument shape: the command's help and every refusal of its input print it.

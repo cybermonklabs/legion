@@ -9,8 +9,8 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
-	Auth:    authAny,
-	Sight:   sightPath,
+	Caller:  callerRule{Kind: callerSettingsOrController},
+	Sight:   sightProjectSettings,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"With it on, a role-holder publication needs a credential that proves legion-daemon:<project>, or " +
 		"legion-daemon:<P> of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN " +
@@ -32,13 +32,10 @@ var _ = declareRoute(routeDecl{
 		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler:          (*server).putProjectProvenSessions,
-	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:       scopeProject,
-	OAuthScopes:      settingsScope,
-	OAuthAlternative: controllerRule,
-	// The answer is the project as GET /api/v1/projects lists it (project_proven_sessions.go). A
-	// bearer names its session in actor, which a caller may leave out.
+	Handler:     (*server).putProjectProvenSessions,
+	GoingExempt: goingWriteProvenSessions,
+	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:  scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: actorInput{}, OptionalRequest: true,
 	},

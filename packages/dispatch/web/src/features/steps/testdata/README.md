@@ -8,12 +8,6 @@ Ids, times and issue keys are the test's own.
 | File | Seed |
 | --- | --- |
 | `plan-before-any-run.json` | The example plan, version 1: `a` and `b` are `implementer reviewer`; `c` needs `b` and `d` needs `a` and `c`, each `implementer:cd reviewer:r`; `e` needs `d` and is `tester`. No run. |
-| `two-running.json` | The example plan; the first step of `a` and of `b` started, neither ended. |
-| `waits-for-join-and-for-agent.json` | A plan of `a`, `b`, `c` (needs `b`), `x` and `y` (each `implementer:k`) and `e`. `a` runs; `b` passed both its steps, so `c` waits for its join; `x` runs, so `y`, which names the same agent, waits for it. |
-| `stopped-while-other-advances.json` | The example plan; the first step of `a` ended stopped; the first step of `b` passed and its second runs. |
-| `return-and-new-attempt.json` | The example plan; the review of `a` failed back to place 1, and the implementer of `a` runs again, while `b` runs. |
-| `later-version-adds-task.json` | Version 2 of the example plan adds `f`, which needs nothing, while `a` and `b` run. |
-| `node-without-needs.json` | A plan of `a` and `b` that its daemon wrote with no `needs` key, while both tasks run. |
 
 ## The capture
 
@@ -21,7 +15,7 @@ The capture test is `packages/envoy/internal/dispatch/api/steps_capture_test.go`
 Then, from `packages/envoy` and with a PostgreSQL server for `DISPATCH_TEST_DATABASE_URL`:
 
 ```sh
-GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=<out dir> go test -count=1 -v -run '^TestCaptureTheStepsReadOfEachStateTableRow$' ./internal/dispatch/api/
+GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=<out dir> go test -tags testhooks -count=1 -v -run '^TestCaptureTheStepsReadOfEachStateTableRow$' ./internal/dispatch/api/
 ```
 
 The test writes one `<row>.json` for each row into `STEPS_CAPTURE_DIR`.

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A message that does not decode is recorded at its first delivery, given up with the decode
-// error, its payload kept, and no event id, since it named none the daemon could read; then it is
-// terminated, so the consumer's floor moves past it and nothing waits for it.
 func TestAMessageThatDoesNotDecodeIsRecordedAtItsFirstDelivery(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

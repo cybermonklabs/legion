@@ -9,21 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// newsBasis is the ancestor's approval the root's architect registered its spec on: a person's
-// approval of version 7 of LEGION-100's primary document.
 func newsBasis() record.GateBasis {
 	return record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 7,
 		Approval: record.EventMark{Seq: 40}, Approver: "user:alice", Reason: "The root delivers P2.", Session: "ses-architect",
 		RegisteredAt: time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)}
 }
 
-// newsBasisSentence is what news of a version that stands open on newsBasis says of that basis.
 const newsBasisSentence = "The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 7."
 
-// basisGates is newsGates with the spec's version 5 standing open on an ancestor's approval
-// (record.OpenOnBasis): the root's architect registered it on a person's approval of version 7 of
-// LEGION-100's primary document (newsBasis), and no person approved version 5 of the root's own
-// spec.
 func basisGates() map[record.DesignStep]record.DesignGate {
 	gates := newsGates()
 	spec := gates[record.DesignStepSpec]
@@ -32,8 +25,6 @@ func basisGates() map[record.DesignStep]record.DesignGate {
 	return gates
 }
 
-// firstBasisGates is basisGates where no person approved any version of the root's own spec
-// before the basis opened version 5: version 5 is the first version that stands approved.
 func firstBasisGates() map[record.DesignStep]record.DesignGate {
 	gates := newsGates()
 	spec := gates[record.DesignStepSpec]
@@ -42,12 +33,6 @@ func firstBasisGates() map[record.DesignStep]record.DesignGate {
 	return gates
 }
 
-// A task of news about a version that stands approved on an ancestor's approval says so in the
-// words of the opened message, never that a person approved that version: the holder's item and
-// the root architect's summary name the step's basis, the summary of such versions alone opens on
-// the ancestor's approval, and a gate sentence the task leads with is the opened message of a
-// basis. The control is the same news over the person's approval of version 5 (newsGates), which
-// reads as it always has.
 func TestNewsOfAVersionOpenOnABasisNamesTheAncestorsApproval(t *testing.T) {
 	t.Parallel()
 	const noPerson = "No person approved version 5 of its spec document (artifact-spec)."
@@ -82,8 +67,6 @@ func TestNewsOfAVersionOpenOnABasisNamesTheAncestorsApproval(t *testing.T) {
 	}
 }
 
-// The root architect's summary of versions open on an ancestor's approval starts with a header
-// of its own. It names the tree, as the header for a person's approval does.
 func TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree(t *testing.T) {
 	t.Parallel()
 	basis := RenderNews(News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: basisGates(),
@@ -104,11 +87,6 @@ func TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree(t *test
 	}
 }
 
-// A first version that stands approved on an ancestor's approval is no person's approval either.
-// The holder whose phase took no version before it, the summary's entry of that version and the
-// summary's line of the member owed it each call it the first approved version, never the first
-// version a person approved, and the holder's item and the summary's entry then name the basis it
-// stands on.
 func TestNewsOfAFirstVersionOpenOnABasisSaysNoPersonApprovedIt(t *testing.T) {
 	t.Parallel()
 	news := firstApprovalHolderNews()

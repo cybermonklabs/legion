@@ -1,7 +1,14 @@
-/** Ends a press still armed (`components/focus-place.ts`'s `armHandOff`) as a case ends, as the
- *  reader's next pointer press on the page does, so that none outlives its case into the next
- *  one: a case that installs the fake clock would run that press's end on it, which is not that
- *  case's to move. */
+import { pressArmed } from "../components/focus-place";
+
 export function disarm(): void {
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+}
+
+export async function pressArms(press: () => Promise<unknown>): Promise<boolean> {
+  disarm();
+  if (pressArmed()) throw new Error("an earlier press is still armed");
+  let arms = false;
+  window.addEventListener("click", () => (arms = pressArmed()), { once: true });
+  await press();
+  return arms;
 }

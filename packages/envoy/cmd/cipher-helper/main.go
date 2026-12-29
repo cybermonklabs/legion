@@ -1,17 +1,5 @@
 //go:build linux
 
-// Command agent-secrets-helper is the machine side of agent secrets: a per-user
-// daemon (the systemd user unit `agent-secrets-helper install` writes) that keeps this machine's login
-// (AGENT_SECRETS_MACHINE_FILE) and refreshes it at least daily, pins each registered agent session on this
-// machine by pidfd, keeps the session's P-256 key in memory, enrolls it with the secrets broker as
-// kind "session" under the machine's launcher credential, signs broker proofs for the session's
-// descendants, and revokes the enrollment when the session's process exits.
-//
-//	agent-secrets-helper [serve]     run (the unit's ExecStart)
-//	agent-secrets-helper sessions    list live sessions: pid, runtime_id, enrollment_id, state
-//	agent-secrets-helper install [--url URL] [--restart-with-sessions]
-//	                                 write and enable this binary's systemd user unit
-//	agent-secrets-helper --version   the release this binary was built as
 package main
 
 import (
@@ -109,7 +97,11 @@ const usage = `usage:
 environment:
   AGENT_SECRETS_URL            the broker's base URL; serve needs it, install writes it into the unit
   AGENT_SECRETS_HELPER_SOCK    the helper's socket; install writes it into the unit when set
-                               (default $XDG_RUNTIME_DIR/agent-secrets/helper.sock)
+                               (default $XDG_RUNTIME_DIR/agent-secrets/helper.sock). serve keeps
+                               that path: where a sweep of its directory takes the socket away,
+                               serve makes the directory, the lock beside the socket and a
+                               listening socket again at the same path, without stopping and
+                               without losing its machine login or any registered session
   AGENT_SECRETS_OPERATOR_FILE  a file holding the operator's Dispatch login, which a machine login
                                names as its approver; install writes it into the unit when set
                                (default ~/.config/agent-secrets/operator)
@@ -195,6 +187,9 @@ func serve(cfg config) error {
 	if strings.TrimSpace(cfg.URL.Raw()) == "" {
 		return errors.New("AGENT_SECRETS_URL is required (the secrets broker, e.g. https://secrets.internal.example)")
 	}
+	if cipherclient.ProxiedLocalhost(cfg.URL.Raw()) {
+		return fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
+	}
 	hostname, err := os.Hostname()
 	if err != nil {
 		return err
@@ -226,7 +221,8 @@ func serve(cfg config) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	keeper := keepSocket(cfg.Socket, lock, log)
+	defer keeper.close()
 	machineLock, err := claimMachineFile(cfg.MachineFile)
 	if err != nil {
 		return err
@@ -235,11 +231,8 @@ func serve(cfg config) error {
 	if err := srv.Broker.Start(ctx); err != nil {
 		return err
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.Socket, Net: "unix"})
+	ln, err := keeper.listen()
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(cfg.Socket, 0o600); err != nil {
 		return err
 	}
 	signals := make(chan os.Signal, 1)
@@ -258,7 +251,7 @@ func serve(cfg config) error {
 	srv.Recover(ctx)
 	go srv.SweepLoop(ctx, time.Minute)
 	log.Info("agent-secrets-helper listening", "socket", cfg.Socket, "broker", cfg.URL, "version", buildversion.String())
-	return srv.Serve(ctx, ln)
+	return keeper.serve(ctx, srv, ln)
 }
 
 const legacyRecordsNamed = "the session records beside the socket AGENT_SECRETS_HELPER_SOCK names, where they used to live"
@@ -302,7 +295,7 @@ func signInAuthority(cfg config, log *slog.Logger) helper.SignIns {
 }
 
 func claimSocket(sock string) (*os.File, error) {
-	lock, err := os.OpenFile(sock+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := os.OpenFile(sock+lockSuffix, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +345,7 @@ func clearStaleSocket(sock string) error {
 	switch {
 	case err == nil:
 		_ = conn.Close()
-		return fmt.Errorf("another agent-secrets-helper already answers at %s; stop it first", sock)
+		return liveHelperAt(sock)
 	case !errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("cannot tell whether a helper still listens at %s: %w", sock, err)
 	}

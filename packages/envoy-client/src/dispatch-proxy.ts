@@ -8,7 +8,11 @@ import {
 } from "node:http";
 import { constants } from "node:os";
 import type { Duplex } from "node:stream";
-import { API_ROUTE_PATTERN, DISPATCH_API_METHODS } from "@legion/contracts/dispatch-tools";
+import {
+  API_ROUTE_PATTERN,
+  DISPATCH_API_METHODS,
+  isSessionMoveAPIPath,
+} from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
 import { writeRoute } from "./dispatch-commands/api";
@@ -16,6 +20,7 @@ import type { ActiveDispatchConfig } from "./dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS, tokenNotLive } from "./dispatch-http";
 import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 export interface DispatchProxyRun {
   readonly socket: string;
@@ -136,7 +141,7 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     } catch (error) {
       if (caught !== undefined) return endedBySignal(caught);
       say(
-        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${messageFor(error)}`
+        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${tradeFailureReason(error)}`
       );
       return CANNOT_START;
     }
@@ -167,7 +172,9 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     child = started;
     const exited = await started.exited;
     const signal = started.signalCode;
-    return signal === null ? (started.exitCode ?? exited) : 128 + constants.signals[signal];
+    return signal === null
+      ? (started.exitCode ?? exited)
+      : 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
     if (made) {
@@ -295,6 +302,9 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     const row = writeRoute(method, path);
     if (row !== undefined) {
       return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+    }
+    if (method === "POST" && isSessionMoveAPIPath(path)) {
+      return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
     }
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
@@ -431,7 +441,7 @@ async function serve(
         AbortSignal.any([AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS), upstream.signal])
       );
     } catch (error) {
-      throw new TradeRefused(messageFor(error));
+      throw new TradeRefused(tradeFailureReason(error));
     }
     const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
@@ -441,6 +451,7 @@ async function serve(
       headers: { ...headers, ...presented },
       ...(body === undefined ? {} : { body }),
       redirect: "manual",
+      keepalive: false,
       decompress: false,
       signal: upstream.signal,
     });

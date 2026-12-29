@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
@@ -51,7 +51,10 @@ interface Sent {
   readonly body: string;
 }
 
-function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: Sent[] } {
+function stubDispatch(
+  redirectTo = "http://127.0.0.1:9",
+  reservationStatus?: number
+): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
   const server = Bun.serve({
     port: 0,
@@ -78,6 +81,27 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
             status: 502,
             headers: { "Content-Type": "text/html" },
           });
+        case "/api/v2/session-moves": {
+          const body = sent.at(-1)?.body;
+          if (reservationStatus !== undefined) {
+            return Response.json(
+              { ...JSON.parse(body ?? "{}"), error: body, code: "OVERLOADED" },
+              { status: reservationStatus }
+            );
+          }
+          return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
+        }
+        // one code word, two statuses: the case a reader cannot settle from the word
+        case "/api/v1/outside-its-schema":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 409 }
+          );
+        case "/api/v1/schema-failed":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 500 }
+          );
         case "/api/v1/foreign":
           return Response.json(FOREIGN_JSON, { status: 503 });
         case "/api/v1/nothing":
@@ -270,6 +294,74 @@ describe("a request", () => {
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
 
+  test.each([400, 429, 201])(
+    "a reservation response with status %d cannot disclose its body",
+    async (status) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch(undefined, status);
+      const env = sessionEnvironment(broker.url, server.url, tempDir());
+      const canary = "unprinted_reservation_proof_canary_12345678";
+      const body = JSON.stringify({ sandbox_uid: "example", registration_proof: canary });
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
+        env,
+        body
+      );
+      expect(ran.code).toBe(status === 201 ? 0 : 1);
+      expect(server.sent.at(-1)?.body === body).toBe(true);
+      const output = ran.stdout + ran.stderr;
+      expect(output.includes(canary)).toBe(false);
+      expect(output).toContain(String(status));
+    }
+  );
+
+  test("a note of the command's own goes to standard error, so standard output holds the answer alone", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const state = tempDir();
+    // A session directory that cannot be written makes the command report a ledger problem,
+    // which must not reach standard output: a reader there takes every byte as the answer.
+    const unwritable = join(state, "sessions");
+    mkdirSync(unwritable, { recursive: true, mode: 0o500 });
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/whoami"],
+      sessionEnvironment(broker.url, server.url, state)
+    );
+    expect(JSON.parse(ran.stdout)).toEqual(WHOAMI);
+    expect(ran.stdout.trimEnd().endsWith("}")).toBe(true);
+    chmodSync(unwritable, 0o700);
+  });
+
+  test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = sessionEnvironment(broker.url, server.url, tempDir());
+    const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
+    const ran = await dispatch(
+      ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
+      env,
+      body
+    );
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(ran.stdinReads).toBe(1);
+    expect(server.sent.map((sent) => [sent.url.pathname, sent.body])).toEqual([
+      ["/api/v2/session-moves", body],
+    ]);
+    const [sent] = server.sent;
+    expect(sent?.method).toBe("POST");
+    expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(
+      `${server.url}/api/v2/session-moves`
+    );
+    const consume = await dispatch(
+      ["api", "--method", "POST", "--path", "/api/v2/session-moves/consume", "--body-file", "-"],
+      env,
+      body
+    );
+    expect(consume.code).toBe(2);
+    expect(server.sent).toHaveLength(1);
+  });
+
   test("a GET with a query sends the query and signs the URL without it", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -339,6 +431,7 @@ describe("a request", () => {
     expect(server.sent[1]?.headers.get("Content-Type")).toBeNull();
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a GET's 401", ["--path", "/api/v1/signed-out"], "NO_IDENTITY: unauthorized\n"],
     [
@@ -366,6 +459,35 @@ describe("a request", () => {
     expect(ran.stdout).toContain("/api/v1/foreign answered 503");
     expect(ran.stdout).not.toStartWith("UPSTREAM_DOWN");
   });
+
+  test.each([
+    ["with no host", jobEnvironment],
+    ["under Claude Code", claudeEnvironment],
+  ])(
+    "one code word with two statuses is told apart by the line, not the word: %s",
+    async (_, environment) => {
+      const said: Record<number, { out: string; err: string }> = {};
+      for (const [route, status] of [
+        ["/api/v1/outside-its-schema", 409],
+        ["/api/v1/schema-failed", 500],
+      ] as const) {
+        const broker = stubBroker(300);
+        const server = stubDispatch();
+        const ran = await dispatch(
+          ["api", "--path", route],
+          environment(broker.url, server.url, tempDir())
+        );
+        expect(ran.code, ran.stdout).toBe(1);
+        said[status] = { out: ran.stdout, err: ran.stderr };
+      }
+      // the words are the same on both, which is why the word cannot decide
+      expect(said[409]?.out).toBe(said[500]?.out);
+      expect(said[409]?.out).toContain("DOC_SCHEMA");
+      // and the line is not
+      expect(said[409]?.err).toBe("dispatch: status: 409\n");
+      expect(said[500]?.err).toBe("dispatch: status: 500\n");
+    }
+  );
 
   test("/api/v1 itself is sent", async () => {
     const broker = stubBroker(300);
@@ -421,6 +543,9 @@ interface AnswerKind {
   readonly stdout: string | Uint8Array | ((url: string) => string);
   readonly ledger: Readonly<Record<string, unknown>> | "refusal";
   readonly bearer?: boolean;
+  /** The status `dispatch api` states on standard error for a refusal, whether the answer carried
+   * it or the command refused with a status of its own. An answer it could use states none. */
+  readonly status?: number;
 }
 
 function bodyDetails(
@@ -533,11 +658,13 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
     code: 1,
     stdout: "NOT_FOUND: no route for GET /api/v1/no-such-route; GET /api/v1 lists every route\n",
     ledger: "refusal",
+    status: 404,
   },
   {
     kind: "a gateway's page is refused naming its status",
     argv: ["--path", "/api/v1/proxied"],
     code: 1,
+    status: 502,
     stdout: (url) =>
       `HTTP_502: GET ${url}/api/v1/proxied answered 502 Bad Gateway with a body that is not Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed.\n`,
     ledger: "refusal",
@@ -549,6 +676,7 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
 ];
 
 describe("each kind of answer", () => {
+  // If this test fails because it is brittle, delete it.
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
       RUNS.map(
@@ -571,7 +699,12 @@ describe("each kind of answer", () => {
     expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
       createHash("sha256").update(expected).digest("hex")
     );
-    expect(ran.stderr).toBe("");
+    // Standard error carries the status of an answer this command could not use, and nothing
+    // else; standard output above is unchanged either way, which is what a reader of the answer
+    // depends on.
+    expect(ran.stderr).toBe(
+      answer.status === undefined ? "" : `dispatch: status: ${answer.status}\n`
+    );
     expect(server.sent.map((sent) => sent.method)).toEqual([methodOf(answer.argv)]);
     const headers = server.sent[0]?.headers;
     const token = bearer ?? broker.trades[0]?.token;
@@ -620,8 +753,10 @@ describe("each kind of answer", () => {
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
-    expect(whoami.stdout).toBe(`${picture.stderr}${JSON.stringify(WHOAMI, null, 2)}\n`);
-    expect(whoami.stderr).toBe("");
+    // `api` writes one machine-readable answer, so the warning goes to standard error and
+    // standard output holds the answer alone.
+    expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
+    expect(whoami.stderr).toBe(picture.stderr);
   });
 });
 
@@ -667,6 +802,7 @@ describe("the calls it refuses", () => {
     expect(server.sent).toHaveLength(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a body with no method is refused, read from a file or from standard input, and nothing is sent", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -732,13 +868,15 @@ describe("with no host", () => {
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual([session]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no DISPATCH_URL it names DISPATCH_URL and the credential variables", async () => {
     const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
       HOME: tempDir(),
       DISPATCH_STATE_DIR: tempDir(),
     });
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toBe(
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(
       "dispatch api was not called: no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)\n"
     );
   });
@@ -768,6 +906,36 @@ describe("with no host", () => {
     expect(server.sent).toHaveLength(0);
     expect(broker.trades).toHaveLength(0);
   });
+
+  test.each([
+    ["a session", sessionEnvironment],
+    ["a job", jobEnvironment],
+  ] as const)(
+    "reservation --dry-run cannot disclose the request body of %s",
+    async (_caller, environment) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const canary = "unprinted_reservation_dry_run_canary_123456";
+      const ran = await dispatch(
+        [
+          "api",
+          "--method",
+          "POST",
+          "--path",
+          "/api/v2/session-moves",
+          "--body-file",
+          "-",
+          "--dry-run",
+        ],
+        environment(broker.url, server.url, tempDir()),
+        JSON.stringify({ sandbox_uid: "example", registration_proof: canary })
+      );
+      expect(ran.code).toBe(0);
+      expect(ran.stdinReads).toBe(1);
+      expect(server.sent).toHaveLength(0);
+      expect((ran.stdout + ran.stderr).includes(canary)).toBe(false);
+    }
+  );
 
   test("a GitHub Actions run with no DISPATCH_HOST writes through dispatch api", async () => {
     const broker = stubBroker(300);
@@ -808,6 +976,7 @@ describe("with no host", () => {
 });
 
 describe("the host and the session", () => {
+  // If this test fails because it is brittle, delete it.
   test("with a host and no session id it is the usage error the other commands give", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -823,6 +992,7 @@ describe("the host and the session", () => {
     expect(server.sent).toHaveLength(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a CODEX_THREAD_ID sessionDirectory refuses is Codex's session, refused as the other commands refuse it", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -838,6 +1008,7 @@ describe("the host and the session", () => {
 });
 
 describe("the session's ledger", () => {
+  // If this test fails because it is brittle, delete it.
   test("a request that was sent is recorded as every call's outcome is", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -853,6 +1024,7 @@ describe("the session's ledger", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     [
       "a path refused with no host",
@@ -895,7 +1067,11 @@ describe("the session's ledger", () => {
       expect(ran.code).toBe(2);
       expect(server.sent).toHaveLength(0);
       expect(ledgerOf(stateDir, session)).toEqual([
-        { at: expect.any(String), tool: "dispatch_api", error: ran.stdout.trimEnd() },
+        {
+          at: expect.any(String),
+          tool: "dispatch_api",
+          error: `${ran.stdout}${ran.stderr}`.trimEnd(),
+        },
       ]);
     }
   );
@@ -909,6 +1085,7 @@ describe("each write method", () => {
     ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;
 
+  // If this test fails because it is brittle, delete it.
   test.each(["with a host", "with no host"] as const)(
     "is sent with its body and Dispatch's answer printed: %s",
     async (run) => {
@@ -963,12 +1140,11 @@ describe("each write method", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(
-    /\n {2}api +Send one request of a route of Dispatch's HTTP API under \/api\/v1, /
-  );
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

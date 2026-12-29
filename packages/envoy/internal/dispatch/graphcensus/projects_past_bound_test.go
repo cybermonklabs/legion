@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A document whose ref_key is past the store's bound has no node, and no writer writes one: the
-// project census counts it on its own past_bound line and in no class, so its absence from the
-// store is neither a missing node nor a hidden row. A comment on it is counted the same way.
-//
-// Its control is the past_bound column read as false: the document then reads as missing.
 func TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -42,8 +37,6 @@ func TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn(t *testing.
 	if err != nil {
 		t.Fatalf("take the project census: %v", err)
 	}
-	// The issue was seeded with no node, so it reads missing; only the two kinds past the bound are
-	// held here.
 	for _, kind := range census {
 		if kind.Kind != graphstore.KindArtifact && kind.Kind != graphstore.KindComment {
 			if kind.PastBound != 0 {

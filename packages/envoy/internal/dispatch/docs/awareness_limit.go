@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
@@ -48,15 +50,22 @@ const (
 
 type awarenessLimitWriter struct {
 	http.ResponseWriter
-	room   string
-	logger *slog.Logger
-	end    *socketEnd
+	room     string
+	logger   *slog.Logger
+	end      *socketEnd
+	sockets  *atomic.Int64
+	received *time.Time
+	hijacked bool
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
+	}
+	w.hijacked = true
+	if w.sockets != nil {
+		w.sockets.Add(1)
 	}
 	conn = &socketEndConn{Conn: conn, end: w.end}
 	var pending []byte
@@ -65,11 +74,11 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		pending = bytes.Clone(head)
 	}
 	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
+	filtered.received = w.received
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
 
-// Unwrap gives http.ResponseController the writer underneath.
 func (w *awarenessLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type awarenessLimitConn struct {
@@ -87,6 +96,7 @@ type awarenessLimitConn struct {
 	key        [4]byte
 	completing bool
 	abandoned  bool
+	received   *time.Time
 }
 
 func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger, end *socketEnd) *awarenessLimitConn {
@@ -97,19 +107,9 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
 
-// Read hands ygo the rewritten stream: it reads whole frames from the socket until it has bytes
-// for ygo, as the socket's own reads would block until a frame arrives.
-//
-// A message is applied once ygo's reader has its last byte, and no message the page completes
-// after the socket's end may be applied, whenever that message began (socket_end.go). So Read
-// decides each message at its completion: it hands over every byte of a message's final frame
-// but the last, takes that last byte off the page, and only then asks end. A socket that has not
-// ended gets the byte, and ygo the message. A socket that has ended does not: the message stays
-// incomplete in ygo's reader for good, Read hands over nothing more, and it discards what the
-// page sends until ygo closes the connection. If the filter read the first frame before an end
-// that sends a close, but ygo requests the last byte after it, this also discards the close reply.
-// The closing handshake then waits out ygo's five-second timeout unless EOF, a transport
-// error or server shutdown ends the read first, even if the filter had passed no payload yet.
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *awarenessLimitConn) CloseWrite() error { return closeWrite(c.Conn) }
+
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.abandoned {
 		return 0, c.discard()
@@ -122,8 +122,13 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.completing {
 		if left := int64(c.out.Len()) + c.through; left > 1 {
 			p = p[:min(int64(len(p)), left-1)]
-		} else if err := c.completeMessage(); err != nil {
-			return 0, err
+		} else {
+			if err := c.completeMessage(); err != nil {
+				return 0, err
+			}
+			read, err := c.out.Read(p)
+			c.receive()
+			return read, err
 		}
 	}
 	if c.out.Len() > 0 {
@@ -135,6 +140,12 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	read, err := c.src.Read(p)
 	c.through -= int64(read)
 	return read, err
+}
+
+func (c *awarenessLimitConn) receive() {
+	if c.received != nil {
+		*c.received = time.Now()
+	}
 }
 
 func (c *awarenessLimitConn) completeMessage() error {

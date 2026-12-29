@@ -1,47 +1,5 @@
 //go:build e2e
 
-// The rig of dispatch://INFRA-4425's checks K2, K3 and K4, and of dispatch://INFRA-4799's C2:
-// every Dispatch client a Legion deployment runs, writing with a credential the secrets broker
-// issued, and a tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and
-// the real clients. scripts/e2e/dispatch-broker.sh runs it.
-//
-// Nothing of the credential path is stood in for. The broker is packages/envoy's own
-// (ciphertest.NewRig, its real handlers on a real Postgres), with the exchange accounts that rig
-// lists. Dispatch is the real server this checkout builds (startScratchDispatchOn), on a database of
-// its own, reading each broker token back through that broker's introspection with the token of
-// the account the rig lists for Dispatch (DISPATCH_AGENT_SECRETS_URL and
-// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE). As in production, the clients call Dispatch at one
-// address and Dispatch's DISPATCH_SERVER_URL names another: every client calls a recording proxy
-// in front of Dispatch, DISPATCH_SERVER_URL is a public-looking origin nothing dials, and
-// DISPATCH_PROOF_ORIGINS names the proxy's address, so a proof's htu names an origin Dispatch was
-// told it is reached at. The proxy is the run's request log: each request's time, route,
-// Authorization scheme, a digest of its token and the answer's status and code. Each broker token
-// it sees is read back once at the broker's introspection (ciphertest.Rig.Introspect), for the
-// expiry the tables print beside the write.
-//
-// What is stood in for lies outside the credential path, each as the real one with nothing to
-// report answers, but for one role. The Envoy listener Dispatch delivers a message through knows
-// no session (rigListener), so a person's direct message to a role's session is recorded for that
-// session, which is what lets the role reply to it with a picture. It names one role's holder,
-// rigDaemonRole's: P's daemon's own session, so a person's message to that role and a mention of
-// it are each recorded for the one session the daemon's broker token proves, which is what lets
-// the daemon reply to each. GitHub knows no installation of Dispatch's GitHub App (rigGitHub),
-// whose key is a throwaway made for the run, so the daemon's read of whether the App is installed
-// is answered false rather than refused for want of an App.
-//
-// The clients are the real ones. The daemon's is t-4's boot (dispatchCredential, with the pod
-// identity of the rig's DaemonExchangeAccount in a token file of its own) and the client it builds,
-// internal/dispatch's HTTPClient. A role is an ExchangeRolesAccount pod whose session the
-// daemon's own account registered at the broker with the thumbprint of the role's key, a key.pem
-// written as `agent-secrets keygen` writes one; its environment is the DISPATCH_ and AGENT_SECRETS_
-// variables the launch golden pod-with-dispatch-broker.json names, read from that file and filled
-// with the rig's values, so the rig and the launch cannot drift apart. The `dispatch` command is
-// packages/envoy-client/bin/dispatch.ts under bun in that environment, and the long-lived clients
-// are scripts/e2e/dispatch-broker-clients.ts: one process holding the client the `dispatch`
-// command builds and the client the pi-envoy plugin builds. C2's tool is a Python standard-library
-// client the test writes (proxyClient), which `dispatch proxy` runs as its command.
-//
-// Each test writes its tables to TMPDIR and logs the file's path.
 package daemon
 
 import (
@@ -81,16 +39,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
-	"github.com/reearth/ygo/encoding"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -99,68 +58,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig's two projects: P, which every account of the rig's exchange names but one, and Q, the
-// project of that one, OtherProjectAccount. Both are Dispatch projects the rig makes.
 const (
 	rigP = ciphertest.ExchangeProject
 	rigQ = ciphertest.OtherProject
 )
 
-// rigServerURL is the rig's Dispatch's DISPATCH_SERVER_URL: a public-looking origin nothing
-// dials, as a deployed Dispatch's public origin is one no pod calls.
 const rigServerURL = "https://dispatch.example"
 
-// rigUnlistedAccount is a ServiceAccount no entry of the rig's exchange lists, whose subject token
-// the broker refuses for good: K3's refusal.
 const rigUnlistedAccount = "system:serviceaccount:example-ns:not-listed"
 
-// rigCheck is the check of P's issue's Verification document a role records its result on, and
-// rigCommit the commit it records.
 const (
 	rigCheck  = "k4-rig"
 	rigCommit = "4425f00d4425f00d4425f00d4425f00d4425f00d"
 )
 
-// dispatchBrokerRig is one run of the rig: the broker, Dispatch behind the recording proxy, and the
-// issues of P and Q the writes address.
+const rigLanes = 8
+
 type dispatchBrokerRig struct {
-	t    *testing.T
-	root string
-	dir  string
-	// broker is the real broker. dispatch is the real Dispatch, which only the setup below calls
-	// directly; every client calls it through proxy.
-	broker   *ciphertest.Rig
-	dispatch *scratchDispatch
-	proxy    *recordingProxy
-	// url is the proxy's address, the one every client calls and DISPATCH_PROOF_ORIGINS names;
-	// outside is a second address of the same proxy, which no origin of Dispatch's names.
-	url, outside string
-	// registrar is the file holding DaemonAccount's login token, which registers a role's session.
-	registrar string
-	// pIssue is the issue of P every role write addresses, pDaemon the one the daemon's own
-	// writes address, and qIssue an issue of Q.
+	t                       *testing.T
+	dir                     string
+	broker                  *ciphertest.Rig
+	dispatch                *scratchDispatch
+	proxy                   *recordingProxy
+	lanes                   []proxyLane
+	url, outside            string
+	registrar               string
 	pIssue, pDaemon, qIssue string
-	// launch is the DISPATCH_ and AGENT_SECRETS_ variables the launch golden names, with its
-	// values.
-	launch map[string]string
-	// tokens is what the broker's introspection answered for each broker token the proxy saw, by
-	// its digest, read while that token was live.
-	tokens map[string]rigToken
-	// documentsOfP holds the IDs of P's issue documents and files, so names can classify reads
-	// of /api/v1/artifacts/{id} and /api/v2/artifacts/{id}.
-	// K4 fills it once the run with P's tokens is over.
-	documentsOfP map[string]bool
-	// direct is the HTTP client of the rig's own setup, outside the proxy.
-	direct *http.Client
-	// bun runs the dispatch command and the clients' driver (hosttool.Path).
-	bun string
+	launch                  map[string]string
+	tokens                  map[string]rigToken
+	documentsOfP            map[string]bool
+	direct                  *http.Client
+	bun                     string
+	dispatchCLI             string
+	brokerClients           string
 }
 
-// rigToken is what the broker's introspection answers for one of its access tokens
-// (ciphertest.Introspection).
 type rigToken ciphertest.Introspection
 
-// expiry is when the token stops being live, the zero time where the broker named none.
 func (k rigToken) expiry() time.Time {
 	if k.ExpiresAt == 0 {
 		return time.Time{}
@@ -168,11 +102,12 @@ func (k rigToken) expiry() time.Time {
 	return time.Unix(k.ExpiresAt, 0)
 }
 
-// newDispatchBrokerRig starts the broker with access tokens that live lifetime, Dispatch behind
-// the proxy, and the projects and issues. A prerequisite that is missing fails the test, never
-// skips it: ciphertest.NewRig skips without BROKER_TEST_DATABASE_URL and testdb without
-// LEGION_TEST_PG_DSN, and a skip reads as a pass.
 func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
+	t.Helper()
+	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
+}
+
+func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -183,8 +118,6 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	if err != nil {
 		t.Fatalf("the dispatch command and the clients' driver run under bun: %v", err)
 	}
-	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
-	// as the handoff records proof reads it; unset, the checkout is four directories up.
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -193,28 +126,55 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
-		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
+	var dispatchCLI, brokerClients string
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
+		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
+	} else {
+		if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
+			t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
+		}
+		dispatchCLI = filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
+		brokerClients = filepath.Join(root, "scripts", "e2e", "dispatch-broker-clients.ts")
 	}
 	r := &dispatchBrokerRig{
-		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
-		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun,
+		t: t, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
+		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
+		lanes: newProxyLanes(t, rigLanes),
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
 		root: root, brokerURL: r.broker.URL,
-		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken),
+		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
-	r.setUp()
-	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s, %s of %s",
-		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP, r.qIssue, rigQ)
+	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
+	seed(r)
+	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s",
+		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP)
+	if r.qIssue != "" {
+		t.Logf("issue %s of the other project %s", r.qIssue, rigQ)
+	}
 	return r
 }
 
-// launchVariables is every DISPATCH_ and AGENT_SECRETS_ variable the launch golden
-// pod-with-dispatch-broker.json (t-5) names, with its value there: the environment a role starts
-// with under dispatch_token_broker, read from that file so the rig cannot drift from the launch.
+func dispatchBrokerBundle(t *testing.T, variable string) string {
+	t.Helper()
+	runfiles, relative := os.Getenv("TEST_SRCDIR"), os.Getenv(variable)
+	if runfiles == "" || relative == "" {
+		t.Fatalf("the broker proof requires TEST_SRCDIR and %s to locate its bundle", variable)
+	}
+	bundle := filepath.Join(runfiles, filepath.FromSlash(relative))
+	info, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatalf("read the %s bundle: %v", variable, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s does not name a bundle file: %s", variable, bundle)
+	}
+	return bundle
+}
+
 func launchVariables(t *testing.T) map[string]string {
 	t.Helper()
 	path := filepath.Join("..", "runtime", "sandbox", "testdata", "golden", "pod-with-dispatch-broker.json")
@@ -240,27 +200,10 @@ func launchVariables(t *testing.T) map[string]string {
 	return launch
 }
 
-// rigDaemonRole is the one role the rig's listener names a holder for (rigListener): P's daemon's
-// own session, live. A person's message to the role and a mention of it are each delivered to that
-// session, the one session the daemon's broker token proves, so the daemon may answer each as
-// itself (K4's ReplyToMessage and ReplyToComment). No route to the session itself serves: a
-// session route's id holds letters, digits, _ and - alone (model.ParseRoute, sessionRoutePattern),
-// and the daemon's session, legion-daemon:P, holds a colon, so Dispatch refuses a direct message to
-// it 400 MESSAGE_INPUT and a mention of it 400 MENTION_INPUT.
 const rigDaemonRole = "rig-daemon-answers"
 
-// rigListener stands in for the Envoy listener Dispatch delivers a message through, answering as
-// one that knows no session: its two list reads (GET /v1/sessions, GET /v1/interests/) are
-// empty, and every other route, the per-session read among them, is 404. Dispatch reads that 404
-// as "no live session <id>" and records the attempt for the session its route names
-// (resolveDeliveryTarget, internal/dispatch/api/envoy_resolve.go), so that session may reply to
-// it (replyMessage), where a listener nothing answers records the attempt for no session at all.
-// The one exception is the lookup of rigDaemonRole (GET /v1/roles/<role>), answered as the
-// listener answers a role whose holder is live, naming P's daemon's session, which takes steer.
-// Dispatch records the attempt of a message to that role, or of a mention of it, for that session,
-// and its send then fails, since the rig's Dispatch presents no identity to the listener; the
-// attempt keeps its session, which the daemon's reply names.
 func rigListener(w http.ResponseWriter, r *http.Request) {
+	session, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 	switch {
 	case r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/"):
 		w.Header().Set("Content-Type", "application/json")
@@ -271,22 +214,48 @@ func rigListener(w http.ResponseWriter, r *http.Request) {
 			"role": rigDaemonRole, "holder": dispatch.DaemonSession(rigP), "holder_state": "live",
 			"title": "the daemon of " + rigP, "capabilities": []string{"steer"},
 		})
+	case r.Method == http.MethodGet && registry && strings.Contains(r.URL.Query().Get("include"), "stopped"):
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": session, "state": "stopped"})
 	default:
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	}
 }
 
-// rigGitHub stands in for GitHub's API under Dispatch's GitHub App, answering as GitHub answers an
-// App installed on no repository: 404 for every route, the installation lookup among them, which
-// Dispatch reads as an App that is not installed (githubapp.Client.Installed).
-func rigGitHub(w http.ResponseWriter, _ *http.Request) {
+const rigDeliveryRepository = "example-org/broker-delivery"
+
+func rigGitHub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	root := "/repos/" + rigDeliveryRepository
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == root+"/installation":
+		_, _ = io.WriteString(w, `{"id":7385,"app_slug":"dispatch-rig","permissions":{"contents":"read","pull_requests":"read","metadata":"read"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7385/access_tokens":
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": "ghs_broker_delivery", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions": map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"},
+		})
+	case r.Method == http.MethodGet && r.URL.Path == root:
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7385001, "full_name": rigDeliveryRepository, "default_branch": "main"})
+	case r.Method == http.MethodGet && (r.URL.Path == root+"/commits/main" || r.URL.Path == root+"/commits/"+rigCommit):
+		if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+			_, _ = io.WriteString(w, rigCommit)
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": rigCommit})
+		}
+	case r.Method == http.MethodGet && r.URL.Path == root+"/compare/main..."+rigCommit:
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "identical", "base_commit": map[string]string{"sha": rigCommit}, "commits": []any{},
+		})
+	case r.Method == http.MethodGet && (r.URL.Path == root+"/pulls" || r.URL.Path == root+"/commits/"+rigCommit+"/pulls"):
+		_, _ = io.WriteString(w, `[]`)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}
 }
 
-// rigAppKey is a throwaway GitHub App private key made for the run, as the base64 of its PEM
-// (DISPATCH_APP_PEM_B64): every App call Dispatch makes is signed with it and goes to rigGitHub.
 func rigAppKey(t *testing.T) string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -296,7 +265,6 @@ func rigAppKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// file writes content to a file of the run's own named name, 0600, and answers its path.
 func (r *dispatchBrokerRig) file(name, content string) string {
 	r.t.Helper()
 	path := filepath.Join(r.dir, name)
@@ -306,20 +274,12 @@ func (r *dispatchBrokerRig) file(name, content string) string {
 	return path
 }
 
-// rigSetupActor is the session the rig's own setup names as its actor under the shared token.
 var rigSetupActor = map[string]string{"kind": "session", "id": "rig-setup"}
 
-// setUp makes the projects and the issues with the scratch server's shared agent token, after
-// the person every token of the rig acts for has signed in once, since a project's default
-// assignee must be a person who has. P's issue carries a spec with one requirement and a
-// Verification document with the check a role records its result on.
 func (r *dispatchBrokerRig) setUp() {
 	r.t.Helper()
-	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
 	for _, project := range []struct{ key, name string }{{rigP, "The rig's project P"}, {rigQ, "The rig's project Q"}} {
-		r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
-			"key": project.key, "name": project.name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
-		}, http.StatusCreated, nil)
+		r.createProject(project.key, project.name)
 	}
 	r.pIssue = r.createIssue(rigP, "Every write a role makes on its own issue",
 		"The issue every role write of the rig addresses.\n\n:::requirement{#r1}\nA role writes every kind with its own token.\n:::\n")
@@ -332,8 +292,13 @@ func (r *dispatchBrokerRig) setUp() {
 	}, http.StatusCreated, nil)
 }
 
-// createIssue creates an issue of project titled title, with spec when it is not empty, and
-// answers its key.
+func (r *dispatchBrokerRig) createProject(key, name string) {
+	r.t.Helper()
+	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
+	}, http.StatusCreated, nil)
+}
+
 func (r *dispatchBrokerRig) createIssue(project, title, spec string) string {
 	r.t.Helper()
 	body := map[string]any{"project": project, "title": title, "actor": rigSetupActor}
@@ -350,8 +315,6 @@ func (r *dispatchBrokerRig) createIssue(project, title, spec string) string {
 	return created.Key
 }
 
-// call sends one request to Dispatch directly, outside the proxy, as the person every token of
-// the rig acts for (person) or with the shared agent token, and requires want.
 func (r *dispatchBrokerRig) call(method, path string, person bool, body any, want int, into any) {
 	r.t.Helper()
 	var reader io.Reader
@@ -393,7 +356,6 @@ func (r *dispatchBrokerRig) call(method, path string, person bool, body any, wan
 	}
 }
 
-// askID is the id of the ask on issue whose question starts with question.
 func (r *dispatchBrokerRig) askID(issue, question string) string {
 	r.t.Helper()
 	var asks []struct {
@@ -410,7 +372,6 @@ func (r *dispatchBrokerRig) askID(issue, question string) string {
 	return ""
 }
 
-// artifacts is the id of every document and file of issue, by its name and by its slug.
 func (r *dispatchBrokerRig) artifacts(issue string) map[string]string {
 	r.t.Helper()
 	var listed []struct {
@@ -426,10 +387,6 @@ func (r *dispatchBrokerRig) artifacts(issue string) map[string]string {
 	return ids
 }
 
-// directMessage is a message the person sends session in its own conversation, which belongs to
-// no issue, as the Agents page sends one; a role's reply to it carries its pictures into that
-// conversation. The rig's listener knows no session (rigListener), so the delivery attempt fails
-// "no live session" for that session, which a reply of that session does not read.
 func (r *dispatchBrokerRig) directMessage(session string) string {
 	r.t.Helper()
 	var message struct {
@@ -444,9 +401,6 @@ func (r *dispatchBrokerRig) directMessage(session string) string {
 	return message.ID
 }
 
-// rigDelivery is one delivery attempt as a message's or a comment's answer lists it: the route a
-// mention's attempt went to (a message's names none), its number, the session Dispatch recorded it
-// for ("" for none) and its state.
 type rigDelivery struct {
 	Target    string `json:"target"`
 	Attempt   int    `json:"attempt"`
@@ -454,9 +408,6 @@ type rigDelivery struct {
 	State     string `json:"state"`
 }
 
-// roleMessage is a message the person posts on issue to rigDaemonRole, and the number of its first
-// delivery attempt, which Dispatch recorded for P's daemon's session (rigListener). Dispatch
-// answers the message once that attempt has settled, so the answer names the attempt as it stays.
 func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	r.t.Helper()
 	daemon := dispatch.DaemonSession(rigP)
@@ -467,17 +418,30 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
-	if message.ID == "" || len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != daemon {
-		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt recorded for %s", rigDaemonRole, issue, message, daemon)
+	if message.ID == "" || len(message.Deliveries) != 1 {
+		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
 	}
-	return message.ID, message.Deliveries[0].Attempt
+	attempt := message.Deliveries[0].Attempt
+	settled := fmt.Sprintf("attempt %d of message %s to role:%s to settle", attempt, message.ID, rigDaemonRole)
+	delivery := testwait.Until(r.t, settled, func() (rigDelivery, bool) {
+		var read struct {
+			Message struct {
+				Deliveries []rigDelivery `json:"deliveries"`
+			} `json:"message"`
+		}
+		r.call(http.MethodGet, "/api/v1/messages/"+message.ID, true, nil, http.StatusOK, &read)
+		deliveries := read.Message.Deliveries
+		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
+			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
+		}
+		return deliveries[0], deliveries[0].State != "pending"
+	})
+	if delivery.SessionID != daemon {
+		r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
+	}
+	return message.ID, attempt
 }
 
-// roleMention is a comment the person posts on issue mentioning rigDaemonRole, with the mention's
-// target and the number of its first delivery attempt, once that attempt has settled recorded for
-// P's daemon's session (rigListener). Dispatch sends a mention after it answers the comment, and
-// the send's settle appends a comment.delivery receipt to the issue's event log, so the wait also
-// keeps that event from landing between a later read of the issue and a write fenced on that read.
 func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 	r.t.Helper()
 	target, daemon := "role:"+rigDaemonRole, dispatch.DaemonSession(rigP)
@@ -492,31 +456,31 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 		r.t.Fatalf("Dispatch answered the comment mentioning %s on %s with %+v, want an id and one attempt for that mention", target, issue, comment)
 	}
 	attempt := comment.Deliveries[0].Attempt
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	var deliveries []rigDelivery
+	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		var read struct {
 			Comment struct {
 				Deliveries []rigDelivery `json:"deliveries"`
 			} `json:"comment"`
 		}
 		r.call(http.MethodGet, "/api/v1/comments/"+comment.ID, true, nil, http.StatusOK, &read)
-		for _, delivery := range read.Comment.Deliveries {
+		deliveries = read.Comment.Deliveries
+		for _, delivery := range deliveries {
 			if delivery.Target != target || delivery.Attempt != attempt || delivery.State == "pending" {
 				continue
 			}
 			if delivery.SessionID != daemon {
 				r.t.Fatalf("attempt %d of the mention of %s in comment %s settled %s for session %q, want it recorded for %s", attempt, target, comment.ID, delivery.State, delivery.SessionID, daemon)
 			}
-			return comment.ID, target, attempt
+			return true
 		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("attempt %d of the mention of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment.ID, read.Comment.Deliveries)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) {
+		r.t.Fatalf("attempt %d of the mention of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment.ID, deliveries)
 	}
+	return comment.ID, target, attempt
 }
 
-// picture is a PNG of the run's own, which a conversation's upload carries.
 func (r *dispatchBrokerRig) picture() string {
 	r.t.Helper()
 	path := filepath.Join(r.dir, "picture.png")
@@ -539,43 +503,45 @@ func (r *dispatchBrokerRig) picture() string {
 	return path
 }
 
-// during runs do and answers every request the proxy recorded while it ran, reading each broker
-// token those requests carried back at the broker's introspection while the token is live.
 func (r *dispatchBrokerRig) during(do func()) []proxyRecord {
 	r.t.Helper()
 	mark := r.proxy.count()
 	do()
-	records := r.proxy.since(r.t, mark)
+	return r.recorded(r.proxy, mark)
+}
+
+func (r *dispatchBrokerRig) recorded(proxy *recordingProxy, mark int) []proxyRecord {
+	r.t.Helper()
+	records := proxy.since(r.t, mark)
 	for _, record := range records {
 		if record.Scheme == "DPoP" {
-			r.introspect(record.Token)
+			r.introspectAt(proxy, record.Token)
 		}
 	}
 	return records
 }
 
-// introspect asks the broker what the token of digest is (ciphertest.Rig.Introspect). A token
-// already read is not read again.
 func (r *dispatchBrokerRig) introspect(digest string) rigToken {
+	r.t.Helper()
+	return r.introspectAt(r.proxy, digest)
+}
+
+func (r *dispatchBrokerRig) introspectAt(proxy *recordingProxy, digest string) rigToken {
 	r.t.Helper()
 	if known, ok := r.tokens[digest]; ok {
 		return known
 	}
-	token := rigToken(r.broker.Introspect(r.t, r.proxy.token(digest)))
+	token := rigToken(r.broker.Introspect(r.t, proxy.token(digest)))
 	r.tokens[digest] = token
 	return token
 }
 
-// rigRole is one role in an issue pod: its session, its pod, its home, the agent-secrets key
-// directory holding its key.pem, and the file holding its pod's subject token for the exchange.
 type rigRole struct {
 	name, session, pod    string
 	home, keyDir, subject string
 	key                   *ecdsa.PrivateKey
 }
 
-// newRole makes a role's directories and its key, written as `agent-secrets keygen` writes one: a
-// PKCS#8 P-256 PEM named key.pem, 0600, in a 0700 directory.
 func (r *dispatchBrokerRig) newRole(name, session, pod string) *rigRole {
 	r.t.Helper()
 	dir := filepath.Join(r.dir, "roles", name)
@@ -603,7 +569,6 @@ func (r *dispatchBrokerRig) newRole(name, session, pod string) *rigRole {
 	return role
 }
 
-// writeSubject writes token as the role's pod's subject token, where the kubelet projects it.
 func (role *rigRole) writeSubject(t *testing.T, token string) {
 	t.Helper()
 	if err := os.WriteFile(role.subject, []byte(token+"\n"), 0o600); err != nil {
@@ -611,9 +576,6 @@ func (role *rigRole) writeSubject(t *testing.T, token string) {
 	}
 }
 
-// registeredRole is a role of an ExchangeRolesAccount pod of P, whose session the daemon's own
-// account registered for that pod at the broker with the thumbprint of the role's key
-// (RegisterPodSession), as internal/cipher/contract_test.go registers one.
 func (r *dispatchBrokerRig) registeredRole(name string) *rigRole {
 	r.t.Helper()
 	suffix := strings.ToLower(randomSuffix(r.t)[:6])
@@ -628,8 +590,6 @@ func (r *dispatchBrokerRig) registeredRole(name string) *rigRole {
 	return role
 }
 
-// otherProjectRole is a role of an OtherProjectAccount pod: the session that entry fixes, of
-// project Q, with a key of its own.
 func (r *dispatchBrokerRig) otherProjectRole() *rigRole {
 	r.t.Helper()
 	role := r.newRole("other", ciphertest.OtherProjectSession, "rig-pod-other")
@@ -637,14 +597,6 @@ func (r *dispatchBrokerRig) otherProjectRole() *rigRole {
 	return role
 }
 
-// environment is a role's whole environment: exactly the DISPATCH_ and AGENT_SECRETS_ variables
-// the launch golden names, with the rig's values, the two the plugin sets in a role's shell
-// (DISPATCH_SESSION_ID, its session, and DISPATCH_HOST, packages/envoy-client/src/dispatch-cli.ts),
-// and HOME and PATH. A golden variable the rig has no value for fails the test: the launch moved
-// and the rig must move with it. With sharedTokenFile set it is the launch of a deployment
-// without dispatch_token_broker instead, whose role reads the shared token through
-// DISPATCH_TOKEN_FILE where DISPATCH_TOKEN_BROKER stands under the setting
-// (internal/runtime/sandbox/manifest.go, brokerOwned).
 func (r *dispatchBrokerRig) environment(role *rigRole, sharedTokenFile string) []string {
 	r.t.Helper()
 	values := map[string]string{
@@ -672,7 +624,6 @@ func (r *dispatchBrokerRig) environment(role *rigRole, sharedTokenFile string) [
 	return env
 }
 
-// dispatchNames is the name of every variable of env whose name holds DISPATCH, without a value.
 func dispatchNames(env []string) []string {
 	var names []string
 	for _, entry := range env {
@@ -683,35 +634,23 @@ func dispatchNames(env []string) []string {
 	return names
 }
 
-// rigRun is what one run of the dispatch command printed and its exit status.
 type rigRun struct {
 	stdout, stderr string
 	code           int
 }
 
-// outcome is the run in one line: its exit status and the first line it printed.
 func (run rigRun) outcome() string {
 	printed := strings.TrimSpace(run.stdout + "\n" + run.stderr)
 	line, _, _ := strings.Cut(printed, "\n")
 	return fmt.Sprintf("exit %d: %s", run.code, line)
 }
 
-// command runs `bun packages/envoy-client/bin/dispatch.ts args...` in env, from the role's home,
-// as an Oh My Pi session's shell runs `dispatch` (handoff_records_live_test.go's cliOut).
 func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
 	run := r.dispatchCommand(nil, role, env, args...)
 	return r.ran(run, run.command.Run())
 }
 
-// commandIntrospecting runs the dispatch command as command does, under span, which the caller
-// sizes to its run, and reads each broker token that a request from mark on carries back at the
-// broker's introspection while the command runs, as soon as the request reaches the proxy. The
-// broker names no session and no expiry of a token that has expired, and a run longer than a
-// token's life outlives the tokens it presented first, so a reading after the run would find those
-// expired. Introspect fails the test with t.Fatalf, which must run on the test's goroutine, so the
-// reads run here: another goroutine waits for the command, and this one reads at each arrival the
-// proxy signals and once more after the command exits.
 func (r *dispatchBrokerRig) commandIntrospecting(mark int, span testwait.Span, role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
 	run := r.dispatchCommand([]testwait.Span{span}, role, env, args...)
@@ -748,10 +687,6 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, span testwait.Span, r
 	}
 }
 
-// dispatchRun is one run of `bun packages/envoy-client/bin/dispatch.ts args...`: the command, the
-// context that bounds it (testwait.Context: its end kills the command, and a second after it the
-// pipes a child of the command still holds are closed), and the buffers its standard output and
-// standard error go to.
 type dispatchRun struct {
 	args           []string
 	command        *exec.Cmd
@@ -759,11 +694,9 @@ type dispatchRun struct {
 	stdout, stderr *bytes.Buffer
 }
 
-// dispatchCommand is the dispatch command with args in env, from the role's home, under
-// testwait.Context of spans.
 func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
 	bound := testwait.Context(r.t, spans...)
-	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+	command := exec.CommandContext(bound, r.bun, append([]string{r.dispatchCLI}, args...)...)
 	command.WaitDelay = time.Second
 	command.Dir = role.home
 	command.Env = env
@@ -772,8 +705,6 @@ func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole
 	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr}
 }
 
-// ran is the dispatch run call, which ended with err. A run its bound ended, and an error other
-// than the command's own exit status, fail the test.
 func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	r.t.Helper()
 	run := rigRun{stdout: call.stdout.String(), stderr: call.stderr.String()}
@@ -791,17 +722,12 @@ func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	return run
 }
 
-// daemonSubject writes a subject token of a DaemonExchangeAccount pod, the daemon's own pod
-// identity, to a file of its own and answers the file and the pod.
 func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 	r.t.Helper()
 	pod := "rig-daemon-pod-" + strings.ToLower(randomSuffix(r.t)[:6])
 	return r.file("daemon-exchange-token-"+pod, r.broker.MintSubjectToken(r.t, ciphertest.DaemonExchangeAccount, pod)), pod
 }
 
-// daemonBoot is the configuration and the environment the daemon of project P boots with under
-// dispatch_token_broker: Dispatch through the proxy, and its pod identity, the subject token in the
-// file subject, traded at the rig's broker.
 func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(string) string) {
 	return config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}, getenvOf(map[string]string{
 		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
@@ -809,11 +735,6 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 	})
 }
 
-// daemonClient is the daemon's Dispatch client of project P as boot builds it under
-// dispatch_token_broker (dispatchCredential, daemonDispatchClient): its pod identity, the subject
-// token in the file subject, traded at the rig's broker, read back by Dispatch's whoami through
-// the proxy and checked, and the transport that client presents its token through. Every write
-// names the session that token proves, legion-daemon:P.
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
@@ -824,9 +745,6 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
 }
 
-// daemonTokenClient is the broker client the daemon of project P trades its Dispatch credential
-// through, built as boot builds it (daemonBrokerClient, which settleCredentials calls) from the
-// same boot as daemonClient's, for a caller that puts the token transport over a base of its own.
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
@@ -837,19 +755,12 @@ func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Clie
 	return client
 }
 
-// sharedDaemonClient is the Dispatch client of project P that a daemon without
-// dispatch_token_broker built (daemonDispatchClient) before readBoot refused such a boot: the
-// bearer dispatch_token_file names, the shared agent token. Each write names the session of the
-// issue's project's daemon. It is the control of a write the shared token makes.
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
 	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "", quietLogger())
 }
 
-// otherProjectBrokerClient is a broker client built from the pieces daemonBrokerClient builds the
-// daemon's from (cipherclient's machine identity, key and client) over OtherProjectAccount's pod
-// identity, whose entry fixes the session OtherProjectSession of project Q.
 func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 	r.t.Helper()
 	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
@@ -872,18 +783,11 @@ func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 	return client
 }
 
-// otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
-// client and token transport, dispatch.New) over otherProjectBrokerClient: K4's control, a token
-// of another project. Every write names that session (dispatch.WritesAs), the one its token
-// proves.
 func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	r.t.Helper()
 	return dispatch.New(r.url, api.DaemonAPIVersion(), cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
 }
 
-// rigClients is scripts/e2e/dispatch-broker-clients.ts running in a role's environment: the
-// client the dispatch command builds and the client the pi-envoy plugin builds, in one process
-// that lives as long as the test.
 type rigClients struct {
 	t      *testing.T
 	stdin  io.WriteCloser
@@ -892,7 +796,6 @@ type rigClients struct {
 	next   int
 }
 
-// clientAnswer is the driver's answer to one write.
 type clientAnswer struct {
 	ID      string          `json:"id"`
 	OK      bool            `json:"ok"`
@@ -902,7 +805,6 @@ type clientAnswer struct {
 	Code    *string         `json:"code"`
 }
 
-// field is the string at path in the write's answer, "" where there is none.
 func (a clientAnswer) field(path ...string) string {
 	var value any
 	if json.Unmarshal(a.Answer, &value) != nil {
@@ -919,7 +821,6 @@ func (a clientAnswer) field(path ...string) string {
 	return text
 }
 
-// outcome is the answer in one line: ok, or the failed write's message.
 func (a clientAnswer) outcome() string {
 	if a.OK {
 		return "ok"
@@ -931,12 +832,10 @@ func (a clientAnswer) outcome() string {
 	return fmt.Sprintf("failed (%s): %s", status, a.Message)
 }
 
-// startClients starts the driver in env, from the role's home, and waits for it to say both
-// clients' settings resolved.
 func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClients {
 	t := r.t
 	t.Helper()
-	command := exec.Command(r.bun, filepath.Join(r.root, "scripts", "e2e", "dispatch-broker-clients.ts"))
+	command := exec.Command(r.bun, r.brokerClients)
 	command.Dir = role.home
 	command.Env = env
 	stdin, err := command.StdinPipe()
@@ -982,7 +881,6 @@ func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClient
 	return c
 }
 
-// read is the driver's next line, failing the test when none comes within wait.
 func (c *rigClients) read(wait time.Duration) string {
 	c.t.Helper()
 	select {
@@ -997,8 +895,6 @@ func (c *rigClients) read(wait time.Duration) string {
 	return ""
 }
 
-// write asks client ("cli" or "plugin") to make one write, its method called with args, and
-// answers the driver's answer.
 func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 	c.t.Helper()
 	c.next++
@@ -1021,53 +917,34 @@ func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 	return answer
 }
 
-// proxyRecord is one request through the proxy: when it came, at which of the proxy's two
-// addresses, its method and route, its Authorization scheme, the digest of the token it presented,
-// and the status and code Dispatch answered.
 type proxyRecord struct {
-	At      time.Time
-	Address string
-	Method  string
-	Route   string
-	Scheme  string
-	Token   string
-	Status  int
-	Code    string
+	At          time.Time
+	Address     string
+	Method      string
+	Route       string
+	Scheme      string
+	Token       string
+	Status      int
+	Code        string
+	HeldAttempt string
 }
 
-// recordingProxy is the proxy in front of Dispatch: it forwards each request as it came and keeps
-// a record of it. The tokens themselves are kept apart, by digest, for the broker's
-// introspection alone; no table prints one.
-//
-// A request's record takes its place when the request arrives, and its status and code only once
-// the handler is done with Dispatch's answer, gone out whole or broken off, which can be after the
-// client has read that answer and returned: the client stops reading at the body's last byte, while
-// the handler is still writing.
-// So a reader that marks the records, has a client write and then reads them (since) waits for
-// every request it may have read in flight to land, rather than reading before its record does.
 type recordingProxy struct {
-	mu      sync.Mutex
-	landed  *sync.Cond // signalled each time a request's record lands
-	target  *url.URL
-	records []proxyRecord
-	// inFlight is the index in records of each request whose handler has not finished.
+	mu       sync.Mutex
+	landed   *sync.Cond
+	target   *url.URL
+	records  []proxyRecord
 	inFlight map[int]struct{}
 	tokens   map[string]string
-	// arrived signals that a request's record has taken its place in records, its token's digest
-	// already set. The handler sends without blocking, and the channel holds one signal, so
-	// signals that come while one is unread fold into it: a reader reads every record from its
-	// own index on (tokensFrom), whatever number of signals it took.
-	arrived chan struct{}
+	arrived  chan struct{}
 }
 
-// newRecordingProxy is a proxy with no record, pointed at no Dispatch yet (forward).
 func newRecordingProxy() *recordingProxy {
 	p := &recordingProxy{inFlight: map[int]struct{}{}, tokens: map[string]string{}, arrived: make(chan struct{}, 1)}
 	p.landed = sync.NewCond(&p.mu)
 	return p
 }
 
-// forward points the proxy at Dispatch.
 func (p *recordingProxy) forward(base string) {
 	target, err := url.Parse(base)
 	if err != nil {
@@ -1078,7 +955,6 @@ func (p *recordingProxy) forward(base string) {
 	p.mu.Unlock()
 }
 
-// at is the proxy's handler at the address it names.
 func (p *recordingProxy) at(address string) http.Handler {
 	forward := &httputil.ReverseProxy{
 		Rewrite: func(out *httputil.ProxyRequest) {
@@ -1092,6 +968,22 @@ func (p *recordingProxy) at(address string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
+			body, err := io.ReadAll(request.Body)
+			_ = request.Body.Close()
+			if err != nil {
+				http.Error(w, "read the fixture's task take", http.StatusBadGateway)
+				return
+			}
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			var take struct {
+				HeldAttempt string `json:"held_attempt"`
+			}
+			if json.Unmarshal(body, &take) == nil {
+				record.HeldAttempt = take.HeldAttempt
+			}
+		}
 		p.mu.Lock()
 		ready := p.target != nil
 		index := len(p.records)
@@ -1103,11 +995,6 @@ func (p *recordingProxy) at(address string) http.Handler {
 		default:
 		}
 		answer := &answerRecorder{ResponseWriter: w}
-		// The record lands on every way out of this handler. ReverseProxy, under an HTTP server,
-		// aborts the handler with panic(http.ErrAbortHandler) when an answer breaks off part way,
-		// so a landing after ServeHTTP would never run and every landedSince() from its mark would
-		// wait for good. The deferred landing records what the proxy saw, and the panic goes on to the
-		// server as before.
 		defer func() {
 			record.Status = answer.status
 			if record.Status == 0 {
@@ -1135,8 +1022,6 @@ func (p *recordingProxy) at(address string) http.Handler {
 	})
 }
 
-// credential is the scheme of an Authorization header and the digest of its token, keeping the
-// token for introspection: "none" and no digest where the request carried no header.
 func (p *recordingProxy) credential(header string) (string, string) {
 	if header == "" {
 		return "none", ""
@@ -1150,22 +1035,18 @@ func (p *recordingProxy) credential(header string) (string, string) {
 	return scheme, digest
 }
 
-// token is the token whose digest is digest.
 func (p *recordingProxy) token(digest string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.tokens[digest]
 }
 
-// count is how many requests have reached the proxy, those still in flight included.
 func (p *recordingProxy) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.records)
 }
 
-// tokensFrom is the digest of the token of each DPoP request recorded at index or after it, and
-// how many requests are recorded, the index to read from next.
 func (p *recordingProxy) tokensFrom(index int) ([]string, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1178,10 +1059,6 @@ func (p *recordingProxy) tokensFrom(index int) ([]string, int) {
 	return digests, len(p.records)
 }
 
-// since is every request recorded after the first mark, once each of them has landed
-// (landedSince), waited for within testwait's span on t's goroutine. A caller reads it after the
-// writes it made returned, so each request of those writes has reached the proxy and taken its
-// place; only its answer can still be going out, and that ends.
 func (p *recordingProxy) since(t *testing.T, mark int) []proxyRecord {
 	t.Helper()
 	var records []proxyRecord
@@ -1189,8 +1066,6 @@ func (p *recordingProxy) since(t *testing.T, mark int) []proxyRecord {
 	return records
 }
 
-// landedSince is every request recorded after the first mark, once each of them has landed, with
-// no bound of its own.
 func (p *recordingProxy) landedSince(mark int) []proxyRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1200,8 +1075,6 @@ func (p *recordingProxy) landedSince(mark int) []proxyRecord {
 	return append([]proxyRecord(nil), p.records[mark:]...)
 }
 
-// inFlightFrom is whether a request recorded at mark or after it is still in flight. The caller
-// holds p.mu.
 func (p *recordingProxy) inFlightFrom(mark int) bool {
 	for index := range p.inFlight {
 		if index >= mark {
@@ -1211,8 +1084,6 @@ func (p *recordingProxy) inFlightFrom(mark int) bool {
 	return false
 }
 
-// answerRecorder is a ResponseWriter that keeps the status written and the first bytes of the
-// body, where a refusal's code is.
 type answerRecorder struct {
 	http.ResponseWriter
 	status int
@@ -1238,8 +1109,6 @@ func (a *answerRecorder) Write(b []byte) (int, error) {
 
 func (a *answerRecorder) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
-// rigWrite is one write a test asked of a client, or one read of the daemon's, with the requests
-// the proxy recorded while it ran and how the client ended it.
 type rigWrite struct {
 	write   string
 	client  string
@@ -1251,8 +1120,6 @@ type rigWrite struct {
 	records []proxyRecord
 }
 
-// mutations is every request of the write but a GET: the write itself, past the reads a client
-// makes on its way.
 func (w rigWrite) mutations() []proxyRecord {
 	var written []proxyRecord
 	for _, record := range w.records {
@@ -1263,7 +1130,6 @@ func (w rigWrite) mutations() []proxyRecord {
 	return written
 }
 
-// daemonCall runs one method of the daemon's client and answers it as a rigWrite.
 func (r *dispatchBrokerRig) daemonCall(name string, read bool, do func() error) rigWrite {
 	r.t.Helper()
 	var err error
@@ -1275,7 +1141,6 @@ func (r *dispatchBrokerRig) daemonCall(name string, read bool, do func() error) 
 	return rigWrite{write: name, client: "the daemon's client", read: read, ok: err == nil, outcome: outcome, err: err, records: records}
 }
 
-// refusal is the status and code of Dispatch's refusal err carries, 0 and "" for none.
 func refusal(err error) (int, string) {
 	var refused *dispatch.Error
 	if errors.As(err, &refused) {
@@ -1284,7 +1149,6 @@ func refusal(err error) (int, string) {
 	return 0, ""
 }
 
-// rigReport is a test's result, written to TMPDIR as Markdown.
 type rigReport struct {
 	r    *dispatchBrokerRig
 	text strings.Builder
@@ -1296,18 +1160,14 @@ func (r *dispatchBrokerRig) report(title string) *rigReport {
 	return report
 }
 
-// say adds a paragraph.
 func (p *rigReport) say(format string, args ...any) {
 	fmt.Fprintf(&p.text, format+"\n\n", args...)
 }
 
-// quote adds text as written, in a fenced block.
 func (p *rigReport) quote(text string) {
 	fmt.Fprintf(&p.text, "```\n%s\n```\n\n", strings.TrimRight(text, "\n"))
 }
 
-// table adds a table under heading: its columns, then one row for each of rows, each cell
-// escaped as writes escapes one.
 func (p *rigReport) table(heading string, columns []string, rows [][]string) {
 	fmt.Fprintf(&p.text, "## %s\n\n| %s |\n|%s\n", heading, strings.Join(columns, " | "), strings.Repeat(" --- |", len(columns)))
 	for _, row := range rows {
@@ -1320,9 +1180,6 @@ func (p *rigReport) table(heading string, columns []string, rows [][]string) {
 	p.text.WriteString("\n")
 }
 
-// writes adds a table of writes under heading: one row for each request, beside the write that
-// made it; a write that sent nothing is one row naming no route. start, when it is not the zero
-// time, adds the column of each write's time since it.
 func (p *rigReport) writes(heading string, writes []rigWrite, start time.Time) {
 	fmt.Fprintf(&p.text, "## %s\n\n", heading)
 	columns := []string{"write", "client", "outcome", "address", "route", "Authorization", "token", "status", "code", "names", "token expiry"}
@@ -1374,9 +1231,6 @@ func (p *rigReport) writes(heading string, writes []rigWrite, start time.Time) {
 	p.text.WriteString("\n")
 }
 
-// write puts the report in a fresh directory under TMPDIR (os.MkdirTemp with no base) under name,
-// and logs its path. The directory outlives the test, since the person reads the table after the
-// run.
 func (p *rigReport) write(name string) string {
 	p.r.t.Helper()
 	dir, err := os.MkdirTemp("", "dispatch-broker-"+name+"-")
@@ -1391,11 +1245,6 @@ func (p *rigReport) write(name string) string {
 	return path
 }
 
-// names says what a request addresses: an issue, a project or a document of P or Q, a message or a
-// comment by its id alone, whose issue its route does not name, or something that belongs to no
-// issue — a session's own conversation, the caller itself. A route of each version of the API
-// names its object the same way: PutRoleHolders writes
-// /api/v2/issues/{key}/role-holder-session-set, an issue's route as much as /api/v1/issues/{key}.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
 	if versioned, ok := strings.CutPrefix(route, "/api/v"); ok {
@@ -1427,20 +1276,16 @@ func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	return "no issue"
 }
 
-// namesP is whether a request addresses an issue, a project or a document of P.
 func (r *dispatchBrokerRig) namesP(record proxyRecord) bool {
 	names := r.names(record)
 	return strings.HasSuffix(names, " of "+rigP) || names == "project "+rigP
 }
 
-// eventHeader is the sequence and the type of one event of an issue's event log.
 type eventHeader struct {
 	Seq  int64  `json:"seq"`
 	Type string `json:"type"`
 }
 
-// eventAt is the event of an issue's event log (dispatch.HTTPClient.EventsAfter) at sequence seq,
-// nil where the log holds none.
 func eventAt(events []json.RawMessage, seq int64) json.RawMessage {
 	for _, event := range events {
 		var header eventHeader
@@ -1451,7 +1296,6 @@ func eventAt(events []json.RawMessage, seq int64) json.RawMessage {
 	return nil
 }
 
-// decodedFact says in words what intake.DecodeDispatchEvent made of an event.
 func decodedFact(fact intake.Fact, err error) string {
 	issue, isIssue := fact.(intake.DispatchIssue)
 	switch {
@@ -1465,26 +1309,6 @@ func decodedFact(fact intake.Fact, err error) string {
 	return fmt.Sprintf("a %T", fact)
 }
 
-// TestTheDaemonWritesAsItselfOnlyInItsProject is K2. "Only in its project" is the name of #4392's
-// check, whose rule held a token that names a project to the writes of that project; it is no
-// longer the rule (dispatch://INFRA-4799's R8), and the name stays because C3's run names it.
-// Under dispatch_token_broker the daemon's own client, with the identity of P's daemon account,
-// posts an issue message (PostMessage, its one conversation write) on an issue of P and on an issue
-// of Q; on that issue of Q it also sets a status and writes a step record, its rating, a plan and
-// the role holders, the writes of a daemon that runs a claim on another project's issue (legion
-// claims spawn); it sets a status on its own issue of P; and the daemon's intake decodes the status
-// events of both issues as the boot catch-up decodes Dispatch's event log
-// (intake.DecodeDispatchEvent over EventsAfter). `dispatch whoami` runs in a role's environment of
-// P. The result names each request's Authorization scheme and each answer's status, the decodes,
-// whoami's output, and the names of the role's variables that hold DISPATCH.
-//
-// Controls: every write on P and on Q is accepted, each checked on its own so that a run shows
-// the answer to every one; a write of the same client whose proof names an origin outside
-// DISPATCH_PROOF_ORIGINS is refused 401 BROKER_TOKEN_PROOF_INVALID, so an accepted write is the
-// token's and not a proof check left open; the status event on P's issue decodes as the daemon's
-// own write, and each event of Q's issue as no fact, since the intake reads no other project's
-// events; whoami names the project the role's token names; and with the setting off the same two
-// messages carry Bearer and are both accepted, and whoami says it runs under the shared token.
 func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -1496,14 +1320,12 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	var transport http.RoundTripper
 	boot := rigWrite{write: "boot: the trade and the whoami check of the daemon's own token", client: "the daemon's client", ok: true, outcome: "ok"}
 	boot.records = r.during(func() { client, transport = r.daemonClient(subject) })
-	onP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return client.PostMessage(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
+	onP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return client.PostComment(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
 	})
-	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
+	onQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return client.PostComment(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
 	})
-	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
-	// of its read of the issue, and its records with the values daemonScript writes.
 	var shownQ, writtenOnQ dispatch.Issue
 	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
 		var err error
@@ -1528,8 +1350,6 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	holdersOnQ := r.daemonCall("PutRoleHolders on "+r.qIssue, false, func() error {
 		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{})
 	})
-	// A status on the daemon's own issue of P, at the sequence of its read of the issue, and the
-	// event logs of both issues, which the daemon's intake decodes below.
 	var shownP, writtenOnP dispatch.Issue
 	readOfP := r.daemonCall("IssueRow on "+r.pDaemon, true, func() error {
 		var err error
@@ -1552,8 +1372,8 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		eventsOfQ, err = client.EventsAfter(ctx, r.qIssue, 0)
 		return err
 	})
-	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+	outside := r.daemonCall("PostComment on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
+		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostComment(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1561,18 +1381,15 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 
 	shared := r.file("dispatch-shared-token", r.dispatch.token)
 	bearer := r.sharedDaemonClient(shared)
-	offP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
+	offP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return bearer.PostComment(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
 	})
-	offQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
+	offQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return bearer.PostComment(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
 	})
 	off := r.environment(role, shared)
 	whoamiOff := r.command(role, off, "whoami")
 
-	// The daemon's intake decodes each event as the boot catch-up decodes Dispatch's event log: the
-	// status event its write on its own issue of P made, and each event of the issue of Q, the
-	// status event of its write there among them.
 	eventOfP := eventAt(eventsOfP, writtenOnP.LastSeq)
 	factOfP, _, errOfP := intake.DecodeDispatchEvent(rigP, r.pDaemon, eventOfP)
 	var decodesOfQ, factsOfQ []string
@@ -1600,8 +1417,6 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	report.say("The variables of that environment whose name holds DISPATCH: %s.", strings.Join(dispatchNames(off), ", "))
 	report.write("k2")
 
-	// Each write on Q, and the status on P, is checked on its own, so that one refused write
-	// leaves the answers to the others in the run's log.
 	for _, write := range []rigWrite{onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP} {
 		if write.err != nil || len(write.records) != 1 || write.records[0].Scheme != "DPoP" || write.records[0].Status/100 != 2 {
 			t.Errorf("under the setting the daemon's %s = %s; the proxy recorded %+v; want one request under DPoP, answered 2xx", write.write, write.outcome, write.records)
@@ -1665,33 +1480,10 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	}
 }
 
-// k3Lifetime is how long an access token of K3's broker lives.
 const k3Lifetime = 420 * time.Second
 
-// k3Writes are the times after its start each client of K3 writes at: twice before the first
-// token's renewal, which every client trades at half the token's life, 210 s after it lands
-// (cipherclient's renewalAt, and renewalAt of packages/cipher-client/src/token-client.ts), once
-// past that renewal and before the first token's expiry, and once past that expiry.
 var k3Writes = []time.Duration{0, 60 * time.Second, 300 * time.Second, 450 * time.Second}
 
-// TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
-// three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
-// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing an
-// issue message - each write at their start, after 60 s, after 300 s and after 450 s; the result
-// holds each write's time, status and the expiry of the token it carried. Then each subject token
-// file is rewritten with a token for an account the rig does not list, so the exchange is refused
-// for good; each client tries one more write once the token it holds has expired, and the
-// `dispatch` command runs one write in a process of its own; the result holds each client's
-// message, that command's exit status and the proxy's record from the refusal on.
-//
-// Controls: for each client the writes at the start and at 60 s carry the same token, so a client
-// that trades for every write fails; its writes carry at least two tokens, and its write at 450 s
-// comes after the expiry of the token its first carried, so renewal is told from one trade per
-// write; after the refusal each message names the broker's refusal, the command's exit status is
-// not 0, and the proxy records no request at all from the refusal on.
-//
-// It takes about fifteen minutes, so it runs only when LEGION_E2E_TOKEN_RENEWAL=1.
-//
 //nolint:paralleltest // its clients write at fixed moments of a 420 s token's life (k3Writes after its start, k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 	if os.Getenv("LEGION_E2E_TOKEN_RENEWAL") != "1" {
@@ -1722,7 +1514,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		{"the dispatch command's client", comment("cli")},
 		{"the pi-envoy plugin's client", comment("plugin")},
 		{"the daemon's client", func() (bool, string, error) {
-			err := daemonClient.PostMessage(ctx, r.pIssue, "An issue message of the daemon's, made as long after its start as the rig asked.", "")
+			err := daemonClient.PostComment(ctx, r.pIssue, "A comment of the daemon's, made as long after its start as the rig asked.", "")
 			if err != nil {
 				return false, "failed: " + err.Error(), err
 			}
@@ -1742,9 +1534,6 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		}
 	}
 
-	// The refusal: each subject token file now holds a token of an account the rig's exchange does
-	// not list, and each client writes once the token it holds has expired. The proxy's record is
-	// read from the rewrite on.
 	mark := r.proxy.count()
 	rewritten := time.Now()
 	role.writeSubject(t, r.broker.MintSubjectToken(t, rigUnlistedAccount, role.pod))
@@ -1830,15 +1619,11 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 	}
 }
 
-// roleRefs are the objects of P the role script's run with a token of P made, which the
-// control's run addresses again: each client's ask and document.
 type roleRefs struct {
 	asks      map[string]string
 	documents map[string]string
 }
 
-// commandWrite runs the dispatch command with args in env, from the role's home, as the write of
-// a table named write, with the requests the proxy recorded while it ran.
 func (r *dispatchBrokerRig) commandWrite(role *rigRole, env []string, write string, args ...string) rigWrite {
 	r.t.Helper()
 	var out rigRun
@@ -1846,49 +1631,66 @@ func (r *dispatchBrokerRig) commandWrite(role *rigRole, env []string, write stri
 	return rigWrite{write: write, client: "the dispatch command", ok: out.code == 0, outcome: out.outcome(), records: records}
 }
 
-// commandScript is K4's script through the dispatch command: one write of each kind R8 names on
-// P's issue, each a process of its own in env. inbox is the person's direct message to the
-// role's session, which the conversation file's reply answers.
-func (r *dispatchBrokerRig) commandScript(role *rigRole, env []string, run string, refs *roleRefs, inbox string) []rigWrite {
+type commandCall struct {
+	write string
+	args  []string
+}
+
+func (r *dispatchBrokerRig) commandWrites(role *rigRole, env []string, calls ...commandCall) []rigWrite {
 	r.t.Helper()
-	var writes []rigWrite
-	command := func(write string, args ...string) {
-		r.t.Helper()
-		writes = append(writes, r.commandWrite(role, env, write, args...))
+	runs, marks := make([]dispatchRun, len(calls)), make([]int, len(calls))
+	for i, call := range calls {
+		lane := r.lanes[i]
+		marks[i] = lane.proxy.count()
+		runs[i] = r.dispatchCommand(nil, role, append(slices.Clone(env), "DISPATCH_URL="+lane.url), call.args...)
+		if err := runs[i].command.Start(); err != nil {
+			r.ran(runs[i], err)
+		}
 	}
-	issue := r.pIssue
-	body := r.file("handoff-"+run+".json", fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the dispatch command"}`, issue, run))
-	command("handoff-write", "handoff-write", "--issue", issue, "--phase", "implement", "--body-file", body)
-	command("result", "result", "--issue", issue, "--check", rigCheck, "--verdict", "pass", "--commit", rigCommit,
-		"--surface", "api", "--run", "bash scripts/e2e/dispatch-broker.sh", "--observed", "the "+run+" run's result through the dispatch command",
-		"--negative-control", "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role")
-	command("comment", "comment", "--issue", issue, "--body", "The "+run+" run's comment through the dispatch command.")
-	command("message", "message", "--issue", issue, "--body", "The "+run+" run's message through the dispatch command.")
-	question := "The " + run + " run asks through the dispatch command: does a person read this ask on " + issue + "?"
-	command("ask", "ask", "--issue", issue, "--question", question,
-		"--option", "Yes: the ask reached the person's Inbox.", "--option", "No: the ask reached nobody.")
-	if refs.asks["cli"] == "" {
-		refs.asks["cli"] = r.askID(issue, question)
+	writes := make([]rigWrite, len(calls))
+	for i, call := range calls {
+		out := r.ran(runs[i], runs[i].command.Wait())
+		writes[i] = rigWrite{write: call.write, client: "the dispatch command", ok: out.code == 0, outcome: out.outcome(),
+			records: r.recorded(r.lanes[i].proxy, marks[i])}
 	}
-	command("comment --reply-to-ask", "comment", "--issue", issue, "--reply-to-ask", refs.asks["cli"],
-		"--body", "The "+run+" run's reply to the ask through the dispatch command.")
-	name := "rig-" + run + "-command.md"
-	command("artifact", "artifact", "--issue", issue, "--name", name, "--content", "# The "+run+" run's document through the dispatch command\n")
-	if refs.documents["cli"] == "" {
-		refs.documents["cli"] = name
-	}
-	command("doc-edit", "doc-edit", "--issue", issue, "--artifact", refs.documents["cli"],
-		"--ops-json", fmt.Sprintf(`[{"op":"insert","after":"end","markdown":"The %s run's edit through the dispatch command."}]`, run))
-	command("claim", "claim", "--issue", issue)
-	command("claim --release", "claim", "--issue", issue, "--release")
-	command("the session's own conversation file", "message", "--in-reply-to", inbox,
-		"--body", "The "+run+" run's picture through the dispatch command.", "--image", r.picture())
 	return writes
 }
 
-// pluginScript is K4's script through the pi-envoy plugin's client, held in clients: the same
-// writes as commandScript's, each the client's own method with the body the command sends.
-// session is the session whose conversation the file is uploaded to.
+func (r *dispatchBrokerRig) commandScript(role *rigRole, env []string, run string, refs *roleRefs, inbox string, more ...commandCall) []rigWrite {
+	r.t.Helper()
+	issue := r.pIssue
+	body := r.file("handoff-"+run+".json", fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the dispatch command"}`, issue, run))
+	question := "The " + run + " run asks through the dispatch command: does a person read this ask on " + issue + "?"
+	name := "rig-" + run + "-command.md"
+	writes := r.commandWrites(role, env,
+		commandCall{"handoff-write", []string{"handoff-write", "--issue", issue, "--phase", "implement", "--body-file", body}},
+		commandCall{"result", []string{"result", "--issue", issue, "--check", rigCheck, "--verdict", "pass", "--commit", rigCommit,
+			"--surface", "api", "--run", "bash scripts/e2e/dispatch-broker.sh", "--observed", "the " + run + " run's result through the dispatch command",
+			"--negative-control", "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role"}},
+		commandCall{"comment", []string{"comment", "--issue", issue, "--body", "The " + run + " run's comment through the dispatch command."}},
+		commandCall{"message", []string{"message", "--issue", issue, "--body", "The " + run + " run's message through the dispatch command."}},
+		commandCall{"ask", []string{"ask", "--issue", issue, "--question", question,
+			"--option", "Yes: the ask reached the person's Inbox.", "--option", "No: the ask reached nobody."}},
+		commandCall{"artifact", []string{"artifact", "--issue", issue, "--name", name, "--content", "# The " + run + " run's document through the dispatch command\n"}},
+		commandCall{"claim", []string{"claim", "--issue", issue}},
+		commandCall{"the session's own conversation file", []string{"message", "--in-reply-to", inbox,
+			"--body", "The " + run + " run's picture through the dispatch command.", "--image", r.picture()}},
+	)
+	if refs.asks["cli"] == "" {
+		refs.asks["cli"] = r.askID(issue, question)
+	}
+	if refs.documents["cli"] == "" {
+		refs.documents["cli"] = name
+	}
+	return append(writes, r.commandWrites(role, env, append([]commandCall{
+		{"comment --reply-to-ask", []string{"comment", "--issue", issue, "--reply-to-ask", refs.asks["cli"],
+			"--body", "The " + run + " run's reply to the ask through the dispatch command."}},
+		{"doc-edit", []string{"doc-edit", "--issue", issue, "--artifact", refs.documents["cli"],
+			"--ops-json", fmt.Sprintf(`[{"op":"insert","after":"end","markdown":"The %s run's edit through the dispatch command."}]`, run)}},
+		{"claim --release", []string{"claim", "--issue", issue, "--release"}},
+	}, more...)...)...)
+}
+
 func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run string, refs *roleRefs, session string) []rigWrite {
 	r.t.Helper()
 	var writes []rigWrite
@@ -1941,30 +1743,14 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 	return writes
 }
 
-// daemonRefs are the objects the daemon's script reads that its run with a token of P made, or
-// that the role's did: the document it uploads, read back as an approval, the role's document
-// that its plugin's doc-edit gave a second version, whose two versions the script reads the
-// changes between, and the ask the role's plugin opened, which the script reads by its id and
-// answers on its thread. projectEvent and foreignEvent are the project.updated of P and the
-// issue.created of Q that the privileged setup wrote, which the daemon's own credential reads.
-// session is the session the script's handoff record is written for: the role's for the daemon's
-// run, as the daemon writes a completion's record for the completing claim's session, and the
-// control's own for the control's, whose credential is no daemon's and so writes for none other.
-// replier is the session the script's replies name, P's daemon's own, which the deliveries below
-// went to (rigDaemonRole); message is the person's message to rigDaemonRole on the daemon's
-// issue, and messageAttempt its delivery attempt (roleMessage); comment is the person's comment
-// there mentioning that role, whose thread the script reads and answers in, mention the
-// mention's target and mentionAttempt its delivery attempt (roleMention).
 type daemonRefs struct {
 	document, edited, ask, session     string
 	projectEvent, foreignEvent         int64
 	replier, message, comment, mention string
 	messageAttempt, mentionAttempt     int
+	tasks                              *daemonTaskRefs
 }
 
-// daemonStep is the step record the rig's daemon writes on the issue key: a retro's start at
-// started, the first write of a fresh record, so it names the run's whole identity, and a retro's,
-// which daemonRating rates.
 func daemonStep(key string, started time.Time) dispatch.StepWrite {
 	return dispatch.StepWrite{
 		Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
@@ -1972,60 +1758,13 @@ func daemonStep(key string, started time.Time) dispatch.StepWrite {
 	}
 }
 
-// daemonRating is the rating the rig's daemon gives the retro daemonStep writes.
 var daemonRating = dispatch.PlanRating{Rating: 4, Reason: "The rig's retro rates the plan its issue ran."}
 
-// daemonPlan is the plan the rig's daemon writes: a run's default plan.
 func daemonPlan() dispatch.PlanWrite {
 	return dispatch.PlanWrite{Generation: 1, Source: "default",
 		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
 }
 
-// daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the daemon's
-// issue of P. SetStatusAtKeyed writes the status SetStatusAt wrote again, under a key of its own at
-// the sequence of the read after that write, as a route's own status write is sent (internal/api's
-// ownWriteKey). SetStatusMarked writes it once more, marked with a fresh UUID at the sequence of
-// the read after the keyed write, as the outbox sends the todo that starts a next change. The
-// document UploadArtifact writes is named for the run, as the role scripts' documents are, so each
-// run's upload is a first upload, which names no token.
-// ArtifactToken reads that document's whole-document token by the slug the upload answered, and
-// UploadArtifactOver writes the document again over that token, as the close_wait_publish row
-// writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
-// each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
-// record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
-// PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
-// PutPlan writes a fresh default plan of the run.
-// PutAttestation writes a pass of that plan's tester, its task's third step, on the task at
-// rigCommit under that step record's id. PutProjectController publishes P's controller
-// as the daemon's boot with none registered publishes it, no session at revision 0
-// (TestBrokerDaemonPublishesProjectController); Dispatch refuses the same clear from a credential
-// that is neither its project's daemon's nor a person's. SetAcceptanceStatus is sign_off's
-// acceptance of the issue, retro under a key of its own at the sequence of the read just before
-// it, the script's last status write of the issue, which only the replies, WriteHandoff and the
-// outage join and end below follow; retro is no close, so the next run moves the issue's status as
-// this one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
-// slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
-// has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
-// repository role file's read does; IssueResults and IssueResultsAt read the checks of its
-// Verification document, which it has none of either, the second compared with rigCommit alone.
-// BlockerEvidence reads the issue's evidence at its last sequence, as a turn reads a blocker's.
-// ForwardMerges reads a repository with no conflict worker configured, which answers not read
-// with a reason.
-// IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
-// reads a stored project.updated; both rank-cue fixtures were made by the privileged setup.
-// ReplyOnAsk answers on the thread of the ask the role's plugin opened on P's issue (refs.ask) as
-// refs.replier, P's daemon's own session, the one session the daemon's broker token proves; then
-// AskThread reads that ask with its thread and holds the reply just written (holdsReply).
-// ReplyInThread answers in the thread of the person's comment on the daemon's issue that mentions
-// rigDaemonRole (refs.comment, roleMention in K4's setup) as refs.replier.
-// ReplyToMessage answers as refs.replier the delivery attempt of the person's message to
-// rigDaemonRole on the daemon's issue (refs.message and refs.messageAttempt, roleMessage in K4's
-// setup), which Dispatch recorded for that session.
-// ReplyToComment answers as refs.replier the delivery attempt of that comment's mention of
-// rigDaemonRole (refs.mention and refs.mentionAttempt), which Dispatch recorded for that session
-// too. Then Thread reads the comment's thread and holds both replies, the ReplyInThread one and
-// the ReplyToComment one, since a mention's reply joins the comment's thread.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -2045,14 +1784,15 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
+	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
 		return err
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
-	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -2070,13 +1810,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("IssueRow", true, readIssue)
-	call("SetStatusMarked", false, func() error {
-		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
-		return err
-	})
-	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
-	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostComment", false, func() error { return client.PostComment(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostNoticeComment", false, func() error {
+		return client.PostNoticeComment(ctx, issueKey,
+			fmt.Sprintf("The %s run's queued daemon notice.\n\n<!-- legion-outbox:%d -->", run, since.UnixNano()),
+			"legion-notice-rig-"+run+"-"+uuid.NewString(), &dispatchbody.ArtifactRefusal{Status: 403, Code: "PROJECT_SCOPE"})
+	})
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
@@ -2093,7 +1833,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("UploadArtifactOver", false, func() error {
-		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing.Token)
+		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing)
 		return err
 	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
@@ -2118,13 +1858,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
-	call("IssueRow", true, readIssue)
-	call("SetAcceptanceStatus", false, func() error {
-		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
-			Key: "legion:sign_off:" + issueKey + ":" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq,
-		})
-		return err
-	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("ReplyOnAsk", false, func() error {
@@ -2148,6 +1881,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
+	})
+	call("ReplyToDirectPost", false, func() error {
+		return client.ReplyToDirectPost(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers a direct post.")
 	})
 	call("Thread", true, func() error {
 		thread, err := client.Thread(ctx, refs.comment)
@@ -2218,7 +1954,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
+	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
@@ -2230,10 +1966,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			Key:  fmt.Sprintf("legion-handoff-rig-%s-%d", run, since.UnixNano())})
 		return err
 	})
-	// The project's outage issue, which only P's own proven daemon writes: one join of an item of
-	// this run, then its end, each under the effect's own key. The item is the run's own (its name
-	// folded into it), so the control's writes carry keys of their own: under P's keys Dispatch
-	// would answer the control from P's stored answers before it read the caller.
 	item, effect := (since.UnixNano()%1_000_000_000)*256+int64(crc32.ChecksumIEEE([]byte(run))%256)+1, int64(1)
 	call("OutageJoin", false, func() error {
 		_, err := client.OutageJoin(ctx, dispatch.OutageJoin{Project: rigP, Item: item, Effect: effect, Kind: "start",
@@ -2243,13 +1975,309 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
+	writes = append(writes, r.daemonTaskScript(client, refs)...)
 	return writes
 }
 
-// holdsReply is nil when replies hold one written as session whose body holds text: the read the
-// answer loop's holdsAnswer makes of a thread before it posts there again
-// (internal/answerloop/question.go), so a reply the broker's credential cannot read back is posted
-// twice. Otherwise it is an error naming what the thread holds.
+type daemonTaskRefs struct {
+	issue, steps, imported, delivery string
+	plan, worker, step, stepBinding  string
+	importBody, continuation         json.RawMessage
+	grants                           map[string]dispatch.TaskGrant
+	requests, bindings               map[string]string
+	receipt                          report.Receipt
+	release                          dispatch.TaskRelease
+	waitID                           string
+	started, wakeAt                  time.Time
+}
+
+func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
+	r.t.Helper()
+	refs := &daemonTaskRefs{
+		issue:    r.createIssue(rigP, "The broker's native task workflow", ""),
+		steps:    r.createIssue(rigP, "The broker's retained step reports", ""),
+		imported: r.createIssue(rigP, "The broker's imported workflow", ""),
+		delivery: r.createIssue(rigP, "The broker's verified document delivery",
+			":::requirement{#delivery}\nThe daemon requests verified close using standing evidence.\n:::\n"),
+		plan: uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
+		grants: map[string]dispatch.TaskGrant{}, requests: map[string]string{}, bindings: map[string]string{},
+		waitID: uuid.NewString(), started: time.Now().UTC().Truncate(time.Microsecond),
+		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
+	}
+	for _, issue := range []string{refs.issue, refs.steps, refs.imported} {
+		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
+			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
+	}
+	for _, task := range []string{"wait", "mismatch", "release"} {
+		refs.requests[task], refs.bindings[task] = uuid.NewString(), uuid.NewString()
+	}
+	team, imported, plan := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	encode := func(value any) json.RawMessage {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return raw
+	}
+	refs.importBody = encode(map[string]any{
+		"import_id": imported,
+		"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+			"tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "merges": false},
+				{"id": "default", "role": "tester", "type": "testing", "merges": false},
+			}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+	})
+	run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
+		[]byte(refs.imported+"/1/default/step/2/1"))
+	refs.continuation = encode(map[string]any{
+		"import_id": imported, "plan_id": plan, "generation": 1, "start": 1,
+		"attempt": map[string]any{
+			"id": run.String(), "task": "default", "team_run": team, "current": true,
+			"role": "tester", "type": "testing", "legacy_task": "default", "legacy_place": 2,
+			"started_at": refs.started,
+			"launches": []map[string]any{{
+				"number": 1, "session": worker, "agent_key": "broker-continuing-tester",
+				"binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+				"placement":  report.Placement{Workspace: "issue", PlaceKey: "legion/" + refs.imported, Revision: rigCommit},
+			}},
+		},
+	})
+	r.call(http.MethodPatch, "/api/v1/issues/"+refs.delivery, true,
+		map[string]any{"repo": rigDeliveryRepository}, http.StatusOK, nil)
+	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/artifacts", false, map[string]any{
+		"actor": rigSetupActor, "name": "verification.md",
+		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
+	}, http.StatusCreated, nil)
+	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/results", true, map[string]any{
+		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
+		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
+		"negative_control": "Removing the standing check result prevents verified close.",
+	}, http.StatusCreated, nil)
+	return refs
+}
+
+func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon *daemonRefs) []rigWrite {
+	r.t.Helper()
+	if daemon.tasks == nil {
+		daemon.tasks = r.daemonTaskFixtures(daemon.session)
+	}
+	refs, ctx := daemon.tasks, r.t.Context()
+	var writes []rigWrite
+	call := func(name string, read bool, do func() error) {
+		r.t.Helper()
+		writes = append(writes, r.daemonCall(name, read, do))
+	}
+	var issue dispatch.Issue
+	call("IssueRow", true, func() error {
+		var err error
+		issue, err = client.IssueRow(ctx, refs.issue)
+		return err
+	})
+	call("CheckIssueAdmission", false, func() error {
+		revision, err := client.CheckIssueAdmission(ctx, refs.issue, issue.LastSeq, uuid.NewString(), false)
+		if err == nil && revision != issue.LastSeq {
+			return fmt.Errorf("checked admission at revision %d, want %d", revision, issue.LastSeq)
+		}
+		return err
+	})
+	call("PutTaskPlan", false, func() error {
+		_, err := client.PutTaskPlan(ctx, refs.issue, refs.plan, dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner",
+			Tasks: []dispatch.WorkflowTask{
+				{ID: "wait", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "mismatch", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "release", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+			},
+		})
+		return err
+	})
+	slot := func(name string) dispatch.WorkflowTaskSlot {
+		r.t.Helper()
+		var snapshot dispatch.WorkflowSnapshot
+		call("WorkflowSnapshot", true, func() error {
+			var err error
+			snapshot, err = client.WorkflowSnapshot(ctx, refs.issue)
+			return err
+		})
+		for _, task := range snapshot.Tasks {
+			if task.ID == name {
+				return task
+			}
+		}
+		r.t.Fatalf("%s's workflow has no task %s: %+v", refs.issue, name, snapshot.Tasks)
+		return dispatch.WorkflowTaskSlot{}
+	}
+	team := uuid.NewSHA1(uuid.NameSpaceOID, []byte(refs.issue+"/team")).String()
+	for _, name := range []string{"wait", "mismatch", "release"} {
+		task := slot(name)
+		call("TakeTask", false, func() error {
+			grant, err := client.TakeTask(ctx, refs.issue, task.Key, dispatch.TaskTake{
+				TeamRun: team, RequestID: refs.requests[name], ReadinessRevision: task.ReadinessRevision,
+			})
+			if err == nil {
+				refs.grants[name] = grant
+			}
+			return err
+		})
+		task = slot(name)
+		grant := refs.grants[name]
+		if name == "release" {
+			call("CloseTaskRelease", false, func() error {
+				released, err := client.CloseTaskRelease(ctx, refs.issue, task.Key,
+					dispatch.TaskReleaseClose{TeamRun: team, Attempt: grant.Attempt})
+				if err == nil {
+					refs.release = released
+				}
+				return err
+			})
+			call("OpenTaskRelease", false, func() error {
+				_, err := client.OpenTaskRelease(ctx, refs.issue, task.Key, dispatch.TaskReleaseOpen{
+					TeamRun: team, ReleaseID: refs.release.ReleaseID, Ended: []dispatch.TaskLaunchEnd{},
+				})
+				return err
+			})
+			continue
+		}
+		session := refs.worker
+		if name == "mismatch" {
+			session = ""
+		}
+		call("ConfirmTaskLaunch", false, func() error {
+			_, err := client.ConfirmTaskLaunch(ctx, refs.issue, grant.Attempt, 1, report.Binding{
+				TeamRun: team, BindingID: refs.bindings[name], Session: session,
+				ReadinessRevision: task.ReadinessRevision, Revision: rigCommit,
+			})
+			return err
+		})
+		launch := claim.TaskLaunch{Issue: refs.issue, Task: task.Key, Attempt: grant.Attempt, Launch: 1}
+		proof := claim.TaskLaunchProof{TeamRun: team, BindingID: refs.bindings[name]}
+		if name == "mismatch" {
+			call("EndTaskCheckoutMismatch", false, func() error {
+				_, err := client.EndTaskCheckoutMismatch(ctx, launch, proof)
+				return err
+			})
+			continue
+		}
+		call("TaskLaunchEligible", true, func() error {
+			eligible, err := client.TaskLaunchEligible(ctx, launch, session, proof)
+			if err == nil && !eligible {
+				return fmt.Errorf("%s's exact confirmed launch is not eligible", refs.issue)
+			}
+			return err
+		})
+		call("PutTaskLaunchExecution", false, func() error {
+			return client.PutTaskLaunchExecution(ctx, refs.issue, grant.Attempt, 1, report.LaunchExecution{
+				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
+			})
+		})
+		waitProof := report.TaskWaitProof{
+			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
+		}
+		call("DeclareTaskWait", false, func() error {
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
+				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+			})
+			return err
+		})
+		call("EndTaskWait", false, func() error {
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			return err
+		})
+	}
+	call("OutsideTaskGrants", true, func() error { _, err := client.OutsideTaskGrants(ctx, rigP); return err })
+	call("CheckPreparedPull", false, func() error {
+		_, err := client.CheckPreparedPull(ctx, r.pDaemon, dispatch.PreparedPullCheck{
+			Repository: rigDeliveryRepository, Branch: "legion/" + r.pDaemon, Task: "default",
+			Generation: 1, Attempt: 1, Inputs: map[string]string{"work": rigCommit},
+		})
+		return err
+	})
+	step := dispatch.StepWrite{
+		Task: "default", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "broker-report-worker", Generation: 1, StartedAt: &refs.started,
+	}
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.steps, refs.step, step) })
+	for launch := uint64(1); launch <= 3; launch++ {
+		call("BindReportLaunch", false, func() error {
+			return client.BindReportLaunch(ctx, refs.steps, refs.step, launch,
+				report.Binding{Session: refs.worker, Start: 1,
+					BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte(strconv.FormatUint(launch, 10))).String()})
+		})
+		switch launch {
+		case 1:
+			call("RetireReportLaunch", false, func() error {
+				_, err := client.RetireReportLaunch(ctx, refs.steps, refs.step, launch)
+				return err
+			})
+		case 2:
+			call("CancelReportLaunch", false, func() error { return client.CancelReportLaunch(ctx, refs.steps, refs.step, launch) })
+		}
+	}
+	submission := report.Submission{Launch: 3,
+		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
+		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
+	submit := func() error {
+		receipt, err := client.SubmitRunReport(ctx, refs.steps, refs.step, submission)
+		if err == nil {
+			refs.receipt = receipt
+		}
+		return err
+	}
+	call("SubmitRunReport", false, submit)
+	call("ReturnRunReport", false, func() error {
+		return client.ReturnRunReport(ctx, refs.steps, refs.step, refs.receipt.ID, "The worker must record the corrected summary.")
+	})
+	submission.AfterReceipt, submission.Summary = refs.receipt.ID, "The retained worker reports its corrected change."
+	call("SubmitRunReport", false, submit)
+	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, refs.steps, refs.step, refs.receipt.ID) })
+	call("RunReport", true, func() error { _, err := client.RunReport(ctx, refs.steps, refs.step); return err })
+	call("RunReportReceipt", true, func() error {
+		_, err := client.RunReportReceipt(ctx, refs.steps, refs.step, refs.receipt.ID)
+		return err
+	})
+	call("ImportTaskWorkflow", false, func() error {
+		_, err := client.ImportTaskWorkflow(ctx, refs.imported, refs.importBody)
+		return err
+	})
+	continuing := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
+		[]byte(refs.imported+"/1/default/step/2/1")).String()
+	step.Step, step.Role, step.Type, step.Agent = 2, "tester", "testing", "broker-continuing-tester"
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, step) })
+	call("ContinueTaskWorkflow", false, func() error {
+		_, err := client.ContinueTaskWorkflow(ctx, refs.imported, refs.continuation)
+		return err
+	})
+	call("IssueRow", true, func() error {
+		var err error
+		issue, err = client.IssueRow(ctx, refs.delivery)
+		return err
+	})
+	call("RequestClose", false, func() error {
+		closed, err := client.RequestClose(ctx, refs.delivery,
+			dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
+		if err == nil && closed.Outcome != "closed" {
+			return fmt.Errorf("verified close answered %+v, want a newly closed issue", closed)
+		}
+		return err
+	})
+	call("ReadCloseState", true, func() error {
+		closed, err := client.ReadCloseState(ctx, refs.delivery)
+		if err == nil && (closed.State != "closed" || closed.Disposition != "verified") {
+			return fmt.Errorf("the close state is %+v, want verified delivery", closed)
+		}
+		return err
+	})
+	call("FoldCloseSequence", true, func() error {
+		sequence, revision, err := client.FoldCloseSequence(ctx, refs.delivery)
+		if err == nil && (sequence != 0 || revision == 0) {
+			return fmt.Errorf("verified close reports fold sequence %d at revision %d", sequence, revision)
+		}
+		return err
+	})
+	return writes
+}
+
 func holdsReply(replies []dispatch.Comment, session, text string) error {
 	for _, reply := range replies {
 		if reply.Author.Kind == "session" && reply.Author.ID == session && strings.Contains(reply.Body, text) {
@@ -2259,42 +2287,54 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 	return fmt.Errorf("the thread holds no reply of session %s with %q: %+v", session, text, replies)
 }
 
-// TestARoleWritesEveryKindWithItsOwnToken is K4: with a role's broker token for P, one write of
-// each kind R8 names, through the dispatch command and through the pi-envoy plugin's client, on
-// an issue of P - handoff-write, result, comment, message, comment --reply-to-ask on an ask the
-// script opens with ask, artifact and doc-edit, claim and claim --release, and the session's own
-// conversation file, a picture uploaded to /agents/<session>/artifacts through the client's
-// agentArtifact (the call `dispatch message --in-reply-to` makes for a picture); three writes of
-// the dispatch command on objects of Q, which a token that names one project makes as a
-// credential that names none does (dispatch://INFRA-4799's R8): a comment on Q's issue, a
-// blocked_by link from P's issue to Q's, and a new title of Q's issue; and with the daemon's token
-// for P, one call of each method of internal/dispatch's client, its replies made as P's daemon's
-// own session: to the delivery of the person's message to rigDaemonRole on the daemon's issue and
-// of the person's mention of that role there, each recorded for that session, in that comment's
-// thread, and on the thread of the ask the plugin opens. The result is a table: the write, the
-// route, the status. A row of it that is not 2xx fails the test, and is a defect to report.
-//
-// Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
-// session other-project-worker. A token that names one project writes another project's objects
-// (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits, its plan and its attestation are refused 403 STEP_WRITER, and its
-// role holders 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session;
-// its clear of P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a
-// person clears it;
-// its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
-// takes a token of P alone; its step handoff, which names a step's session, is refused 403
-// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one; and its four
-// replies, each made as P's daemon's session as the script's are, are refused 403
-// ACTOR_SESSION_MISMATCH, because its token proves other-project-worker. The table names each
-// request that names no issue, which this control cannot tell apart: the conversation file's
-// upload to the caller's own session among them. Its upload to the role of P's session, another
-// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
+func (r *dispatchBrokerRig) assertTokensOf(session string, write rigWrite) {
+	r.t.Helper()
+	for _, record := range write.records {
+		if token := r.tokens[record.Token]; record.Scheme != "DPoP" || !token.Active || token.Session != session {
+			r.t.Errorf("%s's %s sent %+v with a token of the session %q, active %t; want DPoP with an active token of %s",
+				write.client, write.write, record, token.Session, token.Active, session)
+		}
+	}
+}
+
+func (r *dispatchBrokerRig) assertDirectReplyUnserved(table string, write rigWrite, commentID string) {
+	r.t.Helper()
+	if len(write.records) != 1 {
+		r.t.Errorf("%s, the daemon's %s recorded %d requests, want exactly one; outcome %s; records %+v",
+			table, write.write, len(write.records), write.outcome, write.records)
+		return
+	}
+	record := write.records[0]
+	route := "/api/v2/comments/" + url.PathEscape(commentID) + "/direct-replies"
+	requestMatches := true
+	if record.Method != http.MethodPost {
+		r.t.Errorf("%s, the daemon's %s method = %q, want %q", table, write.write, record.Method, http.MethodPost)
+		requestMatches = false
+	}
+	if record.Route != route {
+		r.t.Errorf("%s, the daemon's %s path = %q, want %q", table, write.write, record.Route, route)
+		requestMatches = false
+	}
+	if record.Scheme != "DPoP" {
+		r.t.Errorf("%s, the daemon's %s scheme = %q, want DPoP", table, write.write, record.Scheme)
+		requestMatches = false
+	}
+	if record.Status != http.StatusNotFound || record.Code != "NO_ROUTE" {
+		r.t.Errorf("%s, the daemon's %s proxy answer = %d %q, want 404 NO_ROUTE",
+			table, write.write, record.Status, record.Code)
+		if requestMatches && record.Status > 0 {
+			r.t.Errorf("if Dispatch now serves the direct-reply route, this fixture needs a direct post, a 2xx with the tokens of %s and a 403 ACTOR_SESSION_MISMATCH with the tokens of %s", rigP, rigQ)
+		}
+	}
+	if !dispatch.NoRoute(write.err) {
+		r.t.Errorf("%s, the daemon's %s client error = %v, want dispatch.NoRoute to recognize the router's refusal",
+			table, write.write, write.err)
+	}
+}
+
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
-	// The setup's credential writes the project update and reads both fixture ids. Only the
-	// read-backs below use the daemon's broker token; no daemon write creates a foreign fixture.
 	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
 		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
 	}, http.StatusOK, nil)
@@ -2331,27 +2371,19 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	r.during(func() { daemonClient, _ = r.daemonClient(subject) })
 
 	var withP []rigWrite
-	withP = append(withP, r.commandScript(role, env, "P", refs, r.directMessage(role.session))...)
+	withP = append(withP, r.commandScript(role, env, "P", refs, r.directMessage(role.session),
+		commandCall{"comment on " + r.qIssue, []string{"comment", "--issue", r.qIssue,
+			"--body", "The P run's comment through the dispatch command, on an issue of " + rigQ + "."}},
+		commandCall{"issue blocker add --blocked-by " + r.qIssue, []string{"issue", "blocker", "add", "--issue", r.pIssue, "--blocked-by", r.qIssue}},
+		commandCall{"issue-update --title of " + r.qIssue, []string{"issue-update", "--issue", r.qIssue,
+			"--title", "An issue of the other project, retitled by a role of " + rigP}},
+	)...)
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
 	daemon := &daemonRefs{edited: refs.documents["plugin"], ask: refs.asks["plugin"], session: role.session,
 		projectEvent: projectEvent, foreignEvent: foreignEvents[0].ID,
 		replier: dispatch.DaemonSession(rigP), message: message, messageAttempt: messageAttempt,
 		comment: comment, mention: mention, mentionAttempt: mentionAttempt}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
-	// INFRA-4799's R8: the role's token of P writes objects of Q, as a credential that names no
-	// project does.
-	onQ := []rigWrite{
-		r.commandWrite(role, env, "comment on "+r.qIssue, "comment", "--issue", r.qIssue,
-			"--body", "The P run's comment through the dispatch command, on an issue of "+rigQ+"."),
-		r.commandWrite(role, env, "issue blocker add --blocked-by "+r.qIssue, "issue", "blocker", "add", "--issue", r.pIssue, "--blocked-by", r.qIssue),
-		r.commandWrite(role, env, "issue-update --title of "+r.qIssue, "issue-update", "--issue", r.qIssue,
-			"--title", "An issue of the other project, retitled by a role of "+rigP),
-	}
-	withP = append(withP, onQ...)
-	// K4's words: with the daemon's token for P the script makes one of each kind of write the
-	// daemon's Dispatch client has a method for. A method the client gains and the script does not
-	// call is a write no row of the table proves under the broker, so each exported method of
-	// internal/dispatch's HTTPClient must name a row of the daemon's client.
 	daemonRows := map[string]bool{}
 	for _, write := range withP {
 		if write.client == "the daemon's client" {
@@ -2365,7 +2397,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		}
 	}
 
-	// The documents of P, for the control's table to name what each of its requests addresses.
 	r.documentsOfP = map[string]bool{}
 	for _, issue := range []string{r.pIssue, r.pDaemon} {
 		for _, id := range r.artifacts(issue) {
@@ -2392,9 +2423,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result. The direct-reply route alone is absent and answers 404 NO_ROUTE under both tokens.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
+	report.say("The control's WriteHandoff is refused 403 HANDOFF_FORBIDDEN: only the issue's own-project daemon with its broker token writes its step handoff. OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
+	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
-	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; and on the thread of the plugin's ask %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2405,6 +2439,17 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
 	for _, write := range withP {
+		session := role.session
+		if write.client == "the daemon's client" {
+			session = dispatch.DaemonSession(rigP)
+		} else if len(write.mutations()) == 0 {
+			t.Errorf("with the token of %s, %s's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.client, write.write, write.outcome, write.records)
+		}
+		r.assertTokensOf(session, write)
+		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
+			r.assertDirectReplyUnserved("with the token of "+rigP, write, daemon.comment)
+			continue
+		}
 		bad := !write.ok
 		for _, record := range write.records {
 			bad = bad || record.Status/100 != 2
@@ -2426,15 +2471,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			}
 		}
 	}
-	for _, write := range onQ {
-		if len(write.mutations()) == 0 {
-			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
-		}
-	}
-	// The control's refused rows, each with the code it is refused with and the rule that
-	// refuses it: only a Legion daemon's session writes the seven records, only P's daemon or a person
-	// clears P's controller, and other-project-worker is none of them; and each of the four replies
-	// names P's daemon's session, which other-project-worker's token does not prove.
 	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
 	notItsSession := fmt.Sprintf("the reply names the session %s, and the token proves %s", daemon.replier, other.session)
 	refusedRows := map[string]struct{ code, rule string }{
@@ -2452,12 +2488,30 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
 			dispatch.DaemonSession(rigP), other.session)},
-		// The outage route is a /api/v2 project route, where a token of another project is refused
-		// by its scope before the route reads whether the caller is the project's proven daemon.
-		"OutageJoin": {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageJoin":          {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":   {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"CheckIssueAdmission": {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
+		"PutTaskPlan":         {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
+		"RequestClose":        {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
+	for _, name := range []string{
+		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
+		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
+		"CancelReportLaunch", "SubmitRunReport", "ApplyRunReport", "ReturnRunReport", "CheckPreparedPull",
+		"ImportTaskWorkflow", "ContinueTaskWorkflow",
+	} {
+		refusedRows[name] = struct{ code, rule string }{
+			"RUN_REPORT_FORBIDDEN", "the token proves neither this project's daemon nor this launch's bound worker",
+		}
+	}
+	r.assertTokensOf(other.session, scoped)
 	for _, write := range withQ {
+		r.assertTokensOf(other.session, write)
+		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
+			r.assertDirectReplyUnserved("in the control with the token of "+rigQ, write, daemon.comment)
+			continue
+		}
 		if write.read {
 			continue
 		}
@@ -2475,8 +2529,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			}
 			continue
 		}
-		// A refused row is held to its refusal on every write it sent, whether or not its route
-		// names an issue: a reply to a delivery names the message or the comment by its id alone.
 		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
 			mutations := write.mutations()
 			if len(mutations) == 0 {
@@ -2506,303 +2558,20 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 }
 
-// roomScope sends the room its token message on connection, as a Hocuspocus provider sends it once
-// its socket opens (docstest's Peer.Authenticate): the room's name, the auth kind, the token
-// sub-kind and version, the schema version the socket was opened at, which is the token the
-// document room reads. It then reads frames until the room's answer, passing over the sync and
-// awareness frames the room may send first, and answers the scope that answer grants. The write
-// and every read end at ctx's deadline.
-//
-// The frame is the one a document socket carries, as docs/docstest's Peer and sjawhar/ygo's
-// provider/websocket write it: the document's name, the message kind, and, for an auth message,
-// its sub-kind and one string, the client's token or the room's answer to it. The message kinds
-// are the size driver's page's (plan_task_size_page_test.go): hocuspocusAuth, hocuspocusToken,
-// hocuspocusPermissionDenied and hocuspocusAuthenticated.
-func roomScope(ctx context.Context, connection *websocket.Conn, room, version string) (string, error) {
-	deadline, _ := ctx.Deadline()
-	if err := connection.SetWriteDeadline(deadline); err != nil {
-		return "", err
-	}
-	if err := connection.SetReadDeadline(deadline); err != nil {
-		return "", err
-	}
-	message := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(room)
-		e.WriteVarUint(hocuspocusAuth)
-		e.WriteVarUint(hocuspocusToken)
-		e.WriteVarString(version)
-	})
-	if err := connection.WriteMessage(websocket.BinaryMessage, message); err != nil {
-		return "", fmt.Errorf("send the token message: %w", err)
-	}
-	for {
-		_, frame, err := connection.ReadMessage()
-		if err != nil {
-			return "", fmt.Errorf("the room sent no answer to the token message: %w", err)
-		}
-		decoder := encoding.NewDecoder(frame)
-		if _, err := decoder.ReadVarString(); err != nil { // the document's name
-			continue
-		}
-		if kind, err := decoder.ReadVarUint(); err != nil || kind != hocuspocusAuth {
-			continue
-		}
-		answer, err := decoder.ReadVarUint()
-		text := ""
-		if err == nil {
-			text, err = decoder.ReadVarString()
-		}
-		switch {
-		case err != nil:
-			return "", fmt.Errorf("the room's auth answer %x does not parse", frame)
-		case answer == hocuspocusAuthenticated:
-			return text, nil
-		case answer == hocuspocusPermissionDenied:
-			return "", fmt.Errorf("the room refused the token message: %s", text)
-		}
-	}
-}
-
-// headerTap is a RoundTripper that sends nothing: it keeps the headers of the request it is handed
-// and answers 204 with no body. Under a token transport it yields the headers that transport puts
-// on a request while the request reaches no one, so the proof among them is unspent.
-type headerTap struct{ header http.Header }
-
-func (h *headerTap) RoundTrip(request *http.Request) (*http.Response, error) {
-	h.header = request.Header.Clone()
-	return &http.Response{
-		Status: "204 No Content", StatusCode: http.StatusNoContent, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header: http.Header{}, Body: http.NoBody, Request: request,
-	}, nil
-}
-
-// presentedBy is client's token as the daemon's Dispatch client presents it: for an upgrade to
-// target, the Authorization and DPoP headers that the transport the client sends through
-// (cipherclient.NewTokenTransport, as dispatchCredential builds it) puts on GET target, read off a
-// headerTap in place of the network. The proof names the upgrade's own method and URL, and each
-// call signs a fresh one, since Dispatch spends the proof of a request it admits.
-func (r *dispatchBrokerRig) presentedBy(client *cipherclient.Client) func(target string) http.Header {
-	tap := &headerTap{}
-	transport := cipherclient.NewTokenTransport(client, tap)
-	return func(target string) http.Header {
-		r.t.Helper()
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		response, err := transport.RoundTrip(request)
-		if err != nil {
-			r.t.Fatalf("the daemon's token transport on GET %s: %v", target, err)
-		}
-		_ = response.Body.Close()
-		presented := http.Header{}
-		presented.Set("Authorization", tap.header.Get("Authorization"))
-		presented.Set("DPoP", tap.header.Get("DPoP"))
-		return presented
-	}
-}
-
-// docSocketAnswer is what one upgrade at a document's socket was answered: the credential it
-// carried, by name, and what that credential presented, naming no token; the answer's status and
-// the process its X-Dispatch-Process named; for a refusal, its Content-Type and body; and for a
-// socket that opened, the scope the room granted its token message, or why it granted none.
-type docSocketAnswer struct {
-	credential, presented string
-	status                int
-	process               string
-	contentType, body     string
-	scope                 string
-	scopeErr              error
-}
-
-func (a docSocketAnswer) String() string {
-	line := fmt.Sprintf("%d %s, X-Dispatch-Process %q", a.status, http.StatusText(a.status), a.process)
-	switch {
-	case a.status != http.StatusSwitchingProtocols:
-		return fmt.Sprintf("%s, Content-Type %q, body %q", line, a.contentType, a.body)
-	case a.scopeErr != nil:
-		return fmt.Sprintf("%s, and no scope: %v", line, a.scopeErr)
-	}
-	return fmt.Sprintf("%s, the room's scope %q", line, a.scope)
-}
-
-// openDocument upgrades to room's socket through the proxy, at schema_version version, with the
-// headers credential puts on that upgrade, and answers and logs what it was answered. A socket that
-// opens sends the room its token message and reads the scope the room grants (roomScope), then
-// closes. The upgrade and the socket end at the test binary's deadline less testwait's margin.
-func (r *dispatchBrokerRig) openDocument(name string, credential func(target string) http.Header, room, version string) docSocketAnswer {
-	t := r.t
-	t.Helper()
-	target := r.url + "/ws/doc/" + room + "?schema_version=" + url.QueryEscape(version)
-	headers := credential(target)
-	answer := docSocketAnswer{credential: name, presented: "no credential"}
-	if scheme, _, _ := strings.Cut(headers.Get("Authorization"), " "); scheme != "" {
-		answer.presented = "Authorization " + scheme
-		if headers.Get("DPoP") != "" {
-			answer.presented += " beside a DPoP proof"
-		}
-	}
-	ctx := testwait.Context(t)
-	connection, response, err := (&websocket.Dialer{}).DialContext(ctx, "ws"+strings.TrimPrefix(target, "http"), headers)
-	if response == nil {
-		t.Fatalf("%s: the upgrade at %s got no answer: %v", name, target, err)
-	}
-	answer.status = response.StatusCode
-	answer.process, answer.contentType = response.Header.Get("X-Dispatch-Process"), response.Header.Get("Content-Type")
-	if connection != nil {
-		answer.scope, answer.scopeErr = roomScope(ctx, connection, room, version)
-		_ = connection.Close()
-	} else {
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatalf("%s: read the answer to the upgrade at %s: %v", name, target, err)
-		}
-		answer.body = strings.TrimSpace(string(body))
-	}
-	t.Logf("%s, presenting %s, at GET /ws/doc/%s?schema_version=%s: %s", name, answer.presented, room, version, answer)
-	return answer
-}
-
-// TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
-// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room> admits a broker-issued token
-// with its DPoP proof, opens it read-only, since a token's connection writes nothing and a program
-// writes a document through POST /api/v1/artifacts/{id}/edits, and refuses the shared bearer and a
-// request with no credential before the upgrade, as JSON naming its process. Each token's upgrade
-// carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
-// Authorization and DPoP headers of its token transport (presentedBy), so each proof is fresh and
-// names the upgrade's own method and URL. The room is socket-notes.md, a document the rig's setup
-// adds to the daemon's issue of P. The upgrade's schema_version and the token message both carry
-// the version GET /api/v1/schema/blocks answers, the schema this server serves, so the fleet would
-// admit a person's page writable. Once a socket opens, the test sends the room its token message
-// and reads the scope the room grants.
-//
-// The rows, in order, and why each is there:
-//   - The daemon's token of P: 101, X-Dispatch-Process and the scope readonly. It is the
-//     admission itself, and the control of every row after it: the 101 names the process.
-//   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and readonly. P is a
-//     public project, which the rig makes no other, so the token of another project sees the
-//     document and opens its socket, read-only as every token's is.
-//   - The shared bearer alone: 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON, naming the process the
-//     101 named. The door the shared bearer once opened stays shut, and says why.
-//   - No credential: 401 NO_IDENTITY as JSON, naming the same process.
-//
-// Each answer is logged and written to the table before any row is judged. The first row fails
-// with Fatalf, since every later row is read against it: on a server whose document socket takes
-// the sign-in cookie alone, the run stops there, at that server's plain-text 401 "unauthorized".
-func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
-	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
-	const document = "socket-notes.md"
-	var created struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	r.call(http.MethodPost, "/api/v1/issues/"+r.pDaemon+"/artifacts", false, map[string]any{
-		"name": document, "actor": rigSetupActor,
-		"content": "Notes of the daemon of " + rigP + ", whose socket it opens with its own token.\n",
-	}, http.StatusCreated, &created)
-	room := created.Artifact.ID
-	if room == "" {
-		t.Fatalf("Dispatch created %s on %s with no id", document, r.pDaemon)
-	}
-	var schema struct {
-		Version *int `json:"version"`
-	}
-	r.call(http.MethodGet, "/api/v1/schema/blocks", false, nil, http.StatusOK, &schema)
-	if schema.Version == nil {
-		t.Fatal("GET /api/v1/schema/blocks answered no version")
-	}
-	version := strconv.Itoa(*schema.Version)
-
-	subject, _ := r.daemonSubject()
-	own := r.openDocument("the daemon's token of "+rigP, r.presentedBy(r.daemonTokenClient(subject)), room, version)
-	other := r.openDocument("OtherProjectAccount's daemon token, of "+rigQ, r.presentedBy(r.otherProjectBrokerClient()), room, version)
-	shared := r.openDocument("the shared bearer alone", func(string) http.Header {
-		return http.Header{"Authorization": {"Bearer " + r.dispatch.token}}
-	}, room, version)
-	none := r.openDocument("no credential", func(string) http.Header { return http.Header{} }, room, version)
-
-	report := r.report("c-ds-e2e: a role opens a document with its own token")
-	report.say("Each upgrade is GET /ws/doc/%s?schema_version=%s through the proxy %s, which DISPATCH_PROOF_ORIGINS names: the room of %s, a document of %s on the daemon's issue %s, at the schema version GET /api/v1/schema/blocks answers.",
-		room, version, r.url, document, rigP, r.pDaemon)
-	for _, answer := range []docSocketAnswer{own, other, shared, none} {
-		report.say("%s, presenting %s: %s.", answer.credential, answer.presented, answer)
-	}
-	report.write("doc-socket")
-
-	if own.status != http.StatusSwitchingProtocols || own.process == "" || own.scopeErr != nil || own.scope != "readonly" {
-		t.Fatalf("%s on %s, a document of %s, was answered %s; want 101 naming its process in X-Dispatch-Process, and the room's scope readonly, since a token's connection writes nothing",
-			own.credential, document, rigP, own)
-	}
-	if other.status != http.StatusSwitchingProtocols || other.scopeErr != nil || other.scope != "readonly" {
-		t.Errorf("%s on %s, a document of the public project %s, was answered %s; want 101 and the room's scope readonly, since a token's connection writes nothing",
-			other.credential, document, rigP, other)
-	}
-	for _, refused := range []struct {
-		answer docSocketAnswer
-		code   string
-	}{{shared, "DOC_SOCKET_CREDENTIAL_REFUSED"}, {none, "NO_IDENTITY"}} {
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal([]byte(refused.answer.body), &refusal); err != nil || refused.answer.status != http.StatusUnauthorized || refusal.Code != refused.code {
-			t.Errorf("%s was answered %s; want 401 %s as JSON", refused.answer.credential, refused.answer, refused.code)
-		}
-		if refused.answer.process != own.process {
-			t.Errorf("the refusal of %s names the process %q in X-Dispatch-Process, want %q, the one the 101 named", refused.answer.credential, refused.answer.process, own.process)
-		}
-	}
-}
-
-// proxyLifetime is how long an access token of C2's broker lives: L in C2's bound.
 const proxyLifetime = 420 * time.Second
 
-// proxyTradeBound is the most trades a run of wall time T may make, one for the first token and one
-// for each half life after it: 1 + T / (L / 2 - proxyHalfLifeSlack). The proxy's one client trades
-// again once half of the life a token had when it landed has passed (renewalAt of
-// packages/cipher-client/src/token-client.ts), about 210 s after a 420 s token landed. C2 wrote its
-// bound, 1 + T / (L - 300 s), for the renewal 300 s before a token's expiry that INFRA-7414
-// replaced with the half life; for a token longer than 600 s a client that renews at its half life
-// trades more often than that, so the check holds the proxy to the half life's bound instead.
 func proxyTradeBound(wall time.Duration) float64 {
 	return 1 + wall.Seconds()/(proxyLifetime/2-proxyHalfLifeSlack).Seconds()
 }
 
-// proxyHalfLifeSlack is how far before a token's half life, reckoned from the expiry the broker's
-// introspection names, C2 lets the proxy renew it. The broker writes that expiry and the
-// answer's expires_in in whole seconds, truncated (EXPIRES_IN_STEP_MS of
-// packages/cipher-client/src/token-client.ts), so the life the client reckons from expires_in
-// can be up to a second short, and the half life it renews at up to half a second early.
 const proxyHalfLifeSlack = time.Second / 2
 
-// proxyReads is how long C2's client reads, from its own start: longer than two renewal periods of
-// a 420 s token, 420 s, with 60 s to spare. The proxy renews a token at its half life, 210 s after
-// it landed, so the run presents the token the proxy traded first and the two it renewed with,
-// and makes no third renewal: that comes at the third token's half life, near 630 s.
 const proxyReads = 480 * time.Second
 
-// proxyPace is the least time between the starts of two requests of C2's client: in proxyReads
-// it sends at most 4,801, so it makes the 2,000 C2 asks for while the proxy and Dispatch answer
-// each request within 240 ms.
 const proxyPace = 100 * time.Millisecond
 
-// proxyExitPattern is the last line `dispatch proxy` writes on standard error (proxyExitLine in
-// packages/envoy-client/src/dispatch-proxy-command.ts): the requests it sent to Dispatch, the
-// trades that gave it a token, and those of them that followed a BROKER_TOKEN_NOT_ACTIVE answer.
 var proxyExitPattern = regexp.MustCompile(`^dispatch proxy: (\d+) requests, (\d+) trades, (\d+) after BROKER_TOKEN_NOT_ACTIVE$`)
 
-// proxyClient is the tool C2 runs under `dispatch proxy`: a Python script of the standard library
-// alone, as INFRA-4430's tools are, whose one connection is the proxy's unix socket. It reads its
-// orders from input.json beside it and writes what it was answered to output.json beside it
-// (proxyClientRun). The routes and bodies are Dispatch's own: GET /api/v1/issues pages with limit
-// and offset and answers {issues, total, limit, offset} (issue_page.go, parseIssuePage); GET
-// /api/v1/issues/{key}/events pages with after and limit and answers an array of events, each
-// with its seq (events.go, parseEventListOptions); GET /api/v1/artifacts/{id}/versions/{number}
-// answers a file's version as its bytes (artifacts.go, getArtifactVersion); and POST
-// /api/v1/issues/{key}/comments takes {body}, whose actor the session a broker token proves
-// decides (server.go, bearerSessionActor), and answers a repeat under its Idempotency-Key with the
-// first answer and Idempotency-Replayed: ?1 (request_keys.go).
 const proxyClient = `# The tool run of TestTheProxyServesAToolRunWithOneTradeForEachRenewal
 # (packages/daemon/internal/daemon/dispatch_broker_live_test.go), the command dispatch proxy runs.
 # It holds no credential and imports nothing past Python's standard library: its one connection
@@ -2921,9 +2690,6 @@ if __name__ == "__main__":
     sys.exit(main())
 `
 
-// proxyClientRun is what proxyClient wrote to output.json: each request it sent with the status
-// it was answered (0, with the error, for one the socket failed), the file's version it read, its
-// two comment POSTs, how long it ran, and the exception that ended it early, if one did.
 type proxyClientRun struct {
 	Answers []struct {
 		Method string `json:"method"`
@@ -2946,38 +2712,6 @@ type proxyClientRun struct {
 	Error   string  `json:"error"`
 }
 
-// TestTheProxyServesAToolRunWithOneTradeForEachRenewal is dispatch://INFRA-4799's C2. With the
-// broker's access tokens living 420 s, `dispatch proxy` runs in a role's environment of P with
-// proxyClient as its command, which reaches Dispatch through the proxy's unix socket alone. The
-// client reads back 64 KiB of random bytes the role uploaded to P's issue as a file, at GET
-// /api/v1/artifacts/<id>/versions/1; posts one comment on that issue twice under one
-// Idempotency-Key; and for 480 s, longer than two renewal periods of a token of that lifetime,
-// 420 s, since the proxy renews a token at its half life, reads pages of P's issues and of each
-// issue's events, the reads INFRA-4430's work-cost makes, starting one request each 100 ms at
-// most. Each token the run presents is read back at the broker's introspection when it is first
-// presented, while it is live (commandIntrospecting). The result is a table: T, the proxy run's
-// wall time; L, the lifetime; the proxy's exit line; the client's requests and their answers; the
-// requests the recording proxy holds of the role's session from the mark on; and each token
-// presented from the mark on, by its digest, with its session, when it was first and last
-// presented and when it expired. It prints no token.
-//
-// Controls: the run exits 0; every read answers 200 and the client makes at least 2,000
-// requests; the bytes read back hash as the bytes uploaded; both comment POSTs answer 201, the
-// second replayed (Idempotency-Replayed: ?1), and the issue holds the comment once; the run
-// outlives two renewal periods of the first token, T > L; the distinct tokens the role's session
-// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L / 2 - 0.5 s), so the proxy
-// traded for its first token and once for each of its two renewals, and never once for each
-// request; each token after the first was first presented no earlier than the half life of the
-// token before it, that token's expiry less L / 2 (less proxyHalfLifeSlack), and before that
-// token's expiry, so the proxy renewed each of the first two tokens at its half life; each token
-// was presented only before its own expiry; and the exit line's m is m′, its n the requests the
-// recording proxy holds of that session from the mark on, and its r 0. The same proxy in the
-// role's environment without dispatch_token_broker, where DISPATCH_TOKEN_FILE stands in place of
-// DISPATCH_TOKEN_BROKER, exits 2 naming DISPATCH_TOKEN_BROKER, runs no command (touch <marker>),
-// and sends Dispatch nothing.
-//
-// It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
-//
 //nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
@@ -2990,9 +2724,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	}
 	role := r.registeredRole("proxy")
 	env := r.environment(role, "")
-	// The pages the client reads: P's two issues and 30 more, so a listing of P takes four pages.
-	// Their titles are alike on purpose, so each create is forced past Dispatch's near-copy gate
-	// (409 POSSIBLE_DUPLICATE otherwise).
 	for i := range 30 {
 		r.call(http.MethodPost, "/api/v1/issues", false, map[string]any{
 			"project": rigP, "title": fmt.Sprintf("Issue %d of the pages the proxy's client reads", i+1),
@@ -3000,8 +2731,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		}, http.StatusCreated, nil)
 	}
 
-	// The file the client reads back: 64 KiB of random bytes the role uploads itself, stored as
-	// its bytes, since its name does not end in .md.
 	uploaded := make([]byte, 64<<10)
 	if _, err := rand.Read(uploaded); err != nil {
 		t.Fatal(err)
@@ -3020,7 +2749,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	sum := sha256.Sum256(uploaded)
 	uploadedSHA := hex.EncodeToString(sum[:])
 
-	// The client and its orders, in a directory of their own, where it writes what it was answered.
 	clientDir := filepath.Join(r.dir, "proxy-client")
 	if err := os.MkdirAll(clientDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -3044,7 +2772,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 
 	mark := r.proxy.count()
 	start := time.Now()
-	// The client reads for proxyReads, longer than the default span.
 	run := r.commandIntrospecting(mark, testwait.Span(proxyReads+testwait.DefaultSpan), role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
 	wall := time.Since(start)
 	after := r.proxy.since(t, mark)
@@ -3056,10 +2783,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Errorf("decode the client's output.json: %v", err)
 	}
 
-	// Each token presented from the mark on, in the order it was first presented, as the broker's
-	// introspection answered it when the token was first presented, while it was live
-	// (commandIntrospecting): the run outlives L, so the first token has expired by now.
-	// sessionTokens are those of the role's session, whose requests are the ones they carried.
 	var tokens, sessionTokens []string
 	presented := map[string][]proxyRecord{}
 	for _, record := range after {
@@ -3120,8 +2843,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		}
 	}
 
-	// The control: the same proxy in the role's environment without the setting, with a command
-	// that leaves a marker behind if it runs at all.
 	shared := r.file("dispatch-shared-token", r.dispatch.token)
 	marker := filepath.Join(r.dir, "proxy-control-ran")
 	controlMark := r.proxy.count()
@@ -3224,9 +2945,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			}
 		}
 	}
-	// The bound of one trade for each half life (proxyTradeBound). With exactly 3 tokens and T > L the
-	// bound is above 3, so this check fails only where one of the checks above fails too; it stays
-	// because C2 states a bound.
 	if float64(len(sessionTokens)) > bound {
 		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L / 2 - 0.5 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
 	}

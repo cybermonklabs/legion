@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -23,12 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// testLeakCheckTag is the pin a fake launcher's hello names when a test gives it one.
 const testLeakCheckTag = "leak-check-v3"
 
-// fakeLeakCheck stands in for the daemon's reader of the shared public leak check
-// (leakguard.Source): it answers body at any tag, sliced as the reader slices it, or refuses every
-// read with err, and records the tag of each read.
 type fakeLeakCheck struct {
 	body     []byte
 	manifest string
@@ -58,14 +56,11 @@ func (f *fakeLeakCheck) reads() []string {
 	return slices.Clone(f.tags)
 }
 
-// servedLeakCheck is a reader whose packed check is more than one
-// shimwire.LauncherSlicePayloadBytes, so the push is a sequence of slices and not one frame.
 func servedLeakCheck() *fakeLeakCheck {
 	return &fakeLeakCheck{body: bytes.Repeat([]byte("leak-check\x00"), shimwire.LauncherSlicePayloadBytes/11+4096),
 		manifest: testLeakCheck.ManifestSHA256}
 }
 
-// countOf is how many of frames are of the frame type of want.
 func countOf(frames []shimwire.Frame, want string) int {
 	n := 0
 	for _, frame := range frames {
@@ -76,7 +71,6 @@ func countOf(frames []shimwire.Frame, want string) int {
 	return n
 }
 
-// frameTypes names what a launcher was sent, for a failure an operator reads.
 func frameTypes(frames []shimwire.Frame) []string {
 	types := make([]string, 0, len(frames))
 	for _, frame := range frames {
@@ -85,10 +79,6 @@ func frameTypes(frames []shimwire.Frame) []string {
 	return types
 }
 
-// A launcher whose hello names its pin is sent the check the daemon read at that pin before
-// anything else of the start: every slice of it, in order, before the role's start, since the
-// launcher installs the check once for the pod and every role's shim refuses to start its agent
-// without that install.
 func TestALauncherNamingItsPinIsSentTheLeakCheckBeforeTheStart(t *testing.T) {
 	t.Parallel()
 	source := servedLeakCheck()
@@ -131,9 +121,6 @@ func TestALauncherNamingItsPinIsSentTheLeakCheckBeforeTheStart(t *testing.T) {
 	}
 }
 
-// A launcher whose hello names no pin takes no check from the daemon — an image older than the
-// push, or a pod whose image carries no pin — and its role starts as it always has: the daemon
-// reads nothing and sends it no slice.
 func TestALauncherNamingNoPinIsSentNoLeakCheckAndStarts(t *testing.T) {
 	t.Parallel()
 	source := servedLeakCheck()
@@ -152,13 +139,6 @@ func TestALauncherNamingNoPinIsSentNoLeakCheckAndStarts(t *testing.T) {
 	}
 }
 
-// A deployment that names no shared leak check (Options.LeakCheckSetting, the zero Setting)
-// pushes none, whatever pin a launcher's hello names — the worker image carries its pin whatever
-// the deployment runs — and starts the role: the daemon reads nothing, the launcher is sent no
-// slice, and the role's start carries neither PUBLIC_LEAK_CHECK nor the checker
-// (leakguard.CheckerVar), so its shim reads no install (leakguard.Installed) and its guard refuses
-// no write for the check's absence. Under the deployment's own setting the same launcher is pushed
-// the check and its role is told both, the checker being the setting's own.
 func TestADeploymentThatNamesNoLeakCheckPushesNoneAndTellsItsRolesNone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -207,16 +187,6 @@ func TestADeploymentThatNamesNoLeakCheckPushesNoneAndTellsItsRolesNone(t *testin
 	}
 }
 
-// A pod records the manifest digest it was built under on its template (leakCheckerAnnotation),
-// and a role started in that pod after the daemon restarted under another digest — the deployment
-// moved its worker image's pin and its digest together, and the pod is kept until its update
-// round — is told the digest its pod was built under, which is the one the install of that pod's
-// own pin has. Told the digest now, its shim would start no agent, so it would never answer the
-// round that is to replace the pod. A pod built under no setting records none: where its launcher
-// holds an install from before, its role is told the installed check and no digest; where its
-// launcher holds none, the restarted daemon serves its check and tells the manifest of the served
-// tarball, so the pushed check is hashed. A pod the launch builds itself is told the digest now
-// (TestADeploymentThatNamesNoLeakCheckPushesNoneAndTellsItsRolesNone).
 func TestARoleStartedInAKeptPodIsToldTheCheckerItsPodWasBuiltUnder(t *testing.T) {
 	t.Parallel()
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
@@ -264,7 +234,6 @@ func TestARoleStartedInAKeptPodIsToldTheCheckerItsPodWasBuiltUnder(t *testing.T)
 	}
 }
 
-// leakCheckTold is what start tells its role of the leak check: the two variables of it it sets.
 func leakCheckTold(start shimwire.LauncherStart) map[string]string {
 	told := map[string]string{}
 	for name, value := range startEnv(start) {
@@ -275,27 +244,14 @@ func leakCheckTold(start shimwire.LauncherStart) map[string]string {
 	return told
 }
 
-// A pod built under no setting records no digest on its template. Once a daemon running the
-// setting keeps it and pushes a check into it, the Sandbox records the manifest digest served for
-// that pod (leakCheckPushedAnnotation), on its own metadata: the template, the Sandbox's
-// generation and the pod are as they were, and the pod has drifted from nothing. Its launcher
-// holds that install from then on and says so in the hello of every later connection, and a role
-// started after such a reconnect is told the digest pushed, so its guard hashes the check it runs;
-// a daemon restarted under another digest reads the record as drift. The control rows are the
-// record dropped and a record of another pod: each reads as no record at all, so the later role is
-// told no digest and its guard would run the pushed check unhashed, which is what every such role
-// was told before the record existed, and the restarted daemon reads no leak check drift.
 func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T) {
 	t.Parallel()
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
 	movedReason := "leak check manifest " + testLeakCheck.ManifestSHA256 + ", now " + moved.ManifestSHA256
 	for _, tc := range []struct {
-		name string
-		// edit changes the Sandbox's own annotations after the push and before the reconnect; nil
-		// keeps the record as the push wrote it.
-		edit func(annotations map[string]string)
-		told map[string]string
-		// drifts is whether the daemon restarted under the moved digest reads the record as drift.
+		name   string
+		edit   func(annotations map[string]string)
+		told   map[string]string
 		drifts bool
 	}{
 		{name: "the record the push wrote", drifts: true,
@@ -319,7 +275,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				t.Fatalf("the daemon running no setting pushed %d slices of a check", pushed)
 			}
 
-			// The setting is turned on, and a launch that keeps the pod pushes the setting's check.
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), testLeakCheck })
 			kept := resumeTester(t, g, r2, loc)
 			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
@@ -358,9 +313,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				}
 			}
 
-			// The launcher reconnects, holding the install this daemon pushed. connectRunning has
-			// the runtime accept that hello before it returns, so the session state reads once it is
-			// ready is the reconnected launcher's.
 			g.leakCheckInstalled = true
 			g.connectRunning(workerToken, kept.Sandbox.Generation)
 			g.eventually("the tester's reconnected launcher to report its running generation", func() bool {
@@ -384,7 +336,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				t.Fatalf("the role started after the reconnect was told %v of the leak check, want %v", told, tc.told)
 			}
 
-			// A daemon restarted under another digest reads the record as the digest the pod holds.
 			r3 := restartedOver(t, g, later, func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), moved })
 			if drifted := slices.Contains(driftOf(t, g, r3, later), movedReason); drifted != tc.drifts {
 				t.Fatalf("PodDrift under the moved digest names %q: %t, want %t", movedReason, drifted, tc.drifts)
@@ -393,12 +344,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 	}
 }
 
-// A launcher can reconnect while the setting turns on. The digest that guards its role must come
-// from the exact tarball the reconnected launcher receives, not from the setting that selected
-// the repository: an image pin can still name an older tag. The served digest is recorded for the
-// kept pod, so this role and later roles run it, and it is immediately PodDrift against the newer
-// setting. Deciding the digest before the start from what an earlier hello said, rather than at the
-// serve, records and tells configured.ManifestSHA256 instead, so this row fails.
 func TestAKeptPodRecordsAndTellsTheManifestItsReconnectedLauncherWasServed(t *testing.T) {
 	t.Parallel()
 	configured := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
@@ -447,12 +392,6 @@ func TestAKeptPodRecordsAndTellsTheManifestItsReconnectedLauncherWasServed(t *te
 	}
 }
 
-// A change of the deployment's manifest digest alone is drift: an issue pod built under one digest
-// is reported drifted, naming both, by a daemon restarted under another. The kind drains: no round
-// opens for it, the kept pod's roles are told the digest it records, and a corrected digest reaches
-// each pod at the next pod after its release.
-// A pod built under no setting records none and has not drifted for it, and neither has a pod
-// built under the digest the daemon still runs.
 func TestAChangedManifestDigestIsDrift(t *testing.T) {
 	t.Parallel()
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
@@ -485,9 +424,6 @@ func TestAChangedManifestDigestIsDrift(t *testing.T) {
 	}
 }
 
-// A launcher whose hello says it holds its pin installed — its pod's launcher process took the
-// check before the daemon restarted — is sent nothing of it, and the daemon does not read
-// GitHub for a running pod.
 func TestALauncherHoldingItsPinInstalledIsSentNothingAndStarts(t *testing.T) {
 	t.Parallel()
 	source := servedLeakCheck()
@@ -503,10 +439,6 @@ func TestALauncherHoldingItsPinInstalledIsSentNothingAndStarts(t *testing.T) {
 	}
 }
 
-// A check that could not be put in place refuses the role's start before anything of the start
-// reaches the launcher: no start frame, so no stop of one either. The error carries the cause
-// sentence, which the claim reads (runtime.LeakCheckCause), wrapped as every start error of the
-// launch is.
 func TestARefusedLeakCheckStartsNothing(t *testing.T) {
 	t.Parallel()
 	podsLauncher := leakguard.Cause("the pod's launcher could not unpack the check the daemon served", errors.New("gzip: invalid header"))
@@ -574,19 +506,37 @@ func TestARefusedLeakCheckStartsNothing(t *testing.T) {
 	}
 }
 
-// The push has its own bound under the start's: a launcher that takes the check and answers
-// nothing within it, or reads nothing so the push never leaves its write, refuses the start with
-// the sentence that names the bound. The write's deadline is the hop's, and a write that runs into
-// it ends with the connection's timeout, before the hop's own timer may have ended the hop: it is
-// still the hop's bound that ran out (requestSession). A loaded machine makes a launcher that
-// reads too slowly the second row.
+func TestALeakCheckReadWhoseMintFailsFailsAsTheMintsAnswer(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mint           error
+		refused, waits bool
+	}{
+		"GitHub refused the mint": {mint: fmt.Errorf("%w: no installation on example-org", appauth.ErrNotInstalled), refused: true},
+		"GitHub's trouble":        {mint: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}, waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := &fakeLeakCheck{err: fmt.Errorf("the daemon could not mint its read-only token for example-org/deployment: %w", tc.mint)}
+			g := newRig(t, nil, withLeakCheckHello(testLeakCheckTag, false), withOptions(func(o *Options) { o.LeakCheck = source }))
+			spec := workerSpec(t)
+			g.launcher(spec.Claim)
+			_, err := g.r.Spawn(g.ctx, spec)
+			if errors.As(err, new(*runtime.CredentialRefused)) != tc.refused || errors.As(err, new(*runtime.CredentialWaits)) != tc.waits {
+				t.Fatalf("the launch failed with %v, want refused %v and waits %v", err, tc.refused, tc.waits)
+			}
+			if cause := runtime.LeakCheckCause(err); cause != "" {
+				t.Fatalf("the launch failed with %v carrying the leak-check cause %q, want none: the check was refused nothing", err, cause)
+			}
+		})
+	}
+}
+
 func TestALeakCheckHopThatRunsPastItsBoundRefusesTheStart(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		launcher rigOption
-		// check is what else holds after the refusal, of what the launcher read and whether the
-		// daemon still holds its connection.
-		check func(t *testing.T, g *rig, token claim.Token)
+		check    func(t *testing.T, g *rig, token claim.Token)
 	}{
 		"a launcher that answers nothing": {withSilentLeakCheck(), func(t *testing.T, g *rig, token claim.Token) {
 			frames := g.sent(token)
@@ -616,8 +566,6 @@ func TestALeakCheckHopThatRunsPastItsBoundRefusesTheStart(t *testing.T) {
 	}
 }
 
-// A launcher that installed the check on this connection is pushed it no more: the next start
-// of its role sends the role's start alone.
 func TestTwoStartsOnOneConnectionPushTheLeakCheckOnce(t *testing.T) {
 	t.Parallel()
 	source := servedLeakCheck()
@@ -639,11 +587,6 @@ func TestTwoStartsOnOneConnectionPushTheLeakCheckOnce(t *testing.T) {
 	}
 }
 
-// A role's environment, as the runtime builds it for a deployment that names a shared leak check,
-// carries the deployment's checker under the role's own name (leakguard.CheckerVar) and neither of
-// the daemon's two variables (leakguard.RepositoryVar, leakguard.ManifestVar), so a configuration
-// loaded in the role — `legion config check` in a pod, which reads the process
-// environment — loads with no refusal of a leak_check half-set.
 func TestARolesEnvironmentLoadsAConfigurationWithNoLeakCheckRefusal(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())

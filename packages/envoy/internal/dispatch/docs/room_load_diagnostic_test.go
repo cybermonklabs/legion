@@ -17,7 +17,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -91,8 +90,7 @@ func (s *roomLoadFaultStore) admitted(room string) {
 	fault.setup <- err
 }
 
-// Head is the head check LoadDoc makes of an admission's preload (takePreload).
-func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence.Version, error) {
+func (s *roomLoadFaultStore) historyHead(ctx context.Context, room string) (historyHead, error) {
 	if fault := s.fault(room); fault != nil && fault.counting.Load() {
 		fault.heads.Add(1)
 		service := s.service.Load()
@@ -103,26 +101,25 @@ func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence
 			service.failRoom(room, fault.err)
 		}
 	}
-	return s.VersionedStore.Head(ctx, room)
+	return s.VersionedStore.historyHead(ctx, room)
 }
 
-// Load is the store read an admission makes and, where the preload is stale, LoadDoc's.
-func (s *roomLoadFaultStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *roomLoadFaultStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	fault := s.fault(room)
 	if fault == nil || !fault.counting.Load() {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	fault.stores.Add(1)
 	if fault.kind == roomLoadRoomFailsInLoad || !fault.armed.CompareAndSwap(true, false) {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	switch fault.kind {
 	case roomLoadStoreFails:
-		return persistence.LoadResult{}, fault.err
+		return StoredLoad{}, fault.err
 	case roomLoadStorePanics:
 		panic(fault.panicValue)
 	}
-	result, err := s.VersionedStore.Load(ctx, room)
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil && len(result.Update) > 0 {
 		result.Update = result.Update[:len(result.Update)-1]
 	}
@@ -177,15 +174,6 @@ type roomLoadReach struct {
 	DecodedBytes  int
 }
 
-// A document socket whose room's load fails after its admission is answered 500 "room
-// unavailable", and the service logs each failure by a bounded class alone: at the load hook
-// that returned it (logLoadFailure) and in the room failure's warning (failRoomLocked), never the
-// document's text, the credential or the panic a failure quotes. Each case admits a valid cold
-// document over the real route, then injects its fault through the test's store: a store failure
-// of LoadDoc after a changed head left the preload stale, a panic there, an undecodable state
-// onLoadDocument fails the room for, and a room failure onLoadDocument refuses before it fails any
-// room. Each confirms its fault reached the callback it names, the failed room's cause and its
-// recovery, and a reconnect once it recovered.
 // If this test fails because it is brittle, delete it.
 func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
@@ -200,6 +188,7 @@ func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	deps.Persistence, deps.Logger, deps.Settle = faults, logger, time.Hour
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

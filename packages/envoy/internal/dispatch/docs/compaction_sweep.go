@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -17,27 +18,10 @@ const (
 	compactionSweepPeriod = time.Hour
 )
 
-// RunCompactionSweep runs RunCompactionSweepEvery at compactionSweepPeriod even without NATS.
-// Its startup tick and later periods use compactionSweepLease to cover work dropped by a
-// process-local compaction queue. Tests can pass a different period to RunCompactionSweepEvery.
-func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
-	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
-}
-
-// RunCompactionSweepEvery compacts, once an aligned period across every process that serves the
-// database and across restarts (duty.Exclusive, compactionSweepLease), every document due a
-// compaction by the queue's own rule (checkCompaction): a row after its first older than
-// compactMaxTailAge, or compactMinRows of them older than compactTail. It runs until ctx ends. Its
-// ticks are duty.RunLeased's, a ticker's of period: the first at the moment it starts, so a
-// document a restart dropped from the queue is swept at once unless some process has already swept
-// this period, then one each period, which falls in the next aligned period while a pass takes
-// less than one. period is compactionSweepPeriod, the hour, in production; only an end-to-end
-// test hands another. It runs whether or not NATS is configured: the compaction is what keeps text
-// a write deleted out of doc_updates and its backups, and it needs nothing but the database.
-// leases is required, as it is of every leased loop.
-func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
+func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, compactionSweepPeriod)
 	ctx = poolguard.WithTransactionTracking(ctx)
-	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
+	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, interval, duty.TickAtStart, s.compactionSweepPass)
 }
 
 func (s *Service) compactionSweepPass(ctx context.Context) {
@@ -54,6 +38,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		return
 	}
 	compacted, deleted, left, forgotten := 0, 0, 0, 0
+	var unfoldable unfoldableDocuments
 	leave := func(room string) {
 		s.compactions.note(room)
 		left++
@@ -69,6 +54,8 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 			deleted += attempt.deleted
 		case tryLater:
 			leave(room)
+		case tryUnfoldable:
+			unfoldable.add(attempt)
 		case tryNotDue:
 			if attempt.check.later > 0 {
 				continue
@@ -87,6 +74,24 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 	s.log().Info("dispatch: document compaction sweep",
 		"candidates", len(rooms), "compacted", compacted, "rows_deleted", deleted, "left_to_queue", left,
 		"forgotten", forgotten)
+	unfoldable.log(s)
+}
+
+const logUnfoldable = "dispatch: documents whose stored updates do not fold"
+
+type unfoldableDocuments struct {
+	documents, rows int
+	bytes           int64
+}
+
+func (u *unfoldableDocuments) add(attempt compactionAttempt) {
+	u.documents++
+	u.rows += attempt.unfoldableRows
+	u.bytes += attempt.unfoldableBytes
+}
+
+func (u unfoldableDocuments) log(s *Service) {
+	s.log().Info(logUnfoldable, "documents", u.documents, "rows", u.rows, "bytes", u.bytes)
 }
 
 func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {

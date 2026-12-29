@@ -30,7 +30,12 @@ import (
 
 const startBound = 30 * time.Second
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv(heldLinesEnv); ok {
+		os.Exit(receiverWithItsLinesHeld())
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 func ownSettings(t *testing.T) []string {
 	t.Helper()
@@ -68,8 +73,6 @@ func startReceiver(t *testing.T, environ []string) (int, string) {
 	return 0, stderr.String()
 }
 
-// Startup refuses settings belonging to other programs without printing their values.
-// The control proves settings admission with the receiver's own settings alone, not a NATS dial.
 func TestTheReceiverRefusesEverySettingOutsideItsList(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []string{
@@ -144,11 +147,6 @@ func standInNATS(t *testing.T, nonce string) (url string, connects <-chan map[st
 	return "nats://" + listener.Addr().String(), received
 }
 
-// The running receiver dials NATS with whichever credential row of its settings is set: for each
-// of the four rows set alone, the CONNECT its connection sends carries that credential, read at a
-// stand-in server. A seed's CONNECT names its public key and signs the server's nonce with it; a
-// service's CONNECT presents its token, from its file or from the metadata server for its
-// audience, as the password of natscred.ServiceUser.
 func TestTheRunningReceiverDialsWithEachCredentialRow(t *testing.T) {
 	t.Parallel()
 	const nonce = "stand-in-nonce"

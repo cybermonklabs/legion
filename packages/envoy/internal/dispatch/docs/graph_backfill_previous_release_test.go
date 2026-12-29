@@ -14,37 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A backfill run while a pod of the release before this one is live still gives every block its
-// parent, and the census still reaches zero.
-//
-// The backfill states no block's parent: it marks the block's document with a mark of this
-// build's own, document_block_versions.store_owed_at (migration 20261116221539), and this
-// build's reconciliation states every block's part_of tuple and parent_block_id when it indexes
-// the marked document, and clears the mark. The release before this one reads and drains a
-// different mark, the null version (its docs.blockIndex reads document_block_versions where
-// version is null), and writes the rows, but it knows no store, so it states no part_of tuple.
-// It never reads or clears store_owed_at. If an older process drains a null version during a
-// roll or after a rollback, the mark remains and this build's reconciliation still reaches the
-// document. See docs/site/src/content/docs/dispatch/server/backfills.md,
-// "Backfilling the node and tuple store", for when the backfill is safe to run.
-//
-// The defect this holds: the backfill used to mark the document by that null version itself.
-// The tester drove it on 2026-11-16 at 5fd216378e30: legion-envoy-v30.35.1 and this build
-// serving one database, a document written through the previous release, then
-// `envoy-dispatch backfill-graph-store` (complete=true, owed=2). The previous release's process
-// logged `block index documents=2 ... owed_documents=0` 40 s later, the four blocks kept an
-// in_document tuple and no part_of, and `census --store` refused with `the row and its node
-// disagree` at each of them minutes later and after every later tick: the document was no
-// longer owed, and a second backfill reads no row that names its node, so it marked nothing.
-//
-// This test stands in for the previous release's pass with the writes of it that matter here.
-// An edit or a rebuild-refs of either release first owes the backfilled documents a block index
-// (their version to null). The stand-in then drains that null version to the latest version, as
-// that pass does when it indexes them, and writes nothing of the store: no tuple, and no
-// parent_block_id, a column that release does not have (migration 20261109022248 adds it). Every
-// parent is then this build's reconciliation's to write. The backfill's own mark must outlive
-// that drain, and this build's reconciliation must then state every parent, as its part_of tuple
-// and as the parent_block_id the seed's own indexing computed.
 func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -140,16 +109,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 	}
 }
 
-// A pass of a lower marking rule that drains a document a build of a higher rule marked leaves
-// that mark, with its rule, for the higher rule's build, which then drains the document and states
-// the version; and it lists no document a higher rule marked whose stand is at its version.
-//
-// During a roll or after a rollback a pod of the lower rule may hold the block-index lease. Where
-// the document's stand is below its version, the lower rule has work of its own there: its pass
-// indexes the version, wins the fence at the version the row stands at, and states the version,
-// and it leaves the mark, which the higher rule owes more than this pass states (R13), so the
-// pass lists the document no more. Where the stand is at the version, the lower rule has nothing
-// to do, and a pass that listed the document would lose the fence and list it again every tick.
 func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -193,9 +152,6 @@ func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 	}
 }
 
-// A pass of a higher marking rule lists a document a lower rule marked whose stand is at its
-// version, indexes it at that version and clears the mark: the mark is of a rule its pass owes
-// everything of (R13).
 func TestAHigherRulesPassListsAndClearsALowerRulesMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -222,14 +178,6 @@ func TestAHigherRulesPassListsAndClearsALowerRulesMark(t *testing.T) {
 	}
 }
 
-// Every statement that marks a document owed a block index writes the marking rule as R13
-// states: run at a lower rule over a standing mark of a higher rule, it keeps the higher rule, a
-// drain of the lower rule run next leaves the mark, and the higher rule's build then states the
-// version; run where no mark of a higher rule stands, the row takes the statement's own rule, over
-// a mark of a lower rule, over a row at the default rule 1 that holds no mark, over a cleared row
-// that still holds a higher rule, and, for the two statements that insert the row, where no row
-// stands. Each statement is read as its writer runs it, and run over a document it marks: one
-// whose store stands below its version.
 // If this test fails because it is brittle, delete it.
 func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 	t.Parallel()

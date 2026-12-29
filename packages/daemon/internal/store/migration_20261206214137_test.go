@@ -8,13 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// taskAttestationsVersion is the migration that keeps each attester's verdict in task_attestations,
-// whose two foreign keys on plan_tasks a way back of the plan tables cannot drop past.
 const taskAttestationsVersion = 20261206214137
 
-// undoTaskAttestations runs the way back of the task attestations on store, as an operator runs
-// each way back newest first before an older one: a test that runs the way back of the plan tables
-// on a store migrated to this release meets the store that order leaves.
 func undoTaskAttestations(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, taskAttestationsVersion, "the task attestations"),
@@ -54,6 +49,7 @@ func TestTaskAttestationsMigrationPreservesOldRunsAndRollsBack(t *testing.T) {
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"c","attempt":1,"readAttestations":true}', 0, now(), ''),
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"c","attempt":1}', 0, now(), '')`)
+	restorePositionalStorage(t, st)
 	back := wayBackOf(t, version, "task attestation")
 	exec(back)
 	exec(back)

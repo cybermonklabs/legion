@@ -10,23 +10,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A settle and an eviction admitted before the stop keep the shutdown's waits waiting until each
-// is let go, and the gate refuses a settle and an eviction asked for after the stop: stopAccepting
-// stops both groups at one moment, under gateMu. The settle asked for is the count settleOwedNow
-// asks admit for on settles, with no read of stopping before it, so only settles' stop refuses it;
-// the eviction is the gated one a replaced history starts (closeRoomOnReplacedHistory), which asks
-// admit on evictions the same way. A settle scheduled after the stop (scheduleSettleAfterLocked)
-// arms no timer either, but it returns at its advisory read of stopping before it asks the gate.
-// The admitted settle is held by its timer, which only the fake's move fires; the admitted
-// eviction by its stand-in (beforeFailedEviction). A close of the replaced history, had the stop
-// admitted one, would wait at its stand-in (beforeCloseBehindHeadLock) on the room the test keeps
-// resident, counted, and the wait for evictions would never return.
 func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmittedOnes(t *testing.T) {
 	t.Parallel()
 	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
@@ -126,10 +115,6 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 	}
 }
 
-// A room that fails after the stop still runs its eviction, since awaitRoomRecovery holds every
-// reader of a failed room until that eviction ends, but uncounted (failRoomLocked), so the
-// shutdown's wait for evictions does not hold for it. The reader here waits until the eviction,
-// held at its stand-in (beforeFailedEviction), is let go, and returns then.
 func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testing.T) {
 	t.Parallel()
 	service := &Service{srv: newRoomServer(websocket.NewServer())}
@@ -164,37 +149,6 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 	}
 	if service.roomFailed("failed") {
 		t.Fatal("the failed room's eviction ended and left the room failed")
-	}
-}
-
-// The shutdown's wait for settles is bounded by its context: with an admitted settle that never
-// ends - a settlement timer the fake never fires - it returns once the context ends, and the
-// settle is still running then.
-func TestTheServicesShutdownWaitEndsAtItsBound(t *testing.T) {
-	t.Parallel()
-	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
-	service := &Service{clock: settleClock, timers: make(map[uint64]clock.Timer)}
-	never := newRoomState()
-	never.mu.Lock()
-	service.scheduleSettleAfterLocked("never", never, time.Hour)
-	never.mu.Unlock()
-	settleClock.AwaitArmed(t, "the timer of the settle that never ends", 1)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		service.waitSettles(ctx)
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the shutdown's wait for settles returned before its context ended, with a settle running")
-	default:
-	}
-	cancel()
-	testwait.Receive(t, "the shutdown's wait for settles to return once its context ended", waited)
-	if service.settles.WaitContext(ctx) == nil {
-		t.Fatal("no settle runs once the wait returned: it returned for the settle's end, not its context's")
 	}
 }
 

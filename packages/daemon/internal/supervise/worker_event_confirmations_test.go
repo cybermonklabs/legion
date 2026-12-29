@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// The lane holds a row back only behind an earlier row it can read, and a write that has not
-// committed is not one, so a send's result whose write stalled can land after a later send's
-// events: the process the first send went to was let go while that write waited, its refusal moved
-// the task to a delivery of its own, and that delivery went to the
-// relaunched process. Paired by send, the lane still says which send was delivered: the later one,
-// though the earlier one's sent result is the last fact the lane holds.
 func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) {
 	h := newBareHarness(t)
 	var mu sync.Mutex
@@ -62,14 +56,14 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 		}
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	h.reach(StateReady)
 	handle(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
 	earlier := waitFor(t, "the stalled result", stalled)
-	handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	handle(RequestEnd{Claim: h.token})
 	handle(StreamLateRefusal{Claim: h.token, DeliveryID: runtime.SendDelivery(earlier), SendID: earlier, Error: "agent busy",
 		Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
 	relaunched := make(chan string, 1)
@@ -83,7 +77,7 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 		}
 	}
 	h.store.mu.Unlock()
-	handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	handle(RequestSpawn{Claim: h.token, Exempt: true})
 	waitFor(t, "the relaunch to record its process", relaunched)
 	if c := h.m.Claim(); c.State != StateLaunching || c.Locator == nil {
 		t.Fatalf("after relaunch: claim state %s, locator %v", c.State, c.Locator)
@@ -112,15 +106,11 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 	}
 }
 
-// Acceptance's case: a send whose wait ran out, whose frame the worker then ran. Its result reads
-// timeout. The worker's result of the turn the daemon never matched to a prompt names that send and
-// says its agent ran a turn (StreamPromptResult.AgentInvoked), so the lane records prompt_confirmed
-// under that send, which reads as delivered; the same result confirms the task.
 func TestASendWhoseWaitRanOutAndWasTakenReadsDelivered(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -148,13 +138,11 @@ func TestASendWhoseWaitRanOutAndWasTakenReadsDelivered(t *testing.T) {
 	}
 }
 
-// A send whose wait ran out and which nothing confirms reads as unknown: the frame was written, so
-// the worker may run it yet, and the lane says neither that it ran nor that it did not.
 func TestASendWhoseWaitRanOutAndIsNeverConfirmedReadsUnknown(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -179,15 +167,11 @@ func TestASendWhoseWaitRanOutAndIsNeverConfirmedReadsUnknown(t *testing.T) {
 	}
 }
 
-// Two sends of one delivery both time out, and the shim (the real shimwire.Dedupe) forwarded only
-// the first: it holds every later send of a delivery while the first is unanswered. The worker runs
-// the first, and its result names that send's request id, so the lane confirms exactly that send:
-// the first reads delivered, and the second stays unknown because its own wait also timed out.
 func TestAConfirmationNamesTheSendTheShimForwardedNotTheNewest(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -237,14 +221,11 @@ func TestAConfirmationNamesTheSendTheShimForwardedNotTheNewest(t *testing.T) {
 	}
 }
 
-// A send whose wait ran out under an earlier daemon is confirmed by the daemon after the restart
-// that reads the worker's result of it: this machine holds no record of the send, and the result's
-// request id names it, so the earlier send reads delivered.
 func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -275,13 +256,11 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	}
 }
 
-// A result that ran no turn (the agent was busy) says the worker did not take the send, so it
-// confirms nothing: the send whose wait ran out stays unknown.
 func TestAResultThatRanNoTurnConfirmsNothing(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

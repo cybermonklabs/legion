@@ -11,11 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -54,7 +56,7 @@ func readCopiedAskSources(
 	if len(unindexed) == 0 {
 		return nil, nil
 	}
-	query, ownerKey := copiedAskSourcesQuery(owner)
+	query, ownerKey := copiedAskSourcesQuery(ctx, owner)
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
@@ -69,8 +71,8 @@ func readCopiedAskSources(
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
-		if ledger := queueFor(ctx, tx); ledger != nil && ask.BlockArtifactID != nil {
-			if pending, queued := ledger.askBlocks[*ask.BlockArtifactID][*ask.BlockID]; queued && pending.ID == ask.ID {
+		if ask.BlockArtifactID != nil {
+			if pending, queued := unsentAsks(ctx, tx).Blocks(*ask.BlockArtifactID)[*ask.BlockID]; queued && pending.ID == ask.ID {
 				ask = pending
 			}
 		}
@@ -183,7 +185,7 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
@@ -196,13 +198,21 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 	return `d.issue_key is null and d.session_id is null and d.project_key = $3`, owner.Project
 }
 
-func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
+func asksOfDocuments(ctx context.Context, documents, issue string) string {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return `asks a`
+	}
+	return `((` + asof.BlockAskCandidates(documents, issue) + `) candidate
+			cross join lateral (select one.* from asks one where one.id = candidate.id offset 0) a)`
+}
+
+func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	return `
 		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
 		from artifacts d
-		join asks a on a.block_artifact_id = d.id
+		join ` + asksOfDocuments(ctx, documents, "$3") + ` on a.block_artifact_id = d.id
 			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
 			and a.block_id = any($1)
 		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
@@ -299,12 +309,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 	return slices.Compact(copies), nil
 }
 
-// ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by
-// key. It is the one order every caller holding several projects' locks takes them in: the copy
-// lock (lockProjectCopies, whose second key is that hashtext) and the API's dependency lock
-// (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
-// the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
-// other.
 func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -396,17 +400,6 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-// SettleCopiesOf marks owed, in the transaction ctx joined, the settlement of every other document
-// of ask's owner showing a copy of it (owedCopiesOf), and arms each once that transaction commits
-// (Ledger.Commit), so a copy shows an answer or a resolution of its source a settlement delay after
-// it, rather than at its own next edit. ask is a block ask, its BlockID and BlockArtifactID set.
-// The caller holds ask's owner lock, under which it read the ask, and calls this before it writes
-// the source's block or appends an event: the copy lock and the copies' pending rows come before
-// the source's room lock, its own pending row and its events. Every caller writes ask's block
-// right after it (KeepAskBlockInStep), so on a ledger that queues its writes this first takes the
-// document owner's lock with the read of the issue's state and the retirement beside it, which
-// that write's retire check takes from the ledger, and sends the reads that write makes next with
-// the copies read, in one batch after the copy lock (readAheadOfBlockWrite).
 func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
@@ -447,10 +440,10 @@ func likeLiteral(text string) string {
 }
 
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == pmdoc.LineFeeds(content.Question) &&
+	return block.question == lineending.ToLF(content.Question) &&
 		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
-			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
-				read.Description == pmdoc.LineFeeds(stored.Description)
+			return read.ID == stored.ID && read.Label == lineending.ToLF(stored.Label) &&
+				read.Description == lineending.ToLF(stored.Description)
 		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }

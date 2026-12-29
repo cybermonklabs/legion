@@ -8,14 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedRun is a row of merge_group_cancel_runs as these tests read it.
 type storedRun struct {
 	Attempt               int
 	Event, Status         string
 	UpdatedAt, ReceivedAt time.Time
 }
 
-// storedRuns is every row of acme/widgets' ci.yaml in merge_group_cancel_runs, by run.
 func storedRuns(t *testing.T, pool *store.Pool) map[int64]storedRun {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select run_id, run_attempt, event, status, updated_at, received_at
@@ -40,10 +38,6 @@ func storedRuns(t *testing.T, pool *store.Pool) map[int64]storedRun {
 	return runs
 }
 
-// A run's row holds what the newest of its workflow_run envelopes named, whatever order they
-// arrive in: a later attempt over an earlier one, a later updated_at over an earlier one within
-// an attempt, and completed over an unfinished status at one updated_at, since a run attempt that
-// completed does not run again. An envelope older than the row writes nothing.
 func TestRecordRunKeepsEachRunsNewestState(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)

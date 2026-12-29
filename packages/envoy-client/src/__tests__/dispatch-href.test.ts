@@ -82,6 +82,7 @@ test.each([
   expect(parseDispatchRef(block ?? "")).toMatchObject({ kind: "block", id: slug, block: "é" });
 });
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ...new Set([
     ...DISPATCH_HREF_REFERENCES.map((row) => row.href),

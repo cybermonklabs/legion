@@ -8,9 +8,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
@@ -32,15 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Query: artifactVersionV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: artifactVersionText{},
-			Opaque: "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
-			// A file's own content type is any type: `*/*`, the media range OpenAPI keys such
-			// an answer by.
+			Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
 		IDs: v2DocumentIDs(),
-		// include=blocks parses the version (docs.VersionBlocks), and writeHandlerError names
-		// its refusal: an element a newer build wrote, or another tree outside the schema. The
-		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,

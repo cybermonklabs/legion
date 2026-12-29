@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,32 +16,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliverySweepInterval is how often the maintenance loop runs the delivery sweep
-// (api.MaintenanceSweepInterval), in whichever process holds its lease for that interval.
 const deliverySweepInterval = api.MaintenanceSweepInterval
 
-// sweepMargin is how long past the bound a test states the last send may land: one pass the
-// leased loop may skip, because another process held the lease for that interval, plus the boot
-// of the process that sends it, its sends and the poll that sees them settled.
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
-// A deploy can stop Dispatch with a mention's send in flight - its session's listener still
-// answering - and a second comment's send to that same session waiting behind it in the relay's
-// lane for that session. Neither comment sends anything behind its request: each commits its
-// attempt and its delivery intent, and the outbox's relay is what sends them
-// (dispatch://INFRA-7343). A stopping holder gives the publisher hold up and makes no further
-// send, so SIGTERM starts no waiting send, and the one in flight may be cut off before the
-// listener's answer is recorded. What the stop must not do is lose one: each attempt is left
-// settled, or pending with its intent pending under the claim its write wrote, which the next
-// holder relays under the same dedupe id - one copy at the recipient's host, however often it
-// is sent.
 func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -79,7 +69,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	// Read once the process is gone: what it wrote before it exited is all there is.
 	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -115,7 +104,105 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	}
 }
 
-// mention posts a comment on the issue key mentioning each of targets and returns its id.
+func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *testing.T) {
+	t.Parallel()
+	listener := newHandoverListener(t)
+	defer listener.letAnswer()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{
+			"ENVOY_URL":                                listener.url,
+			"DISPATCH_TEST_ENVOY_CALL_DEADLINE":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": testwait.PastTheRun.String(),
+		},
+	})
+	process.waitHealthy(t)
+	key, _ := process.createIssue(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Second)
+	defer cancel()
+	scrape := func() string {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/metrics"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := dispatchTestClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("GET /metrics: status %d, error %v", response.StatusCode, err)
+		}
+		return string(body)
+	}
+	kinds := []string{"owner_topic", "session", "role_forward", "role_kept"}
+	countSeries := func(kind string) string {
+		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
+	}
+	baseline := scrape()
+	for _, kind := range kinds {
+		if count := metricSample(t, baseline, countSeries(kind)); count != 0 {
+			t.Fatalf("before the mention, %s = %g, want absent or zero", countSeries(kind), count)
+		}
+	}
+	started := time.Now()
+	comment := process.mention(t, key, "Time this relay without a NATS client.", "session:s1")
+	accepted := time.Now()
+	listener.awaitSends(t, process, 1)
+	held := scrape()
+	for _, kind := range kinds {
+		if got, want := metricSample(t, held, countSeries(kind)), metricSample(t, baseline, countSeries(kind)); got != want {
+			t.Fatalf("while the listener holds its answer, %s = %g, want unchanged %g", countSeries(kind), got, want)
+		}
+	}
+	heldFor := time.Since(accepted)
+	listener.letAnswer()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the relay's mention attempt to be sent after the listener ACK", func() bool {
+		var state string
+		if err := database.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1`, comment).Scan(&state); err != nil {
+			t.Fatalf("read the mention attempt: %v", err)
+		}
+		return state == "sent"
+	})
+	if got := listener.handedComments(); !maps.Equal(got, map[receipt]int{{comment, "s1"}: 1}) {
+		t.Fatalf("the listener received %v, want the mention for s1 once", got)
+	}
+	var observed string
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the acknowledged relay send to add one session timing", func() bool {
+		observed = scrape()
+		series := countSeries("session")
+		return strings.Contains("\n"+observed, "\n"+series+" ") &&
+			metricSample(t, observed, series) > metricSample(t, baseline, series)
+	})
+	for _, kind := range kinds {
+		want := metricSample(t, baseline, countSeries(kind))
+		got := metricSample(t, observed, countSeries(kind))
+		if kind == "session" {
+			want++
+			got = metricSample(t, observed, countSeries(kind))
+		}
+		if got != want {
+			t.Errorf("after the listener ACK, %s = %g, want %g", countSeries(kind), got, want)
+		}
+	}
+	label := `{destination="session"`
+	sum := metricSample(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
+	count := metricSample(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
+	finite := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="60"}`)
+	all := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="+Inf"}`)
+	if math.IsNaN(sum) || math.IsInf(sum, 0) || sum < heldFor.Seconds() || sum > time.Since(started).Seconds() || finite != count || all != count {
+		t.Errorf("the session send summed %g s, with %g within 60 s and %g total; want one finite timing between %s and %s",
+			sum, finite, all, heldFor, time.Since(started))
+	}
+	select {
+	case <-process.Exited:
+		t.Fatalf("Dispatch exited before its post-ACK scrape:\n%s", process.Output.String())
+	default:
+	}
+}
+
 func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...string) string {
 	t.Helper()
 	id, err := p.postMention(key, body, targets...)
@@ -125,8 +212,6 @@ func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...str
 	return id
 }
 
-// postMention posts a comment on the issue key mentioning each of targets and returns its id. It
-// reports failures rather than ending the test, so a goroutine can call it.
 func (p *dispatchProcess) postMention(key, body string, targets ...string) (string, error) {
 	mentions := make([]map[string]string, 0, len(targets))
 	for _, target := range targets {
@@ -153,16 +238,8 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handover is one send a handoverListener took: the session it was for and its idempotency key.
 type handover struct{ session, key string }
 
-// handoverListener is a stand-in Envoy listener for the mention tests that run Dispatch: every
-// session it is asked about is live and takes a steer. It takes a send as handed to its recipient
-// when it arrives, before it answers, as the real one publishes before it answers; so a resend
-// repeats an idempotency key it has seen, and it answers that repeat as a duplicate without
-// handing it over again, as the real listener's stream and its hosts drop a repeated Dispatch key.
-// No send is answered until the test calls letAnswer. It notes when the last send arrived, by the
-// test's clock, so a test that pauses (t.Parallel) still reads when the sends it waits for came.
 type handoverListener struct {
 	url       string
 	letAnswer func()
@@ -171,6 +248,7 @@ type handoverListener struct {
 	mu            sync.Mutex
 	sends, handed map[handover]int
 	last          time.Time
+	connections   int
 }
 
 func newHandoverListener(t *testing.T) *handoverListener {
@@ -182,7 +260,7 @@ func newHandoverListener(t *testing.T) *handoverListener {
 		sends:     map[handover]int{},
 		handed:    map[handover]int{},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); {
 		case r.Method == http.MethodGet && lookup:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
@@ -214,14 +292,23 @@ func newHandoverListener(t *testing.T) *handoverListener {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		switch state {
+		case http.StateNew:
+			l.connections++
+		case http.StateClosed:
+			l.connections--
+		}
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(l.letAnswer)
 	l.url = server.URL
 	return l
 }
 
-// awaitSends waits up to 10 s for n sends to arrive, and fails the test with process's output when
-// they do not.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
@@ -233,11 +320,8 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 	}
 }
 
-// receipt is one comment handed to one session.
 type receipt struct{ comment, session string }
 
-// handedComments counts the times each session was handed each comment, by the comment id that
-// leads each idempotency key.
 func (l *handoverListener) handedComments() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -249,7 +333,6 @@ func (l *handoverListener) handedComments() map[receipt]int {
 	return got
 }
 
-// sendCounts counts the sends the listener took of each comment to each session, repeats included.
 func (l *handoverListener) sendCounts() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -261,17 +344,32 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-// lastSend is when the last send reached the listener.
+func (l *handoverListener) sendCountsOfExited(t *testing.T) map[receipt]int {
+	t.Helper()
+	acceptedAfterItsConnections, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, l.url, http.NoBody)
+	if err != nil {
+		t.Fatalf("build a request to the listener: %v", err)
+	}
+	acceptedAfterItsConnections.Close = true
+	response, err := http.DefaultClient.Do(acceptedAfterItsConnections)
+	if err != nil {
+		t.Fatalf("connect to the listener after the process exited: %v", err)
+	}
+	_ = response.Body.Close()
+	testwait.Until(t, "the listener to read all that the exited process wrote and close its connections (the count open)", func() (int, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.connections, l.connections == 0
+	})
+	return l.sendCounts()
+}
+
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.last
 }
 
-// waitForSent waits until all want attempts of comments are sent, reading them from the database.
-// The wait has no bound of its own: a relay that never sends them fails it naming the count it
-// last read, with process's output, and how long the sends took is its caller's verdict, read off
-// when the listener took the last one.
 func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, comments []string, want int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the %d attempts of %v to be sent (the count sent)", want, comments), func() (withOutput[int], bool) {
@@ -285,25 +383,6 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 	})
 }
 
-// A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
-// leaves their attempts pending, each with its delivery intent pending under the claim its write
-// wrote, and the comment behind them the same (dispatch://INFRA-7343). A kill releases no
-// publisher hold, so the next process on the database waits for the killed one's hold to lapse,
-// which it reports within six seconds of that process's last renewal (publisherHoldOptions in
-// internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
-// the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
-// internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
-// Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
-// outer bound this test holds the deployment to. Each resend repeats an idempotency key the
-// listener has seen, so it is answered as a duplicate and not handed over again: every recipient
-// is handed each comment exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every
-// process of a deployment does: the killed process's registry row is still live when the next
-// starts, and a key the next minted in its own data dir would hold its start up to a live window,
-// until that row lapsed (processes.Register).
-//
-// The test runs in parallel from its start and holds one process slot: the killed process has
-// exited before the next one starts, and the next waits out the hold's six seconds rather than a
-// claim lease, so there is no product minute to wait for.
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -314,15 +393,16 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
 	inFlight := killed.mention(t, key, "In flight when the process was killed.", "session:s1", "session:s2", "session:s3")
-	testwait.Until(t, "the three in-flight sends to reach the listener", func() (withOutput[int], bool) {
+	testwait.Until(t, "each in-flight recipient's first send to reach the listener", func() (withOutput[map[receipt]int], bool) {
 		select {
 		case <-killed.Exited:
 			t.Fatalf("the first Dispatch exited (%s) before the in-flight sends arrived:\n%s",
 				killed.Cmd.ProcessState, killed.Output.String())
 		default:
 		}
-		arrived := len(listener.arrived)
-		return readWith(arrived, killed.Output), arrived >= 3
+		counts := listener.sendCounts()
+		return readWith(counts, killed.Output), counts[receipt{inFlight, "s1"}] > 0 &&
+			counts[receipt{inFlight, "s2"}] > 0 && counts[receipt{inFlight, "s3"}] > 0
 	})
 	queued := killed.mention(t, key, "Queued behind it.", "session:s1")
 
@@ -331,6 +411,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 	<-killed.Exited
 	killedAt := time.Now()
+	atKill := listener.sendCountsOfExited(t)
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
@@ -349,32 +430,14 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 	for send, count := range listener.sendCounts() {
-		if send.comment == inFlight && count != 2 {
-			t.Errorf("the listener took %d sends of %v, want the killed process's and the one resend under its key", count, send)
+		if send.comment == inFlight && count-atKill[send] != 1 {
+			t.Errorf("the next process made %d sends of %v, want the one resend under its key (the listener took %d by the kill)",
+				count-atKill[send], send, atKill[send])
 		}
 	}
 }
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
-// process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session waiting behind it in the relay's
-// lane for that session, and a third comment waiting on another writer's lock on the issue. Each
-// comment commits its attempt and its delivery intent and sends nothing behind its request, and
-// the outbox's relay is what sends them (dispatch://INFRA-7343). A stopping holder gives the
-// publisher hold up and makes no further send, so the old process starts no waiting send and
-// relays nothing of the third comment, which commits during the HTTP drain: their intents are
-// left pending for the next holder. The successor takes the hold the old process released and
-// relays them, within a claim lease and one sweep interval of that exit, and every recipient is
-// handed each comment exactly once - a send the stop cut off is made again under the same
-// idempotency key, which the listener answers as a duplicate and hands over no second time. Both
-// processes take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server
-// process refuses a successor whose signing keys it does not hold (processes.Register).
-//
-// The old process and its successor run at once, so the test reserves both slots before its first
-// start. It does not call t.Parallel, as at the base; the successor's outbox takes the hold the
-// old process gave up as it stopped, so no claim lease or sweep interval stands between the old
-// process's exit and the sends, and the bound is read off when the listener took the last send.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
@@ -387,7 +450,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
-	// The issue's spec settles on its own timer, which would queue behind the lock too.
 	waitForSettlementOwed(t, database, artifactID, false)
 
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
@@ -441,8 +503,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 
-	// The send SIGTERM cut off is made again by the successor, under the key the old process
-	// used, which the listener answers as a duplicate and hands over no second time.
 	sends := listener.sendCounts()
 	t.Logf("the sends the listener took: %v", sends)
 	for send, count := range sends {

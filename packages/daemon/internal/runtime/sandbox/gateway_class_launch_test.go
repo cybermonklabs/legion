@@ -24,16 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// launchUID is the uid of the Sandbox a launch test seeds.
 const launchUID = "uid-sandbox-launch"
 
-// Each order of a launch and a change of the record, read from the pod the rig's controller
-// stand-in creates, which takes the template's labels at its creation, and from the Sandbox's
-// template, with the lines of the mark's writes: wherever the record's class changes around a
-// launch that builds its pod, the pod is created with the class of the launch's last read of the
-// record, or a newer one that the change's own row wrote, and the launch reads the record no more
-// after its last pass. A read of the record that fails fails the try before the write that starts
-// the pod, and leaves no pod.
 func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 	t.Parallel()
 	directions := []struct {
@@ -105,8 +97,6 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			}
 			t.Run(d.name+" between a pass of step 2 and its write, "+writer, func(t *testing.T) {
 				t.Parallel()
-				// The launch reads to at step 2's first pass and decides to write it; the change
-				// back to from's class, at a newer counter, commits before that write.
 				newer := d.from
 				newer.Seq = 3
 				l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
@@ -136,9 +126,6 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		for _, timing := range []string{"before step 3", "after step 3, before the pod is created"} {
 			t.Run(d.name+", a row that read the older record let go "+timing, func(t *testing.T) {
 				t.Parallel()
-				// The row reads the Sandbox at from's class and the older record at to's class,
-				// counter 2, and is held before its patch; the superseding change back to from's
-				// class, counter 3, commits before the launch reads.
 				newer := d.from
 				newer.Seq = 3
 				l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
@@ -188,7 +175,6 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			l.wantPod(t, d.to.High)
 			l.wantTemplate(t, d.to.High, "2")
 			l.wantNoReadAfter(t, reads)
-			// The row's line, then step 2's: step 1 kept the newer mark and logged none.
 			l.wantLines(t, markWrittenLine, fmt.Sprintf(markUnneededLine, 2))
 		})
 		t.Run(d.name+" after step 3, while the launch waits for its pod", func(t *testing.T) {
@@ -216,8 +202,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		name := SandboxName(rootToken)
 		for path, tc := range map[string]struct {
 			objects []k8sruntime.Object
-			// before runs a launch to its pod and makes that pod one the next launch replaces.
-			before func(t *testing.T, l *markLaunch)
+			before  func(t *testing.T, l *markLaunch)
 		}{
 			"a Sandbox the launch creates": {},
 			"a Suspended Sandbox":          {objects: issueSeed(t, "", "")},
@@ -382,12 +367,6 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	// In the second form, a write that moves the Sandbox and changes no spec, as a controller's
-	// status report does, lands between step 3's read and its write-back of the mark, so the
-	// write-back fails its test; the launch tells the daemon of its target once, whose row is a fresh
-	// write, reads the Sandbox again and writes the mark back once more (setLaunchRunning,
-	// launchWriteBackTries), and the pod starts with it. In the third form the write that lands
-	// there is another writer's newer mark (high at counter 5), which the launch sets Running on.
 	for name, moved := range map[string]string{
 		"a removal lands after a template write that changed nothing":                                               "",
 		"a removal lands after a template write that changed nothing, and the Sandbox moves before the write-back":  "status",
@@ -398,7 +377,6 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			l := newMarkLaunch(t, rootSpec(t), nil)
 			l.record(p0(1))
 			l.run(t)
-			// The Sandbox is suspended outside any launch, keeping the template the launch wrote.
 			object, err := l.g.dyn.Tracker().Get(sandboxGVR, testNamespace, l.name)
 			if err != nil {
 				t.Fatal(err)
@@ -412,14 +390,8 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 				t.Fatal(err)
 			}
 			l.g.eventually("the pod of the suspended Sandbox to go", func() bool { return l.g.pod(l.name) == nil })
-			// The controller stand-in reports the Sandbox Suspended once for each generation, at a new
-			// resourceVersion (reportSuspended), and a report landing between the launch's read and its
-			// fenced write-back of the mark would refuse that write-back, ending the try before any pod
-			// starts: the launch starts only once the report of this generation is in, and is let go
-			// to set Running only once the report of the removal's generation is.
 			l.awaitSuspendedReport(t)
 			uid := string(l.g.sandbox(l.name).UID)
-			// The boot's cleanup row reads no record of the key; the launch reads the P0 record.
 			l.store.blindRows()
 			template := len(l.g.markWrites(l.name)) + 1
 			heldTemplate, heldRemoval := l.g.holdMarkWrite(l.name, template), l.g.holdMarkWrite(l.name, template+1)
@@ -523,32 +495,21 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 	}
 }
 
-// A launch whose write of the mark Kubernetes refuses ends its try before any pod starts, reads
-// the record no more, logs Kubernetes' answer, and calls its refused-mark callback with its target
-// and the uid of the Sandbox it wrote, once for each refusal whose line says a fresh write follows:
-// the refusal of step 1's template, of step 2's patch, of step 3's write-back after a removal took
-// the last pass's mark off, and that write-back failing its test because another write landed
-// first, each of its launchWriteBackTries write-backs, or once and then refused outright; and the
-// same two first rows for the controller's launch, whose target is the controller.
 func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	t.Parallel()
-	// The refusal is read here once: the answers below are given on the launch's goroutine, where a
-	// test cannot be failed with Fatal.
 	forbiddenAnswer := capturedAnswer(t, "forbidden").statusError(t)
 	forbidden := func(*testing.T, *rig, k8stesting.Action) (bool, error) {
 		return true, forbiddenAnswer
 	}
 	for name, tc := range map[string]struct {
 		controller bool
-		// pick chooses the patch answer answers, the first answers of its kind (one where it is
-		// 0); at is the hold before it, where move runs.
-		pick    func(body string) bool
-		answer  func(t *testing.T, g *rig, a k8stesting.Action) (bool, error)
-		answers int
-		at      string
-		move    func(t *testing.T, l *markLaunch)
-		reads   int
-		code    float64
+		pick       func(body string) bool
+		answer     func(t *testing.T, g *rig, a k8stesting.Action) (bool, error)
+		answers    int
+		at         string
+		move       func(t *testing.T, l *markLaunch)
+		reads      int
+		code       float64
 	}{
 		"an issue's step 1": {pick: templatePatched, answer: forbidden, reads: 1, code: 403},
 		"an issue's step 2": {pick: markPatched, answer: forbidden, at: "after the template", reads: 2, code: 403, move: func(t *testing.T, l *markLaunch) {
@@ -559,9 +520,6 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 		}},
 		"an issue's write-back, another write landing first": {pick: markPatched, answers: launchWriteBackTries, at: "before Running", reads: 2, code: 422,
 			answer: func(t *testing.T, g *rig, _ k8stesting.Action) (bool, error) {
-				// Another removal lands first, so each write-back fails its test and the
-				// Sandbox reads moved after it: the launch writes the mark back again, until
-				// its last write-back fails too.
 				if err := g.writeTemplateMark(SandboxName(rootToken), "", ""); err != nil {
 					t.Errorf("set the template's mark: %v", err)
 				}
@@ -570,11 +528,6 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 			move: func(t *testing.T, l *markLaunch) { l.g.setTemplateMark(t, l.name, "", "") }},
 		"an issue's write-back, another write landing first, then refused": {pick: markPatched, answers: 2, at: "before Running", reads: 2, code: 422,
 			answer: func() func(t *testing.T, g *rig, _ k8stesting.Action) (bool, error) {
-				// The first write-back fails its test, since another removal lands first, and
-				// the Sandbox reads moved after it, so the launch tells the daemon and writes the
-				// mark back again; Kubernetes refuses that second write-back outright. A row the
-				// first word queued may have finished by then, so the second refusal's line, which
-				// also says a fresh write follows, tells the daemon again.
 				var n atomic.Int32
 				return func(t *testing.T, g *rig, a k8stesting.Action) (bool, error) {
 					if n.Add(1) > 1 {
@@ -619,9 +572,6 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 			if err := l.wait(t); err == nil {
 				t.Fatal("the launch succeeded, want its try to end at the refusal")
 			}
-			// Each refused write-back's line promises a fresh write, so each tells the daemon: a row
-			// queued for the first may finish before the second is refused, and the drainer merges
-			// the words still waiting for one target.
 			if calls, want := l.refused.all(), l.target(launchUID); len(calls) != max(tc.answers, 1) || calls[0] != want || calls[len(calls)-1] != want {
 				t.Errorf("the refused-mark callback was called with %+v, want %d times with %+v", calls, max(tc.answers, 1), want)
 			}
@@ -637,10 +587,6 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	}
 }
 
-// sameBuiltTemplate holds the template the daemon writes equal to the form the API server stores
-// it in (testdata/patch-answers: the golden root's manifest with the mark, as created, and as a GET
-// of it read it back), whatever label and counter of the mark the stored form carries, and unequal
-// to it with another image, other volumes or another annotation of the launch's own.
 func TestABuiltTemplateEqualsItsStoredFormApartFromTheMark(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "patch-answers", "root-marked-sandbox.json"))
@@ -681,11 +627,6 @@ func TestABuiltTemplateEqualsItsStoredFormApartFromTheMark(t *testing.T) {
 	}
 }
 
-// A launch sets the Sandbox Running only once a read of it shows the whole template the launch
-// built, not a matching mark alone: its template's first write is answered 504 without landing,
-// and a row writes the label and counter the launch meant over the Sandbox's old template, which
-// has another image and other volumes, before the launch reads again; the launch writes its whole
-// template again, and the pod the rig creates has its image, its volumes and the mark.
 func TestALaunchSetsRunningOnlyOnTheTemplateItBuilt(t *testing.T) {
 	t.Parallel()
 	seed := markSandbox(t, SandboxName(rootToken), launchUID, modeSuspended, issueLabelsOf(testTree), "", "")
@@ -740,16 +681,6 @@ func TestALaunchSetsRunningOnlyOnTheTemplateItBuilt(t *testing.T) {
 	l.wantLines(t, markOverloadedLine, fmt.Sprintf(markUnneededLine, 1))
 }
 
-// At both of the create's callers, ensureSandbox and replaceSupersededSandbox, a create whose
-// answer was lost ends that attempt with its line, and the launch reads the Sandbox by its name and
-// goes on with the uid it finds, its steps logging their own outcomes: a create the server applied
-// and answered with a connection error; one answered 504 and then, to the fresh create, the captured
-// 409 AlreadyExists. A create refused with the captured 403, and one whose answer was lost where the
-// try ends before its read, end the try with the callback called with the target and no uid, and
-// no other line of the launch. A lost create whose Sandbox the launch found, where a step before
-// the pod template's write then fails, ends the try with the callback called once with the found
-// Sandbox's uid: the fresh write the lost create's line promised. No line says whose write the
-// template holds.
 func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("read tcp 192.0.2.1:443: connection reset by peer")
@@ -760,16 +691,11 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 		},
 	} {
 		for name, tc := range map[string]struct {
-			answer func(t *testing.T, g *rig, nth int, a k8stesting.Action, cancel context.CancelFunc) (bool, error)
-			ends   bool
-			// provisionFails fails the launch's first write of its launcher Secrets, a step after
-			// the found Sandbox and before the pod template's write.
+			answer         func(t *testing.T, g *rig, nth int, a k8stesting.Action, cancel context.CancelFunc) (bool, error)
+			ends           bool
 			provisionFails bool
-			// found is set where a read by the Sandbox's name finds the Sandbox of a create whose
-			// answer was lost: the try must consume that find whatever becomes of it, so no later
-			// try of the same name takes a debt that is not its own (relaunch, takeLostCreate).
-			found bool
-			lines []string
+			found          bool
+			lines          []string
 		}{
 			"applied and answered a connection error": {
 				answer: func(t *testing.T, g *rig, nth int, a k8stesting.Action, _ context.CancelFunc) (bool, error) {
@@ -826,9 +752,6 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					if nth != 1 {
 						return false, nil
 					}
-					// The read by the name records the find, and the step that made it fails there,
-					// on a Sandbox of another project: this try never reads the uid of the Sandbox
-					// its create made, so the word it leaves carries none.
 					g.applyCreate(t, a)
 					g.relabelProject(t, SandboxName(rootToken), "another-project")
 					return true, lost
@@ -894,8 +817,6 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					if calls := l.refused.all(); len(calls) != 1 || calls[0] != want {
 						t.Errorf("the refused-mark callback was called with %+v, want once with %+v", calls, want)
 					}
-					// The try consumes the find whatever becomes of it, so no later try of the same
-					// name takes a debt that is not its own.
 					if tc.found && l.g.r.takeLostCreate(l.name) {
 						t.Error("the runtime still holds the find of the lost create's Sandbox after the try ended, so a later try of the same name would take it")
 					}
@@ -913,12 +834,6 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 	}
 }
 
-// The create of a launch's Sandbox carries the mark of its read of the target just before it:
-// high at the boot's id for the controller, high at the record's counter for a P0 record, no label
-// at the record's counter for a P1 record, and no label at counter 0 for a key with no record. A
-// create that carries the label logs one set line, and step 1, which keeps that mark, logs none. A
-// change committed between the create's read and step 1 ends at the change's class before the pod
-// is created.
 func TestTheCreateOfASandboxCarriesTheMarkOfItsRead(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -985,9 +900,6 @@ func TestTheCreateOfASandboxCarriesTheMarkOfItsRead(t *testing.T) {
 	}
 }
 
-// markLaunch is one launch of the mark's launch tests: a rig whose runtime logs JSON lines to logs
-// and reads its records through store, the hooks of the live proof set to holds a test arms, and
-// the calls of the refused-mark callback.
 type markLaunch struct {
 	g     *rig
 	logs  *testlog.Buffer
@@ -1003,7 +915,6 @@ type markLaunch struct {
 	err  error
 }
 
-// newMarkLaunch is a launch of spec over a rig holding objects.
 func newMarkLaunch(t *testing.T, spec runtime.SpawnSpec, objects []k8sruntime.Object, options ...rigOption) *markLaunch {
 	t.Helper()
 	l := &markLaunch{
@@ -1022,20 +933,16 @@ func newMarkLaunch(t *testing.T, spec runtime.SpawnSpec, objects []k8sruntime.Ob
 	return l
 }
 
-// issueSeed is the Suspended Sandbox of rootSpec's issue, of uid launchUID, whose template carries
-// the gateway-class label (none where label is "") and counter (none where counter is "").
 func issueSeed(t *testing.T, label, counter string) []k8sruntime.Object {
 	t.Helper()
 	return []k8sruntime.Object{markSandbox(t, SandboxName(rootToken), launchUID, modeSuspended, issueLabelsOf(testTree), label, counter)}
 }
 
-// controllerSeed is the project controller's Suspended Sandbox, of uid launchUID, as issueSeed.
 func controllerSeed(t *testing.T, label, counter string) []k8sruntime.Object {
 	t.Helper()
 	return []k8sruntime.Object{markSandbox(t, SandboxName(controllerToken), launchUID, modeSuspended, controllerSandboxLabels(), label, counter)}
 }
 
-// classLabel is the gateway-class label a record's class asks for, "" for none.
 func classLabel(gc runtime.GatewayClass) string {
 	if gc.High {
 		return gatewayClassHigh
@@ -1043,10 +950,8 @@ func classLabel(gc runtime.GatewayClass) string {
 	return ""
 }
 
-// record sets the record of the launch's issue.
 func (l *markLaunch) record(gc runtime.GatewayClass) { l.g.store.setGatewayClass(l.spec.Issue, gc) }
 
-// target is the launch's target of the mark, naming uid: its issue, or the controller.
 func (l *markLaunch) target(uid string) runtime.GatewayClassTarget {
 	if l.spec.Issue == "" {
 		return runtime.GatewayClassTarget{Controller: true, SandboxUID: uid}
@@ -1054,14 +959,11 @@ func (l *markLaunch) target(uid string) runtime.GatewayClassTarget {
 	return runtime.GatewayClassTarget{Issue: l.spec.Issue, SandboxUID: uid}
 }
 
-// row is a write of the launch's target as a gateway_class row makes it, pinned to the uid of the
-// Sandbox the tracker holds now.
 func (l *markLaunch) row(t *testing.T) runtime.GatewayClassWrite {
 	t.Helper()
 	return writeMarkOf(t, l.g, l.target(string(l.g.sandbox(l.name).UID)))
 }
 
-// start begins the launch on a goroutine of its own.
 func (l *markLaunch) start(t *testing.T) {
 	t.Helper()
 	l.g.launcher(l.spec.Claim)
@@ -1072,14 +974,12 @@ func (l *markLaunch) start(t *testing.T) {
 	}()
 }
 
-// wait is the launch's error once it returns.
 func (l *markLaunch) wait(t *testing.T) error {
 	t.Helper()
 	testwait.Receive(t, "the launch of "+string(l.spec.Claim)+" to return", l.done)
 	return l.err
 }
 
-// finish is the launch's locator once it returns, failing t on its error.
 func (l *markLaunch) finish(t *testing.T) runtime.Locator {
 	t.Helper()
 	if err := l.wait(t); err != nil {
@@ -1088,15 +988,12 @@ func (l *markLaunch) finish(t *testing.T) runtime.Locator {
 	return l.loc
 }
 
-// run is the whole launch.
 func (l *markLaunch) run(t *testing.T) runtime.Locator {
 	t.Helper()
 	l.start(t)
 	return l.finish(t)
 }
 
-// wantPod fails t unless the launch's pod exists and carries the gateway-class label high where
-// high is set, and none otherwise: the labels the controller stand-in gave it at its creation.
 func (l *markLaunch) wantPod(t *testing.T, high bool) {
 	t.Helper()
 	pod := l.g.pod(l.name)
@@ -1108,8 +1005,6 @@ func (l *markLaunch) wantPod(t *testing.T, high bool) {
 	}
 }
 
-// wantTemplate fails t unless the launch's Sandbox's template carries the label high where high is
-// set and none otherwise, at counter.
 func (l *markLaunch) wantTemplate(t *testing.T, high bool, counter string) {
 	t.Helper()
 	s := l.g.sandbox(l.name)
@@ -1121,7 +1016,6 @@ func (l *markLaunch) wantTemplate(t *testing.T, high bool, counter string) {
 	}
 }
 
-// wantLines fails t unless the mark's lines the launch's runtime logged are want, in order.
 func (l *markLaunch) wantLines(t *testing.T, want ...string) {
 	t.Helper()
 	var msgs []string
@@ -1133,8 +1027,6 @@ func (l *markLaunch) wantLines(t *testing.T, want ...string) {
 	}
 }
 
-// wantNoReadAfter fails t unless the launch read the record no more after it had read it reads
-// times.
 func (l *markLaunch) wantNoReadAfter(t *testing.T, reads int) {
 	t.Helper()
 	if got := l.store.launchReadCount(); got != reads {
@@ -1142,8 +1034,6 @@ func (l *markLaunch) wantNoReadAfter(t *testing.T, reads int) {
 	}
 }
 
-// wantNoPodStarted fails t unless no write set the launch's Sandbox Running, which stays
-// Suspended, and no pod of it exists.
 func (l *markLaunch) wantNoPodStarted(t *testing.T) {
 	t.Helper()
 	if s := l.g.sandbox(l.name); s != nil && s.mode() != modeSuspended {
@@ -1154,15 +1044,12 @@ func (l *markLaunch) wantNoPodStarted(t *testing.T) {
 	}
 }
 
-// launchHold is one of the live proof's hooks of a launch (Options.LaunchAfterTemplate,
-// LaunchBeforeRunning): once armed, the next call holds the launch until the test lets it go.
 type launchHold struct {
 	mu               sync.Mutex
 	armed            bool
 	reached, release chan struct{}
 }
 
-// arm has the next call of the hook hold the launch.
 func (h *launchHold) arm() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1184,16 +1071,13 @@ func (h *launchHold) hook(ctx context.Context, _ runtime.GatewayClassTarget) {
 	}
 }
 
-// awaitReached waits until the armed hold holds the launch.
 func (h *launchHold) awaitReached(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the launch to reach its hold", h.reached)
 }
 
-// letGo lets the held launch go on.
 func (h *launchHold) letGo() { close(h.release) }
 
-// refusedMarks records each call of the refused-mark callback (Options.LaunchMarkRefused).
 type refusedMarks struct {
 	mu    sync.Mutex
 	calls []runtime.GatewayClassTarget
@@ -1211,9 +1095,6 @@ func (r *refusedMarks) all() []runtime.GatewayClassTarget {
 	return slices.Clone(r.calls)
 }
 
-// markReadStore is the fake Store of the launch tests: it counts the launch's reads of a record (a
-// read on a launch's context, isLaunch), fails its nth where failLaunchRead says, and, once
-// blindRows is called, answers every other read, a row's, with no record.
 type markReadStore struct {
 	*fakeStore
 	mu          sync.Mutex
@@ -1221,8 +1102,7 @@ type markReadStore struct {
 	failAt      int
 	failure     error
 	blind       bool
-	// seq, where set, records each of the launch's reads as "read".
-	seq *markSequence
+	seq         *markSequence
 }
 
 func (s *markReadStore) GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error) {
@@ -1245,30 +1125,24 @@ func (s *markReadStore) GatewayClass(ctx context.Context, project, issue string)
 	return s.fakeStore.GatewayClass(ctx, project, issue)
 }
 
-// launchReadCount is how many times the launch read a record.
 func (s *markReadStore) launchReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.launchReads
 }
 
-// failLaunchRead has the launch's nth read of a record fail with err.
 func (s *markReadStore) failLaunchRead(nth int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failAt, s.failure = nth, err
 }
 
-// blindRows has every read of a record that no launch makes answer no record.
 func (s *markReadStore) blindRows() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.blind = true
 }
 
-// answerPatches has answer answer each patch of the launch's own Sandbox, not its repository
-// cache's, whose body pick chooses, by its order among them (from 1), or let it through with
-// false. pick reads a body that may be a merge patch.
 func (l *markLaunch) answerPatches(pick func(body string) bool, answer func(nth int, a k8stesting.Action) (bool, error)) {
 	var n int
 	l.g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -1282,8 +1156,6 @@ func (l *markLaunch) answerPatches(pick func(body string) bool, answer func(nth 
 	})
 }
 
-// applyCreate applies the create a, as the API server would, from a reactor that answers it: the
-// rig's record gives its object a uid and a resourceVersion first, as it does for every create.
 func (g *rig) applyCreate(t *testing.T, a k8stesting.Action) {
 	g.record(a)
 	if _, _, err := k8stesting.ObjectReaction(g.dyn.Tracker())(a); err != nil {
@@ -1291,8 +1163,6 @@ func (g *rig) applyCreate(t *testing.T, a k8stesting.Action) {
 	}
 }
 
-// relabelProject gives the Sandbox name another project's label, as a name a Sandbox of another
-// project holds reads: a launch that reads it fails on the step that read it.
 func (g *rig) relabelProject(t *testing.T, name, project string) {
 	t.Helper()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
@@ -1312,8 +1182,6 @@ func (g *rig) relabelProject(t *testing.T, name, project string) {
 	}
 }
 
-// jsonPatchOf is body's operations where body is a JSON patch, and false where it is none, such as
-// a merge patch.
 func jsonPatchOf(body string) ([]jsonPatchOp, bool) {
 	var ops []jsonPatchOp
 	if isMergePatch(body) || json.Unmarshal([]byte(body), &ops) != nil {
@@ -1322,14 +1190,11 @@ func jsonPatchOf(body string) ([]jsonPatchOp, bool) {
 	return ops, true
 }
 
-// templatePatched is whether body writes the whole pod template (writeLaunchTemplate).
 func templatePatched(body string) bool {
 	ops, ok := jsonPatchOf(body)
 	return ok && slices.Contains(patchAdds(ops), "/spec/podTemplate")
 }
 
-// markPatched is whether body writes the mark alone: it adds or removes under the template's
-// metadata and writes nothing else.
 func markPatched(body string) bool {
 	ops, ok := jsonPatchOf(body)
 	if !ok {
@@ -1348,8 +1213,6 @@ func markPatched(body string) bool {
 	return touched
 }
 
-// modePatchedBody is modePatched outside a test's goroutine: whether body sets the operatingMode
-// mode, false for a body it cannot read.
 func modePatchedBody(body, mode string) bool {
 	if isMergePatch(body) {
 		var patch struct {
@@ -1363,7 +1226,6 @@ func modePatchedBody(body, mode string) bool {
 	return slices.ContainsFunc(ops, func(op jsonPatchOp) bool { return op.Path == "/spec/operatingMode" && op.Value == mode })
 }
 
-// templateOf is the Sandbox raw holds as JSON.
 func templateOf(t *testing.T, raw []byte) *sandbox {
 	t.Helper()
 	var u unstructured.Unstructured

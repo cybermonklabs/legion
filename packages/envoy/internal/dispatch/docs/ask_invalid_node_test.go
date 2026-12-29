@@ -33,14 +33,6 @@ func withAskQuestion(t *testing.T, blockID, question string) func(*pmdoc.Node) *
 	}
 }
 
-// Settlement keeps writing `invalid` into the live tree, and where the block has an ask row
-// the reason is a value of the ask's node too. A block that fails the strict read is flagged in the
-// live tree and its node holds the reason; once the block reads again the live tree's attribute is
-// gone, so the repaired block shows no old reason, and the node's value is retracted. A block with
-// no ask row - one that never read - is flagged in the live tree alone, and no node holds its
-// reason. And on a fleet of one build - this test registers no process - a block that fails the
-// strict read and claims an answer state and an answerer keeps none of the seven attributes a
-// version can store in the live tree, as a block that reads keeps none.
 // If this test fails because it is brittle, delete it.
 func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	t.Parallel()
@@ -113,11 +105,6 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	}
 }
 
-// On a fleet of one build a block that fails the strict read keeps of the seven attributes a
-// version can store only what a version keeps of its ask as the ask's node holds it (R5,
-// keptAskState): an answered ask's block a browser empties and forges another answerer onto keeps
-// its node's state, answerer and time, and the forged answerer does not come back; a block no ask
-// row backs keeps none of the seven, whatever it claims.
 // If this test fails because it is brittle, delete it.
 func TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds(t *testing.T) {
 	t.Parallel()

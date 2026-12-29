@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +21,10 @@ import (
 func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger, c *clocktest.Fake) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger, Clock: c})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service
 }
 
@@ -59,10 +62,6 @@ func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 	return wake
 }
 
-// With no notice due - one held, naming nobody, and one an hour off - the sweep makes no statement
-// at all after its boot pass, over a window longer than the five-second period of the timer it
-// replaced: no sweep on a timer and no lease attempt. Its pass asks to run again at the hour-off
-// notice's due time, the one timer it keeps.
 func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -79,7 +78,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, database, nil, fake)
 	leases := excerptLeases(t, database)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 
 	armed := fake.AwaitArmed(t, "the sweep's timer after its boot pass", 1)
 	if until := armed[0].Sub(fake.Now()); len(armed) != 1 || until < 59*time.Minute || until > time.Hour {
@@ -90,11 +89,6 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	}
 }
 
-// A person's settled edit while the sweep is idle wakes it through the notice's notification on a
-// real pglisten.Hub; that sweep finds nothing due yet, arms one timer for the notice's due time and
-// makes no statement until then, and the notice goes once its quiet window ends, not before. The
-// loop had no due time before the edit, so only the wake can have scheduled the sweep that sends
-// it.
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -110,7 +104,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, counted, nil, fake)
 	leases := excerptLeases(t, counted)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake, 0) })
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
 		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
 	})
@@ -144,9 +138,6 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	}
 }
 
-// A sweep that finds the edit-notices lease held - the other process's sweep inside its pass -
-// keeps trying, every gap plus up to a tenth, until a sweep of its own runs, and that sweep sends
-// the due notice: the other process's pass may have read before it was due.
 func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -167,7 +158,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	fake.MoveAtEachArm(t)
 	sweeper := newEditNoticeSweeper(t, database, logger, fake)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
 		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease) >= 2
 	})

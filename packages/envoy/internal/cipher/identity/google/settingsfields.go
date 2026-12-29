@@ -11,10 +11,9 @@ type SettingsFields struct {
 	ExchangeAudience string `json:"google_exchange_audience,omitempty"`
 }
 
-// Settings is what this provider adds to GET /v1/settings.
 func (p *Provider) Settings() SettingsFields {
 	if len(p.config.Machines) == 0 {
 		return SettingsFields{}
 	}
-	return SettingsFields{ExchangeAudience: p.config.Audience}
+	return SettingsFields{ExchangeAudience: p.config.exchangeAudience()}
 }

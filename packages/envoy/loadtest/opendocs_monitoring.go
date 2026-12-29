@@ -33,12 +33,10 @@ type openDocsMemoryPoint struct {
 	Value int64
 }
 
-// MarshalJSON encodes the point as a two-element JSON array [rfc3339_utc, value].
 func (p openDocsMemoryPoint) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]any{p.Time.UTC().Format(time.RFC3339Nano), p.Value})
 }
 
-// UnmarshalJSON decodes a two-element JSON array [rfc3339_utc, value].
 func (p *openDocsMemoryPoint) UnmarshalJSON(data []byte) error {
 	var raw [2]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {

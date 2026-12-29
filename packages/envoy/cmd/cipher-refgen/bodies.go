@@ -77,6 +77,21 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 	file := ref.src.fileOf(ref.spec)
 	var out []jsonField
 	for _, f := range st.Fields.List {
+		if len(f.Names) == 0 && f.Tag == nil {
+			embedded, ok, err := g.structOf(ref.src, file, f.Type)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, fmt.Errorf("%s: an embedded JSON field must be a struct", ref.src.at(f))
+			}
+			fields, err := g.fields(embedded)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, fields...)
+			continue
+		}
 		if f.Tag == nil || len(f.Names) != 1 {
 			return nil, fmt.Errorf("%s: every field of %s is one named field with a json tag", ref.src.at(f), ref.spec.Name.Name)
 		}
@@ -210,6 +225,10 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 }
 
 func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) error {
+	return g.writeFieldsBelow(b, ref, path, map[string]string{})
+}
+
+func (g *graph) writeFieldsBelow(b *strings.Builder, ref structRef, path string, listed map[string]string) error {
 	fields, err := g.fields(ref)
 	if err != nil {
 		return err
@@ -218,6 +237,9 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 	for _, f := range fields {
 		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", f.Name, cellCode(f.Type), cell(capitalize(f.Doc)))
 	}
+	key := ref.src.dir + "." + ref.spec.Name.Name
+	listed[key] = path
+	defer delete(listed, key)
 	for _, f := range fields {
 		if f.Object == nil {
 			continue
@@ -229,8 +251,16 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 		if f.Many {
 			sub += "[]"
 		}
+		if at, ok := listed[f.Object.src.dir+"."+f.Object.spec.Name.Name]; ok {
+			table := "the body's table"
+			if at != "" {
+				table = "the table of `" + at + "`"
+			}
+			fmt.Fprintf(b, "\n`%s` holds the fields %s lists.\n", sub, table)
+			continue
+		}
 		fmt.Fprintf(b, "\nFields of `%s`:\n\n", sub)
-		if err := g.writeFields(b, *f.Object, sub); err != nil {
+		if err := g.writeFieldsBelow(b, *f.Object, sub, listed); err != nil {
 			return err
 		}
 	}

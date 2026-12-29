@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,8 +99,13 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 }
 
 func untilGiveUp(t *testing.T) time.Duration {
+	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return time.Until(end)
+		left := time.Until(end)
+		if left <= 0 {
+			t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+		}
+		return left
 	}
 	return 24 * time.Hour
 }
@@ -443,7 +448,7 @@ func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain)
+		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate)
 	})
 	awaitSent(t, relay, 1, "the first handle open, which the relay drops")
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost open's read limit")
@@ -470,7 +475,7 @@ func TestAnAnsweredHandleOpenIsSentOnce(t *testing.T) {
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 
 	relay.Arm(0)
-	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain); err != nil {
+	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate); err != nil {
 		t.Fatalf("a start whose handle open the server answered = %v, want it to go on", err)
 	}
 

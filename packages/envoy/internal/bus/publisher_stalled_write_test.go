@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -55,7 +55,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	fake := clocktest.New(start)
 	client, hold := heldHandshakeClient(t, WithClock(fake))
 	conn := client.Connection()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
 		published <- err
 	}()
-	end := start.Add(publishBound)
+	end := start.Add(PublishBound)
 	clock.AwaitArmedAt(t, "the stored publish's bound", end)
 	clock.Set(end.Add(-time.Nanosecond))
 	select {

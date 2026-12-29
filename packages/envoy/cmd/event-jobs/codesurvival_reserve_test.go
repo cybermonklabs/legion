@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -69,8 +70,7 @@ func (s *reserveStandIn) read() []time.Duration {
 	s.mu.Lock()
 	before := len(s.waits)
 	s.mu.Unlock()
-	var into []any
-	if _, err := s.client.get(s.t.Context(), s.server.URL+"/repos/example-org/example-repo/pulls", &into); err != nil {
+	if _, err := s.client.openPulls(s.t.Context(), survivalRepo); err != nil {
 		s.t.Fatal(err)
 	}
 	s.mu.Lock()
@@ -78,10 +78,6 @@ func (s *reserveStandIn) read() []time.Duration {
 	return slices.Clone(s.waits[before:])
 }
 
-// TestGitHubClientWaitsForTheResetUnderTheReserve: an answer that leaves fewer calls than the
-// reserve holds the next read back until a second past the reset, and the wait is logged once
-// with the count and the reset and no token. The answer after the reset, over the reserve, holds
-// nothing back.
 func TestGitHubClientWaitsForTheResetUnderTheReserve(t *testing.T) {
 	logged := captureLog(t)
 	s := newReserveStandIn(t, 5000,
@@ -112,9 +108,6 @@ func TestGitHubClientWaitsForTheResetUnderTheReserve(t *testing.T) {
 	}
 }
 
-// TestGitHubClientReserveWaitsOnlyUnderIt: at the reserve no read waits; a reserve of 0 never
-// waits, at no call left; an answer without the headers changes nothing, so the count before it
-// holds; a reset over an hour ahead is waited on for an hour; and a reset already past waits not.
 func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -136,6 +129,8 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 			{"X-RateLimit-Remaining": "100"}}, nil},
 		{"a reset over an hour ahead", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": resetIn(3 * time.Hour)}}, []time.Duration{time.Hour}},
+		{"a reset past any duration", 5000, []map[string]string{
+			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": "1000000000000"}}, []time.Duration{time.Hour}},
 		{"a reset already past", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": resetIn(-time.Minute)}}, nil},
 	} {
@@ -153,26 +148,25 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 	}
 }
 
-// TestGitHubClientReserveWaitEndsWithTheContext: a wait under the reserve ends when the read's
-// context does, and the read fails sending nothing.
 func TestGitHubClientReserveWaitEndsWithTheContext(t *testing.T) {
 	t.Parallel()
 	s := newReserveStandIn(t, 5000, map[string]string{"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": resetIn(30 * time.Minute)})
 	s.read()
-	s.client.reserve.sleep = sleepOrDone
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var into []any
-	if _, err := s.client.get(ctx, s.server.URL+"/next", &into); err == nil || !strings.Contains(err.Error(), "rate limit") {
-		t.Fatalf("a read whose context ended in the wait: %v, want a failure naming the wait", err)
+	var waited time.Duration
+	s.client.reserve.sleep = func(ctx context.Context, d time.Duration) error {
+		waited = d
+		cancel()
+		return sleepOrDone(ctx, d)
+	}
+	if _, err := s.client.openPulls(ctx, survivalRepo); !errors.Is(err, context.Canceled) || waited != 30*time.Minute+time.Second {
+		t.Fatalf("a read whose context ended in its wait of %v: %v, want the wait to end with the context", waited, err)
 	}
 	if s.reads != 1 {
 		t.Fatalf("GitHub answered %d reads, want the first alone", s.reads)
 	}
 }
 
-// TestGitHubReserveSetting: 5000 where EVENT_JOBS_GITHUB_RESERVE is unset, its value where it
-// is a whole number, 0 included, and a refusal naming it otherwise.
 func TestGitHubReserveSetting(t *testing.T) {
 	for value, want := range map[string]int{"": 5000, "0": 0, "1200": 1200} {
 		t.Setenv("EVENT_JOBS_GITHUB_RESERVE", value)
@@ -188,8 +182,6 @@ func TestGitHubReserveSetting(t *testing.T) {
 	}
 }
 
-// TestRateReserveKeepsItsCountThroughAnAnswerWithoutIt: an answer without both headers, or with
-// one that does not parse, leaves the count and the reset of the answer before it.
 func TestRateReserveKeepsItsCountThroughAnAnswerWithoutIt(t *testing.T) {
 	t.Parallel()
 	var r rateReserve
@@ -203,18 +195,14 @@ func TestRateReserveKeepsItsCountThroughAnAnswerWithoutIt(t *testing.T) {
 	}
 }
 
-// TestGitHubClientReserveAppliesToARedirectedRequest: a same-origin redirect whose answer leaves
-// fewer calls than the reserve holds the redirected request back until the reset, as a next read
-// would be; the wait runs between the two requests. Control: over the reserve, the redirected
-// request goes at once.
 func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		remaining string
 		want      []string
 	}{
-		{"4999", []string{"GET /start", "wait 10m1s", "GET /moved"}},
-		{"5000", []string{"GET /start", "GET /moved"}},
+		{"4999", []string{"GET /repos/" + survivalRepo + "/pulls", "wait 10m1s", "GET /moved"}},
+		{"5000", []string{"GET /repos/" + survivalRepo + "/pulls", "GET /moved"}},
 	} {
 		t.Run(row.remaining, func(t *testing.T) {
 			t.Parallel()
@@ -225,7 +213,7 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 				mu.Lock()
 				events = append(events, r.Method+" "+r.URL.Path)
 				mu.Unlock()
-				if r.URL.Path == "/start" {
+				if r.URL.Path == "/repos/"+survivalRepo+"/pulls" {
 					w.Header().Set("X-RateLimit-Remaining", row.remaining)
 					w.Header().Set("X-RateLimit-Reset", resetIn(10*time.Minute))
 					http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
@@ -247,8 +235,7 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 				clock = clock.Add(d)
 				return nil
 			}
-			var into []any
-			if _, err := client.get(t.Context(), server.URL+"/start", &into); err != nil {
+			if _, err := client.openPulls(t.Context(), survivalRepo); err != nil {
 				t.Fatal(err)
 			}
 			mu.Lock()

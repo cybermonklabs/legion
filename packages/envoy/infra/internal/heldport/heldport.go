@@ -1,7 +1,3 @@
-// Package heldport holds a loopback port for a test and hands its listening socket to each
-// container that asks for it, so a container restart serves on the same port. It is its own
-// package so the race detector can check its server goroutine without compiling the Pulumi SDKs
-// that pulumitest imports.
 package heldport
 
 import (
@@ -11,19 +7,10 @@ import (
 	"testing"
 )
 
-// HeldPortSocket is the abstract unix socket on which HoldPort hands out the listening socket of
-// port, and which the entrypoint of HeldPortImage (host/heldportwrapper) asks for it.
 func HeldPortSocket(port int) string {
 	return "@legion-envoy-held-port-" + strconv.Itoa(port)
 }
 
-// HoldPort opens a listening socket on a loopback port the kernel chooses and holds it until the
-// test ends, so no other program can take the port. It serves HeldPortSocket(port), sending every
-// connection a copy of the socket by SCM_RIGHTS: each start and restart of a HeldPortImage
-// container on the host's network serves on that same socket, and the port stays held between
-// them. The socket and the server close when the test ends, after every cleanup the test registers
-// later, so a live test calls it before NewStack: the stack's destroy removes the container first.
-// It returns the test's own copy of the socket.
 func HoldPort(t testing.TB) *net.TCPListener {
 	t.Helper()
 	held, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -50,7 +37,6 @@ func HoldPort(t testing.TB) *net.TCPListener {
 			if err != nil {
 				return
 			}
-			// A send that fails reaches the asking process as no descriptor, which it reports.
 			_ = raw.Control(func(fd uintptr) {
 				_, _, _ = conn.WriteMsgUnix([]byte{0}, syscall.UnixRights(int(fd)), nil)
 			})

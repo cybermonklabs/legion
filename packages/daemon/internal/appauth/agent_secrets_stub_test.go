@@ -9,13 +9,6 @@ import (
 	"time"
 )
 
-// stubAgentSecrets puts an `agent-secrets` first on PATH that answers as the secrets broker
-// answers a profile of `"value": "installations"`: it appends its arguments to the file it returns,
-// and runs the command after `--` with the profile it was asked for (its first argument) set to the
-// release of every account of accounts, or of the one account each `--target` names, as ACCOUNT
-// or ACCOUNT/REPOSITORY, each token naming its account and the profile. A target outside
-// accounts is refused as the broker refuses a target outside the profile (TARGET_REFUSED), and
-// targets of two accounts as `agent-secrets` refuses them, each with exit 1 and nothing run.
 func stubAgentSecrets(t *testing.T, accounts []string, expires time.Time) string {
 	t.Helper()
 	dir := t.TempDir()

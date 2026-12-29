@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A tail-rule compaction folds the rows older than the tail into the newest of them and leaves
-// every younger row as it was written, byte for byte and under the transaction that wrote it. The
-// folded row says it changed content when a row it folded past the settlement cursor did, and the
-// document reads as it did.
 func TestATailCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -81,9 +78,6 @@ func TestATailCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	}
 }
 
-// A room's close compacts its document under the tail rule: the rows older than the tail fold into
-// the newest of them, the young row the last edit wrote stays as written, and the document reads
-// as it did.
 func TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -105,8 +99,6 @@ func TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	}
 }
 
-// A room's close does not wait for a document lock another holder has: it leaves the rows as stored
-// for a later compaction, which folds them once the lock is free.
 func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -128,9 +120,6 @@ func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
 }
 
-// A failed room's eviction waits for the document's lock and compacts under the tail rule before
-// the room recovers: the rows older than the tail fold, the young row stays as written, and the
-// recovered room reads the document as it was.
 func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -144,7 +133,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return lockWaits(t, ctx, service.store, "select pg_advisory_xact_lock(%") > 0
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -162,8 +151,6 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	}
 }
 
-// A prune that deletes rows at or below the fold point between a compaction's read and its write
-// drops the fold: the rows stay as the prune left them, and the next compaction folds those.
 func TestACompactionDropsItsFoldWhenAPruneRunsInsideIt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -189,9 +176,6 @@ func TestACompactionDropsItsFoldWhenAPruneRunsInsideIt(t *testing.T) {
 	}
 }
 
-// A prune whose checkpoint committed and whose deletion did not, found by a compaction's write, is
-// finished and the fold dropped: the rows past the ceiling go, and the next compaction folds the
-// rows the prune left.
 func TestACompactionFinishesAStrandedPruneAndFoldsOnTheNextAttempt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -227,8 +211,6 @@ func TestACompactionFinishesAStrandedPruneAndFoldsOnTheNextAttempt(t *testing.T)
 	}
 }
 
-// A rebuild between a compaction's read and its write drops the fold: the rebuilt history stands
-// as the rebuild wrote it.
 func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -243,11 +225,11 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 			t.Fatalf("lock the document: %v", err)
 		}
-		head, err := versioned.head(ctx, tx, artifactID)
+		stored, err := readHistoryHead(ctx, tx, artifactID)
 		if err != nil {
-			t.Fatalf("read the head the rebuild replaces: %v", err)
+			t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 		}
-		if _, err := versioned.RebuildTx(ctx, tx, artifactID, head, newProofHistory(t, 303).write("rebuilt\n")); err != nil {
+		if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, newProofHistory(t, 303).write("rebuilt\n")); err != nil {
 			t.Fatalf("rebuild the document: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -264,7 +246,6 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 	}
 }
 
-// A delete between a compaction's read and its write drops the fold: the document stays deleted.
 func TestACompactionDropsItsFoldWhenADeleteRunsInsideIt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -281,9 +262,6 @@ func TestACompactionDropsItsFoldWhenADeleteRunsInsideIt(t *testing.T) {
 	}
 }
 
-// A compaction by another process sharing the database, between this one's read and its write,
-// drops this one's fold: the rows stay as the other compaction wrote them, and the document reads
-// as it did.
 func TestACompactionDropsItsFoldWhenAnotherProcessCompactsInsideIt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -305,8 +283,6 @@ func TestACompactionDropsItsFoldWhenAnotherProcessCompactsInsideIt(t *testing.T)
 	}
 }
 
-// An older build's keep-1 compaction, which folds every row into the head, between a compaction's
-// read and its write drops the fold: the one row it left stands, and the document reads as it did.
 func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -327,9 +303,6 @@ func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 	}
 }
 
-// A settlement between a compaction's read and its write moves the cursor past every row the
-// compaction folds. The compaction reads the cursor under the lock it writes under, so the folded
-// row does not claim content past the cursor, and a later settlement versions nothing more.
 func TestACompactionReadsTheCursorASettlementMovedInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -374,8 +347,6 @@ func TestACompactionReadsTheCursorASettlementMovedInsideIt(t *testing.T) {
 	}
 }
 
-// Rows that do not fold are left as stored and logged once. A second compaction of the same rows
-// skips them without folding again or logging, and a compaction after they changed folds again.
 // If this test fails because it is brittle, delete it.
 func TestACompactionSkipsAnUnfoldableLogUntilItChanges(t *testing.T) {
 	t.Parallel()
@@ -424,9 +395,6 @@ func TestACompactionSkipsAnUnfoldableLogUntilItChanges(t *testing.T) {
 	}
 }
 
-// A browser's edit lands in the store while the document's compaction is held inside its fold:
-// the compaction holds no lock then. The compaction then folds the rows it read, and the edit's row,
-// above them, stays as written.
 func TestABrowserAppendLandsWhileACompactionIsInsideItsFold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -461,8 +429,6 @@ func TestABrowserAppendLandsWhileACompactionIsInsideItsFold(t *testing.T) {
 	}
 }
 
-// An agent's write joined to its request's transaction commits while the document's compaction is
-// held inside its fold, and the compaction then folds the rows it read beneath the write's row.
 func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -499,9 +465,6 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 	}
 }
 
-// A compaction takes every connection it uses from the compaction pool: none of the shared or the
-// document-rooms pool is in use while it is inside its fold, and neither pool hands out a
-// connection across the whole compaction, its write included.
 // If this test fails because it is brittle, delete it.
 func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	t.Parallel()
@@ -528,12 +491,6 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	}
 }
 
-// A compaction that does not wait for the room's lock holds none of it while it waits for a
-// connection of the compaction pool. Both of the pool's connections are taken when its write
-// comes to acquire one, and an append to the room lands while the compaction is still waiting: a
-// write that took the room's in-process lock before its connection would leave the room's writers
-// queued behind a compaction that is itself waiting, the opposite of what not waiting asks for
-// (lockRoom).
 func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -589,10 +546,6 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	}
 }
 
-// A compaction that waits for the room's lock and whose read failed waits for that lock and lets
-// it go all the same (passRoomLock): a failed room's eviction has to queue behind a repair
-// holding the document's lock whether or not the compaction read anything. It returns once the
-// holder of that lock lets go, with the read's error.
 func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)

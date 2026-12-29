@@ -6,12 +6,18 @@ reaches the total.
 
 --- a/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
 +++ b/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
-@@ -311,3 +311,7 @@
-   // query cache keeps for it. Either is undefined only while it has no answer.
+@@ -182,7 +182,13 @@
+       return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
+     }),
+   });
 -  const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
-+  // Planted fault (INFRA-8839 B5): the second page of dismissed threads loses its first row.
 +  const paged = useMemo(
-+    () => pages?.flatMap((page, index) => (index === 1 ? (page.rows ?? []).slice(1) : (page.rows ?? []))),
++    () =>
++      pages?.flatMap((page, index) =>
++        index === 1 ? (page.rows ?? []).slice(1) : (page.rows ?? [])
++      ),
 +    [pages]
 +  );
    const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
+   const doneRead = useMemo(() => {
+     if (!done) return undefined;

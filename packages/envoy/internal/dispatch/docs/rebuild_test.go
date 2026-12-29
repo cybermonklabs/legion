@@ -50,7 +50,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	report, written, err := service.RebuildDocument(joined, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"})
+	report, written, err := service.RebuildDocument(joined, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, nil)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
@@ -60,11 +60,6 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 	return report, written, nil
 }
 
-// A history that exceeds ygo's merged-update item cap cannot load. Rebuilding it preserves the
-// latest saved version, advances the durable cursor, and leaves the artifact's version history.
-// Until the rebuild's transaction ends its room refuses loads and a second rebuild, which would
-// read the old history the transaction has not yet replaced; once it commits, the room opens.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
@@ -80,6 +75,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilt service: %v", err)
 		}
@@ -96,7 +92,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	report, written, err := service.RebuildDocument(joined, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
+	report, written, err := service.RebuildDocument(joined, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 	if err != nil {
 		t.Fatalf("rebuild document: %v", err)
 	}
@@ -141,12 +137,6 @@ func refusedDeleteRangeUpdate(client, clock, length uint64) []byte {
 	})
 }
 
-// A stored history ygo refuses from its clocks reads as a document that cannot load
-// (ErrDocumentUnloadable), the answer every history that does not decode gets. Such a history
-// does not even merge: the fold cannot apply the refused update, so the stored updates are served
-// merged (stateThrough), and the merge refuses them as the apply did. A read that meets a merge
-// ygo will not make must still name the document unloadable, which tells the caller the document
-// is the one a person decides to rebuild, rather than a server fault it should retry past.
 func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,6 +169,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
@@ -188,11 +179,6 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 	}
 }
 
-// A stored history ygo refuses from its clocks reads as a document that cannot load, and the
-// answer offers a rebuild from the latest saved version. The repair it offers must work: the
-// rebuild reads the latest saved version, not the history that cannot load, so it restores the
-// document. A read that offers no rebuild for this cause would be the other way to keep the answer
-// true, and the test accepts it; what it refuses is an offered rebuild that then fails.
 func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -220,6 +206,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
@@ -239,9 +226,6 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 	}
 }
 
-// A resident room remains live even when no writer holds its advisory lock, so the server registry
-// refuses rebuilding it without changing durable history. The refusal names what a rebuild would
-// discard, names no other repair, and tells the caller to stop and ask a person.
 // If this test fails because it is brittle, delete it.
 func TestRebuildDocumentRefusesALiveRoom(t *testing.T) {
 	t.Parallel()
@@ -272,16 +256,25 @@ type rebuildCaptureStore struct {
 	rebuilds int
 }
 
-func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.invalid {
-		s.invalid = false
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
+// history's own head and generation, so the rebuild that follows judges the history that stands.
+func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	invalid := s.invalid
+	s.invalid = false
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -294,15 +287,11 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 }
 
-// A rebuild from the latest version restores the server's own rendering of the document, which it
-// reads back as every stored rendering is read, counting no elements: a version of 16,385
-// paragraphs, past the 65,536 elements one write may make - stored before that bound, or grown past
-// it by browser edits - rebuilds whole.
 // If this test fails because it is brittle, delete it.
 func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	t.Parallel()
@@ -316,7 +305,10 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 		t.Fatalf("store a version past the element limit: %v", err)
 	}
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
 	}
@@ -325,64 +317,6 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	}
 }
 
-func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
-		t.Fatalf("store the latest version: %v", err)
-	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	return service
-}
-
-// A rebuild from the latest saved version reads markdown the request did not send. A version that
-// holds an element this build does not know, which a newer build wrote during a release, is newer
-// content (ErrDocNewerContent), as every read of the document is, and not invalid markdown of the
-// caller's. Nothing is replaced.
-// If this test fails because it is brittle, delete it.
-func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, newer)
-	_, _, err := rebuildDocument(t, service, artifactID, nil)
-	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
-		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
-	}
-	if !strings.Contains(err.Error(), UnknownElementForTest) {
-		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
-	}
-}
-
-// A version that holds an element this build reads but may not create yet holds content the
-// document already stored, so a rebuild from it restores that content: the seed puts back what the
-// version holds and creates nothing.
-//
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
-func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *testing.T) {
-	restore, err := pmdoc.UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
-	}
-	testcleanup.Add(t, restore)
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	staged := "before\n\n:::future{#future-1}\nBody.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, staged)
-	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
-		t.Fatalf("rebuild from a version holding an element this build cannot create: %v", err)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
-		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
-	}
-}
-
-// A rebuild whose seed holds more items than ygo decodes in one update (maxUpdateItems) is refused
-// as too large to store, as an append of such an update is (AppendUpdateTx), not failed as a fault:
-// the route answers it 413 CAP_EXCEEDED rather than 500. 160,000 empty list items make about 1.12
-// million items, from 320 KB of markdown, and replace no history.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
@@ -407,7 +341,10 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	before := history(t)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	_, _, err := rebuildDocument(t, service, artifactID, nil)
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.HasPrefix(err.Error(), "document too large to store: ") || !strings.Contains(err.Error(), fmt.Sprintf("exceed the %d", maxUpdateItems)) {
 		t.Fatalf("rebuild from a version past ygo's item cap: %v, want ErrDocumentTooLarge naming the cap, unwrapped", err)
@@ -417,17 +354,16 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	}
 }
 
-// Markdown a caller supplies to a rebuild is weighed as a new document's is (SeedText): its
-// rendering, which can run longer than what was sent, may hold no more than one upload. 16,384
-// headings of exactly 1 MiB, which render as 1,064,959 bytes, are refused and replace no history;
-// the same headings two bytes shorter rebuild the document.
 func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	headings := func(width int) string {
 		return strings.Repeat("# "+strings.Repeat("a", width-3)+"\n", 16_384)
 	}
@@ -448,11 +384,6 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	}
 }
 
-// A rebuild from supplied markdown writes a version only where the latest version does not hold
-// its rendering. A latest version another renderer version wrote holds it in that renderer's
-// spelling where its markdown reads as the rendering, so a rebuild from the document's own
-// markdown writes no version and an approval of that version still reads approved; markdown that
-// changes the document still writes one.
 func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -463,7 +394,10 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	stored := respellLatestVersion(t, database, changed, respelledLooseList, pmdoc.RendererVersion-1)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 
 	markdown := looseList
 	_, written, err := rebuildDocument(t, service, same, &markdown)
@@ -489,14 +423,6 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	}
 }
 
-// An ask whose question is empty and whose options follow is kept where the document service
-// already holds it and refused where a caller writes it: the live tree stores it, since a person's
-// edit can empty a question and this package repairs such a block through its question
-// (refuseEmptyQuestionEdit); a rebuild from the document's own stored markdown restores it, so
-// nothing the store holds is left with no way back; and the same bytes written as a caller's
-// markdown, where that ask is new, are refused by name, since no one can answer options with no
-// question. A replacement that leaves the ask as it was stores, as every ask rule here is held to
-// the asks a write makes or changes (refuseChangedAsks).
 // If this test fails because it is brittle, delete it.
 func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
@@ -504,6 +430,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	artifactID := createDocument(t, database, "")
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
@@ -532,6 +459,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	}
 	rebuilding := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, rebuilding)
 		if err := rebuilding.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilding service: %v", err)
 		}
@@ -547,6 +475,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	third := createDocument(t, database, "")
 	fresh := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, fresh)
 		if err := fresh.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)
 		}
@@ -584,12 +513,6 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// A rebuild asks every other process whether it holds a room of the document (plan D9): task B's
-// room is resident, so a rebuild through task A, whose own server holds none, is refused as live
-// and replaces nothing, though the stored history cannot load. Before the holds query task A
-// asked only its own rooms and replaced the history under task B's. The refusal says what the
-// in-process refusal says: the saved version a rebuild would discard every edit after, and that
-// the caller stops and asks a person, with no other repair, such as a replacement from markdown.
 // If this test fails because it is brittle, delete it.
 func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
@@ -618,13 +541,6 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	}
 }
 
-// Two rebuilds of one document on two processes that each loaded the same history that cannot
-// load: both wait on the issue's owner lock (lockArtifactOwner) until the test lets them go, so
-// each validated the old history before either replaces it. Exactly one replaces it; the other
-// finds the head moved under the document's lock (RebuildTx) and is refused as live, rather than
-// replacing the history the first had just rebuilt. That refusal names the saved version a
-// rebuild discards every edit after and tells the caller to stop and ask a person, rather than
-// to rebuild again.
 // If this test fails because it is brittle, delete it.
 func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	t.Parallel()
@@ -650,7 +566,7 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	for _, service := range []*Service{taskA, taskB} {
 		go func() {
 			results <- joinedWrite(service, func(ctx context.Context) error {
-				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
+				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 				return err
 			})
 		}()

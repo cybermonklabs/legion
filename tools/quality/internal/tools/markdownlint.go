@@ -20,7 +20,6 @@ const markdownlintVersion = "0.24.2"
 
 const markdownlintConfig = ".markdownlint.jsonc"
 
-// NewMarkdownlint reports the changed Markdown files using the base's rules in an isolated tree.
 func NewMarkdownlint() run.Tool { return markdownlintTool{} }
 
 func (markdownlintTool) Name() string       { return census.Markdownlint }
@@ -44,7 +43,7 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 	for _, path := range side.Files {
 		args = append(args, ":"+path)
 	}
-	out, err := command(ctx, root, nil, "bun", args...)
+	out, err := command(ctx, run.Work{Step: "lint"}, root, nil, "bun", args...)
 	if err != nil {
 		return run.Result{}, err
 	}

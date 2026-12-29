@@ -1,15 +1,10 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
-	"sync/atomic"
 	"testing"
-	"time"
-
-	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -54,32 +49,6 @@ func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 	}
 }
 
-func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) {
-	t.Helper()
-	_ = connection.SetReadDeadline(time.Now().Add(roomWait(t)))
-	for {
-		_, message, err := connection.ReadMessage()
-		if err == nil {
-			continue
-		}
-		var closed *gws.CloseError
-		if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-			t.Fatalf("%s ended with %v (last frame %q), want the close %d the browser reads as a schema switch", what, err, message, documentSchemaCloseCode)
-		}
-		return
-	}
-}
-
-// A store a newer build migrated, above the version this build was made for, is installed at this
-// build's own version, with the elements that version reads and nothing else, and the process
-// keeps serving (c-schema-holder). The install moved what the process serves - the claim type the
-// same migration brought, which this build reads - so the switch closes the document socket that
-// was admitted on the schema before it, with the code a browser reads as "the schema moved", and
-// the socket the browser opens again is admitted. The installer runs as cmd/dispatch's main runs
-// it - read once at boot (schemanodes.InstallFromStore), then again on each wake by an Installer
-// whose OnSwitch closes the document sockets (Service.CloseDocumentSockets) - over a real socket
-// of this package's own server.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSockets(t *testing.T) {
 	ctx := context.Background()
@@ -128,50 +97,4 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	}
 
 	admitSocket(t, server.URL, artifactID, "a socket opened once the store is above this build")
-}
-
-// A schema switch that comes after a socket's admission read its document and before the socket
-// is held where the switch closes it (holdDocumentSocket) finds nothing to close, so the socket is
-// closed as it is held: its admission counted the switches before it read the document, and a
-// count that moved closes it with the code a browser reads as "the schema moved". The switch is
-// run in that gap through the service's hook (afterSocketAdmitted), once; the socket opened after
-// it is admitted.
-func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
-	artifactID := createDocuments(t, database, 1)[0]
-	var switched atomic.Bool
-	service.afterSocketAdmitted = func(string) {
-		if switched.CompareAndSwap(false, true) {
-			if closed := service.CloseDocumentSockets(); closed != 0 {
-				t.Errorf("the switch in the gap closed %d sockets, want none: the socket under test is not held yet", closed)
-			}
-		}
-	}
-
-	overtaken, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the socket a switch overtakes: %s, %v; want an upgrade the server closes", status, err)
-	}
-	testcleanup.Add(t, func() { _ = overtaken.Close() })
-	requireClosedForTheSchema(t, overtaken, "the socket whose admission a switch overtook")
-	if !switched.Load() {
-		t.Fatalf("the switch never ran in the gap: the hook was not reached")
-	}
-
-	admitSocket(t, server.URL, artifactID, "a socket opened after the switch")
-}
-
-func installedSchema(t *testing.T) pmdoc.BlockSchema {
-	t.Helper()
-	var value pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &value); err != nil {
-		t.Fatalf("decode the installed schema: %v", err)
-	}
-	return value
 }

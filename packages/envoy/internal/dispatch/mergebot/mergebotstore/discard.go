@@ -12,7 +12,7 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	if repo == "" || id == uuid.Nil || reason == "" {
 		return false, errors.New("discard needs a repository, staging and reason")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -40,7 +40,6 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	return true, nil
 }
 
-// revokeStagingTx is called with the staging row locked for update.
 func revokeStagingTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, reason string) error {
 	_, err := tx.Exec(ctx, `update merge_bot_stagings set discarded_at=coalesce(discarded_at,clock_timestamp()),discard_reason=coalesce(discard_reason,$3) where repo=$1 and id=$2`, repo, id, reason)
 	return err

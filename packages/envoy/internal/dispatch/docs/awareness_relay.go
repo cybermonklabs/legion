@@ -16,7 +16,7 @@ import (
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -132,27 +132,14 @@ func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 
 var _ cluster.Relay = (*awarenessRelay)(nil)
 
-// Publish is ygo's hand-off of a change a room of this process made itself, and nothing of it is
-// sent: an edit crosses processes as a stored row, through the catch-up, and an awareness change
-// reaches the relay from the room's own observer instead (watchRoomAwareness), which names every
-// client the change touched where the lane behind Publish keeps one blob per room, the latest
-// only (see the top of this file).
 func (r *awarenessRelay) Publish(context.Context, cluster.Outbound) error {
 	return nil
 }
 
-// Start is called once by Server.AttachRelay. What other processes send arrives through room
-// sync's awareness lane (received), not through a subscription of the relay's own, so there is
-// nothing to start.
 func (r *awarenessRelay) Start(context.Context, cluster.Sink) error {
 	return nil
 }
 
-// RoomActivated is ygo's word that room became resident here, once its load has finished. The
-// room's awareness is given the relay's observer, which records what each change touched and
-// frees a departed client's entry as the client leaves (watchRoomAwareness). A room a reader of
-// this process is connecting to then queries the other processes for their readers' states; one
-// only a write or a settlement loaded does not, since nothing here would show them.
 func (r *awarenessRelay) RoomActivated(room string) {
 	if aw, resident := r.host.roomAwareness(room); resident {
 		r.watchRoomAwareness(room, aw)
@@ -162,9 +149,6 @@ func (r *awarenessRelay) RoomActivated(room string) {
 	}
 }
 
-// RoomDeactivated is ygo's word that a room instance retired. Its clients' list goes with it,
-// unless a successor instance is already resident under the name. Its awareness, the watcher
-// registered on it included, goes with the instance itself.
 func (r *awarenessRelay) RoomDeactivated(room string) {
 	if _, resident := r.host.roomAwareness(room); resident {
 		return
@@ -174,9 +158,6 @@ func (r *awarenessRelay) RoomDeactivated(room string) {
 	r.mu.Unlock()
 }
 
-// Close sends every batch still pending and waits for every send under way, then refuses any
-// more. Service.Shutdown calls it after ygo's server has shut down, and before it closes the
-// sender these sends go through. A Close after the first returns at once.
 func (r *awarenessRelay) Close() error {
 	r.mu.Lock()
 	if r.sends.Stopped() {

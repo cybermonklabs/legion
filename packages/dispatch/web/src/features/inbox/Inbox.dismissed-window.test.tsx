@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur.
+// biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur, and the narrow page's history Back is a bare click with no pointer press, as the browser's own Back is to the page.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
@@ -12,13 +12,17 @@ import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { Comment, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { replyRow } from "../threads/replies-fixture";
 import { Inbox } from "./Inbox";
-import { installInboxApiMocks, mockCommentThreadReads, threadsAnswer } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  mockCommentThreadReads,
+  postedComment,
+  threadsAnswer,
+} from "./inbox-fixture";
 import {
   address,
   markOf,
@@ -34,6 +38,8 @@ import {
   DISMISSED_BOX_PX,
   DISMISSED_GAP_PX,
   DISMISSED_STRIDE_PX,
+  dismissedId,
+  dismissedThreads,
   layDismissedRows,
 } from "./inbox-window-fixture";
 
@@ -41,20 +47,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 installInboxApiMocks();
-
-function dismissedThreads(count: number, from = 1): MyReplyRow[] {
-  return Array.from({ length: count }, (_, index) =>
-    replyRow(`d${from + index}`, {
-      dismissed_at: new Date(Date.UTC(2026, 9, 12, 2) - (from + index) * 1000).toISOString(),
-      unread: false,
-      unread_count: 0,
-    })
-  );
-}
-
-function dismissedId(n: number): string {
-  return `reply:d${n}`;
-}
 
 async function scrollDismissed(scroller: HTMLElement | Window, top: number): Promise<void> {
   act(() => {
@@ -211,7 +203,6 @@ describe("the Dismissed window", () => {
       await user.keyboard(key);
       const requested = scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY;
       expect(requested).toBeLessThan(away);
-      // happy-dom does not deliver the scroll event for the key's scroll request.
       await scrollDismissed(scroller, requested);
       expect(shortRow(target)).toHaveFocus();
       expect(selectedIds()).toEqual([]);
@@ -397,7 +388,6 @@ describe("the Dismissed window", () => {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         await endWindowScroll();
         if (blurred) {
-          // The first row must need a draw, not only focus on a row left in the old window.
           await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
           expect(rowIds()).not.toContain(dismissedId(1));
         }
@@ -459,7 +449,6 @@ describe("the Dismissed window", () => {
       act(() => origin.focus());
       await user.keyboard("j");
       const assigned = box.scrollTop;
-      // happy-dom does not deliver the scroll event until this test sends it.
       expect(assigned).toBeGreaterThan(0);
       expect(rowIds()).not.toContain(target);
       expect(origin).toHaveFocus();
@@ -476,7 +465,6 @@ describe("the Dismissed window", () => {
         await act(() => view.client.refetchQueries({ queryKey }));
         await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "60"));
       } else {
-        // A live read moves the focused row down, outside the window but still loaded.
         const moved = loaded[drawn.length - 1];
         if (moved === undefined) throw new Error("the origin must be in the loaded rows");
         held = [
@@ -520,10 +508,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // The selection bar's hand-off reads every row the Dismissed view holds, the rows its window has
-  // not drawn included, as its selection covers them (`MarkedList`'s `order`), and the window draws
-  // the row marked last where it has not (`drawRow`). So the focus lands on that row's mark, out of
-  // sight or not, where a hand-off that read only the drawn rows would land on another row's mark.
   test("Clear selection, with the row marked last scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
     const view = openDismissed(() => [dismissedThreads(60)]);
     const user = userEvent.setup();
@@ -538,9 +522,7 @@ describe("the Dismissed window", () => {
       expect(rowIds()).not.toContain(marked);
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
-      // The landing waits for the foot's own pass, then asks the window to draw the row.
       await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
-      // happy-dom does not deliver the scroll event for the window's scroll request.
       await scrollDismissed(box, box.scrollTop);
       await waitFor(() => expect(markOf(marked)).toHaveFocus());
       const mark = markOf(marked).getBoundingClientRect();
@@ -551,11 +533,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // A Move to Inbox names its row until the list no longer holds it, drawn or not. Pointer motion
-  // holds the old read after Dispatch takes the row. The selection may already name the next row,
-  // but neither it nor the bar may draw or scroll to that destination before the acted row goes.
-  // Once the pointer rests, the bar draws the named destination and focuses the row, not its mark.
-  // An unticked last mark does not replace the action's destination.
   test("Move to Inbox with an unticked last mark waits for its undrawn row to leave the motion-held list before drawing and focusing the row after it", async () => {
     let held = dismissedThreads(60);
     const view = openDismissed(() => [held]);
@@ -586,8 +563,6 @@ describe("the Dismissed window", () => {
       expect(loaded()).toBe("60");
 
       travel();
-      // A move every 50 ms, well inside the motion hold's settle time however long a render
-      // between two of them takes: the earlier timer runs first once that render ends.
       const travelling = setInterval(travel, 50);
       try {
         const move = screen.getByRole("button", { name: "Move to Inbox selected threads" });
@@ -603,7 +578,6 @@ describe("the Dismissed window", () => {
         });
         await afterFrameAndTasks();
         await afterFrameAndTasks();
-        // Dispatch took the move, and the read the hold keeps still holds the row.
         expect(loaded()).toBe("60");
         expect(stop).toHaveFocus();
         expect(box.scrollTop).toBe(away);
@@ -615,7 +589,6 @@ describe("the Dismissed window", () => {
       rest();
       await waitFor(() => expect(loaded()).toBe("59"));
       await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
-      // happy-dom does not deliver the scroll event for the bar's drawing request.
       await scrollDismissed(box, box.scrollTop);
       const landing = shortRow(destination);
       await waitFor(() => expect(landing).toHaveFocus());
@@ -630,10 +603,61 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // Beside the list, the reader's Move to Inbox of the Dismissed view's last row from the reading
-  // column's head takes the row and the column away and leaves no row and no column stop. The loss
-  // is the reader's, so the focus goes to the list's own stop (`focusEmptyList`), never to the
-  // body.
+  test("narrow page: the history's Back from a held Send in the reading view hands the focus to the row it read once the window draws it", async () => {
+    const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
+    const deep = dismissedId(60);
+    const root: Comment = {
+      ...postedComment("CORE-1", "", "The retry budget is too small."),
+      ask_id: null,
+      author: { id: "bob", kind: "user" },
+      id: "d60",
+      turn: null,
+    };
+    const reads = [
+      spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+      spyOn(api, "listAgents").mockResolvedValue([]),
+    ];
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      for (const passed of [8, 16, 24, 32, 40, 48, 56]) {
+        await scrollDismissed(window, passed * DISMISSED_STRIDE_PX);
+      }
+      await waitFor(() => expect(rowIds()).toContain(deep));
+      await user.click(shortRow(deep));
+      const reading = await screen.findByTestId("inbox-reading-view");
+      await user.click(await within(reading).findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      const send = within(reading).getByRole("button", { name: "Send" });
+      await user.click(send);
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(send).toHaveFocus();
+      await scrollDismissed(window, 0);
+      // A click alone, as the browser's Back is to the page: no pointer press, no key, no focus.
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "History back" }));
+      });
+      await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).toBeNull());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(rowIds()).not.toContain(deep);
+      expect(document.body).toHaveFocus();
+      await scrollDismissed(window, window.scrollY);
+      await afterFrameAndTasks();
+      expect(shortRow(deep)).toHaveFocus();
+    } finally {
+      await act(async () => {
+        sent.resolve({ ...root, author: { id: "alice", kind: "user" }, id: "d60-mine" });
+      });
+      createComment.mockRestore();
+      for (const read of reads) read.mockRestore();
+      view.close();
+    }
+  });
+
   test("Move to Inbox of the last row from the reading column's head puts the focus on the list's own stop", async () => {
     const view = openDismissed(() => [dismissedThreads(1)]);
     const answer = Promise.withResolvers<{ dismissed: number }>();

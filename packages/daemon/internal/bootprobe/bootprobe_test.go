@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// plan answers one outcome per attempt, repeating the last, and counts the attempts.
 type plan struct {
 	outcomes []Outcome
 	attempts int
@@ -31,7 +30,6 @@ func waiting(detail string) Outcome { return Outcome{Waiting: detail} }
 
 var passed = Outcome{Passed: true}
 
-// quick is a policy whose waits cost the suite nothing: 1 ms doubling to a 4 ms cap.
 func quick(attempts int) Retry {
 	return Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond, Attempts: attempts}
 }
@@ -53,7 +51,6 @@ func TestRunStopsAtTheFirstPass(t *testing.T) {
 	}
 }
 
-// A refusal is an answer no retry changes: it is returned as it is, at once.
 func TestRunReturnsARefusalWithoutRetrying(t *testing.T) {
 	refusal := errors.New("pi-legion 1.57.0 is installed but not loaded by omp")
 	p := &plan{outcomes: []Outcome{{Refusal: refusal}, passed}}
@@ -68,8 +65,6 @@ func TestRunReturnsARefusalWithoutRetrying(t *testing.T) {
 	}
 }
 
-// A bounded policy gives up after its attempts, naming the probe, the bound, and what the last
-// attempt said — a probe that never answered, not one that answered no.
 func TestRunGivesUpAfterItsAttemptsNamingTheLastDetail(t *testing.T) {
 	p := &plan{outcomes: []Outcome{transient("first"), transient("second"), transient("command timed out after 300s")}}
 	var logged bytes.Buffer
@@ -88,8 +83,6 @@ func TestRunGivesUpAfterItsAttemptsNamingTheLastDetail(t *testing.T) {
 	}
 }
 
-// Without a bound, transient failures are waited out however many there are, each wait doubling
-// from Initial and capped at Max.
 func TestRunWithoutABoundWaitsOutEveryTransientFailure(t *testing.T) {
 	p := &plan{outcomes: []Outcome{transient("1"), transient("2"), transient("3"), transient("4"), transient("5"), passed}}
 	var logged bytes.Buffer
@@ -109,7 +102,6 @@ func TestRunWithoutABoundWaitsOutEveryTransientFailure(t *testing.T) {
 	}
 }
 
-// A probe stopped while it waits to run again runs no other attempt, and says why it ended.
 func TestRunStopsWithItsContext(t *testing.T) {
 	p := &plan{outcomes: []Outcome{transient("hung")}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -125,7 +117,6 @@ func TestRunStopsWithItsContext(t *testing.T) {
 	}
 }
 
-// An attempt the stop interrupted is not judged: whatever it returned, Run reports the stop.
 func TestRunReportsTheStopOverAnInterruptedAttempt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	refused := func(context.Context) Outcome {
@@ -140,9 +131,6 @@ func TestRunReportsTheStopOverAnInterruptedAttempt(t *testing.T) {
 	}
 }
 
-// An attempt that waits on capacity says nothing about the probed thing, so no number of them is a
-// verdict: more waits than the bound allows attempts, then a pass, is a pass. Each is logged with
-// what it waited on and retried after the policy's longest wait, never a transient failure.
 func TestRunWaitsOutCapacityBeyondItsAttemptBudget(t *testing.T) {
 	unschedulable := waiting("probe pod legion-probe-legion-1d10089a0000 is Unschedulable: 0/83 nodes are available: 25 Insufficient cpu")
 	p := &plan{outcomes: []Outcome{unschedulable, unschedulable, unschedulable, unschedulable, passed}}
@@ -172,9 +160,6 @@ func TestRunWaitsOutCapacityBeyondItsAttemptBudget(t *testing.T) {
 	}
 }
 
-// A capacity wait neither counts as a transient failure nor resets the count: two transient
-// failures with a wait between them are the two the bound counts, so a bound of two gives up at the
-// second, naming it.
 func TestRunCountsTransientFailuresAcrossACapacityWait(t *testing.T) {
 	p := &plan{outcomes: []Outcome{transient("first"), waiting("the pool is full"), transient("second"), passed}}
 	var logged bytes.Buffer
@@ -193,8 +178,6 @@ func TestRunCountsTransientFailuresAcrossACapacityWait(t *testing.T) {
 	}
 }
 
-// A refusal after a capacity wait is returned as it is: waiting changes what the pool holds, not
-// what the probed thing answers.
 func TestRunReturnsARefusalAfterACapacityWait(t *testing.T) {
 	refusal := errors.New("worker image sha256:1d10 failed its probe: the OK line confirms contract 2, not 3")
 	p := &plan{outcomes: []Outcome{waiting("the pool is full"), {Refusal: refusal}, passed}}
@@ -209,22 +192,13 @@ func TestRunReturnsARefusalAfterACapacityWait(t *testing.T) {
 	}
 }
 
-// rateLimited is an attempt GitHub's rate limit refused, to run again at until, the start having
-// waited waited for the limit so far: the wait outcome of the start's App calls (internal/daemon's
-// appAttempt).
 func rateLimited(until time.Time, waited time.Duration) Outcome {
 	return Outcome{RateLimit: `403 (Retry-After "", X-RateLimit-Remaining "0", X-RateLimit-Reset "1790000000", X-RateLimit-Resource "core")`,
 		Until: until, Waited: waited, Detail: "GitHub App bot identity lookup failed (403)"}
 }
 
-// rateLimitWaitLine is the line Run logs for each wait for GitHub's rate limit.
 const rateLimitWaitLine = "boot probe waits out GitHub's rate limit; it runs again at the time GitHub names"
 
-// A wait for GitHub's rate limit says nothing about the probed thing, so it counts against no
-// attempt budget: under a budget of two attempts, a transient failure, three rate-limit waits and
-// then a pass is a pass. Each wait lasts until the time its outcome names and is one line naming
-// the probe, that time, the wait, the total waited, the limit and the detail, never a transient
-// failure. The wait and the total are logged to a tenth of a second.
 func TestRunWaitsOutARateLimitOutsideItsAttemptBudget(t *testing.T) {
 	const wait = 100 * time.Millisecond
 	attempts := 0
@@ -275,8 +249,6 @@ func TestRunWaitsOutARateLimitOutsideItsAttemptBudget(t *testing.T) {
 	}
 }
 
-// A stop that arrives while the probe waits out GitHub's rate limit ends the wait at once, with
-// the abandoned-probe error wrapping the cancellation, and runs no other attempt.
 func TestRunEndsARateLimitWaitWhenItsContextEnds(t *testing.T) {
 	p := &plan{outcomes: []Outcome{rateLimited(time.Now().Add(time.Minute), time.Minute)}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -296,11 +268,6 @@ func TestRunEndsARateLimitWaitWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// The OK line is the wire between the image's `legion probe-image` and the daemon's probe
-// Sandbox: the session-storage mark, probed in the image build's run and skipped in the daemon's
-// boot run, the extensions mark, the agent-models mark, the capabilities mark, the model-fallback
-// mark, the omp-version mark, the omp-session-id mark, the omp-resume-in-cwd mark, then the
-// contract last.
 func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
 	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagAbsent), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
@@ -316,9 +283,6 @@ func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
 	}
 }
 
-// The omp-version mark is Oh My Pi's own words, which the line keeps as one token: a version
-// printed with spaces in it has each whitespace run written as one underscore, and an empty one is
-// written unread, so neither breaks the marks after it nor reads as a mark with no value.
 func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	for _, testCase := range []struct{ name, version, want string }{
 		{"spaces and a tab", " omp 18.18.6 \t(sami build) ", "omp_18.18.6_(sami_build)"},
@@ -340,14 +304,8 @@ func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	}
 }
 
-// oldOKLine is the line a CLI that predates the discovery-on pod lane and the capability check
-// prints: no extensions mark, no capabilities mark, no model-fallback mark. The daemon still parses
-// what it does carry.
 const oldOKLine = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed agent-models=resolved daemon-api-version=5"
 
-// The daemon reads whether the image's probe ran the pod's lane with extension discovery on from
-// its OK line, the daemon's boot run's as the image build's; a CLI that predates that lane prints
-// no mark, and a token the mark merely begins is not the mark.
 func TestExtensionsDiscoveredReadsTheMarkOnAnOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name, output string
@@ -370,9 +328,6 @@ func TestExtensionsDiscoveredReadsTheMarkOnAnOKLine(t *testing.T) {
 	}
 }
 
-// The daemon reads whether the image's probe resolved the agents' models from its OK line, on the
-// line's current shape, a boot run's line among them, and on the shape before the capability
-// marks; a CLI that predates the agent-model check prints no mark, which reads as none.
 func TestAgentModelsReadsTheMarkOnAnOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name, output, want string
@@ -393,10 +348,6 @@ func TestAgentModelsReadsTheMarkOnAnOKLine(t *testing.T) {
 	}
 }
 
-// The daemon reads the capabilities state of the image's probe from its OK line, and the
-// model-fallback mark beside it, a boot run's line as the image build's: checked, or
-// browser-skipped from a probe run with --skip-browser, which the daemon's probe Sandbox refuses;
-// a CLI that predates the check prints neither mark, which reads as none.
 func TestCapabilityMarksAreReadFromTheOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name, output string
@@ -424,21 +375,10 @@ func TestCapabilityMarksAreReadFromTheOKLine(t *testing.T) {
 	}
 }
 
-// lineBeforeTheOmpMarks is the OK line a CLI that predates the omp-version, omp-session-id and
-// omp-resume-in-cwd marks prints: every other mark of the current line, and none of those three.
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=5"
 
-// lineBeforeTheResumeMark is the OK line of the release before the omp-resume-in-cwd mark: the
-// omp-version and omp-session-id marks, and no omp-resume-in-cwd mark.
 const lineBeforeTheResumeMark = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken daemon-api-version=5"
 
-// The daemon reads which Oh My Pi the image carries and whether it takes --session-id and
-// --resume-in-cwd from the OK line's marks: each state as the line spells it, a boot run's line as
-// the image build's. A line of the release before the omp-resume-in-cwd mark keeps its version and
-// its omp-session-id mark and reads no omp-resume-in-cwd state, and a line that carries the new
-// mark keeps every mark before it, which is what a daemon built before the mark reads of it. A CLI
-// that predates every Oh My Pi mark, a line that is not the OK line, and marks after the contract
-// read as no mark.
 func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name, output                  string
@@ -469,9 +409,6 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 	}
 }
 
-// The daemon reads the contract an image confirmed from the probe pod's log. Only an OK line that
-// ends with the contract token confirms one, a boot run's line as the image build's; a CLI that
-// predates the contract check prints none.
 func TestConfirmedContractReadsOnlyTheContractTokenOnAnOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name     string
@@ -500,10 +437,6 @@ func TestConfirmedContractReadsOnlyTheContractTokenOnAnOKLine(t *testing.T) {
 	}
 }
 
-// The daemon reads a probe's no-verdict line from the probe pod's log: the first line that starts
-// with NoVerdictPrefix, and only that line's text after the prefix, never the lines after it. The
-// prefix anywhere but at a line's start is no such line, so another line that quotes it is not
-// read as one.
 func TestNoVerdictReadsOnlyALineOfItsOwn(t *testing.T) {
 	const detail = "capability browser: not checked; role overlays: implementer: signal: terminated"
 	for _, testCase := range []struct {

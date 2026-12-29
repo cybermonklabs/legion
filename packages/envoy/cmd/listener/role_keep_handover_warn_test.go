@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptRoleLeftLine is the WARN a handover writes where a read failed and no claim record names a
-// holder to read again for (handOverKeptRole's retry).
 const keptRoleLeftLine = "listener kept role drain left the lane to the role's next claim"
 
-// requireLeftLines requires logs to hold want lines keptRoleLeftLine for role and, where it wants
-// one, that it is at WARN, carries fields and has an error carrying cause.
 func requireLeftLines(t *testing.T, logs, role string, want int, fields map[string]any, cause string) {
 	t.Helper()
 	lines := linesIn(logs, keptRoleLeftLine, map[string]any{"role": role})
@@ -33,14 +29,6 @@ func requireLeftLines(t *testing.T, logs, role string, want int, fields map[stri
 	assertRecordErrorCarries(t, lines[0], cause)
 }
 
-// A resolution of the role's holder that failed still walks the lane with no holder, and where
-// that walk drains the lane the handover ends there, with no read of the role's claim record
-// (handOverKeptRole). Here the copy's hour has ended, so the walk ends it with a dead letter that
-// says no session held the role, while the claim names a live holder. The handover used to end
-// with nothing logged above Debug, so a test that read that dead letter could print no cause; it
-// now says at WARN that it walked with no holder, naming the resolution that failed, the window it
-// was given and its error. The control drains the same lane with the resolution answering the
-// live holder, and writes no such line.
 func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *testing.T) {
 	t.Parallel()
 	const walked = "listener kept role drain walked the role's copies with no holder because the holder lookup failed"
@@ -67,8 +55,6 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
 			claimRoleBeyondTheSessionCacheOn(t, harness, sessionClock.Now, holder, role)
-			// Every read of the session bucket fails from here, so the handover's own resolution
-			// of the holder fails whichever other reader of the registry reads the bucket first.
 			failure := errors.New("the session bucket's read did not answer")
 			if test.fail {
 				swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
@@ -77,7 +63,6 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			}
 
 			ctx := testwait.Context(t)
-			// The copy's hour ended a minute ago and its sender is owed a dead letter for it.
 			pastItsHour := func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
 			outcomes, err := handOverKeptLanes(ctx, harness.config, []keptLane{{role: role}}, pastItsHour, heldKeptRoleGuard(t, harness.config.roleKeepDrains, role))
 			if err != nil {

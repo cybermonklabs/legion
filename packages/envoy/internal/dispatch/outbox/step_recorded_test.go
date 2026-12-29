@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,23 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// updateRecordFixtures is this package's one -update flag: it rewrites the two record fixtures
-// under packages/contracts/fixtures/dispatch-events from the events
-// TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, which the contracts' schemas
-// read (dispatch-workflow-events.test.ts).
 var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
 
-// recordFixtures is the directory of the two record fixtures, from this package's directory.
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
-// recordIssueKey is the issue every record below is about: an issue of project TT, whose Legion
-// daemon writes as session legion-daemon:TT, the project of the key by the daemon's own rule.
 const recordIssueKey = "TT-1"
 
-// recordWrite puts body to path as the Legion daemon of project TT writes its records: over the
-// shared agent token, which proves no session, with the daemon's session named in the body.
 func recordWrite(t *testing.T, handler http.Handler, path string, body map[string]any) {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:TT"}
@@ -60,9 +53,6 @@ func recordWrite(t *testing.T, handler http.Handler, path string, body map[strin
 	}
 }
 
-// The writes of one run of recordIssueKey through Dispatch's own routes, each setting fields of
-// its record and so appending one record event: the default plan, the start of the tester's
-// step 3, its end, failed and sent back to step 1, and the owner's version 2 of the plan.
 const (
 	recordPlanID = "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
 	recordStepID = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
@@ -97,7 +87,6 @@ func writeRecordedRun(t *testing.T, handler http.Handler) {
 	})
 }
 
-// recordRow is one record event's row: its id, type and owner columns.
 type recordRow struct {
 	id      int64
 	typ     string
@@ -106,7 +95,6 @@ type recordRow struct {
 	summary string
 }
 
-// recordRowsOf is every record event whose payload names issue, oldest first.
 func recordRowsOf(t *testing.T, database *store.Store, issue string) []recordRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -130,14 +118,6 @@ func recordRowsOf(t *testing.T, database *store.Store, issue string) []recordRow
 	return recorded
 }
 
-// Each record write goes out once, on its record subject alone - notifications.dispatch.record.
-// <PROJECT>.<KEY>.<type> - and on no issue subject, no route, no claimant and no author, though
-// the issue has a route and a session's claim: the row is one no issue owns, and the event is
-// quiet and notifies nobody. The event it carries states the issue as issue_key and project, its
-// own row's id, and seq 0, and carries the record as the route wrote it, with a summary that
-// names the run, its result and the step a failed run returned its task to. Under -update it
-// writes the two record fixtures the contracts' schemas read; otherwise it holds them to what it
-// published, but for each event's id and created_at, which no two runs share.
 func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -165,28 +145,74 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		}
 		published := readEventRow(t, database, row.id)
 		want := []string{contracts.DispatchRecordSubject("TT", recordIssueKey, row.typ)}
-		if published.publishedAt == nil || !slices.Equal(published.destinations, want) {
+		if row.typ == model.PlanRecordedEventType {
+			// A plan's record also wakes the plan's own issue, whose daemon follows no record subject.
+			want = append(want, contracts.DispatchIssueSubject("TT", recordIssueKey, report.TaskDependencyChangedEvent))
+		}
+		if published.publishedAt == nil ||
+			!slices.Equal(slices.Sorted(slices.Values(published.destinations)), slices.Sorted(slices.Values(want))) {
 			t.Fatalf("record event %d has published_at %v and published_destinations %v, want it published to %v alone",
 				row.id, published.publishedAt, published.destinations, want)
 		}
 	}
 
 	js := client.JS()
-	issueConsumer, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	issueConsumer, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "record-issue", FilterSubject: "notifications.dispatch.issue.>", AckPolicy: natsgo.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatalf("create the issue consumer: %v", err)
 	}
-	if issueConsumer.NumPending != 0 {
-		t.Fatalf("the issue subjects hold %d messages, want none: a record goes out on its record subject alone", issueConsumer.NumPending)
+	var plans []int64
+	for _, row := range recorded {
+		if row.typ == model.PlanRecordedEventType {
+			plans = append(plans, row.id)
+		}
 	}
-	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if issueConsumer.NumPending != uint64(len(plans)) {
+		t.Fatalf("the issue subjects hold %d messages, want %d: a record goes out on its record subject alone, and a plan's record wakes its own issue besides",
+			issueConsumer.NumPending, len(plans))
+	}
+	issueSub, err := js.PullSubscribe("notifications.dispatch.issue.>", "record-issue", natsgo.Bind(bus.Stream, "record-issue"))
+	if err != nil {
+		t.Fatalf("bind to the issue consumer: %v", err)
+	}
+	t.Cleanup(func() { _ = issueSub.Unsubscribe() })
+	wakes, err := issueSub.Fetch(len(plans), natsgo.Context(ctx))
+	if err != nil || len(wakes) != len(plans) {
+		t.Fatalf("fetched %d issue messages, want %d: %v", len(wakes), len(plans), err)
+	}
+	wakeSubject := contracts.DispatchIssueSubject("TT", recordIssueKey, report.TaskDependencyChangedEvent)
+	var woke []int64
+	for _, message := range wakes {
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			t.Fatalf("decode %s: %v", message.Subject, err)
+		}
+		var wake report.TaskDependencyWake
+		if err := json.Unmarshal([]byte(envelope.Payload), &wake); err != nil {
+			t.Fatalf("decode the wake on %s: %v", message.Subject, err)
+		}
+		id := sourceEventID(t, envelope)
+		eventID := "dispatch-" + strconv.FormatInt(id, 10)
+		if message.Subject != wakeSubject || envelope.Topic != wakeSubject || envelope.EventID != eventID ||
+			envelope.DedupeKey != eventID+":dependency:"+recordIssueKey ||
+			wake != (report.TaskDependencyWake{ID: id, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+			t.Fatalf("the issue message on %s is %+v carrying %+v, want the wake of %s in project TT for its plan event",
+				message.Subject, envelope, wake, recordIssueKey)
+		}
+		woke = append(woke, id)
+	}
+	slices.Sort(woke)
+	if !slices.Equal(woke, plans) {
+		t.Fatalf("the issue subjects hold wakes of events %v, want one for each plan event %v", woke, plans)
+	}
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "record-family", FilterSubject: "notifications.dispatch.record.>", AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the record consumer: %v", err)
 	}
-	sub, err := js.PullSubscribe("notifications.dispatch.record.>", "record-family", natsgo.Bind(bus.Stream, "record-family"))
+	sub, err := js.PullSubscribe("notifications.dispatch.record.>", "record-family", natsgo.Bind(testnatsstream.NotificationsStream, "record-family"))
 	if err != nil {
 		t.Fatalf("bind to the record consumer: %v", err)
 	}
@@ -223,9 +249,6 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 			t.Fatalf("the event on %s is %+v, want event %d, a quiet %s of issue %s in project TT at seq 0 that notifies nobody",
 				message.Subject, published, row.id, row.typ, recordIssueKey)
 		}
-		// A reader of the bus that builds the envelope from the event as it carries it (Envelope),
-		// as the event store's dispatch-outbox route does, gets this very message on this subject
-		// alone.
 		var carried model.Event
 		if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
 			t.Fatalf("decode the event of %s as a model.Event: %v", message.Subject, err)
@@ -260,9 +283,6 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	}
 }
 
-// holdRecordFixture writes the events captured under -update to the record fixture name,
-// indented, and otherwise requires the committed fixture to hold the same events but for each
-// event's id and created_at.
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
@@ -302,10 +322,6 @@ func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	}
 }
 
-// A row no issue owns whose payload has a record's shape, naming an issue Dispatch holds, is no
-// record unless its type is one of model.RecordEventTypes: the outbox reads it as every other
-// ownerless row, and settles it with no destination and no back-off, so nothing reaches the
-// record family.
 func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -340,13 +356,8 @@ func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 	}
 }
 
-// A record row a batch holds in flight is read by no batch beside it: its lane key, the record
-// lane prefix and its id, is one of the owners that batch took, and the read leaves it alone until
-// the lane is given back, so the row is sent once.
 func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 	t.Parallel()
-	// A row never tried is read through readBatchSQL's fresh part, and a row already backed off
-	// and due again through its retried part: each part leaves a row whose lane is in flight alone.
 	for _, tc := range []struct {
 		name      string
 		backedOff bool
@@ -412,8 +423,86 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 	}
 }
 
-// A step.recorded's changed carries the names the store writes (workflowstore), which the outbox's
-// module may not import, so stepSummary spells them itself: this holds its spelling to the store's.
+// A plan.recorded that no issue owns wakes the issue its payload names, with one wake that carries
+// the record's own event id. An event that issue owns, read in the same batch, wakes the issue's
+// dependents but never the issue itself, though the batch's dependency read answers that issue as
+// a target of the record beside it (readTaskDependentIssues, resolveDestinations).
+func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, recordIssueKey, nil)
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:TT"}
+	written := appendEvents(t, database, broker,
+		model.Event{Type: model.PlanRecordedEventType, Actor: actor, Payload: model.PlanRecordedEventPayload{
+			PlanRecord: model.PlanRecord{ID: recordPlanID, Issue: recordIssueKey, Generation: 1, Source: "default",
+				Tasks: []model.PlanTask{{ID: "default", Steps: []string{"implement"}}}},
+			Changed: []string{"issue", "generation", "source", "tasks"},
+		}},
+		model.Event{IssueKey: new(recordIssueKey), Type: report.TaskChangedEvent, Actor: actor, Payload: report.TaskChanged{Task: "default"}},
+	)
+	plan, owned := written[0], written[1]
+	if plan.IssueKey != nil || owned.IssueKey == nil || *owned.IssueKey != recordIssueKey {
+		t.Fatalf("appended %+v and %+v, want a plan record no issue owns and an event %s owns", plan, owned, recordIssueKey)
+	}
+	deps := Deps{Store: database}
+	deps.lanes = newLanes(func() {})
+	pending, stopped, _, err := readBatch(ctx, deps)
+	if err != nil || stopped {
+		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
+	}
+	batch := make(map[int64]*batchEvent, len(pending))
+	read := make([]*batchEvent, 0, len(pending))
+	var ids []int64
+	for _, item := range pending {
+		event := &batchEvent{pendingEvent: item}
+		batch[item.event.ID] = event
+		read = append(read, event)
+		ids = append(ids, item.event.ID)
+	}
+	if batch[plan.ID] == nil || batch[owned.ID] == nil {
+		t.Fatalf("the batch read events %v, want plan record %d and event %d in the one batch", ids, plan.ID, owned.ID)
+	}
+	if err := resolveDestinations(ctx, deps, read); err != nil {
+		t.Fatalf("resolve the batch's destinations: %v", err)
+	}
+	wake := contracts.DispatchIssueSubject("TT", recordIssueKey, report.TaskDependencyChangedEvent)
+	wakesOf := func(event *batchEvent) []contracts.Envelope {
+		t.Helper()
+		if event.resolveErr != nil || len(event.destinationsOf) == 0 {
+			t.Fatalf("event %d resolved to %d destinations with %v, want its destinations whole",
+				event.event.ID, len(event.destinationsOf), event.resolveErr)
+		}
+		var wakes []contracts.Envelope
+		for _, to := range event.destinationsOf {
+			if to.subject != wake {
+				continue
+			}
+			if to.envelope == nil {
+				t.Fatalf("event %d has a wake on %s with no envelope", event.event.ID, wake)
+			}
+			wakes = append(wakes, *to.envelope)
+		}
+		return wakes
+	}
+	eventID := "dispatch-" + strconv.FormatInt(plan.ID, 10)
+	planWakes := wakesOf(batch[plan.ID])
+	if len(planWakes) != 1 || planWakes[0].Topic != wake || planWakes[0].EventID != eventID ||
+		planWakes[0].SourceEventID != strconv.FormatInt(plan.ID, 10) || planWakes[0].DedupeKey != eventID+":dependency:"+recordIssueKey {
+		t.Fatalf("plan record %d has wakes %+v, want one on %s from %s, deduplicated as %s:dependency:%s",
+			plan.ID, planWakes, wake, eventID, eventID, recordIssueKey)
+	}
+	var carried report.TaskDependencyWake
+	if err := json.Unmarshal([]byte(planWakes[0].Payload), &carried); err != nil ||
+		carried != (report.TaskDependencyWake{ID: plan.ID, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+		t.Fatalf("plan record %d's wake carries %+v (%v), want plan record %d waking %s of TT", plan.ID, carried, err, plan.ID, recordIssueKey)
+	}
+	if woke := wakesOf(batch[owned.ID]); len(woke) != 0 {
+		t.Fatalf("event %d, which %s owns, wakes %s itself: %+v", owned.ID, recordIssueKey, recordIssueKey, woke)
+	}
+}
+
 func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -433,10 +522,6 @@ func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	}
 }
 
-// envelope builds no envelope for a record row whose type is no record type
-// (model.RecordEventTypes), whatever readBatchSQL's join gave it: such a row would otherwise go out
-// on the record family under a type no reader of it expects. A row of a record type is built, on
-// its record subject.
 func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
 	record := &recordIssue{key: recordIssueKey, project: "TT"}

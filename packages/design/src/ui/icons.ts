@@ -1,7 +1,3 @@
-// The icon set: 16 px, a 1.5 px stroke, each icon the path data of a 16-unit box. The first icons
-// are INFRA-6758's (packages/dispatch/web/src/components/design-controls.tsx on its foundation
-// branch), each circle written as two arcs.
-
 const RING_6 = "M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0";
 const RING_5_5 = "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0";
 
@@ -20,12 +16,11 @@ export const ICONS = {
     "M6.4 5.6h4.8a.8.8 0 0 1 .8.8v6.4a.8.8 0 0 1-.8.8H6.4a.8.8 0 0 1-.8-.8V6.4a.8.8 0 0 1 .8-.8Z",
     "M4 10.4h-.8a.8.8 0 0 1-.8-.8V3.2a.8.8 0 0 1 .8-.8h6.4a.8.8 0 0 1 .8.8V4",
   ],
+  "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;
 
 export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
-/** The stroke of an icon drawn as dots, wider so a dot reads at 16 px; every other icon's is
- *  1.5. */
 export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };

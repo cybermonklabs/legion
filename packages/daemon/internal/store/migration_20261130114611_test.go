@@ -10,20 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimStartWorkVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimStartWorkVersion = 20261130114611
 
-// claimStartWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const claimStartWorkRelease = "the release that keeps the work of a claim's start with the claim"
 
-// 20261130114611 adds claims.start_phase and claims.start_generation at their defaults, the empty
-// phase and 0. Its way back, the last paragraph of the migration's header (migrations.WayBack),
-// drops both columns and deletes the migration's version row, so the store is as it stood before
-// the migration, every other column and every claim kept; the roll-forward's Migrate applies the
-// file again and adds both columns again at their defaults. The negative control is the store
-// before the migration, whose claims hold neither column.
 func TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,7 +35,7 @@ func TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.
 	launching := tmuxClaim(token)
 	launching.State, launching.Generation, launching.Locator = supervise.StateLaunching, 2, nil
 	launching.Start = supervise.StartWork{Phase: phase.Implementing, Generation: 2}
-	if err := store.PutClaim(ctx, launching); err != nil {
+	if _, err := store.PutClaim(ctx, launching); err != nil {
 		t.Fatalf("put the launching claim: %v", err)
 	}
 	const start = `select start_phase || ' ' || start_generation::text from claims order by token`

@@ -19,8 +19,6 @@ const (
 	tokenInfoLogin  = `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
 )
 
-// readLoginScopes and fullLoginScopes are the two logins' declared scopes as MintRequest carries
-// them, whole scope URLs (policy.Secret.ScopeURLs).
 var (
 	readLoginScopes = scopeURLs("cloud-platform.read-only", "userinfo.email")
 	fullLoginScopes = scopeURLs("cloud-platform", "userinfo.email")
@@ -34,8 +32,6 @@ func scopeURLs(names ...string) []string {
 	return urls
 }
 
-// tokenInfoFixture is a captured tokeninfo answer (testdata/google-tokeninfo), with change applied
-// to its fields.
 func tokenInfoFixture(t *testing.T, file string, change func(map[string]any)) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "google-tokeninfo", file))
@@ -56,10 +52,6 @@ func tokenInfoFixture(t *testing.T, file string, change func(map[string]any)) []
 	return answer
 }
 
-// tokenInfoStand is Google's token endpoint at /token, which mints tokenInfoMinted, and its
-// tokeninfo endpoint at /tokeninfo, which answers status and body for that token and counts each
-// call; a tokeninfo call that carries any other token, or the token anywhere but its form body,
-// fails the test.
 func tokenInfoStand(t *testing.T, status int, body []byte, calls *atomic.Int64) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -91,14 +83,6 @@ func mintChecked(t *testing.T, server *httptest.Server, scopes []string, owner s
 	})
 }
 
-// TestGoogleLoginMintChecksEachTokenAgainstTheDeclaredScopesAndTheOwner: a google-login secret that
-// declares its scopes is a person's login, and a refresh token can carry more than the consent the
-// person gave for it (Google merges earlier grants into one consent), so every token minted from
-// it is read back at tokeninfo before it is released. A token whose scopes are not exactly the
-// declared ones, or whose account is not the secret's owner, is refused and released to nobody;
-// the planted extra cloud-platform on a read login is the case the read login exists to refuse.
-// Google's alias email counts as userinfo.email, and openid, which reaches no API, may ride along
-// with a declared userinfo scope and with nothing else.
 func TestGoogleLoginMintChecksEachTokenAgainstTheDeclaredScopesAndTheOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -171,9 +155,6 @@ func TestGoogleLoginMintChecksEachTokenAgainstTheDeclaredScopesAndTheOwner(t *te
 	}
 }
 
-// TestGoogleLoginMintOfALoginThatDeclaresNoScopesAsksNoTokenInfo: a google-login secret with no
-// scopes tag declares nothing to check a token against, so its mint makes the one refresh call it
-// always made and releases the token, whatever account the secret's owner names.
 func TestGoogleLoginMintOfALoginThatDeclaresNoScopesAsksNoTokenInfo(t *testing.T) {
 	var calls atomic.Int64
 	server := tokenInfoStand(t, http.StatusOK, tokenInfoFixture(t, "full-login.json", nil), &calls)
@@ -183,10 +164,6 @@ func TestGoogleLoginMintOfALoginThatDeclaresNoScopesAsksNoTokenInfo(t *testing.T
 	}
 }
 
-// TestGoogleLoginMintNamesATokenInfoFailureAsUpstream: tokeninfo failing to describe a token Google
-// has just minted is Google's failure, not the login's, whatever status it answers, so the broker's
-// operator is pointed at Google and the login's owner is not told to sign in again; the token is
-// released to nobody, since nothing has shown it is the one the person consented to.
 func TestGoogleLoginMintNamesATokenInfoFailureAsUpstream(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

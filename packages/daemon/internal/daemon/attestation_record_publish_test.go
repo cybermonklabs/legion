@@ -23,12 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// attestationIssue is the issue whose attestations these tests publish.
 var attestationIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 	Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
 
-// testerAttestation is the attestation the tester's run raised by entry writes on its own task,
-// every field set: what the completion of that run writes (workflowcore's saveEvidence).
 func testerAttestation(run record.Run, entry int64) record.Attestation {
 	return record.Attestation{Issue: attestationIssue.Key, Generation: attestationIssue.Generation, Task: run.Ref.Task().String(),
 		Attester: run.Ref.Task().String(), Position: run.Ref.Place().Place, Entry: entry, Attempt: 2,
@@ -36,7 +33,6 @@ func testerAttestation(run record.Run, entry int64) record.Attestation {
 		Verdict: "pass", Report: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}
 }
 
-// queuedAttestations is each attestation_record row of the issue, in the order queued.
 func queuedAttestations(t *testing.T, pool *store.Pool) []record.OutboxRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -61,14 +57,6 @@ func queuedAttestations(t *testing.T, pool *store.Pool) []record.OutboxRow {
 	return queued
 }
 
-// A completion that writes an attestation reaches Dispatch with every field: the store's write
-// (record.Store.PutAttestation, the write the completion makes) queues one attestation_record row
-// naming the tester's run's step record, the run its start raised the attestation's entry on, and
-// the outbox's run of that row sends Dispatch, through the daemon's real HTTP client, one PUT under
-// the attestation's key whose body carries every field of the attestation and the daemon's session.
-// A second write of a lower attempt, which the store keeps out, queues nothing more. Every field of
-// the record either keys the route or is a member of the body, so a field added to the record and
-// dropped on the way fails here.
 func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -158,10 +146,6 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	}
 }
 
-// An attestation whose attester's step raised no run of its entry still lets its completion commit:
-// the row is queued naming no step record, and its publication ends it with no write and as a
-// refusal no retry changes, so the line that says Dispatch does not hold the attestation stands for
-// it. The control is the same row naming a step, which the publication sends.
 func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -207,7 +191,6 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	}
 }
 
-// attestationDispatch is the step record stand-in that also takes attestations.
 type attestationDispatch struct {
 	*stepRecordDispatch
 	taken []dispatch.AttestationWrite

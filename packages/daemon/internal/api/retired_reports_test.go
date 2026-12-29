@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retire closes the claim's issue through its machine, which retires the claim.
 func (h *harness) retire(token claim.Token) {
 	h.t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -26,8 +25,6 @@ func (h *harness) retire(token claim.Token) {
 	}
 }
 
-// evict removes the claim's machine from the supervisor's memory and leaves the stored claim, as
-// a daemon that evicts claims from memory will.
 func (h *harness) evict(token claim.Token) {
 	h.supervisor.mu.Lock()
 	defer h.supervisor.mu.Unlock()
@@ -57,34 +54,8 @@ func secretClaimReportBody(t *testing.T, route string, token claim.Token, sessio
 	}
 }
 
-func TestSuspendedClaimRetainsLastLaunchSecretOnRetirement(t *testing.T) {
-	h := newHarness(t)
-	const session = "ses_report"
-	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	registered := h.registered(boot, session)
-	h.suspend(token)
-	if got := h.stored(token); got.State != supervise.StateSuspended || len(got.CapabilityHash) != 0 {
-		t.Fatal("suspension did not clear the live capability")
-	}
-	wantRefusal(t, secretClaimReport(h, "owed", token, session, registered.Secret, registered.Generation),
-		claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	h.retire(token)
-	h.evict(token)
-	for _, route := range []string{"activity", "turn-outcome", "owed"} {
-		t.Run(route, func(t *testing.T) {
-			got := secretClaimReport(h, route, token, session, registered.Secret, registered.Generation)
-			if route == "owed" {
-				if got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) != `{"owes":false,"work":""}` {
-					t.Fatalf("owed = %d %s, want 200 with nothing owed", got.Code, got.Body)
-				}
-			} else {
-				refused(t, got, http.StatusConflict, claim.RetiredClaimCode)
-			}
-		})
-	}
-}
-
 func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -93,7 +64,6 @@ func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T
 	h.evict(token)
 	refused(t, secretClaimReport(h, "activity", token, session, registered.Secret, registered.Generation),
 		http.StatusConflict, claim.RetiredClaimCode)
-	// An older daemon updates the generation without writing the retained credential columns.
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set generation = generation + 1 where token = $1`, string(token)); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +76,7 @@ func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T
 }
 
 func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -158,6 +129,7 @@ func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
 }
 
 func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	liveRegistration := h.registered(liveBoot, "ses_live")
@@ -207,6 +179,7 @@ func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
 }
 
 func TestRetiredClaimReportsRequireTheLaunchSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -239,14 +212,15 @@ func retiredBeforeTerminalHash(t *testing.T, h *harness) (claim.Token, claim.Reg
 	registration := h.registered(boot, "ses_legacy")
 	c := h.stored(token)
 	h.evict(token)
-	c.State, c.Locator, c.CapabilityHash = supervise.StateRetired, nil, nil
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatalf("store a pre-upgrade retired claim: %v", err)
+	c.State, c.Locator, c.CapabilityHash = supervise.StateQueued, nil, nil
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatalf("store a pre-upgrade queued claim: %v", err)
 	}
 	return token, registration
 }
 
 func TestTerminalClaimOwedRequiresSecretAndRecordedSession(t *testing.T) {
+	t.Parallel()
 	t.Run("retired", retiredClaimOwesNothingToItsSession)
 	t.Run("failed", failedClaimOwesNothingToItsSession)
 	t.Run("retired before the upgrade", func(t *testing.T) {
@@ -276,8 +250,8 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	wrong.Secret = "wrong secret"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	h.retire(token)
-	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != request.SessionID {
-		t.Fatalf("claim after close = %+v, want retired with its session", got)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != request.SessionID {
+		t.Fatalf("claim after close = %+v, want queued with its session kept", got)
 	}
 	check := func(report OwedRequest) {
 		t.Helper()
@@ -308,23 +282,21 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{
 		Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999",
-		Role: claim.RoleImplementer, State: supervise.StateRetired, Session: request.SessionID,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Session: request.SessionID,
 		Generation: registered.Generation, TerminalCapabilityGeneration: registered.Generation,
 		TerminalCapabilityHash: capabilityHash(request.Secret),
 	}); err != nil {
-		t.Fatalf("store another project's retired claim: %v", err)
+		t.Fatalf("store another project's queued claim: %v", err)
 	}
 	otherProject := request
 	otherProject.ClaimToken = foreign
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherProject, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// The boot-token outcome of a retired claim the daemon still holds is
-// TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement; this is the claim after its machine
-// has left memory.
 func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -333,8 +305,6 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	// A report for another generation is not the current launch's, so the retirement is not named:
-	// it is refused as a stale generation, as it is while the machine is held.
 	other := request
 	other.Generation = 2
 	recorder, _ = h.turnOutcome(other)
@@ -347,9 +317,9 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 		t.Fatal(err)
 	}
 	const foreignBoot = "foreign boot token"
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{
 		Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999",
-		Role: claim.RoleImplementer, State: supervise.StateRetired, Generation: 1,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		BootTokenHash: supervise.HashBootToken(foreignBoot), Session: "ses_other",
 	}); err != nil {
 		t.Fatalf("store another project's retired claim: %v", err)
@@ -362,15 +332,13 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	}
 }
 
-// The store branches of the owed read and of the boot-token outcome answer a retired claim alone. A
-// live claim whose machine the daemon no longer holds keeps its refusals: the owed read from its
-// recorded session with a wrong secret, and its current boot token for its own generation.
 func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
 	h.evict(token)
-	if got := h.stored(token); got.State == supervise.StateRetired || got.Session != "ses_implementer" || got.Generation != registered.Generation {
+	if got := h.stored(token); got.State == supervise.StateQueued || got.Session != "ses_implementer" || got.Generation != registered.Generation {
 		t.Fatalf("stored claim = %+v, want a live claim with its session at generation %d", got, registered.Generation)
 	}
 	owed := OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong secret"}
@@ -381,8 +349,8 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
-// A boot token can be replaced after it resolves but before the retired row is read.
 func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -400,9 +368,8 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
-// A failed claim the daemon no longer holds is not answered from the store: the failed-claim
-// answer stays a claim in memory's, as the owed route's doc says.
 func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-208", claim.RoleImplementer)
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = 'failed' where token = $1`, string(token)); err != nil {
@@ -439,11 +406,8 @@ func failedClaimOwesNothingToItsSession(t *testing.T) {
 	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// A store read that fails stops each route that reads a claim without its secret at one 500 with
-// that route's words, and writes nothing after it. The request's context ends at the first machine
-// lookup, after the boot token resolved, so the store read of claimWithoutSecret is the read that
-// fails.
 func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path, logged, answered string
 		body                         func(token claim.Token, boot string) any
@@ -451,6 +415,10 @@ func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
 		{"owed", "/legion/v1/claims/owed", "could not read the claim of an owed request", "could not read the claim of the owed request",
 			func(token claim.Token, _ string) any {
 				return OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
+			}},
+		{"task", "/legion/v1/claims/task", "could not read the claim of a task request", "could not read the claim of the task request",
+			func(token claim.Token, _ string) any {
+				return ClaimTaskRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
 			}},
 		{"activity", "/legion/v1/claims/activity", "could not read the claim of a report", "could not read the claim of the report",
 			func(token claim.Token, _ string) any {

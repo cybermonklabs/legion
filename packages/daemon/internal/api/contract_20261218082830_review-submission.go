@@ -7,7 +7,7 @@ import (
 )
 
 // 20261218082830 review-submission: a role submits its review through the daemon, which records
-// whose review it is, so no review body carries a Legion footer and none is read. `POST
+// whose review it is and decides from that record, never from a review body's Legion footer. `POST
 // /legion/v1/reviews/submit` takes `api.ReviewSubmitRequest` (`grantId`; `event`, one of
 // `approve`, `request_changes` and `comment`; `body`, required but for an approval; `comments`,
 // optional inline findings, each `path`, `line`, `side` (`LEFT` or `RIGHT`, optional) and `body`;
@@ -52,10 +52,6 @@ func init() {
 	})
 }
 
-// SubmittedReviewView is one review the daemon submitted for a claim of the issue
-// (record.SubmittedReview): the pull request, GitHub's review id, the event, the head the review
-// was posted at, the claim and the session that claim registered, the entry the claim served, and
-// when GitHub took it (the time the daemon recorded it, where GitHub gave none).
 type SubmittedReviewView struct {
 	Repo        string             `json:"repo"`
 	Number      int                `json:"number"`
@@ -66,20 +62,6 @@ type SubmittedReviewView struct {
 	Session     string             `json:"session"`
 	Entry       int64              `json:"entry"`
 	SubmittedAt time.Time          `json:"submittedAt"`
-}
-
-// SubmittedReviewViewsOf is reviews as the issue record serves them, in their order, nil for none.
-func SubmittedReviewViewsOf(reviews []record.SubmittedReview) []SubmittedReviewView {
-	var views []SubmittedReviewView
-	for _, review := range reviews {
-		at := review.SubmittedAt
-		if at.IsZero() {
-			at = review.RecordedAt
-		}
-		views = append(views, SubmittedReviewView{Repo: review.Repo, Number: review.Number, ReviewID: review.ReviewID, Event: review.Event,
-			Head: review.Head, Claim: string(review.Claim), Session: review.Session, Entry: review.Entry, SubmittedAt: at.UTC()})
-	}
-	return views
 }
 
 func withoutSubmittedReviews(issue Issue) (Issue, bool) {

@@ -1,39 +1,67 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// planRoleReader is the daemon's one read of a role an owner's plan defines: the role named role
-// of the plan in force of issue (record.Store.PlanRoleOf, at the issue's current generation), and
-// whether that plan defines one. The store kept the role when the version that defines it was
-// taken, so a launch never waits on Dispatch.
 type planRoleReader func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error)
 
-// of is read's answer for role on issue where a plan can define the role, and no role where none
-// can: a role of Legion's, which no plan takes, a claim of no issue, and a nil read, which reads
-// nothing. It is the one guard of every read of a role of a plan (resolveClaimRole,
-// readPodPlanRoles).
 func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-	if read == nil || issue == "" || stepplan.IsLegionName(string(role)) {
+	if issue == "" || stepplan.IsLegionName(string(role)) {
+		return record.PlanRole{}, false, nil
+	}
+	if definition, ok := api.OperatorRepositoryRole(ctx, issue, role); ok {
+		return repositoryPlanRole(issue, definition), true, nil
+	}
+	if read == nil {
 		return record.PlanRole{}, false, nil
 	}
 	return read(ctx, issue, role)
 }
 
-// planRoleOf is planRoleOnPool over st's pool, as the supervisor's predicates read
-// a record (launchVariants). No store, a supervisor a test builds without one, gives the nil
-// reader, which reads no plan (planRoleReader.of).
+func repositoryPlanRole(issue string, definition stepplan.PlanRole) record.PlanRole {
+	return record.PlanRole{Issue: issue, Role: definition.Name, Type: definition.Type, Model: definition.Model, Prompt: definition.Prompt}
+}
+
+func (read planRoleReader) withRepositoryRoles(project string, deployment stepplan.Deployment,
+	roles func(context.Context, string, []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)) planRoleReader {
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		stored, found, err := read.of(ctx, issue, role)
+		if found || err != nil || !claim.KeyOfProject(project, issue) || !claim.IsPlanRoleName(role) {
+			return stored, found, err
+		}
+		definitions, refusals, err := roles(ctx, issue, []string{string(role)})
+		if err != nil {
+			return record.PlanRole{}, false, err
+		}
+		if refusal, found := refusals[string(role)]; found {
+			return record.PlanRole{}, false, fmt.Errorf("repository role %s of %s: %s", role, issue, refusal.Reason)
+		}
+		for _, definition := range definitions {
+			if definition.Name != string(role) {
+				continue
+			}
+			if !deployment.Lists(definition.Model) {
+				return record.PlanRole{}, false, fmt.Errorf("repository role %s of %s requests an unavailable model %q", role, issue, definition.Model)
+			}
+			return repositoryPlanRole(issue, definition), true, nil
+		}
+		return record.PlanRole{}, false, nil
+	}
+}
+
 func planRoleOf(st *store.Store) planRoleReader {
 	if st == nil {
 		return nil
@@ -41,8 +69,6 @@ func planRoleOf(st *store.Store) planRoleReader {
 	return planRoleOnPool(st.Pool())
 }
 
-// planRoleOnPool reads through the caller's pool, in a read-only transaction of its own.
-// The outbox uses its pool rather than opening a second store connection.
 func planRoleOnPool(pool *store.Pool) planRoleReader {
 	records := record.NewStore()
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
@@ -57,15 +83,6 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 	}
 }
 
-// claimRole is what a claim's role is on its issue, resolved once (resolveClaimRole) for
-// everything a launch derives from it: its type, its model and its harness (def), whose
-// definition the name takes (source: Legion's or the issue's plan's, by stepplan.SourceOf), the
-// plan's prompt for a role of the plan, the App it acts as (appauth.AppRoleFor), and commits,
-// whether the role commits in its phase (stepplan.Deployment.CommitsInPhase), by the role of the
-// name the plan in force of the issue defines, else Legion's: a review role commits nothing in its
-// phase, is given the commits it reviews (specs.reviewCommits) and, on the daemon's host, its
-// review environment (specs.reviewerEnvironment). A role nobody defines resolves with source
-// SourceNone and no App, and its launch is refused (specs.rolePromptPaths).
 type claimRole struct {
 	def     stepplan.RoleDef
 	source  stepplan.Source
@@ -74,11 +91,6 @@ type claimRole struct {
 	commits bool
 }
 
-// resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
-// identity and its addressing read. The plan is read once, through read, and only for a role that
-// is none of Legion's on a claim of an issue; a nil read reads none. Whose definition the name
-// takes is stepplan.RoleOf's, on the harness backendFor names; a role of a plan runs on Oh My Pi
-// whatever backendFor says of its name.
 func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(claim.Role) runtime.Backend,
 	issue string, role claim.Role) (claimRole, error) {
 	var planned *stepplan.PlanRole
@@ -112,14 +124,17 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 	return resolved, nil
 }
 
-// roleApps is what every reader of a claim's App asks (appauth.RoleApps): read, the reader of a
-// role of a plan, read for the role's type (planRoleReader.of, so a nil read reads none), so a role
-// of an issue's plan acts as the App of its type. The boot builds it once, over the store it opened
-// (run's claimApps), and hands it to the runtime it builds (openSupervision), whose gh credential
-// and each walk's memo of bundles read it; a launch builds it from the same parts for its role
-// identities (specs.roleIdentities).
 func roleApps(read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		if role == claim.RoleRetro {
+			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
+		}
+		if task, exact := taskLaunchFrom(ctx); exact && cmp.Or(task.WorkerIssue, task.Snapshot.Issue) == issue {
+			d := task.Definition
+			if d.Role == string(role) && d.RolePrompt != nil {
+				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
+			}
+		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {
 			return appauth.Planned{}, err
@@ -128,19 +143,6 @@ func roleApps(read planRoleReader) appauth.RoleApps {
 	}}
 }
 
-// roleCommits is the daemon's one reader of whether a role commits in its phase on an issue, and so
-// of whether it reviews a recorded head (stepplan.RoleCommits): d's policy over Legion's roles
-// (config.Config.Deployment) with the role of the name the plan in force of the issue defines, read
-// through read (planRoleReader.of: no read for a role of Legion's, a claim of no issue, or a nil
-// read), as the plan decides every other part of the role (resolveClaimRole). A plan's role of
-// type review is then a review role, and a plan's role of any other type commits in its phase. The
-// boot builds
-// one over its reader of the store (openSupervision) and shares it: each claim's machine
-// (supervise.Deps.RoleCommits), which hands the runtime its answer in the spec of each launch
-// (runtime.SpawnSpec.PhaseCommits), and the outbox's held messages, read once for each attempt
-// (mergeForwardMessage, conflictRoleMessage, heldMessage.reviews). The launch and the pod-update
-// walk read the plan's role once of their own (resolveClaimRole, supervision.readPodPlanRoles) and
-// ask d's rule of it (stepplan.Deployment.CommitsInPhase).
 func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
 	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
 		row, found, err := read.of(ctx, issue, role)

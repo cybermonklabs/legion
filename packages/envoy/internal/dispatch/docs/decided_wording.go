@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -158,7 +159,7 @@ func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner st
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -273,23 +274,38 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	})
 	planned := make([]string, 0, len(restored))
 	answers := make([]*string, 0, len(restored))
-	steps := make([]WriteStep, 0, 2*len(restored))
+	steps := make([]writequeue.Step, 0, 2*len(restored))
 	for _, wording := range restored {
 		planned = append(planned, wording.ask)
 		answers = append(answers, wording.answerText)
+		// The restored ask as the row leaves it: its restored wording, the answer the decision
+		// was given on, which the restore leaves as it is, and the block a document holds it as,
+		// which the plan read with the wording (decidedWordingPlan). Whether that document still
+		// holds the block decides what each of the ask's own indexes reads of that text
+		// (refs.AskIndexedText, refs.AskBlockHeld): a decided wording restored into a block
+		// the document holds is the block's question, which the document indexes, so the ask
+		// writes no reference of its own and only its answer's part pairs links; one whose block
+		// a person took out of the document is read whole.
+		ask := model.Ask{
+			ID:              wording.ask,
+			BlockID:         wording.block,
+			BlockArtifactID: wording.document,
+			Question:        wording.wording.Question,
+			Options:         wording.wording.Options,
+			Answer:          wording.answer,
+		}
+		held, err := refs.AskBlockHeld(ctx, tx, ask)
+		if err != nil {
+			return nil, err
+		}
+		indexed := refs.AskIndexedText(ask, held)
 		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
-		_, step, err := planAskReferences(ctx, tx, reader, wording.ask, wording.wording.Question)
+		_, step, err := planAskReferences(ctx, tx, reader, ask, indexed)
 		if err != nil {
 			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
 		}
 		steps = append(steps, step)
-		ask := model.Ask{
-			ID:       wording.ask,
-			Question: wording.wording.Question,
-			Options:  wording.wording.Options,
-			Answer:   wording.answer,
-		}
-		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, at)
+		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, indexed, at)
 		if err != nil {
 			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
 		}

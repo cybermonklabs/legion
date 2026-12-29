@@ -8,15 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// gcpKeyName is the Cloud KMS key the GCP store of these tests is on, and awsKeyARN the AWS KMS
-// key the AWS store's settings name (an AWS documentation account's).
 const (
 	gcpKeyName = "projects/example-project/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 	awsKeyARN  = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 )
 
-// storeEnv is one store's configuration in these tests, by its registry ID: its prefix, the
-// variables its registry entry parses, and the settings field that names its key or file.
 type storeEnv struct {
 	prefix        string
 	env           map[string]string
@@ -34,13 +30,8 @@ var storeEnvs = map[string]storeEnv{
 	}, "onepassword_vault", onePasswordVault},
 }
 
-// onePasswordVault is the vault the settings tests name: an id of 1Password's form, no real
-// vault's.
 const onePasswordVault = "vault0000000000000000000aa"
 
-// storeDeps is the Deps fields of the store whose registry ID is id, configured as storeEnvs
-// holds it, as cipherd fills them: SecretsStore, SecretsPrefix and SettingsFields. A store the
-// registry holds and storeEnvs does not fails as UNKNOWN, so a new store gets its row.
 func storeDeps(t *testing.T, id string) api.Deps {
 	t.Helper()
 	e, ok := storeEnvs[id]
@@ -61,7 +52,6 @@ func storeDeps(t *testing.T, id string) api.Deps {
 	return api.Deps{}
 }
 
-// awsSettings is the AWS store's settings fields on the test key (storeDeps).
 func awsSettings(t *testing.T) map[string]string {
 	t.Helper()
 	return storeDeps(t, "aws").SettingsFields

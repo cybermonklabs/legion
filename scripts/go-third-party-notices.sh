@@ -22,14 +22,24 @@ if [ ! -f "$module_dir/go.mod" ]; then
   echo "go-third-party-notices: go-licenses is built from $module_dir, which holds no go.mod" >&2
   exit 1
 fi
-module_sum="$(cksum <"$module_dir/go.mod")"
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-${module_sum%% *}-$go_version-$go_hostos-$go_hostarch"
-tool="$tool_dir/go-licenses"
-if [ ! -x "$tool" ]; then
-  mkdir -p "$tool_dir"
-  GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' \
-    "$go_cmd" -C "$module_dir" build -o "$tool.$$" github.com/google/go-licenses/v2
-  mv -f "$tool.$$" "$tool"
+if [ -n "${GO_LICENSES:-}" ]; then
+  tool=$GO_LICENSES
+  pinned="$(awk '$1 == "github.com/google/go-licenses/v2" { print $2 } $1 == "require" && $2 == "github.com/google/go-licenses/v2" { print $3 }' "$module_dir/go.mod")"
+  built="$("$go_cmd" version -m "$tool" | awk '($1 == "mod" || $1 == "dep") && $2 == "github.com/google/go-licenses/v2" { print $3 }')"
+  if [ -z "$pinned" ] || [ "$built" != "$pinned" ]; then
+    echo "go-third-party-notices: GO_LICENSES is $tool, whose build information names go-licenses ${built:-at no release}, not ${pinned:-the release} $module_dir/go.mod requires" >&2
+    exit 1
+  fi
+else
+  module_sum="$(cksum <"$module_dir/go.mod")"
+  tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-${module_sum%% *}-$go_version-$go_hostos-$go_hostarch"
+  tool="$tool_dir/go-licenses"
+  if [ ! -x "$tool" ]; then
+    mkdir -p "$tool_dir"
+    GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' \
+      "$go_cmd" -C "$module_dir" build -o "$tool.$$" github.com/google/go-licenses/v2
+    mv -f "$tool.$$" "$tool"
+  fi
 fi
 if [ "$1" = --install ]; then
   exit 0
@@ -90,15 +100,18 @@ section() {
 }
 
 embedded_license_dir() {
+  license=${3:-LICENSE}
   dir="$(awk -F "$tab" -v pkg="$1" '$1 == pkg { print $2; exit }' "$scratch/deps.tsv")"
-  if [ -n "$dir" ] && [ ! -s "$dir/LICENSE" ]; then
-    echo "go-third-party-notices: missing license for $2 ($dir/LICENSE)" >&2
+  if [ -n "$dir" ] && [ ! -s "$dir/$license" ]; then
+    echo "go-third-party-notices: missing license for $2 ($dir/$license)" >&2
     return 1
   fi
   printf '%s\n' "$dir"
 }
 ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
 chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
+multipart_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/api \
+  'the discarded-upload multipart reader' artifact_upload_multipart_LICENSE)"
 
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."
@@ -113,6 +126,10 @@ chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natsch
   if [ -n "$chart_dir" ]; then
     section "NATS Helm chart" "Apache-2.0" "$chart_dir/LICENSE" \
       "github.com/nats-io/k8s@f8d578086c4c44d011a5ff5a5285749e8f05f301"
+  fi
+  if [ -n "$multipart_dir" ]; then
+    section "Go mime/multipart and net/textproto, derived in internal/dispatch/api for discarded uploads" \
+      "BSD-3-Clause" "$multipart_dir/artifact_upload_multipart_LICENSE" "go1.27.3"
   fi
   while IFS="$tab" read -r name version licenses path replaced; do
     section "$name@$version" "$licenses" "$path" "$replaced"

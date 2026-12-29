@@ -12,15 +12,8 @@ build_nats_server() {
   GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build -o "$out" github.com/nats-io/nats-server/v2
 }
 
-# require_nats_server is the nats-server's part of a run's prerequisites: it sets the caller's
-# nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to the nats-server nats_envoy's go.mod
-# links, built into the run's own $work/bin (build_nats_server), refused where that module requires
-# another version than nats_version. It fails (exit 1) through the caller's fail when it can put
-# none in place or nats_bin names no executable, and notes the server's version through the
-# caller's note. It reads the caller's work, nats_envoy and nats_version.
 require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
-  # Some proofs need the declared broker before their driver starts.
   case $nats_bin in
     ''|/*) ;;
     *) nats_bin=${TEST_SRCDIR:+$TEST_SRCDIR/}$nats_bin ;;

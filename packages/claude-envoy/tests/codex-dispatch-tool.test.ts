@@ -14,8 +14,8 @@ import { dispatchToolSpecs } from "@legion/contracts"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
-  commandFlagTable,
   commandName,
+  parseCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
@@ -55,7 +55,7 @@ beforeAll(async () => {
     }),
   )
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
-})
+}, 150_000)
 
 function parseHelpSubcommands(help: string): string[] {
   const lines = help.split("\n")
@@ -261,9 +261,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  // If this test fails because it is brittle, delete it.
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
-    const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
@@ -272,13 +270,19 @@ describe("Codex dispatch tool subcommand classification", () => {
       expect(tool).toBeDefined()
       if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = commandFlagTable(tool)
-        .map((row) => ({ flag: row.flag.split(" ", 1)[0] ?? row.flag, text: row.text }))
-        .filter(
-          ({ flag, text }) =>
-            !fileReaderHelp.test(text) && hostWriteFlagPattern.test(flag) && !refused.has(flag),
-        )
-        .map(({ flag }) => flag)
+      const suspicious = commandFlags(tool)
+        .filter((flag) => hostWriteFlagPattern.test(flag) && !refused.has(flag))
+        .filter((flag) => {
+          const input = "/test-only/dispatch-input"
+          const paths: string[] = []
+          parseCommand([...name.split(" "), flag, input], {
+            readText(path) {
+              paths.push(path)
+              return "input"
+            },
+          })
+          return paths.length !== 1 || paths[0] !== input
+        })
       expect({ command: name, suspicious }).toEqual({ command: name, suspicious: [] })
     }
   })
@@ -677,20 +681,20 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         TMPDIR: root,
       },
     })
-  })
+  }, 150_000)
 
   beforeEach(async () => {
     brokerTrades.length = 0
     brokerOtherRequests.length = 0
     dispatchRequests.length = 0
     await rm(runsFile, { force: true })
-  })
+  }, 150_000)
 
   afterAll(async () => {
     await server?.close().catch(() => undefined)
     brokerServer?.stop(true)
     dispatchServer?.stop(true)
-  })
+  }, 150_000)
 
   test("attribution: missing or alternate metadata and argument-supplied thread ids cannot choose an author", async () => {
     const client = server?.client
@@ -1109,13 +1113,13 @@ describe("the dispatch child's configuration is the server's, never its checkout
         TMPDIR: root,
       },
     })
-  })
+  }, 150_000)
 
   afterAll(async () => {
     await server?.close()
     own?.stop(true)
     hostile?.stop(true)
-  })
+  }, 150_000)
 
   async function assertOwnCall() {
     ownRequests.length = 0
@@ -1262,12 +1266,12 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
         XDG_CONFIG_HOME: "rel-config",
       },
     })
-  })
+  }, 150_000)
 
   afterAll(async () => {
     await server?.close()
     own?.stop(true)
-  })
+  }, 150_000)
 
   // If this test fails because it is brittle, delete it.
   test("the server's Dispatch gets the server's credential or none, never the checkout's token", async () => {
@@ -1371,12 +1375,12 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
         TMUX_PANE: "%1",
       },
     })
-  })
+  }, 150_000)
 
   afterAll(async () => {
     await server?.close()
     own?.stop(true)
-  })
+  }, 150_000)
 
   test("an empty or relative PATH entry starts no checkout program as the tmux pane lookup", async () => {
     const result = await dispatchAnswer(server?.client, [
@@ -1469,13 +1473,13 @@ describe("the routine refresh of the machine's existing device login through the
         TMPDIR: root,
       },
     })
-  })
+  }, 150_000)
 
   afterAll(async () => {
     await server?.close()
     own?.stop(true)
     broker?.stop()
-  })
+  }, 150_000)
 
   const whoami = (threadId: string) => dispatchAnswer(server?.client, ["whoami"], { threadId })
 

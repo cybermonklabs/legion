@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -28,15 +29,9 @@ const (
 	documentAnswerChannel    = "dispatch_doc_answer"
 )
 
-// ListenerApplicationPrefix and roomSyncSenderApplicationPrefix begin the application_name of a
-// process's shared LISTEN connection (its pglisten.Hub, which cmd/dispatch dials under this
-// prefix and Service.ProcessID) and of its NOTIFY sender; each is followed by the process's id.
-// The membership query matches the listener's prefix, space included, so the sender
-// ("dispatch-sender ...") is never counted as a member. Postgres truncates an application_name
-// past 63 bytes; the listener's, a 36-byte uuid included, is 54, and the sender's 52.
 const (
-	ListenerApplicationPrefix       = "dispatch-listener "
-	roomSyncSenderApplicationPrefix = "dispatch-sender "
+	ListenerApplicationPrefix       = store.ListenerApplicationPrefix
+	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
 )
 
 const roomSyncMembership = `from pg_stat_activity
@@ -89,20 +84,10 @@ func newRoomSync(service *Service) *roomSync {
 	return &roomSync{service: service, awareness: service.awarenessRelay.received}
 }
 
-// ProcessID is this process's id among the envoy-dispatch processes on its database, minted once
-// when the service is built. cmd/dispatch names the process's listener connection with it, after
-// ListenerApplicationPrefix, which is what makes the process a member (roomSyncMembers).
 func (s *Service) ProcessID() string {
 	return s.processID
 }
 
-// RegisterRoomSync registers every room-sync channel on hub, the process's one shared listener,
-// and returns run, which runs the handlers off it. hub must not be running yet (pglisten.Hub
-// takes no registration once Run starts). run does the handlers' work until ctx ends and returns
-// once every one of them has stopped; the caller runs it beside hub.Run. Notifications the hub
-// hears before run starts wait on their lanes for it. It is per-process by design: it serves the
-// rooms resident in this process, and the hub's connection is this process's membership
-// (roomSyncMembers).
 func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	return newRoomSync(s).register(hub)
 }
@@ -245,6 +230,7 @@ type roomSyncSender struct {
 	turn   chan struct{}
 	conn   *pgx.Conn
 	closed bool
+	sent   *metrics.Counter
 }
 
 func newRoomSyncSender(service *Service) *roomSyncSender {
@@ -254,13 +240,10 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 			return service.store.Pool.Dedicated(ctx, name)
 		},
 		turn: make(chan struct{}, 1),
+		sent: service.metered.syncSends,
 	}
 }
 
-// Notify sends payload on channel through the sender's connection. A send that fails on a
-// connection an earlier send opened is sent once more on a new one: that connection may have
-// died while idle, and the error is the first anyone hears of it. A refusal from Postgres itself
-// (a payload over its limit) keeps the connection and is not retried.
 func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) error {
 	select {
 	case s.turn <- struct{}{}:
@@ -275,6 +258,9 @@ func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) er
 	err := s.send(ctx, channel, payload)
 	if err != nil && reused && s.conn == nil && ctx.Err() == nil {
 		err = s.send(ctx, channel, payload)
+	}
+	if err == nil {
+		countRoomSyncSends(s.sent, channel, 1)
 	}
 	return err
 }
@@ -318,46 +304,117 @@ func (s *roomSyncSender) close() {
 	s.drop()
 }
 
-func announceDocumentHead(room, head, process string) string {
-	return `pg_notify('` + documentHeadChannel + `', json_build_object('r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `)::text), ` +
+func announceDocumentHead(room, head, process, generation string) string {
+	return `pg_notify('` + documentHeadChannel + `', json_build_object(` +
+		`'r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `, 'g', ` + generation + `)::text), ` +
 		`pg_notify('` + documentChangedChannel + `', ` + room + `)`
 }
 
-var announceDocumentChangeStatement = `select ` + announceDocumentHead(
-	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
+const writeRoomStateWhat = "write the document's room state"
 
-func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
+var announceDocumentReplacementStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, generation, head) values ($1, 1, $4::bigint)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head
+		returning generation, head
+	)
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from state`
+
+func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64, processID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		queueAnnounceDocumentChange(b, room, processID)
+		queueAnnounceDocumentReplacement(b, room, head, processID)
 		return nil
 	})
 }
 
-func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
-	b.Queue("announce the document's change", announceDocumentChangeStatement, room, room, processID)
+func queueAnnounceDocumentReplacement(b *store.WriteBatch, room string, head int64, processID string) {
+	b.Queue(writeRoomStateWhat+" and announce the replaced history",
+		announceDocumentReplacementStatement, room, room, processID, head)
 }
 
-const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+var announceRoomStateStatement = `
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from doc_room_state as state where state.artifact_id = $1`
 
-// AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx deletes (api's removeArtifact, the removal of an untouched document) or
-// that tx just retired (RetireDocument), whose mark keeps its row and refuses its socket. The
-// removal's transaction is package api's, so this is the seam it sends through: a package
-// function taking that transaction, as other document work a route runs inside its own
-// transaction is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and
-// no state of this process, which is what the API interface's methods are for. The notification
-// is a write (write): queued on ctx's ledger when the caller joined one, so it goes in the
-// transaction's write phase in the order the caller made it, beside the removal's own writes.
-//
-// Inside that transaction, for the first of the two reasons announceDocumentChange gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a removal
-// refused, or one whose commit failed, closes nobody's room - nothing announces the removal of a
-// document whose row is still live.
-//
-// The removing process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the removal closes its own
-// room after the commit anyway (Service.Evict), which is the ordering the person at that process
-// is owed. Whichever close runs second finds the name holding no room and closes nothing.
-func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
+func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) error {
+	return writeExec(ctx, tx, "announce the document's room state", announceRoomStateStatement, room, room, processID)
+}
+
+const announceDocumentRemovedStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, removed, removed_at) values ($2::uuid, true, now())
+		on conflict (artifact_id) do update set removed = true, removed_at = now()
+	), stale as (
+		delete from doc_room_state
+		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2::uuid
+	)
+	select pg_notify('` + documentRemovedChannel + `', $1::text)`
+
+const announceDocumentRetiredStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+
+func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSyncSends, error) {
+	return announceOnRemovedChannel(ctx, tx, writeRoomStateWhat+" and announce the document's removal", announceDocumentRemovedStatement, artifactID, artifactID)
+}
+
+func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSyncSends, error) {
+	return announceOnRemovedChannel(ctx, tx, "announce the document's retirement", announceDocumentRetiredStatement, artifactID)
+}
+
+func announceOnRemovedChannel(ctx context.Context, tx pgx.Tx, what, statement string, args ...any) (RoomSyncSends, error) {
+	if err := writeExec(ctx, tx, what, statement, args...); err != nil {
+		return RoomSyncSends{}, err
+	}
+	if noteRoomSyncSends(ctx, tx, documentRemovedChannel, 1) {
+		return RoomSyncSends{}, nil
+	}
+	return RoomSyncSends{removed: 1}, nil
+}
+
+// RoomSyncSends is what a transaction no ledger knows sent to the other processes' rooms
+// (AnnounceDocumentRemoved), for its writer to count once that transaction's commit has returned
+// (Service.CountRoomSyncSends): Postgres delivers a transaction's notifications at its commit and
+// drops them at its rollback. A ledger's commit counts the sends of the transaction it knows, so
+// such a transaction is handed the zero value, which counts nothing.
+type RoomSyncSends struct {
+	removed int
+}
+
+// CountRoomSyncSends counts sent in the service's room-sync counter (roomMetrics.syncSends).
+func (s *Service) CountRoomSyncSends(sent RoomSyncSends) {
+	countRoomSyncSends(s.metered.syncSends, documentRemovedChannel, sent.removed)
+}
+
+func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) bool {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || tx == nil || !ledger.knows(tx) {
+		return false
+	}
+	ledger.noteRoomSyncSends(channel, n)
+	return true
+}
+
+func (l *Ledger) knows(tx pgx.Tx) bool {
+	if l.writes == nil {
+		return l.tx == tx || l.ownTx
+	}
+	return l.tx == tx || l.writes.Tx() == tx
+}
+
+func (l *Ledger) noteRoomSyncSends(channel string, n int) {
+	if l.roomSyncSends == nil {
+		l.roomSyncSends = make(map[string]int)
+	}
+	l.roomSyncSends[channel] += n
+}
+
+func noteDocumentChanges(ctx context.Context, tx pgx.Tx, documents int) {
+	noteRoomSyncSends(ctx, tx, documentHeadChannel, documents)
+	noteRoomSyncSends(ctx, tx, documentChangedChannel, documents)
+}
+
+func (p *PgVersioned) countDocumentChange() {
+	counter := p.roomSyncSends.Load()
+	countRoomSyncSends(counter, documentHeadChannel, 1)
+	countRoomSyncSends(counter, documentChangedChannel, 1)
 }

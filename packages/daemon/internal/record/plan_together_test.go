@@ -14,25 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A step that runs together with the step before it keeps that mark in the store (PlanStep.Together,
-// plan_steps.together): PutPlan writes it, Plan and PlanStepsOf read it back, a carry copies it
-// with where each task stands and without, and the steps the record names (NamedSteps) print as
-// the plan gave them (plan.Written) while each keeps its own place. A step row written in the
-// columns of the release before, which names no mark, reads as not joined, and a write that marks
-// the first step of a task is refused by the store's check, since that step runs together with no
-// step before it.
-//
-// The fault it catches is a read, a write or a carry that drops the mark, which would walk a join
-// as steps one after the other and compare a later version that gives the join again as a change.
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
-	st := migratedStore(t)
+	t.Parallel()
+	st := releaseBefore(t, 20261228153504)
 	ctx := context.Background()
-	v, tasks, steps := joinedPlan(planIssue, 1)
-	tasks[0].State, tasks[0].Place = TaskWaiting, TaskPlace{}
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, true))
 		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ('LEGION-300', 1, 0, 'default', '', '', now())`); err != nil {
 			t.Fatalf("record the plan of LEGION-300: %v", err)
@@ -50,6 +36,16 @@ func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 				t.Fatalf("write step %d of LEGION-300 in the columns of the release before: %v", row.at, err)
 			}
 		}
+	})
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v, tasks, steps := joinedPlan(planIssue, 1)
+	tasks[0].State, tasks[0].Place = TaskWaiting, TaskPlace{}
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, steps)
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, true))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, generation := range []uint64{1, 2, 3} {

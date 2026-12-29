@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// Each check of the results read names the statements its block serves, each reference as the
-// block writes it and in the block's order: k1 serves one requirement, k2 two, written r2 first so
-// that an order the read made of its own would show, and k3 none, which carries no serves at all.
 func TestCheckResultsCarryWhatEachCheckServes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

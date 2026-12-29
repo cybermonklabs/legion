@@ -8,6 +8,9 @@
     "by": {
       "type": "string"
     },
+    "instructions": {
+      "type": "string"
+    },
     "original": {
       "$ref": "#/components/schemas/TextWordingWithTrees"
     },

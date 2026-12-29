@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `decodeEnvelope` and `statedSender` take and refuse the same envelope bodies as their Go twins, and
+  `EnvelopeSchema` judges every field but `format` as they do. They now take the old `expects_reply` forms, `"none"` as `false` and `null` as an
+  absent field, and refuse white space alone in each of the 17 text fields that may not be blank and a
+  `github_body` of one character. The schema states these rules and the integer bounds, and
+  `fixtures/envoy-native/envelope.json` gives the value each accepted form is read as.
+time: 2026-12-27T01:05:00Z
+custom:
+    Issue: envelope-one-reading

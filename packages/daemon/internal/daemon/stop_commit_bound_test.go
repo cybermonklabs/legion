@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// A commit whose caller's context the stop or the drain's end cancels waits at most
-// pg.CommitSettleBound more for its outcome, counted from that cancel, and the stop budget's
-// last fifth, after the drain's end, is what leaves room for it before the budget runs out.
 func TestTheCommitSettleFitsTheStopsLastFifth(t *testing.T) {
 	t.Parallel()
 	if last := stopBudget - drainOf(stopBudget); pg.CommitSettleBound > last {

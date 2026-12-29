@@ -9,10 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RecordedStagingPull uses only a head read since the last recorded change.
-// Unknown/unread rows preserve their version, but need a fresh bot read.
 func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int) (mergebot.StagingPullFact, error) {
 	fact := mergebot.StagingPullFact{Number: number}
 	var state string
@@ -30,10 +29,6 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 	return fact, nil
 }
 
-// RetireStagingHalf fences the observation, including a missing head row, with
-// the same publication locks as delivery. No network call occurs in this transaction. In the same
-// transaction it records the drop of each member whose fact shows a new head as a departure of
-// the split (mergebot.RetiredStagingHalfDrops, insertHalfDropsTx).
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -44,7 +39,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	for i, f := range facts {
 		numbers[i] = int64(f.Number)
 	}
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo, numbers); err != nil {
+	if err := lockStagingPullRequests(ctx, tx, repo, numbers); err != nil {
 		return false, err
 	}
 	for _, f := range facts {
@@ -88,4 +83,8 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 		return false, err
 	}
 	return true, nil
+}
+
+func lockStagingPullRequests(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
 }

@@ -1,6 +1,8 @@
 # A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
-Each of `packages/envoy/internal/dispatch/api`, `packages/envoy/internal/dispatch/docs` and `packages/daemon/internal/intake` holds to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other), and its `TestMain` sets how many run at once: 8 in api, 6 in docs, 4 in intake.
+Each of `packages/envoy/internal/dispatch/api`, `packages/envoy/internal/dispatch/docs` and `packages/daemon/internal/intake` holds to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other).
+Each `TestMain` limits how many tests run at once: 8 in api, 6 in docs, and 8 in each of `intake_test`'s two Bazel shards.
+Each intake shard starts its own PostgreSQL server and pool of eight NATS servers.
 Each test already has a database and a server or document service of its own (`storetest.Open`;
 in intake `testpg.Clone` and a NATS server of `testnats`' pool, one per test that holds one), so run alone it spends most of its time waiting on Postgres while the machine's other cores sit idle.
 
@@ -19,6 +21,10 @@ The tests beside it hold the same tables, OIDs and lock keys in databases cloned
 A test beside seven others shares the runner's four cores with them, so a test that proves two calls run at once, or that a request does not wait on something, by how many milliseconds it took, fails on a correct product whenever the machine is busy.
 Prove it by the order of events instead, with the shared wait as the only bound (`testwait.Receive`: the test binary's deadline less its margin, and in the daemon's `internal/intake` the end of its span where that comes first): hold each call at the stand-in until all of them have arrived, or hold the thing the request must not wait on until after its response (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
 A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `server.duplicateBound` does; a package variable would change it for the parallel tests beside it (`duplicates_test.go`, `nearCopyVerdictOptions`).
+
+The shared wait ends before the test binary's deadline, by a quarter of the binary's time limit and at most 30 s (`testwait.Margin`).
+So in a small target, with its limit of 60 s, a wait must end within about 43 s of the binary's start.
+After that, a wait whose fact does not hold yet fails at once.
 
 A test in `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it calls (`apitest`, `storetest`, `lockstep`, `docstest`, `xidwindowtest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
 testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so an API test's server with its route tables, route index and delivery attributor, or a document service, a room of a 400 KB document or a peer that a cleanup shuts down, stays live for the rest of the run;

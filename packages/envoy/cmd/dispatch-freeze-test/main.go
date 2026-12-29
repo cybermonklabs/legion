@@ -1,10 +1,3 @@
-// Command dispatch-freeze-test drives HNSW freeze proofs and writes their wrong-build overlays.
-// Scenario and seed modes use DATABASE_URL's scratch loopback PostgreSQL 18 server.
-// The server needs pgvector and pg_textsearch extension files and must preload pg_textsearch at startup.
-// Its login must create databases and any required extensions not inherited from their template.
-// Creating pg_textsearch on plain PostgreSQL requires a superuser unless the template already holds it.
-// These are scratch-server prerequisites; the proof changes no production flag and restarts no production server.
-// Each scenario gets its own database; seed arms reuse one serially. Evidence is never removed.
 package main
 
 import (
@@ -35,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type options struct {
@@ -325,14 +319,21 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
+		bare, password, given, split := pgdsn.WithoutPassword(dsn)
+		if split != nil {
+			return split
+		}
 		seedLog := filepath.Join(dir, "seed.log")
 		log, open := os.OpenFile(seedLog, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if open != nil {
 			return open
 		}
 		endSeed := stage(which + "/dispatch-seed")
-		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", dsn, "--scale", "1")
+		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", bare, "--scale", "1")
 		seed.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+		if given {
+			seed.Env = append(seed.Env, "PGPASSWORD="+password)
+		}
 		output := &seedCapture{log: log}
 		seed.Stdout, seed.Stderr = output, output
 		seedErr := seed.Run()

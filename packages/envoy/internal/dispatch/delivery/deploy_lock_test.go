@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// seedLiveCheck writes HEAD-<number>, an open issue of acme/widgets, with a live production result
-// of program, and answers its key: an issue a deploy of acme/widgets announces itself on.
 func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number int, program string) string {
 	t.Helper()
 	issue := seedHeadIssue(t, ctx, pool, number)
@@ -35,8 +33,6 @@ func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	return issue
 }
 
-// holdIssueOwnerLock begins a transaction that holds issue's owner lock, as every writer of the
-// issue takes it, until the test ends or it is rolled back.
 func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -50,7 +46,6 @@ func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, iss
 	return tx
 }
 
-// advisoryWaiter reports whether a backend of the test's database waits on an advisory lock.
 func advisoryWaiter(t *testing.T, ctx context.Context, pool *store.Pool) bool {
 	t.Helper()
 	var waits bool
@@ -61,8 +56,6 @@ func advisoryWaiter(t *testing.T, ctx context.Context, pool *store.Pool) bool {
 	return waits
 }
 
-// finishesWithoutWaiting runs write and fails the test if, before write returns, a backend of the
-// test's database waits on an advisory lock: the write waited on a lock the test holds.
 func finishesWithoutWaiting(t *testing.T, ctx context.Context, pool *store.Pool, what string, write func() error) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -94,9 +87,6 @@ func routeDeploy(program string, commit int) displaymodel.Deploy {
 	}
 }
 
-// TestRecordingADeployTakesNoIssueOwnerLock: a deploy write, by the route and by the delivery
-// timeline, commits while another writer holds the owner lock of an issue the deploy announces
-// itself on, and the deploy then owes that issue its event.
 func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -136,9 +126,6 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	}
 }
 
-// TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut: while a fan-out batch waits for the
-// owner lock of an issue of its batch, a deploy of the same repository and program is recorded,
-// and a writer of an issue of a later batch takes that issue's owner lock, neither waiting.
 func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -194,9 +181,6 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	}
 }
 
-// TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether: a deploy of one program of a
-// repository is recorded while a write of another program of it holds its program's lock, and a
-// deploy of the held program waits for it.
 func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -90,7 +90,6 @@ func TestReviewCrashThenNewSubscriberGetsOwnCopy(t *testing.T) {
 	if len(delivered.Delivered["head0"]) != 2 {
 		t.Fatalf("recovery forgot absent S1's identity: %+v", delivered.Delivered)
 	}
-	// Retrying S1's unmarked copy uses the same stream identity and does not send another receipt.
 	if err := w.listener.copyOne(pr("A"), []string{"s1", "s2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +143,7 @@ func TestReviewInterestExpiryStopsUnknownAndFailedReads(t *testing.T) {
 			if unknown {
 				r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown, Seq: r.OwedSeq}, now)
 			} else {
-				r.Fail(now)
+				r.Fail(now, LadderWait)
 			}
 			if !r.Due(now.Add(LadderWait)) {
 				t.Fatal("interested retry was abandoned")

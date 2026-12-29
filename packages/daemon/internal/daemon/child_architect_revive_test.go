@@ -15,29 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// holdsNotice says whether notices holds one of kind about role's claim.
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
-// A child's own architect whose claim fails is started again at the child's next phase start,
-// with fresh budgets and the session it had, or a new one once supervise's Machine.forgetSession
-// has dropped that (this start asks for no new session). The child's architect is started by the
-// child's first
-// phase start and boots on its session; its process then dies and the runtime refuses its
-// relaunch, which spends its launch budget and fails the claim, and the machine reports the
-// failure through the daemon's terminal hook (workflowRuntime.terminal). The worker-died that
-// failure writes is about the child's architect, so it is published to the root's architect, and
-// a notice of the child written while its architect is down — the planner's lost session — goes
-// there too, since no architect between the child and the root holds its role. The planner's
-// completion then moves the child to implementing, a phase start, and that start queues the
-// child's architect's start: the outbox retries the failed claim, which resumes the session file
-// it recorded rather than spawning a fresh agent, on the same claim with its budgets zeroed.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
@@ -47,8 +33,6 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
 	}
 
-	// The architect's process dies, which charges a launch failure, and the runtime refuses the
-	// relaunch, which charges the second and spends the rig's budget of two (newOutboxSupervisor).
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	if err := machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}}); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
@@ -80,9 +64,6 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect before its child's next phase start = %s, want still failed", again.State)
 	}
 
-	// The death and the refused relaunch filled the architect's hour of failed launches, and the
-	// workflow's start of the next phase does not clear it, so that
-	// phase starts after the hour.
 	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())
 	child := readIssue(t, rig.pool, doorChild)
@@ -113,5 +94,26 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	rig.drain()
 	if ready := machine.Claim(); ready.State != supervise.StateReady || ready.Budgets != (supervise.Budgets{}) {
 		t.Fatalf("the child's architect after its relaunch's boot = %s with budgets %+v, want ready with fresh budgets", ready.State, ready.Budgets)
+	}
+}
+
+func TestFailedMergerNotifiesTheTasksOwnArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	rig.put(rig.member(doorChild, doorRoot, phase.Merging, "merging", "V"))
+	holdSlot(t, rig.pool, doorChild)
+	architectClaim(t, rig.sup, doorChild, supervise.StateWorking)
+	failed := supervise.Claim{Token: mustClaimToken(t, doorChild, claim.RoleMerger), Project: "legion",
+		Issue: doorChild, Tree: doorRoot, Role: claim.RoleMerger, Generation: 1, State: supervise.StateFailed,
+		FailureCause: supervise.CauseNeverRegistered, Failure: "the merger did not register"}
+	workflow := workflowRuntime{pool: rig.pool, handlers: rig.handlers}
+	if err := workflow.applyTerminal(rig.ctx, failed, failed.State); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
+	child, parent := rig.noticesTo(doorChild), rig.noticesTo(doorRoot)
+	if !holdsNotice(child, "worker-died", claim.RoleMerger) ||
+		holdsNotice(parent, "worker-died", claim.RoleMerger) {
+		t.Fatalf("merger failure notices to the child's architect = %+v, parent's = %+v; want the child's own architect alone", child, parent)
 	}
 }

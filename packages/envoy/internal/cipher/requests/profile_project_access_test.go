@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_project_access_test.go
-// A profile never widens what its source allows: a profile of a private project's secret, served
-// under a name of its own, is held to that project wherever the source is — the request, the
-// release, the airlock, the hidden ids and the judge — since each reads the project off the
-// served Secret.
 package requests
 
 import (
@@ -41,7 +36,7 @@ func newPrivateProfileFixture(t *testing.T, team projectaccesstest.Row) (m *Mach
 func TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newPrivateProfileFixture(t, publicTeam)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_READ"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_READ"), "")
 	deniedFor(t, "a request for PRIV_READ, a profile of PRIV_KEY, from a session naming no project", request, err, "PRIV_READ", policy.ReasonProjectNotNamed)
 
 	nameProjects(t, m, enr, privProject)

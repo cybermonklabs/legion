@@ -1,46 +1,5 @@
 #!/usr/bin/env bash
-# The corrected Pulumi AWS provider plugin: Pulumi AWS at the commit pins.json names, with its
-# Terraform AWS submodule, Pulumi's patches and source transform, and the one Terraform AWS change
-# in pins.json's patch, built as Pulumi's release builds it (its Makefile's ldflags,
-# CGO_ENABLED=0), with the full documentation and converted examples its tfgen writes.
-#
-#   build.sh prepare --work-dir <empty or absent dir> --output-dir <dir>
-#     Clones and patches the source tree and checks its Terraform AWS tree, before and after the
-#     change, against pins.json. Runs tfgen and go generate, compares the schema they write with
-#     the stock release's (schema.jq compare), and writes only
-#     <dir>/pulumi-resource-aws-v<version>-source.tar.gz: the recipe, the change, each modified
-#     file in full, every file tfgen and go generate wrote, both licenses, the schema comparison
-#     and source.json, the record of the pins, the trees, the tools and the generated files.
-#   build.sh build --work-dir <dir> --output-dir <dir> --source-archive <that archive> --target <os/arch>...
-#     Builds each target from the tree that archive records and writes only
-#     <dir>/pulumi-resource-aws-v<version>-<os>-<arch>.tar.gz: the binary at the root, Pulumi
-#     AWS's LICENSE, Terraform AWS's LICENSE-MPL-2.0, THIRD_PARTY_NOTICES and SOURCE. Each
-#     target's build time and digests go to <work dir>/records/<os>-<arch>.json. A work dir that
-#     prepare filled is built in as it is, once its trees and generated files check.
-#     THIRD_PARTY_NOTICES is the license of every module the target's binary compiles in, read
-#     with the go-licenses pins.json names, and a replaced module is named by its source, Terraform
-#     AWS by its pinned commit. go-licenses cannot read the Apache-2.0 grant of the modules
-#     pins.json's notices list; their entries are written from that list once the module cache
-#     holds what it says.
-#   build.sh verify --work-dir <dir> --source-archive <archive> --archive <plugin archive>
-#     On a host of the archive's own platform: checks the archive's files, that the schema its
-#     binary returns is the schema prepare embedded, and on linux that it differs from the stock
-#     release's schema for that platform only as schema.jq compare allows.
-#   build.sh record --source-archive <archive> --records <dir> --output-dir <dir>
-#     Writes <dir>/pulumi-resource-aws-v<version>-build.json from source.json and each release
-#     target's record in <records dir>, after checking each record's archive digest against the
-#     archive in <dir>.
-#   build.sh identity
-#     Prints version=<version> and identity=<sha256>, the source identity: the digest of the
-#     github.com/pulumi/pulumi-aws/sdk/v7 version packages/envoy/infra/go.mod requires and of each
-#     file of this directory the build reads (build_inputs below, and the patch pins.json names).
-#
-# prepare and build run on a linux/amd64 host, since the pinned Node and the stock release they
-# compare with are linux/amd64, with git, make, curl, jq, openssl, GNU tar and Go; every go command
-# runs pins.json's goVersion through GOTOOLCHAIN.
 set -euo pipefail
-# A function run in a command substitution stops at its first failure too. Bash 3.2, which runs
-# verify on a macOS host that has no newer bash, lacks the option.
 shopt -s inherit_errexit 2>/dev/null || true
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -83,7 +42,6 @@ sha256() {
   fi
 }
 
-# fetch <url> <sha256> <file>
 fetch() {
   curl -fsSL --retry 3 -o "$3" "$1"
   local got
@@ -91,7 +49,6 @@ fetch() {
   [ "$got" = "$2" ] || die "$1 has sha256 $got, not the pinned $2"
 }
 
-# empty_dir <dir>: refuses a <dir> that exists and is not an empty directory, and makes it.
 empty_dir() {
   if [ -e "$1" ] && { [ ! -d "$1" ] || [ -n "$(ls -A "$1")" ]; }; then
     die "$1 is not an empty directory"
@@ -126,8 +83,6 @@ release_targets() {
 
 version=$(pin .version)
 tag=$(pin .pulumiAWS.tag)
-# The publish job builds file names from the version, and a version no upstream release can hold
-# keeps Pulumi from ever resolving it to a stock plugin.
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-infra[0-9]+\.[1-9][0-9]*$ ]] ||
   die "pins.json's version $version is not <Pulumi AWS version>-infra<n>.<n>"
 [ "${version%%-*}" = "${tag#v}" ] || die "pins.json's version $version is not of the Pulumi AWS tag $tag"
@@ -168,7 +123,6 @@ setup_env() {
   local work=$1 go_version
   [ "$(host_target)" = linux/amd64 ] || die "$command runs on a linux/amd64 host; this one is $(host_target)"
   go_version=$(pin .goVersion)
-  # -modcacherw lets a work dir be deleted; it changes no build output.
   export GOTOOLCHAIN=go$go_version GOWORK=off GOFLAGS=-modcacherw CGO_ENABLED=0
   export GOPATH=$work/gopath GOMODCACHE=$work/gopath/pkg/mod GOCACHE=$work/cache/go-build
   export HOME=$work/home XDG_CACHE_HOME=$work/cache npm_config_cache=$work/cache/npm YARN_CACHE_FOLDER=$work/cache/yarn
@@ -191,11 +145,6 @@ install_node_yarn() {
   echo "build.sh: node $(node --version), yarn $(yarn --version)" >&2
 }
 
-# Terraform AWS's `make fmt` runs gofmt from `go<.go-version> env GOROOT`, and installs that
-# command from golang.org/dl at @latest where it is missing; this one runs the pinned toolchain.
-# The shim and PATH name that toolchain's own go: a go of another version switching through
-# GOTOOLCHAIN looks up go<version> on PATH first, so a shim that ran plain go would call itself
-# back and fail.
 install_go_shim() {
   local shim goroot
   goroot=$(go env GOROOT)
@@ -206,14 +155,11 @@ install_go_shim() {
   export PATH=$goroot/bin:$PATH
 }
 
-# tree_id <git dir>: the tree of every file there that git does not ignore.
 tree_id() {
   git -C "$1" add -A
   git -C "$1" write-tree
 }
 
-# clone_tree <tree>: Pulumi AWS's `make upstream`, then the change. Sets prepared_tree and
-# terraform_tree.
 clone_tree() {
   local tree=$1 file
   git clone --quiet --depth 1 --filter=blob:none --sparse --branch "$tag" "$(pin .pulumiAWS.repository)" "$tree"
@@ -239,8 +185,6 @@ clone_tree() {
     die "$patch_file gives the Terraform AWS tree $terraform_tree, not pins.json's patchedTerraformTree"
 }
 
-# The Pulumi CLI and plugins tfgen converts the examples with, installed where Pulumi's Makefile
-# points PULUMI_HOME.
 install_tfgen_tools() {
   local work=$1 tree=$2 rows kind name plugin_version url sha file
   mkdir -p "$work/tools/pulumi-tfgen" "$work/tools/plugins"
@@ -254,9 +198,6 @@ install_tfgen_tools() {
   done <<<"$rows"
 }
 
-# Pulumi's Makefile: bin/pulumi-tfgen-aws, .make/schema with its exported environment, and the
-# minimal schema its build_provider_cmd writes with VERSION=$(VERSION_GENERIC), which its release
-# leaves unset.
 run_tfgen() {
   local work=$1 tree=$2 changed path
   (cd "$tree/provider" && go build -buildvcs=false -ldflags "$ldflags_proj" -o "$work/bin/pulumi-tfgen-aws" "$module/cmd/pulumi-tfgen-aws")
@@ -268,7 +209,6 @@ run_tfgen() {
   for path in schema.json schema-embed.json schema-minimal-embed.json bridge-metadata.json runtime-bridge-metadata.json aws-resource-metadata.json; do
     [ -s "$tree/$generated_dir/$path" ] || die "tfgen and go generate wrote no $generated_dir/$path"
   done
-  # The build restores generated_dir alone, so any other file tfgen leaves would make its tree differ.
   changed=$(git -C "$tree" status --porcelain=v1 --untracked-files=all --ignore-submodules=all | cut -c4-)
   while IFS= read -r path; do
     [ -z "$path" ] || [[ $path == "$generated_dir/"* ]] || die "tfgen changed $path, outside $generated_dir"
@@ -277,7 +217,6 @@ run_tfgen() {
 
 generated_files() { (cd "$1/$generated_dir" && LC_ALL=C ls -1 -- *.json); }
 
-# check_tree <tree> <source.json>: the tree is the one source.json records.
 check_tree() {
   local tree=$1 record=$2 file recorded
   [ "$(tree_id "$tree/upstream")" = "$(jq -er .trees.terraformAWS "$record")" ] ||
@@ -292,7 +231,6 @@ check_tree() {
   done
 }
 
-# install_control_cli <work>: the Pulumi CLI controls.json pins for this host, for get-schema.
 install_control_cli() {
   local dir=$1/tools/pulumi-control target
   target=$(host_target)
@@ -304,16 +242,12 @@ install_control_cli() {
   control_home=$1/pulumi-control-home
 }
 
-# get_schema <binary> <out>: the schema the plugin returns; Pulumi reads a path that starts with
-# neither / nor ./ as a package name.
 get_schema() {
   case $1 in /*) ;; *) die "get_schema takes an absolute path, not $1" ;; esac
   PULUMI_HOME=$control_home PULUMI_SKIP_UPDATE_CHECK=true PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true \
     "$control_cli" package get-schema "$1" >"$2"
 }
 
-# stock_schema <work> <os/arch> <out>: the schema the stock release's plugin returns. Its archive
-# holds the binary as ./pulumi-resource-aws, so the archive is unpacked whole.
 stock_schema() {
   local dir=$1/stock/${2/\//-}
   mkdir -p "$dir"
@@ -323,7 +257,6 @@ stock_schema() {
   get_schema "$dir/pulumi-resource-aws" "$3"
 }
 
-# compare_stock <stock schema> <fresh schema> <report>
 compare_stock() {
   local count
   jq -n --arg command compare --slurpfile old "$1" --slurpfile new "$2" \
@@ -338,7 +271,6 @@ compare_stock() {
     die "$2 differs from the stock schema beyond the version and the failureThreshold correction"
 }
 
-# pack <dir> <archive> <member>...: a gzipped tar that holds the same bytes whoever builds it.
 pack() {
   local dir=$1 out=$2
   shift 2
@@ -346,7 +278,6 @@ pack() {
     -C "$dir" -cf - -- "$@" | gzip -n >"$out"
 }
 
-# source_pointer <tree> <source.json>: the SOURCE file of each plugin archive.
 source_pointer() {
   local tree=$1 record=$2
   cat <<EOF
@@ -366,13 +297,10 @@ Patched Terraform AWS tree: $(jq -er .trees.terraformAWS "$record")
 EOF
 }
 
-# notice_text <file>: the file without its leading and trailing blank lines.
 notice_text() {
   awk 'NF == 0 { if (started) blank++; next } { for (; blank > 0; blank--) print ""; print; started = 1 }' "$1"
 }
 
-# notice_section <title> <license> <license file> [<source>]: one module's entry, its license file
-# and each NOTICE file beside it, which Apache-2.0 requires passing on.
 notice_section() {
   local file
   printf '\n%s\n\n%s\nLicense: %s\n' "$notice_rule" "$1" "$2"
@@ -384,8 +312,6 @@ notice_section() {
   done
 }
 
-# apache_header <copyright line>: the Apache License's notice for applying it to a file, which
-# every compiled Go file of a module pins.json's apacheFileHeaders lists must start with.
 apache_header() {
   cat <<EOF
 // $1
@@ -404,8 +330,6 @@ apache_header() {
 EOF
 }
 
-# pinned_module <tree> <module> <version>: `go mod download -json` of <module>, once the plugin's
-# build list holds it at <version> and no replace changes its source.
 pinned_module() {
   local found
   found=$(cd "$1/provider" && go list -m -f '{{.Version}}{{with .Replace}} replaced by {{.Path}}{{end}}' "$2")
@@ -413,8 +337,6 @@ pinned_module() {
   (cd "$1/provider" && go mod download -json "$2@$3")
 }
 
-# compiled_rows <module> <deps>: the package directory and the compiled Go files, a tab between,
-# of each package of <module> that <deps> (notices' deps.tsv) lists.
 compiled_rows() {
   local rows
   rows=$(awk -F '\t' -v m="$1" '$1 == m { print $3 "\t" $4 }' "$2")
@@ -422,9 +344,6 @@ compiled_rows() {
   printf '%s\n' "$rows"
 }
 
-# license_file_notices <tree> <deps>: the entry of each module of pins.json's apacheLicenseFiles,
-# whose license file is Apache-2.0's short notice, which go-licenses does not classify: that file,
-# with its path and sha256, beside the full text the archive's LICENSE holds.
 license_file_notices() {
   local tree=$1 deps=$2 rows m v file sha json dir got
   rows=$(jq -r '.notices.apacheLicenseFiles[] | [.module, .version, .file, .sha256] | @tsv' "$pins")
@@ -441,10 +360,6 @@ license_file_notices() {
   done <<<"$rows"
 }
 
-# file_header_notices <tree> <deps>: the entry of each module of pins.json's apacheFileHeaders,
-# which holds no license file: its license is the Apache-2.0 header each of its Go files starts
-# with. A license file in the module, or a compiled Go file without that header, refuses the build,
-# since the entry would then misstate the module's license.
 file_header_notices() {
   local tree=$1 deps=$2 rows m v zip_sha copyright json dir got listed header lines packages pkg_dir names name rel
   rows=$(jq -r '.notices.apacheFileHeaders[] | [.module, .version, .zipSha256, .copyright] | @tsv' "$pins")
@@ -479,7 +394,6 @@ file_header_notices() {
   done <<<"$rows"
 }
 
-# notices <work> <tree> <os> <arch> <out>: the target's THIRD_PARTY_NOTICES, as the header says.
 notices() {
   local work=$1 tree=$2 os=$3 arch=$4 out=$5 dir=$1/notices/$3-$4 tool=$1/tools/bin/go-licenses
   local pinned name ignores=(--ignore="$module") m_name m_version m_licenses m_path m_replaced m_replacement m_source
@@ -497,8 +411,6 @@ notices() {
   printf '{{range .}}{{.Name}}\t{{.Version}}\t{{.LicenseName}}\t{{.LicensePath}}\n{{end}}' >"$dir/report.tmpl"
   (cd "$tree/provider" && GOOS=$os GOARCH=$arch "$tool" report ./cmd/pulumi-resource-aws "${ignores[@]}" \
     --template "$dir/report.tmpl") >"$dir/report.tsv"
-  # A library go-licenses reports under several license files is one entry; a module's replacement
-  # applies to each library of it, by the longest module path that prefixes the library's name.
   awk -F '\t' -v OFS='\t' '
     FILENAME == ARGV[1] { if ($2 != "") replacement[$1] = $2; next }
     !($1 in path) { order[++n] = $1; version[$1] = $2; path[$1] = $4; licenses[$1] = $3; next }

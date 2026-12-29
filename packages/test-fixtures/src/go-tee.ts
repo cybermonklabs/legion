@@ -1,19 +1,7 @@
-/**
- * The child goSpawnSync runs (`bun go-tee.ts <kept> <cwd> <arg>...`; go-command.ts says why):
- * runs `go <arg>...` in <cwd>. Its standard input is a frame: a line with the byte length of a
- * JSON object, that object, which is go's whole environment, and then go's own standard input,
- * which is none where nothing follows. go's standard output is this process's, and its standard
- * error goes to this process's and to the file <kept>. It exits with go's status, or 128 + n where
- * signal n ended go; where go does not start, it writes why to both and exits 127, as a shell
- * does.
- *
- * It runs only when bun runs it (`import.meta.main`): a module that imported it would otherwise
- * read its own standard input as a frame and start go.
- */
 import { constants } from "node:os";
 
 if (import.meta.main) {
-  const [kept = "", cwd = "", ...args] = process.argv.slice(2);
+  const [kept = "", ended = "", cwd = "", ...args] = process.argv.slice(2);
   const input = await Bun.stdin.bytes();
   const newline = input.indexOf(0x0a);
   const end = newline + 1 + Number(new TextDecoder().decode(input.subarray(0, newline)));
@@ -42,5 +30,8 @@ if (import.meta.main) {
   }
   await file.end();
   const status = await go.exited;
-  process.exit(go.signalCode === null ? status : 128 + constants.signals[go.signalCode]);
+  const signal = go.signalCode;
+  if (signal === null) process.exit(status);
+  await Bun.write(ended, String(signal));
+  process.exit(128 + (typeof signal === "number" ? signal : constants.signals[signal]));
 }

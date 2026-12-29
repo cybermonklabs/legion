@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// TestABareKeyAReadReturnedIsLinked: LinkBareKeys
-// writes each key that stands bare in an answer's text, and that a read of the run returned, as
-// the link to its issue, whatever punctuation follows it; a key no read returned stays text. A
-// key in a link's words or its href, in an autolink, a picture, a code span or a fenced block, in
-// a reference or an address, and a longer key stay as written. Each answer also holds a key that
-// is linked, so no case passes with no rewrite, and LinkBareKeys of what it wrote is what it
-// wrote.
 func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 	returned := map[string]bool{"DEMO-3": true, "DEMO-21": true}
 	for _, c := range []struct{ name, answer, want string }{
@@ -96,8 +89,6 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 	}
 }
 
-// An answer of many '[' that nothing closes is read in time linear in its length: 200,000 of
-// them take well under a second, where a scan to the end from each would take minutes.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
 	answer := strings.Repeat("[", 200_000) + " DEMO-21"
@@ -111,9 +102,6 @@ func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
 	}
 }
 
-// TestAResultHoldsAKeyAsAWholeToken: the server links a bare key only where a tool result of the
-// run holds it, as a whole token, as LinkBareKeys reads one: a key in a JSON string or a list
-// does, one inside a longer key, a reference or an address does not.
 func TestAResultHoldsAKeyAsAWholeToken(t *testing.T) {
 	for text, holds := range map[string]bool{
 		`{"key": "DEMO-3", "title": "Export"}`:   true,

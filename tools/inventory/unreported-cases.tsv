@@ -1,0 +1,1 @@
+# Each row is three tab-separated columns: target, case, reason. A row names one subtest whose name the code computes at run time, which the source scan cannot enumerate, and promotes it to an expected test of its target. The reason names the configuration or the code that computes the name; a row with an empty reason is malformed. Rows are sorted by target, then case.

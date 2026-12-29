@@ -93,10 +93,10 @@ func TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag(t *testing.T) {
 	typed := tags(policy.TagType, policy.TypeGoogleLogin, policy.TagRollbackGuard, policy.RollbackGuardValue)
 	for _, row := range []struct {
 		name  string
-		held  map[string]string // the secret's tags before the form runs, holding login; nil: no secret
+		held  map[string]string
 		stdin string
 		args  []string
-		typed bool // the write leaves the secret a type
+		typed bool
 	}{
 		{"create --type", nil, login, []string{"create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin}, true},
 		{"set on a type secret", typed, rotated, []string{"set", "LOGIN_KEY"}, true},
@@ -164,10 +164,10 @@ func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
 	for _, row := range []struct {
 		name, served string
-		held         *memory.Secret // nil: create
+		held         *memory.Secret
 		args         []string
 		code         int
-		refusal      string // what a refused row's stderr names, beside the retag it asks for
+		refusal      string
 		retag        string
 	}{
 		{"create: served as stored", "", nil, []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin, "--type " + policy.TypeGoogleLogin},

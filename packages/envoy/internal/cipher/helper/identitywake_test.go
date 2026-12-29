@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serveTokenExchange adds the broker's token endpoint to f, minting a launcher credential of
-// its own for each trade, for the machine key the helper proves. The credential of an earlier
-// trade stays in f.credentials, so a proof signed with it still verifies and only the broker's
-// scripted refusal refuses it. Each credential expires an hour after now, the clock the helper
-// reads its expiry on. It answers how many trades have been made.
 func serveTokenExchange(t *testing.T, f *enrolBroker, mux *http.ServeMux, thumbprint string, now func() time.Time) func() int {
 	t.Helper()
 	var mu sync.Mutex
@@ -47,10 +42,6 @@ func serveTokenExchange(t *testing.T, f *enrolBroker, mux *http.ServeMux, thumbp
 	}
 }
 
-// TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce: the broker refuses the enrolment's
-// launcher proof, the helper throws that credential away, and the trade loop — which would
-// otherwise sleep out the hour its token lives — trades again straight away, so the next
-// register finds a credential rather than NO_CREDENTIAL.
 func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -108,7 +99,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	}
 }
 
-// sessionThumbprint is the thumbprint of a key a session would hold, which an enrolment names.
 func sessionThumbprint(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()

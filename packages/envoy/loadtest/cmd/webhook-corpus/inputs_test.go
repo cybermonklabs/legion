@@ -2,15 +2,31 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
+var (
+	recordedDir    = filepath.Join("..", "..", "..", "scripts", "fixtures", "github", "recorded")
+	slackDir       = filepath.Join("..", "..", "..", "scripts", "fixtures", "slack")
+	provisionalMix = filepath.Join("mix", "provisional-2026-12-07.json")
+)
+
+func generate(args ...string) (int, string) {
+	var stdout, stderr bytes.Buffer
+	code := run(append([]string{"-payloads", recordedDir, "-slack", slackDir, "-schemas", "schemas"}, args...), &stdout, &stderr)
+	return code, stderr.String()
+}
+
 type plant struct {
 	name     string
 	slack    bool
+	wholeMix bool
 	file     string
 	old, new string
 	names    []string
@@ -39,30 +55,86 @@ func copyDir(t *testing.T, src string) string {
 	return dst
 }
 
+func (p plant) in(t *testing.T, github, slack string) {
+	t.Helper()
+	dir := github
+	if p.slack {
+		dir = slack
+	}
+	path := filepath.Join(dir, p.file)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := bytes.Replace(b, []byte(p.old), []byte(p.new), 1)
+	if bytes.Equal(planted, b) {
+		t.Fatalf("%s holds no %q to replace", p.file, p.old)
+	}
+	if err := os.WriteFile(path, planted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mixWith(t *testing.T, change func(*mixFile)) string {
+	t.Helper()
+	provisional, err := os.ReadFile(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mix, err := parseMix(provisional)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(mix)
+	b, err := json.Marshal(mix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mix.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func directPairsOf(t *testing.T, file string, slack bool) string {
+	t.Helper()
+	return mixWith(t, func(mix *mixFile) {
+		mix.Pairs = slices.DeleteFunc(mix.Pairs, func(p mixPair) bool {
+			if slack {
+				return p.Route != "slack" || slackBodies[p.Event] != file
+			}
+			return p.Route != "github" || recordedName(p.Event, p.Action) != file
+		})
+		if len(mix.Pairs) == 0 {
+			t.Fatalf("no pair of %s is recorded in %s", provisionalMix, file)
+		}
+		for i := range mix.Pairs {
+			mix.Pairs[i].Share = 1 / float64(len(mix.Pairs))
+		}
+	})
+}
+
+func requireNoManifest(t *testing.T, out string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
+		t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
+	}
+}
+
 func refuses(t *testing.T, rows []plant) {
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
-			dir := github
-			if row.slack {
-				dir = slack
-			}
-			path := filepath.Join(dir, row.file)
-			b, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			planted := bytes.Replace(b, []byte(row.old), []byte(row.new), 1)
-			if bytes.Equal(planted, b) {
-				t.Fatalf("%s holds no %q to replace", row.file, row.old)
-			}
-			if err := os.WriteFile(path, planted, 0o600); err != nil {
-				t.Fatal(err)
+			row.in(t, github, slack)
+			mix := provisionalMix
+			if !row.wholeMix {
+				mix = directPairsOf(t, row.file, row.slack)
 			}
 			out := filepath.Join(t.TempDir(), "corpus")
-			code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
+			code, stderr := generate("-mix", mix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
 			}
@@ -76,10 +148,59 @@ func refuses(t *testing.T, rows []plant) {
 					t.Errorf("the refusal prints %q:\n%s", never, stderr)
 				}
 			}
-			if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
-				t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
-			}
+			requireNoManifest(t, out)
 		})
+	}
+}
+
+func fullDirectory(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kept"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestTheGeneratorRefusesNoScrubbedPayload(t *testing.T) {
+	t.Parallel()
+	mix := mixWith(t, func(mix *mixFile) {
+		mix.Pairs = append(mix.Pairs, mixPair{Route: "slack", Event: "mention", Action: "none"})
+	})
+	out := fullDirectory(t)
+	want := "webhook-corpus: " + out + " holds files already: a corpus is written into a new or empty directory\n"
+	if code, stderr := generate("-mix", mix, "-seed", "1", "-out", out); code != 1 || stderr != want {
+		t.Fatalf("exit %d, stderr:\n%s\nwant exit 1 for the directory alone, after every scrubbed payload passed:\n%s", code, stderr, want)
+	}
+}
+
+func TestTheGeneratorNamesEveryRefusedPayloadOfTheMix(t *testing.T) {
+	t.Parallel()
+	github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
+	for _, row := range []plant{
+		{file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "octocat"`},
+		{file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "scrubbed-login-3@workflow-run.example.com"},
+		{file: "issue_comment-created.json", old: "You are totally right!", new: "https://not-a-real-" + "user@example.invalid/x"},
+		{slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"https://slack.example.com"`},
+	} {
+		row.in(t, github, slack)
+	}
+	out := fullDirectory(t)
+	code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
+	}
+	requireNoManifest(t, out)
+	for payload, finding := range map[string]string{
+		"check_run-created.json":      "a login the scrub did not write",
+		"workflow_run-requested.json": "a host other than example.invalid (workflow-run.example.com)",
+		"the derived payload workflow_run-in_progress.json (from workflow_run-requested.json)": "a host other than example.invalid (workflow-run.example.com)",
+		"issue_comment-created.json": "a URL that carries userinfo",
+		"event_callback.json":        "a host other than example.invalid (slack.example.com)",
+	} {
+		if !regexp.MustCompile("refused: " + regexp.QuoteMeta(payload) + `: \S+: ` + regexp.QuoteMeta(finding)).MatchString(stderr) {
+			t.Errorf("the refusal has no finding %q of %s:\n%s", finding, payload, stderr)
+		}
 	}
 }
 
@@ -89,7 +210,7 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a URL's host", file: "check_run-created.json", old: "https://example.invalid/", new: "https://api.github.com/", names: []string{"api.github.com", ".check_run"}},
 		{name: "an email's host", file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "scrubbed-login-3@github.com", names: []string{"github.com", ".workflow_run.head_commit"}},
 		{name: "a bot noreply email's host", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@users.noreply.github.com"`, names: []string{"users.noreply.github.com", "1000001+example[bot]", ".check_run.output.text"}},
-		{name: "a host in a text", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! See github.com/docs.", names: []string{"github.com", ".comment.body"}},
+		{name: "a host in a text", wholeMix: true, file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! See github.com/docs.", names: []string{"github.com", ".comment.body"}},
 		{name: "an underscore in a URL's host", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid_site.de/x", names: []string{".comment.body", "(example.invalid_site.de)"}},
 		{name: "a percent-encoded dot in a URL's host", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid%2Ebar.de/x", names: []string{".comment.body", "(example.invalid%2Ebar.de)"}},
 		{name: "a URL's host that starts with a hyphen", file: "issue_comment-created.json", old: "You are totally right!", new: "https://-x.github.com/x", names: []string{".comment.body", "(-x.github.com)"}},
@@ -138,7 +259,7 @@ func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	slackToken := "xoxb-" + "0000000000-0000000000-plantedplantedplanted"
 	githubToken := "ghp_" + strings.Repeat("Pl4nted", 6)
 	refuses(t, []plant{
-		{name: "a Slack token in a Slack body", slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: []string{slackToken}},
+		{name: "a Slack token in a Slack body", slack: true, wholeMix: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: []string{slackToken}},
 		{name: "a GitHub token in a comment", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! " + githubToken, names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
 		{name: "a GitHub token as an email's local part", file: "issue_comment-created.json", old: "You are totally right!", new: githubToken + "@example.invalid", names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
 		{name: "a GitHub token as a URL's userinfo", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + githubToken + "@example.invalid/x", names: []string{".comment.body", "a GitHub token", "a URL that carries userinfo"}, never: []string{githubToken}},

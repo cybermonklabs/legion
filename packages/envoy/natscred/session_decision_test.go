@@ -1,6 +1,7 @@
 package natscred_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -17,19 +18,12 @@ func (r *reconnects) ForceReconnect() error {
 	return nil
 }
 
-// landedAt is when each token lands, any fixed moment: the decision compares expiries with
-// renewal moments alone.
 var landedAt = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// renewedAt stands in for cipherclient.Client.RenewalAt, which renews a token at its half life:
-// once half of what it had left when it landed, at landedAt, has passed.
 func renewedAt(token *cipherclient.Token) time.Time {
 	return landedAt.Add(token.Expiry.Sub(landedAt) / 2)
 }
 
-// The renewal loop trades on its first pass (cipherclient.Client.Run) just after the connection
-// presented a token, so while the presented token outlives the first token's renewal a reconnect
-// on the first would cut the connection for nothing.
 func TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater(t *testing.T) {
 	t.Parallel()
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: landedAt.Add(15 * time.Minute)}
@@ -50,15 +44,10 @@ func TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater(t *testing.T
 	require.EqualValues(t, 2, conn, "the keeper reconnected on the token the connection presented")
 }
 
-// A presented token that lapses before the loop's first token is renewed (Client.RenewalAt) would
-// be dropped by the server at its own expiry before any later token landed, so the keeper moves
-// off it on the first token.
 func TestTheSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// presented is the presented token's life; the loop's first token lives 15 minutes and is
-		// renewed at its half life, 7.5 minutes on.
+		name       string
 		presented  time.Duration
 		reconnects int
 	}{
@@ -74,4 +63,34 @@ func TestTheSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 			require.EqualValues(t, row.reconnects, conn, "the keeper's reconnects on its loop's first token")
 		})
 	}
+}
+
+func TestTheSessionKeeperMovesNoConnectionOntoATokenToTryAgain(t *testing.T) {
+	t.Parallel()
+	land := func(t *testing.T, onToken func(context.Context, *cipherclient.Token) error, name, problem string) {
+		t.Helper()
+		require.NoError(t, onToken(t.Context(), &cipherclient.Token{AccessToken: name, PathProblem: problem, Expiry: landedAt.Add(15 * time.Minute)}))
+	}
+	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: landedAt.Add(15 * time.Minute)}
+
+	t.Run("in the place of a later token", func(t *testing.T) {
+		t.Parallel()
+		var conn reconnects
+		onToken := natscred.SessionDecision(renewedAt, presented, &conn)
+		land(t, onToken, "tok-first", "")
+		land(t, onToken, "tok-second", "try_again")
+		require.Zero(t, conn, "the keeper cut a live connection for a token that the hub refuses")
+		land(t, onToken, "tok-third", "")
+		require.EqualValues(t, 1, conn, "the keeper did not reconnect on the token without the problem")
+	})
+	t.Run("in the place of the first token", func(t *testing.T) {
+		t.Parallel()
+		var conn reconnects
+		onToken := natscred.SessionDecision(renewedAt, presented, &conn)
+		land(t, onToken, "tok-first", "try_again")
+		land(t, onToken, "tok-second", "")
+		require.Zero(t, conn, "the keeper reconnected on the first token that the hub admits, which the presented one outlives")
+		land(t, onToken, "tok-third", "not_moved")
+		require.EqualValues(t, 1, conn)
+	})
 }

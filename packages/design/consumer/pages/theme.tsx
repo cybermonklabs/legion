@@ -1,4 +1,3 @@
-/** The package's colour roles, each a swatch drawn with its own class and its name. */
 const ROLES = [
   ["bg", "bg-bg"],
   ["surface", "bg-surface"],
@@ -19,6 +18,7 @@ const ROLES = [
   ["success", "bg-success"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
+  ["surface-recessed", "bg-surface-recessed"],
 ] as const;
 
 export const title = "Colour roles";

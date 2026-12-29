@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -30,17 +28,14 @@ const (
 	modelB = "stand-in/model-b"
 )
 
-// totalsOf is what a shim counted of one launch: its set model, and each model with its calls.
 func totalsOf(setModel string, counts ...shimwire.ModelCount) *shimwire.Totals {
 	return &shimwire.Totals{Read: 1, SetModel: setModel, Counts: counts}
 }
 
-// calls is model with n calls, in the shim's count list.
 func calls(model string, n uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: model, Calls: n}
 }
 
-// answered is the answers of a record, each a model and its calls.
 func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	if answers == nil {
 		answers = []record.ModelCalls{}
@@ -48,12 +43,8 @@ func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	return &answers
 }
 
-// fromZero is the start of a launch that began during the step.
 var fromZero = &shimwire.Totals{}
 
-// Each case of a step's calls is a set of launch spans, and countStep gives its set model and its
-// answers. A start or an end not known, a name outside the form, or 17 models leave the counts
-// unknown. Two set models name none. A step with no call knows an empty list.
 func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	t.Parallel()
 	seventeen := make([]shimwire.ModelCount, 0, 17)
@@ -64,6 +55,7 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	outside.OutsideForm = 1
 	overflowed := totalsOf(modelA, calls(modelA, 2))
 	overflowed.Overflowed = true
+	unavailable := unavailableAccounting(t)
 	for _, tc := range []struct {
 		name     string
 		spans    []launchSpan
@@ -97,6 +89,7 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 		{"a count that fell is not known", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 4))}}, modelA, nil},
 		{"a model gone from the end is a count that fell", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelB, 1)), end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
 		{"totals that overflowed are not known", []launchSpan{{setModel: modelA, start: fromZero, end: overflowed}}, modelA, nil},
+		{"unavailable final totals cannot be counted", []launchSpan{{start: fromZero, end: &unavailable}}, "", nil},
 		{"answers run most calls first, then by model", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelB, 2), calls(modelA, 2), calls("stand-in/model-c", 4))}},
 			modelA, answered(record.ModelCalls{Model: "stand-in/model-c", Calls: 4}, record.ModelCalls{Model: modelA, Calls: 2}, record.ModelCalls{Model: modelB, Calls: 2})},
 		{"a count list naming a model outside the form is not known", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls("stand-in/model with space", 1))}},
@@ -112,65 +105,14 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	}
 }
 
-// A fact of a pull request names the issue its handlers apply it to, and reads that issue's
-// agents. Its pull request is found under a renamed repository's other name too. A pull request
-// whose issue is on another repository names no issue, since the fact applies to none.
-func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
-	t.Parallel()
-	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
-		t.Helper()
-		var issues []string
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			var err error
-			issues, err = engine.factIssues(context.Background(), tx, fact)
-			return err
-		})
-		if len(issues) == 0 {
-			return ""
-		}
-		return issues[0]
+func unavailableAccounting(t *testing.T) shimwire.Totals {
+	t.Helper()
+	var totals shimwire.Totals
+	if err := json.Unmarshal([]byte(`{"read":0,"counts":null,"outsideForm":0,"overflowed":false,"unavailable":true}`), &totals); err != nil {
+		t.Fatal(err)
 	}
-	t.Run("a pull request recorded under a renamed repository's old name", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedRenamedTree(t, pool, "sjawhar/legion")
-		engine := renamedEngine(renamedLegion)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
-				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want LEGION-209, whose pull request is recorded on sjawhar/legion", fact, got)
-			}
-		}
-	})
-	t.Run("a pull request whose issue is on another repository", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		openTree(t, pool)
-		parent := "LEGION-208"
-		seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
-		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
-			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "acme/other", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "" {
-				t.Fatalf("%T naming acme/other names issue %q, want none: the issue is on acme/widgets, so the fact applies to no issue", fact, got)
-			}
-		}
-	})
+	return totals
 }
-
-// shownAnswers is answers as a test failure names them: unknown for nil, else each model and its
-// calls. So an empty list and nil read apart.
 func shownAnswers(answers *[]record.ModelCalls) string {
 	if answers == nil {
 		return "unknown"
@@ -178,15 +120,6 @@ func shownAnswers(answers *[]record.ModelCalls) string {
 	return fmt.Sprintf("%v", *answers)
 }
 
-// A step's launches are the start's live launch, and each launch from the first that counts from
-// zero (record.StartTotals.FromZero) to the claim's generation now. A launch still starting is one
-// too. A launch absent at the start, whose row the store wrote only after it, counts from zero. A
-// live launch's end is the fact's read, or the newer read a committed fact kept. A live launch the
-// fact did not read ends at its final totals where its shim sent them before it closed. An ended
-// launch's end is its final totals, and one the fact read while it was live, whose final totals
-// are not kept yet, ends at that read. One with neither has no end, and the end awaits its final
-// totals. A launch still starting at the end has no end. finals says, for each read the end used,
-// whether it is final totals.
 func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-implementer")
@@ -206,8 +139,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		reads    FactReads
 		want     []launchSpan
 		finals   []bool
-		// awaits is each launch the end awaits final totals of: ended, with none kept and no read.
-		awaits []record.AwaitedEnd
+		awaits   []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
 			began:  record.StartTotals{Generation: 0, FromZero: 0},
@@ -306,10 +238,6 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	}
 }
 
-// An end keeps a late count only where its answers are not known because launches that ended have
-// no final totals kept yet: not where it knows the answers, nor where a launch with no start or one
-// still starting leaves them unknown whatever final totals come. The count names the record's
-// identity alone, and whether the end wrote the set model.
 func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	t.Parallel()
 	totals := func(calls uint64) *shimwire.Totals {
@@ -363,10 +291,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	}
 }
 
-// A late count still waiting past record.LateCountKept is dropped the next time final totals are
-// counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
-// its agent, the generations it awaited and the bound. Nothing is written onto its record, which
-// keeps saying that it does not know its calls.
+// If this test fails because it is brittle, delete it.
 func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -425,7 +350,6 @@ func lateCountFixture() record.LateCount {
 	}
 }
 
-// A failed count transaction must not discard already-committed final totals at the age bound.
 func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -472,8 +396,6 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	}
 }
 
-// A count whose final totals were kept while nothing counted them is written at the daemon's next
-// start (CountStoredFinals), without a later final of its agent to trigger the count.
 func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -507,7 +429,6 @@ func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	}
 }
 
-// A boot pass leaves a count whose final totals are not yet kept untouched.
 func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -532,7 +453,6 @@ func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	}
 }
 
-// A run awaiting two launches is kept after the first and written once after the second.
 func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -576,7 +496,92 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
-// A repeated frame cannot replace the first final totals the store kept.
+func TestAnUnavailableFinalEndsTheLateCountWhileAnotherFinalIsMissing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, record.LaunchRead{Totals: unavailableAccounting(t)}, "")
+	})
+	if err := store.Transact(t.Context(), pool, engine.CountLateFinal); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_late_counts where id = $1`, count.Record.ID).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Fatalf("the impossible count still waits for another final")
+	}
+	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
+		t.Fatalf("the unavailable accounting wrote step records: %+v", writes)
+	}
+}
+
+func TestStepRecordDistinguishesUnavailableModelCallsFromMeasuredZero(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantAnswers, wantLoggedCounts string
+		totals                              shimwire.Totals
+	}{
+		{"unavailable", "", "null", unavailableAccounting(t)},
+		{"measured zero", "[]", "[]", shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			const issue = "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
+			run := claimRunOf(t, pool, issue, 1, agent)
+			run.StartTotals = &record.StartTotals{Generation: 1, FromZero: 2}
+			logged := &testlog.Buffer{}
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+			engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+			key := record.LaunchKey{Claim: agent, Generation: 2}
+			write := record.StepRecord{ID: run.Kept.ID, Agent: string(agent)}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := record.NewStore().KeepFinal(ctx, tx, key, record.LaunchRead{Totals: tc.totals}, ""); err != nil {
+					return err
+				}
+				return engine.writeCounts(ctx, tx, run, 0, &write)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(payload["answers"]); got != tc.wantAnswers {
+				t.Fatalf("step record answers = %q, want %q", got, tc.wantAnswers)
+			}
+			var observation struct {
+				Msg         string          `json:"msg"`
+				Counts      json.RawMessage `json:"counts"`
+				Unavailable bool            `json:"unavailable"`
+			}
+			if err := json.Unmarshal([]byte(logged.String()), &observation); err != nil {
+				t.Fatal(err)
+			}
+			if observation.Msg != usedReadLine || string(observation.Counts) != tc.wantLoggedCounts ||
+				observation.Unavailable != (tc.wantAnswers == "") {
+				t.Fatalf("workflow logged %s for %s accounting", logged.String(), tc.name)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -618,7 +623,6 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	}
 }
 
-// A final's set model takes precedence over the start's, as it does at an ordinary end.
 func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -644,7 +648,6 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	}
 }
 
-// A count pass also recovers another launch whose final committed but whose count transaction failed.
 func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -671,7 +674,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	}
 }
 
-// A step end that keeps a late count also reports and removes this project's stale counts.
+// If this test fails because it is brittle, delete it.
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -1,15 +1,3 @@
-// Command browsertype types into Dispatch documents as browsers do, so a load test can run
-// concurrent browser edits beside the agents it drives over HTTP. It connects peers to each
-// document's websocket room as a person of its own, named in the server's identity header (a
-// server run with DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1, as a load
-// test's stack is: the room admits a person alone, never an agent token), and each peer, once it
-// holds the room's document, sends keystroke updates at a set rate: most type one character into an
-// existing paragraph's text, some replace a short range (an insert and a delete in one
-// transaction), some delete a short range. It writes only text inside existing paragraphs, never
-// block structure, so every document stays valid.
-//
-// At the end it prints one line per peer, and exits 1 when a peer failed to connect or its
-// connection ended with an error before the run did, 2 on a usage error.
 package main
 
 import (

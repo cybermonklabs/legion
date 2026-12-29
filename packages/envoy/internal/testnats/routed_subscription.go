@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// HasExactSubscription is for the default cluster's globally unique pull subjects: only $G has
-// consumers, and the system account holds API wildcards. Subsz omits routes and matches wildcards.
 func HasExactSubscription(t testing.TB, conn *natsgo.Conn, subject string) bool {
 	t.Helper()
 	_, srv, account := connectedServer(t, conn)
@@ -68,9 +66,6 @@ type RoutedSubscriptionHold struct {
 	once    sync.Once
 }
 
-// WithholdRoutedSubscription parks the parser before it inserts the exact pooled-route RS+.
-// The cluster must start with trace enabled: changing the logger does not enable existing routes'
-// trace flags. The system account's separate routes keep consumer-info requests answering.
 func WithholdRoutedSubscription(t testing.TB, conn *natsgo.Conn, subject string) *RoutedSubscriptionHold {
 	t.Helper()
 	server, srv, account := connectedServer(t, conn)
@@ -107,8 +102,6 @@ func (h *RoutedSubscriptionHold) Release() {
 	h.once.Do(func() { close(h.release) })
 }
 
-// ReleaseAndAwait keeps a held pull publish parked until the parser has installed the released
-// subscription, so a premature pull is judged by its order, not by a race with the release.
 func (h *RoutedSubscriptionHold) ReleaseAndAwait() error {
 	h.Release()
 	var readErr error

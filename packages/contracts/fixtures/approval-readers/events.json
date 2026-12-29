@@ -62,7 +62,7 @@
     }
   },
   "plan_review_approved": {
-    "id": 5,
+    "id": 6,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -91,7 +91,7 @@
     }
   },
   "changes_requested": {
-    "id": 7,
+    "id": 8,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -153,7 +153,7 @@
     }
   },
   "draft_created": {
-    "id": 9,
+    "id": 10,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -200,6 +200,50 @@
         },
         "session_id": null
       }
+    }
+  },
+  "parent_approved": {
+    "id": 5,
+    "issue_key": "BRK-2",
+    "artifact_id": null,
+    "project": "BRK",
+    "seq": 1,
+    "type": "artifact.approved",
+    "actor": {
+      "kind": "session",
+      "id": "ses_b1c2d3e4f5a6",
+      "owner": "alice",
+      "project": "BRK",
+      "act": {
+        "session": "ses_b1c2d3e4f5a6",
+        "session_proven": true
+      },
+      "proven": true
+    },
+    "notify": false,
+    "created_at": "2000-01-01T00:00:22Z",
+    "payload": {
+      "kind": "parent_owner",
+      "name": "spec.md",
+      "actor": {
+        "id": "ses_b1c2d3e4f5a6",
+        "act": {
+          "session": "ses_b1c2d3e4f5a6",
+          "session_proven": true
+        },
+        "kind": "session",
+        "owner": "alice",
+        "proven": true,
+        "project": "BRK"
+      },
+      "ask_id": null,
+      "reason": "Approved by the architect of dispatch://BRK-1.\n\n- \"read-title\" divides dispatch://BRK-1/spec#b-read-entry@v1",
+      "version": 1,
+      "artifact_id": "00000000-0000-4000-8000-000000000014",
+      "content_sha256": "8b1a084c75bbaed89ba3ef8d7ec228c4a48d5d45f26fab81f801a84770944375",
+      "carries_version": null,
+      "parent_issue_key": "BRK-1",
+      "content_sha256_source": "insert"
     }
   }
 }

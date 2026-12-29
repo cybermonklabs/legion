@@ -1,7 +1,3 @@
-// The real secrets broker and its dev issuer, both started by e2e/run-broker.sh, as
-// e2e/broker-approval.e2e.ts reaches them: the broker's origin, the people and the secret its fake
-// secrets file holds, the seeding step that puts pending requests on it as pods would, and the
-// issuer's control of who the next sign-in is.
 import { execFile } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,25 +7,13 @@ import { harnessPorts } from "./harness-ports";
 
 const execFileAsync = promisify(execFile);
 
-/** The real broker's public URL, the origin of every record's page. The harness reports the
- *  broker's port once it binds, and `harnessPorts` reads the environment when it is called, so
- *  this reads it at every use rather than at import: a module imported before the listeners
- *  reported would otherwise hold port 0 forever. */
 export const realBrokerOrigin = () => `http://127.0.0.1:${harnessPorts().realBroker.port}`;
-/** The dev issuer: the broker's token issuer and its sign-in provider, read the same way. */
 export const devIssuerOrigin = () => `http://127.0.0.1:${harnessPorts().devIssuer.port}`;
 
-/** The broker logins of the suite's people (every one in the issuer's `example.com`), and the
- *  human-tier secret run-broker.sh's memory secrets file gives alice, which a pod's request waits on
- *  her to approve. */
 export const aliceBrokerLogin = "alice@example.com";
 export const bobBrokerLogin = "bob@example.com";
 export const aliceSecret = "ALICE_DEPLOY_KEY";
 
-/** The seeding command (packages/envoy/internal/cipher/ciphertest/requestseed) beside the broker
- *  run-broker.sh runs: in the directory DISPATCH_E2E_BROKER_BIN_DIR names when it is set, taken
- *  against this process's directory as run-broker.sh takes it against its own, and else in
- *  packages/envoy/out/dispatch-e2e-broker, where run-broker.sh builds it. */
 function requestseedPath(): string {
   const given = process.env.DISPATCH_E2E_BROKER_BIN_DIR ?? "";
   if (given !== "") return resolve(given, "requestseed");
@@ -39,22 +23,18 @@ function requestseedPath(): string {
   );
 }
 
-/** A pending request the seeding step made, with the record it waits on and that record's page. */
 export interface SeededRequest {
   readonly request_id: string;
   readonly record_id: string;
   readonly approve_url: string;
 }
 
-/** A seeded request's state, read by the pod that made it. */
 export interface SeededRequestState {
   readonly request_id: string;
   readonly state: string;
   readonly grant_id: string | null;
 }
 
-/** Runs requestseed's `command` on the real broker with `options` and returns what it prints. A
- *  failure's message carries the command's stderr, which logs every exchange with the broker. */
 async function requestSeed(
   command: "ask" | "state" | "withdraw",
   options: readonly string[]
@@ -68,7 +48,6 @@ async function requestSeed(
   return stdout;
 }
 
-/** The `requests` requestseed printed, refusing any other output. */
 function printedRequests(printed: string): readonly unknown[] {
   const parsed: unknown = JSON.parse(printed);
   if (parsed && typeof parsed === "object" && "requests" in parsed) {
@@ -78,7 +57,6 @@ function printedRequests(printed: string): readonly unknown[] {
   throw new Error(`requestseed printed no requests: ${printed}`);
 }
 
-/** `row`'s field `name` when it is a string, null when it is null, else a refusal. */
 function field(row: unknown, name: string): string | null {
   const value: unknown =
     row && typeof row === "object" ? Object.getOwnPropertyDescriptor(row, name)?.value : undefined;
@@ -88,15 +66,12 @@ function field(row: unknown, name: string): string | null {
   );
 }
 
-/** `row`'s field `name`, which must be a string. */
 function stringField(row: unknown, name: string): string {
   const value = field(row, name);
   if (value === null) throw new Error(`requestseed printed a request with no ${name}`);
   return value;
 }
 
-/** Enrolls `count` pods on the real broker, each asking once for `secret`, so each request waits
- *  on a record of its own; `state` is the file that keeps the pods' keys for the reads below. */
 export async function seedPendingRequests(
   state: string,
   secret: string,
@@ -111,7 +86,6 @@ export async function seedPendingRequests(
   }));
 }
 
-/** The state of every request `state` names, each read by the pod that made it. */
 export async function seededRequestStates(state: string): Promise<readonly SeededRequestState[]> {
   const printed = await requestSeed("state", ["--state", state]);
   return printedRequests(printed).map((row) => ({
@@ -121,16 +95,10 @@ export async function seededRequestStates(state: string): Promise<readonly Seede
   }));
 }
 
-/** Cancels every request `state` names that is still pending, so the approver's pending list on
- *  the broker, which every page of theirs prints in full, holds nothing a later row did not seed. */
 export async function withdrawSeededRequests(state: string): Promise<void> {
   await requestSeed("withdraw", ["--state", state]);
 }
 
-/** Makes the issuer sign in `email` at the next authorization, whatever its `login_hint` names.
- *  The control route takes the ID token's claims themselves, so this builds the four the broker
- *  reads: the subject, the verified email, and the Workspace domain `BROKER_SIGNIN_DOMAIN` names
- *  (`e2e/run-broker.sh`), which the broker refuses a sign-in without. */
 export async function queueSignIn(email: string): Promise<void> {
   const response = await fetch(`${devIssuerOrigin()}/_dev/sign-in-as`, {
     body: JSON.stringify({

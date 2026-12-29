@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The refusal of a role Claude Code does not run lists what it runs: the five phase workers. It
-// runs no other role, neither the architect nor the controller nor a role of an issue's plan,
-// while Oh My Pi runs every role.
 func TestTheRefusalOfARoleClaudeCodeDoesNotRunNamesThePhaseWorkers(t *testing.T) {
 	claude := Backends[BackendClaude]
 	if got, want := claude.RunsWhat(), "planner, implementer, tester, reviewer, merger"; got != want {

@@ -66,9 +66,11 @@ GitHub's signature covers the body alone, not `X-GitHub-Delivery`, `X-GitHub-Eve
 `../tools/mkevents.sh` copied the bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
 That check shows only that each body file is the one its signature was made over.
 
-## The non-CI kinds whose body the listener carries (`e2e/github-bodies.multiprocess.e2e.ts`)
+## Fixtures for the listener's GitHub body projection tests
 
-The signed rows of `e2e/github-bodies.multiprocess.e2e.ts` post a delivery of each kind whose envelope carries GitHub's body (`github_body`, behind `ENVOY_GITHUB_BODIES`). Their bodies are of two sources:
+The signed rows in `e2e/github-bodies.multiprocess.e2e.ts` check that the listener stores a body
+projection for pull requests, reviews and pushes, and stores no body for the other events.
+The rows use these sources:
 
 - octokit's examples at the same pin, `aa80c24a`, as `packages/envoy/scripts/fixtures/github/recorded/` holds them: each put through the scrub command its `SOURCES.md` names, which replaces logins with `scrubbed-login-<n>`. The rows read them there, so one copy serves the Go tests and these rows: `pull_request-opened`, `pull_request-synchronize`, `pull_request-closed`, `pull_request_review-submitted`, `pull_request_review_comment-created`, `issue_comment-created`, `issues-opened`, `push` and `merge_group-checks_requested`.
 - where octokit holds no example of what a row needs, a `jq` edit of one of those, kept here as `*.mutated.json`, made from `packages` with `R=envoy/scripts/fixtures/github/recorded` and the session id `S=01a0c3d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d`:

@@ -95,8 +95,6 @@ func (f failedSet) Set(value string) error {
 
 func (f failedSet) IsBoolFlag() bool { return isBoolFlag(f.Value) }
 
-// String is the wrapped value's; the flag package also calls it on a zero failedSet, which wraps
-// none.
 func (f failedSet) String() string {
 	if f.Value == nil {
 		return ""
@@ -123,6 +121,9 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	*url = cipherclient.WithoutTrailingSlashes(*url)
 	if *url == "" {
 		return errors.New("install needs the broker's URL: pass --url URL or set AGENT_SECRETS_URL")
+	}
+	if cipherclient.ProxiedLocalhost(*url) {
+		return fmt.Errorf("%s %w", urlSetting, cipherclient.ErrProxiedLocalhost)
 	}
 	if strings.ContainsAny(*url, needsEscaping) {
 		return fmt.Errorf("the broker URL holds %s (%s names %s)", unitEscapingRule, urlSetting, redact.URL(*url))

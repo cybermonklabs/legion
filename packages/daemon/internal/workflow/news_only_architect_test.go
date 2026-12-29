@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -10,23 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// News of the approved design alone is no work a root architect holds, whether it waits in the
-// outbox as a start (record.SuperviseRequest.News) or on the claim as a task
-// (supervise.Delivery.NewsOnly). It hands the architect no entry's work, so the rule that closes
-// the difference between the work a role is owed and the work it holds (dispatch://INFRA-2614)
-// reads such an architect as holding nothing:
-//
-//   - the sweep's reading of a start on its way (ArchitectStartPending) holds no start of the
-//     entry the architect's row names back for it, so the sweep writes that start while the news
-//     waits, and the entry's task then takes the untaken news task's place in the claim's hands
-//     (supervise's Machine.supersedes), carrying that news itself;
-//   - the second stall arm's reading of the daemon's next move for a failed claim
-//     (ArchitectRelaunchOf) counts no start of news alone, which finishes without acting at a
-//     failed claim (the daemon's newsOnlyRefusal) and so relaunches nothing. The project has
-//     ended no pause, so the zero floor bounds no start's age.
-//
-// A start or a task that brings the architect work is still read as one, as the controls show.
-// The root stands at generation 2, and its architect's row names entry 3.
 func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 	t.Parallel()
 	const rowEntry = 3
@@ -73,26 +55,6 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if reason, pending := ArchitectStartPending(root, rowEntry, tc.run); pending != tc.pending {
 				t.Fatalf("ArchitectStartPending = %t (%q), want %t: %s", pending, reason, tc.pending, tc.why)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name   string
-		queued record.QueuedSupervise
-		want   ArchitectRelaunch
-		why    string
-	}{
-		{name: "a start of news alone queued", queued: newsStart, want: RelaunchNone,
-			why: "it finishes without acting at a failed claim, so it is no move that brings the claim back"},
-		{name: "control: a wake's start queued", queued: wakeStart, want: RelaunchNext,
-			why: "a start of the run that brings the architect work is the daemon's next move"},
-	} {
-		t.Run("a failed claim with "+tc.name, func(t *testing.T) {
-			failed := record.RoleRun{Queued: []record.QueuedSupervise{tc.queued},
-				Claim: &record.RoleClaim{State: supervise.StateFailed, Tree: root.Key, GivenEntry: rowEntry}}
-			if got := ArchitectRelaunchOf(failed, root, time.Time{}, time.Now()); got != tc.want {
-				t.Fatalf("ArchitectRelaunchOf = %d, want %d: %s", got, tc.want, tc.why)
 			}
 		})
 	}

@@ -72,15 +72,8 @@ func TestDeadLetterVectors(t *testing.T) {
 	}
 }
 
-// holderKeys are the role form's holder pair.
-var holderKeys = []string{"holder", "holder_generation", "holder_epoch"}
+var holderKeys = []string{"holder", "holder_epoch"}
 
-// The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
-// identity, the mailbox subject and the sequence alone: a replica's record after a holder change
-// names the first writer's copy, and a subject and sequence reused under another stream identity
-// name another copy. Its recipient is held to RoleDeadLetterSubject by the encoder and the decoder,
-// and each recipient vector's identity names a mailbox subject within SubjectMaxBytes, so the
-// recipient check alone refuses it, with its own reason.
 func TestRoleDeadLetterVectors(t *testing.T) {
 	type refusal struct{ Name, JSON, Reason string }
 	var vectors struct {
@@ -116,8 +109,8 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 		roles++
 		record := records[row.Name]
 		if got.DeadLetterHolder == nil || slices.ContainsFunc(holderKeys, func(key string) bool { return record[key] == nil }) ||
-			got.Holder != record["holder"] || float64(got.HolderGeneration) != record["holder_generation"] || float64(got.HolderEpoch) != record["holder_epoch"] {
-			t.Errorf("%s: the holder pair read is %+v; want the vector's %v, %v, %v", row.Name, got.DeadLetterHolder, record["holder"], record["holder_generation"], record["holder_epoch"])
+			got.Holder != record["holder"] || float64(got.HolderEpoch) != record["holder_epoch"] {
+			t.Errorf("%s: the holder and epoch read are %+v; want the vector's %v and %v", row.Name, got.DeadLetterHolder, record["holder"], record["holder_epoch"])
 		}
 		var keys map[string]any
 		if err := json.Unmarshal([]byte(identity), &keys); err != nil || !slices.Equal(slices.Sorted(maps.Keys(keys)), []string{"mailbox_seq", "mailbox_stream_id", "mailbox_subject"}) {
@@ -126,8 +119,6 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 	atLeast(t, "role-form records", roles, 3)
 
-	// differOnly reports whether the records named by pair are equal but for keys, and differ in
-	// those.
 	differOnly := func(pair [2]string, keys ...string) bool {
 		first, second := maps.Clone(records[pair[0]]), maps.Clone(records[pair[1]])
 		if first == nil || second == nil || reflect.DeepEqual(first, second) {
@@ -140,7 +131,7 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 		return reflect.DeepEqual(first, second)
 	}
 	if one := vectors.Role.OneCopy; !differOnly(one, holderKeys...) || identities[one[0]] != identities[one[1]] {
-		t.Errorf("%q differ in more than the holder pair, or have two identities: %q", one, []string{identities[one[0]], identities[one[1]]})
+		t.Errorf("%q differ in more than the holder and its epoch, or have two identities: %q", one, []string{identities[one[0]], identities[one[1]]})
 	}
 	if two := vectors.Role.TwoCopies; !differOnly(two, "mailbox_stream_id") || identities[two[0]] == identities[two[1]] {
 		t.Errorf("%q differ in more than mailbox_stream_id, or have one identity: %q", two, []string{identities[two[0]], identities[two[1]]})
@@ -168,13 +159,6 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 }
 
-// The two dead-letter forms' grant patterns, on a NATS server in the test process: a user allowed
-// to publish on notifications.envoy.deadletter.*.* is refused a role-form subject, and one allowed
-// on notifications.envoy.deadletter.r.*.* is refused each session-form subject, the session id r's
-// included, while each publishes its own form. Each verdict is the server's. After each publish
-// and a flush, a watcher with full rights publishes a marker: the next message the watcher reads is
-// the publish where the server took it and the marker where it refused it, and a refused publish
-// also comes back to its publisher as the server's permissions violation naming the subject.
 func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 	const (
 		sessionPattern = "notifications.envoy.deadletter.*.*"
@@ -204,8 +188,6 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		testnats.NkeyUser{Public: watcherPublic},
 	)
 	ctx := testnats.Context(t)
-	// connect connects as the user whose seed is seed, with the server's asynchronous errors on the
-	// channel it returns.
 	connect := func(name, seed string) (*natsgo.Conn, <-chan error) {
 		t.Helper()
 		violations := make(chan error, 16)
@@ -238,7 +220,6 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		{"role", roleSeed, sessionSubject, false},
 		{"role", roleSeed, sessionRSubject, false},
 	} {
-		// A connection of its own for each publish, so the violation it reports is this publish's.
 		conn, violations := connect(c.user, c.seed)
 		if err := conn.Publish(c.subject, []byte(c.user)); err != nil {
 			t.Fatalf("the %s user's publish to %s: %v", c.user, c.subject, err)

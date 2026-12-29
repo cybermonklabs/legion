@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,20 +64,19 @@ func TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget(t *testing.T) {
 			testwait.Receive(t, "slow verifier to enter", entered)
 			fake.Advance(decideBudget)
 			require.ErrorIs(t, testwait.Receive(t, "the authorization refusal", result), nats.ErrAuthorization)
-			testwait.Eventually(t, "a decision to be counted", func() bool { return decisionCounts(t, registry) != "" })
+			testwait.Until(t, "a decision to be counted", func() (string, bool) {
+				counts := decisionCounts(t, registry)
+				return counts, counts != ""
+			})
 			require.Equal(t, 1, refusedFor(t, registry, labelBudget))
 		})
 	}
 }
 
-// unsignedServiceToken is a platform identity token naming account and lapsing after life, which
-// the stubs above read without verifying.
 func unsignedServiceToken(account string, life time.Duration) string {
 	return unsignedServiceTokenUntil(account, time.Now().Add(life))
 }
 
-// unsignedServiceTokenUntil is a platform identity token naming account, issued now and lapsing at
-// exp, which its exp claim names in whole seconds (exp.Unix()).
 func unsignedServiceTokenUntil(account string, exp time.Time) string {
 	encode := func(value any) string {
 		raw, _ := json.Marshal(value)

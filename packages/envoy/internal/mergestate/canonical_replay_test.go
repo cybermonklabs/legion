@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// This is a trace driver, not a second state machine: each action calls production code.
-// The optional extra ITF file is for planted-fault controls and never replaces healthy traces.
 func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, module := range []string{"stall_notice_envoy_namespace_single", "stall_notice_envoy_namespace_ambiguous"} {
@@ -42,7 +40,7 @@ func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Run("extra-model-trace", func(t *testing.T) { replayCanonicalTrace(t, trace) })
+		replayCanonicalTrace(t, trace)
 	}
 }
 
@@ -60,26 +58,24 @@ func (s canonicalReplaySubscribers) Subscriptions() ([]Subscription, error) {
 
 type canonicalReplayGitHub struct{ reads map[string]string }
 
-func (g *canonicalReplayGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	if err := CheckNumbers(numbers); err != nil {
-		return nil, err
+func (g *canonicalReplayGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
+	if err := CheckPulls(pulls); err != nil {
+		return Read{}, err
 	}
-	canonical := owner + "/" + repo
-	id := ""
-	switch canonical {
-	case "acme/site.io":
-		id = "A"
-	case "acme/site_io":
-		id = "B"
-	default:
-		return nil, fmt.Errorf("queried repository outside the catalog: %s", canonical)
+	for _, p := range pulls {
+		canonical := p.Owner + "/" + p.Repo
+		id := ""
+		switch canonical {
+		case "acme/site.io":
+			id = "A"
+		case "acme/site_io":
+			id = "B"
+		default:
+			return Read{}, fmt.Errorf("queried repository outside the catalog: %s", canonical)
+		}
+		g.reads[id] = canonical
 	}
-	g.reads[id] = canonical
-	out := map[string]Answer{}
-	for _, n := range numbers {
-		out[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head0", Base: "main", Mergeable: Conflicting}
-	}
-	return out, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: "head0", Base: "main", Mergeable: Conflicting}), nil
 }
 
 func canonicalTraceVar(state modelreplay.State, name string) modelreplay.Record {
@@ -137,7 +133,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	now := time.Unix(100, 0)
 	listener := &Listener{Bucket: bucket, Subscribers: canonicalReplaySubscribers{subject}, Publisher: client, Now: func() time.Time { return now }}
 	github := &canonicalReplayGitHub{reads: map[string]string{}}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() RepositoryResolver {
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now, NewResolver: func() RepositoryResolver {
 		return NewRepositoryResolver(&mergeCatalog{repositories: repositories})
 	}}
 	consumer, err := client.JS().PullSubscribe(contracts.LegacyAgentSubject("s1"), "canonical-replay", nats.DeliverNew(), nats.ManualAck())
@@ -152,9 +148,12 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		switch state.Action {
 		case "requestNamespace":
 			err = listener.Scan()
-		case "discoverNamespace", "readPass":
+		case "discoverNamespace":
+			reader.ResolveTopics(t.Context())
+		case "readPass":
+			clear(reader.rest)
 			reader.Pass(t.Context())
-		case "applyPass": // Reader.Pass applies its answers before returning.
+		case "applyPass":
 		case "tick":
 			now = now.Add(ScanInterval)
 		case "publishNamespace":
@@ -197,7 +196,6 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		if !sameCanonicalPairs(github.reads, wantReads) {
 			return fmt.Errorf("GraphQL canonical targets %v, model %v", github.reads, wantReads)
 		}
-		// Inspect the actual stored envelopes, not a model-derived publication counter.
 		if state.Action == "publishNamespace" || state.Action == "deliverNamespace" {
 			want := canonicalPairs(watch["canonicalPublishes"])
 			got := map[string]string{}
@@ -241,8 +239,6 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	})
 }
 
-// fetchCopies reads n messages from a pull consumer with waiting pulls bound by ctx, the test's own
-// deadline: a stored copy may reach the consumer's pending count after its publish is acknowledged.
 func fetchCopies(ctx context.Context, consumer *nats.Subscription, n int) ([]*nats.Msg, error) {
 	var messages []*nats.Msg
 	for len(messages) < n {

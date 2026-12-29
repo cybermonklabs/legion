@@ -19,25 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestALensMovedOntoADocumentRecordsThatDocumentsRow: every write that puts a lens on a document
-// or on one of its blocks records, in the same write, the artifacts.id of the row the artifacts
-// table holds at the document's address (graphstore.AttributeArtifactID), the move of a lens under
-// a new parent as much as its invoke, and a move off a document retracts the row it recorded
-// (spec requirement r-proposed, c-settle). On reasoningRig's issue alice makes two documents by
-// typing a title, A and C, invokes trade-off analyses LM and LX on A, and on the spec a trade-off
-// analysis with one finding F and a trade-off analysis LF on F: LM and LX record A's row, and LF
-// none. The test moves LM from A to C and LX from A to F through graphstore.Write, as the move step
-// of TestATriggerPointsOnlyAtALensInvokedBefore writes one (movePartOf): one write that retracts
-// the lens's part_of to its old parent and asserts one to its new parent; and LF from F to C
-// through the store's other write path, graphstore.PlanUncaused with the retraction and the
-// assertion as its stated tuples and graphstore.QueueNodes, then graphstore.Caused under an event
-// the test appends (QueueCaused, planPointerCheck). LM and LF then read live, answer their on in
-// GET /api/v1/lenses?on= naming C and record C's row; LX reads live on F and records no row.
-// Alice's removal of A leaves LM, LF and LX live, each answering its on in GET /api/v1/lenses?on=
-// naming the parent it was moved to; her removal of C takes LM and LF gone, each answering GET
-// /api/v1/lenses?on= and GET /api/v1/references?to= by its own address what the same read of a
-// lens nobody wrote answers, 404 NOT_FOUND byte for byte once the id is substituted, and leaves LX
-// live on F.
 func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -86,11 +67,6 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 		}
 	}
 
-	// requireAfterRemoval fails, naming the lens, unless each of lenses on parent reads want after
-	// the removal of the document at removed: a lens that reads live answers GET /api/v1/lenses?on=
-	// its address 200 with its on naming parent, and one that reads gone answers alice's GET
-	// /api/v1/lenses?on= and GET /api/v1/references?to= of its address what the same read of a lens
-	// nobody wrote answers (requireReadsAsALensNobodyWrote).
 	requireAfterRemoval := func(removed, parent, want string, lenses ...lensInvoked) {
 		t.Helper()
 		for _, lens := range lenses {
@@ -120,13 +96,6 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	requireAfterRemoval(cAddress, f.Address, graphstore.StateLive, lx)
 }
 
-// movePartOf moves the node the store keys as kind and id off the one parent its current part_of
-// names and under the node keyed toKind and toID, through the store's write of a part_of tuple in
-// a transaction of its own: one write that retracts its current part_of tuple and asserts one to
-// its new parent, by alice now. Through graphstore.Write at the sentinel; or, where caused says so,
-// through the store's other write path: graphstore.PlanUncaused with the two as its stated tuples
-// and graphstore.QueueNodes, then graphstore.Caused under an event the test appends to issue
-// (appendIssueEventDirectly).
 func movePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, toID string, caused bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -161,15 +130,6 @@ func movePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, to
 	}
 }
 
-// TestALensOnABlockRecordsTheRowItsAddressNames holds the lens on a block to the document its
-// address names (spec requirement r-proposed): the store's write of a lens's part_of reads the
-// document of a block it places the lens on off the address before the `#` of the block's node
-// id, and not off the node the block stands under. On reasoningRig's issue alice uploads a
-// document X with a heading and one paragraph and makes a document Y by typing a title; through
-// one graphstore.Write the test retracts the part_of of X's first block, X#b, to X's node and
-// asserts one to Y's node (movePartOf), so X#b stands under Y while its address still names X, and
-// alice invokes a trade-off analysis LK on X#b's address. LK records X's row, and not Y's; alice's
-// removal of Y leaves LK live, and GET /api/v1/lenses?on= LK answers its on naming X#b's address.
 func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -196,18 +156,7 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	}
 }
 
-// TestALensWriteThatWaitsBehindARemovalIsRefused races a lens write with a removal as main removes
-// a document (spec requirement r-proposed). Alice makes a document D of an issue by typing a title.
-// The test holds the issue's owner lock in a transaction of its own (lockstep.HoldOwner) and sends
-// alice's POST /api/v1/issues/{key}/lenses on D's address through a handler whose store holds one
-// connection of its own (oneConnectionHandler), so the backend it watches is the write's alone: the
-// write finds D and then waits for that lock. Once that backend waits behind the held lock
-// (storetest.WaitForQueuedBehind) - and not merely some backend, since a document's settlement
-// queues at the same lock - the test deletes D's row in its held transaction as main's removal
-// deletes it (deleteArtifactRows), writing no node, and commits. A write that answers before its
-// backend waits fails the test. The lens write then answers 409 NODE_GONE, naming D by its ref_key
 // as refuseGoneNode names a gone document, and the store holds no new lens node and no new part_of
-// tuple out of a lens.
 func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -255,9 +204,6 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}
 }
 
-// recordedArtifactID is the row lens records (graphstore.AttributeArtifactID) as the store states
-// it now, its newest artifact_id tuple, in rowWords' words; a lens's row that carries another value
-// than that tuple fails the test, since the row is the projection of the tuples.
 func recordedArtifactID(t *testing.T, database *store.Store, lens lensInvoked) string {
 	t.Helper()
 	ctx := context.Background()
@@ -283,7 +229,6 @@ func recordedArtifactID(t *testing.T, database *store.Store, lens lensInvoked) s
 	return rowWords(stated)
 }
 
-// rowWords is the row id as a failure names it, and "none" for no row.
 func rowWords(id string) string {
 	if id == "" {
 		return "none"

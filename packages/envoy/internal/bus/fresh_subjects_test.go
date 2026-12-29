@@ -308,7 +308,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	}
 	publish := func() bool {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), publishBound)
+		ctx, cancel := context.WithTimeout(context.Background(), PublishBound)
 		defer cancel()
 		duplicate, err := client.PublishReportingDuplicateWithin(ctx, envelope)
 		if err != nil {
@@ -368,7 +368,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		PayloadSummary: "a topic no stream captures, published while a read of the subjects goes unanswered",
 		TraceID:        "trace-transport-in-flight",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishBound)
+	ctx, cancel := context.WithTimeout(context.Background(), PublishBound)
 	defer cancel()
 	began := time.Now()
 	if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
@@ -453,7 +453,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
+	bounded, cancel := context.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
 
@@ -530,7 +530,7 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 		}
 		r = client.deployedSubjects.Load()
 	}}
-	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
+	if err := client.ensureStream(t.Context(), interleaved, consumerNamesOn(client, conn), capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
 	}
 	if r == nil {

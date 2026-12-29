@@ -1,17 +1,20 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags e2e
+# gazelle:build_tags tmux_runtime_suite
 
 go_library(
     name = "tmux",
     srcs = [
         "argv.go",
         "claude.go",
+        "codex.go",
         "environment.go",
         "ghcredential.go",
         "launcher.go",
         "launcherpath.go",
         "observe.go",
+        "paneidentity.go",
         "paneowner.go",
         "prompt.go",
         "scrub.go",
@@ -27,9 +30,9 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -43,8 +46,12 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -54,6 +61,7 @@ go_test(
         "argv_test.go",
         "claude_agent_test.go",
         "claude_test.go",
+        "codex_test.go",
         "controller_test.go",
         "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
@@ -73,6 +81,7 @@ go_test(
         "operator_config_real_test.go",
         "paneenv_test.go",
         "paneenv_urlquery_test.go",
+        "paneidentity_test.go",
         "paneowner_test.go",
         "paneuser_real_test.go",
         "paneuser_symlink_test.go",
@@ -85,6 +94,7 @@ go_test(
         "resume_nopaneuser_test.go",
         "resume_omp_test.go",
         "rolesession_omp_test.go",
+        "runtime_suite_test.go",
         "runtmux_test.go",
         "serverenv_real_test.go",
         "sessionbound_test.go",
@@ -98,37 +108,36 @@ go_test(
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
+        "suite_test.go",
+        "task_launch_recovery_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",
         "workspace_dir_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/tmux/tmux_test.tsv",
     data = glob(["testdata/**"]) + [
         ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
         "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":tmux"],
-    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
-    # Bazel builds them, with the host go in the checkout (testcheckout).
     env = {
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
-    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
-    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixturegit",
@@ -144,6 +153,7 @@ go_test(
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
@@ -154,6 +164,9 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
@@ -162,7 +175,20 @@ go_test(
     ],
 )
 
-# The stand-in OMP of the real-tmux tests (standins), as `omp`.
+# keep
+go_tagged_test(
+    name = "tmux_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "tmux_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "tmux_runtime_suite",
+    tags = ["x86_64"],
+    tools = ["tmux"],
+)
+
 # keep
 go_binary(
     name = "omp_standin",
@@ -172,15 +198,5 @@ go_binary(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

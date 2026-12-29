@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestEndDrainEndsOnlyTheDrainItWasStartedFor: each drain that marks the registry draining
-// starts its own bound (Server.drain), and a bound that passes ends its own drain and no later
-// one: an install that drained, undrained and drained again keeps its second drain for the whole
-// of its own bound, whatever the first bound's timer does when it fires.
 func TestEndDrainEndsOnlyTheDrainItWasStartedFor(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -47,19 +43,19 @@ func TestRootFindsSelfAndDescendantOnly(t *testing.T) {
 	}
 	reg.Add(sess)
 	child := sleeper(t)
-	if got := reg.Root(self); got != sess {
+	if got, _ := reg.RootOrUnknown(self); got != sess {
 		t.Fatal("the root itself belongs to its session")
 	}
-	if got := reg.Root(child.Process.Pid); got != sess {
+	if got, _ := reg.RootOrUnknown(child.Process.Pid); got != sess {
 		t.Fatal("a child of the root belongs to its session")
 	}
-	if got := reg.Root(1); got != nil {
+	if got, _ := reg.RootOrUnknown(1); got != nil {
 		t.Fatal("pid 1 belongs to no session")
 	}
 	if !reg.Remove(sess) {
 		t.Fatal("Remove reports the removal")
 	}
-	if got := reg.Root(child.Process.Pid); got != nil {
+	if got, _ := reg.RootOrUnknown(child.Process.Pid); got != nil {
 		t.Fatal("a removed session matches nothing")
 	}
 	select {
@@ -77,8 +73,6 @@ func TestRootFindsSelfAndDescendantOnly(t *testing.T) {
 	}
 }
 
-// fakeTree is a parent lookup over the tree it is given (child -> parent), for a registry walk
-// that reads no /proc; a pid it does not hold has no parent it can read.
 func fakeTree(parents map[int]int) func(int) (int, error) {
 	return func(pid int) (int, error) {
 		parent, ok := parents[pid]
@@ -89,10 +83,6 @@ func fakeTree(parents map[int]int) func(int) (int, error) {
 	}
 }
 
-// TestRootIsTheNearestEnclosingSession: with one session's root inside another's tree (records a
-// restart re-pins can hold such a pair), a process belongs to the nearest root above it, never
-// to the one with the lowest pid, which an ancestor usually has: otherwise a root registered high
-// in the tree takes every lower session's sign calls and requests.
 func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -119,10 +109,6 @@ func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	}
 }
 
-// TestAdmitRootRefusesARootAboveALiveSession: a pid that a live session's root descends from is
-// refused as a root of its own, under the registry's lock and with nothing built or changed,
-// since its session would hold that session's processes too. A sibling of the live roots is
-// admitted.
 func TestAdmitRootRefusesARootAboveALiveSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -184,9 +170,6 @@ func TestSaveAndLoadRecordsCarryNoKey(t *testing.T) {
 	}
 }
 
-// TestASaveAfterCloseWritesNothing: once Close returns, no Save writes into the records'
-// directory, so the caller that closed the registry can remove that directory while the
-// helper's goroutines are still finishing a retire or an enrollment.
 func TestASaveAfterCloseWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

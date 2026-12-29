@@ -136,8 +136,6 @@ func fakeProc(t *testing.T, btime int64, procs map[int]fakeProcess) string {
 	return root
 }
 
-// TestWorkerStartIsTheRunnerWorkersStartAmongTheParents: the job started when its Runner.Worker
-// did, read as gh-read.sh's _gh_read_deadline reads it, past a comm that holds spaces and a ")".
 func TestWorkerStartIsTheRunnerWorkersStartAmongTheParents(t *testing.T) {
 	root := fakeProc(t, 1_764_400_000, map[int]fakeProcess{
 		10: {comm: "quality", ppid: 9, start: 50_000},

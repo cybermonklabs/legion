@@ -14,20 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A group answers what a pull request's rank names of its issue only to a caller who sees the
-// issue's project. That caller sees the member's or left-out pull request's issue, project,
-// priority, board rank, and ordering inputs where recorded, and a left-out pull request's check.
-// Other callers see only whether that rank is known and whether the pull request has an issue.
-// The judgement, left-out reason, lower pull request it waits for, and unread fact go to every
-// caller, as do ranks with no Dispatch issue or an issue that could not be read.
 func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
 	privateBase := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", Private: true}
 	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
 		Ranked: deliveryrank.Ranked{Own: privateBase, Effective: privateBase}}
-	// #10 has an issue of its own, so a converter that answers a left-out row with another row's
-	// rank fails.
 	low := 3
 	own := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", Priority: &low, BoardRank: "a1"}
 	group := mergebot.Group{
@@ -89,13 +81,6 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	}
 }
 
-// The groups and staging reads answer each rank's ordering inputs, the own and effective rank that
-// mergewindow.CompareRank orders by, so a reader that rebuilds two ranks from the answer orders them
-// as Dispatch did: #3's own board rank is below #2's, but #3 inherits PUB-1's effective rank and so
-// stands above #2. Without those inputs the two rebuilt ranks compare Equal. The inputs follow the
-// rest of the rank: a caller who does not see the rank's own project is answered none, even where
-// it sees the lender's (#5, PRIV-5's rank lent by PUB-1), and so is one who does not see the project
-// of the issue that lends the effective rank (#4's, lent by PRIV-1).
 func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

@@ -6,7 +6,9 @@ go_library(
         "conn.go",
         "events.go",
         "listener.go",
+        "task_scope_linux.go",
         "unpushed.go",
+        "wss.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stream",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -15,7 +17,17 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
-    ],
+        "//packages/daemon/internal/stream/transport",
+        "//packages/envoy/clock",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -28,26 +40,26 @@ go_test(
         "listener_test.go",
         "outcome_test.go",
         "paneuser_test.go",
+        "wss_test.go",
     ],
     data = [
         "//packages/daemon/cmd/legion",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":stream"],
-    # Its integration tests run the legion Bazel built, which LEGION_TEST_BUILT_LEGION names
-    # (integration_test.go's buildLegion), so they compile nothing and run no go: they run in the
-    # sandbox and Bazel can reuse their result. Its fixtures run jj (fixturegit): the declared tool.
     env = {"LEGION_TEST_BUILT_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)"},  # keep
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep
     deps = [
+        "//packages/daemon/internal/api",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",

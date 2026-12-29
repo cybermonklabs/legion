@@ -26,9 +26,14 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
-  );
+  const summary = `/api/v1/issues/${key}/summary`;
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    if (path === summary) return [path];
+    const sent = new URL(path, "http://subject-extent.test");
+    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
+  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
@@ -95,8 +100,6 @@ test("subject extent: the person page reads only the whole node title's leading 
   ).toEqual([]);
 });
 
-// The held parse-worker chunk keeps the turn on its literal paint, the one paint that keeps the
-// U+FEFF as text, so the link is read there and not from a parsed paint that dropped the mark.
 test("pending extent: a live whole text links a key past its byte order mark before its parse answers", async ({
   page,
   context,
@@ -160,7 +163,6 @@ test("pending extent: a live whole text links a key past its byte order mark bef
 });
 
 // SLOW(>=2s): a refused engine chunk exhausts the page's real reload budget before literal
-// subjects settle.
 test("literal fallback extent: an unavailable engine links a whole subject's leading key and only a piece's later key", async ({
   page,
   context,

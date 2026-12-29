@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// The agent's environment loads the preload a microVM pod's launcher names, and only there: the
-// module goes after the options BUN_OPTIONS already holds, or alone where it holds none or holds
-// blanks, and the shim's pid replaces whatever parent the environment named. With no module named,
-// as in a gVisor pod or a tmux pane, the environment is answered as it was, a BUN_OPTIONS or a
-// stray parent of its own kept as it was. A provider env file comes after the shim's own
-// environment and wins for every name, BUN_OPTIONS among them, but names neither the module nor the
-// parent: only the launcher names the module, and only the shim the parent.
 func TestTheAgentLoadsThePreloadOnlyWhereTheLauncherNamesIt(t *testing.T) {
 	const module = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 	named := AgentPreloadVariable + "=" + module

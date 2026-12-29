@@ -16,8 +16,6 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { MarginSheet } from "./MarginSheet";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -65,6 +63,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           arriving: false,
           commentsPending: false,
           commentsError: false,
+          commentsFetching: false,
           decisions: [],
           historicalAsks: [],
           keptDrafts: [],
@@ -76,6 +75,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           onSelectCard: () => {},
           needsYou: [],
           issueError: false,
+          issueFetching: false,
           pinned: [],
           pinnedConversations: [],
           pendingActionIds: new Set<string>(),
@@ -105,6 +105,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           closedByReader: () => false,
           closeThread: () => {},
           expanded: false,
+          reach: () => {},
           replySending: false,
           thread: undefined,
           toggle: () => {},
@@ -170,12 +171,14 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             answeredAsksPending: false,
             arriving: false,
             commentsError: false,
+            commentsFetching: false,
             commentsPending: false,
             decisions: [],
             historicalAsks: [],
             keptDrafts: [],
             isClosed: false,
             issueError: false,
+            issueFetching: false,
             issuePending: false,
             marginRef: { current: null },
             needsYou: [],
@@ -218,6 +221,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             closedByReader: () => false,
             closeThread: () => {},
             expanded: true,
+            reach: () => {},
             replySending: false,
             thread: undefined,
             toggle: () => {},
@@ -312,12 +316,14 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               answeredAsksPending: false,
               arriving: false,
               commentsError: false,
+              commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
               issueError: false,
+              issueFetching: false,
               owner: { key: "CORE-1", kind: "issue" },
               issuePending: false,
               marginRef: { current: null },
@@ -361,6 +367,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
                 closed = true;
               },
               expanded: true,
+              reach: () => {},
               replySending: false,
               thread: {
                 anchor: root.anchor,
@@ -470,12 +477,14 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               answeredAsksPending: false,
               arriving: false,
               commentsError: false,
+              commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
               issueError: false,
+              issueFetching: false,
               owner: {
                 artifactId: "artifact-1",
                 kind: "document",
@@ -527,6 +536,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               closedByReader: () => false,
               closeThread: () => {},
               expanded: true,
+              reach: () => {},
               replySending: false,
               thread: undefined,
               toggle: () => {},
@@ -555,17 +565,12 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
   }
 });
 
-/** The issue page around the margin, as far as its keys go: its scope, and the selection bar's
- *  `q` and `d` in it (`IssuePage`). */
 function IssuePageKeys({ children }: { children: ReactNode }): ReactNode {
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   return children;
 }
 
-// Below `xl` the open review panel is a dialog, and a dialog masks the page's keys (`useDialog`,
-// `keymap.ts`'s `resolve`): the selection bar over words in the panel shows Quote reply `q` and,
-// over an ask's words, Define `d`, so each key does there what the bar's button does.
 test("in the review panel below xl, q and d act on the words selected in it, as the selection bar shows them", async () => {
   const user = userEvent.setup();
   const root: Comment = {
@@ -638,12 +643,14 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   answeredAsksPending: false,
                   arriving: false,
                   commentsError: false,
+                  commentsFetching: false,
                   commentsPending: false,
                   decisions: [],
                   historicalAsks: [],
                   keptDrafts: [],
                   isClosed: false,
                   issueError: false,
+                  issueFetching: false,
                   owner: { key: "CORE-1", kind: "issue" },
                   issuePending: false,
                   marginRef: { current: null },
@@ -685,6 +692,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   closedByReader: () => false,
                   closeThread: () => {},
                   expanded: true,
+                  reach: () => {},
                   replySending: false,
                   thread: undefined,
                   toggle: () => {},
@@ -707,13 +715,10 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
         throw new Error("the comment's words have not rendered");
       }
     });
-    // The press that selects the words takes the focus out of the reply box the open thread
-    // focused: here, to the panel's own control.
     const panelToggle = within(panel).getByRole("button", { name: /^Close review panel/ });
     act(() => panelToggle.focus());
     selectWords(card, ".dispatch-markdown");
     await user.keyboard("q");
-    // The open thread's reply box takes the quote (`ThreadCard`).
     const reply = within(panel).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await waitFor(() => expect(reply.value).toBe(`> ${root.body}\n\n`));
 
@@ -725,7 +730,6 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
         throw new Error("the question's words have not rendered");
       }
     });
-    // Define places its answer from the ask body's own box (`AskBody`'s `selectedWordsIn`).
     const askBody = askCard.querySelector<HTMLElement>("[data-ask-answering]");
     if (askBody === null) throw new Error("the ask's card draws no ask body");
     stateCardBox(askBody);

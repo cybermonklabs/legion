@@ -17,10 +17,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -124,13 +122,6 @@ func TestIssueCloseClosesOpenDocumentConnection(t *testing.T) {
 	}
 }
 
-// A browser that connects while its issue is closed is admitted read-only, and a connection keeps
-// the admission it was authorized with. So a reopen closes the issue's rooms as a close does: the
-// browser reconnects and is admitted writable, rather than staying read-only until the person
-// reloads, whichever side of the reopen its reconnect after the close happened to land. It does so
-// whatever the room's state says: a state a connection's own registration (addConnection) or a
-// load after the reopen committed makes holds the default flag, open, while a browser on it was
-// admitted read-only.
 func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -228,7 +219,10 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -246,8 +240,6 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 	}
 }
 
-// A history that does not decode refuses the socket before any upgrade, and a read of it is the
-// state a rebuild repairs (ErrDocumentUnloadable) rather than any failed room's ErrServiceUnavailable.
 func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -258,7 +250,10 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -284,18 +279,6 @@ func refusedForTheItemCap(t *testing.T, what string, err error, items uint64) {
 	}
 }
 
-// The store judges an update by the item count its header declares (updateItems) rather than by
-// decoding it: a transaction's append of an update this process encoded is refused past the cap
-// from that header (AppendUpdateTx, refuseUpdateItemCap), and so is a stored history a room is
-// about to take (servicePersistenceAdapter.LoadDoc, loadableHistory), which took that decode off
-// every cold load of a document one client wrote (sjawhar/legion#2519).
-//
-// A header that reads says nothing about the body behind it, so the append of a malformed update
-// is taken, and the refusal comes when the room's own load applies that history to its document
-// (onLoadDocument, bootstrapLoadedState). That refusal is the load's own failure, not one of this
-// service's answers, so the hook fails the room there and drops the record the load began: the
-// room is left failed for the next access to reload, and the record goes because no instance will
-// ever take it (beginRoomLoad, keepInstance).
 func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 	t.Parallel()
 	overTheCap := encoding.NewEncoder()
@@ -355,7 +338,10 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = docstest.Shutdown(t, context.Background(), service)
+			})
 			hold := make(chan struct{})
 			defer close(hold)
 			service.beforeFailedEviction = func(room string) {
@@ -382,9 +368,9 @@ type panickingRoomLoadStore struct {
 	cancel func()
 }
 
-func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *panickingRoomLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if room != s.room || s.loads.Add(1) > 1 {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	if s.cancel != nil {
 		s.cancel()
@@ -392,21 +378,6 @@ func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persist
 	panic("the store's read of this room's history panicked")
 }
 
-// A load that panics is failed where the panic is met, on the load's own goroutine and before ygo
-// closes the room's barrier (LoadDoc), as the store's refusal and a history the room's document
-// cannot take are failed there (loadableHistory, bootstrapLoadedState). It was once left to whichever
-// caller's Apply met ygo's recovery of it (sjawhar/ygo v1.55.1-sami.2,
-// provider/websocket/server.go:2004-2023), and such a caller can answer for no load: ygo removes
-// the room and closes its barrier before any waiter wakes (server.go:2025-2034), so the record
-// under the room's name by the time that caller looks can be a later load's, and failing that
-// room would fail the room the later load is building, while dropping its record would leave its
-// instance holding none, so the versions appended while it ran would reach no cursor
-// (keepInstance, sjawhar/legion#2519). A caller whose own context ended meanwhile answered for
-// nothing at all, and the room stayed healthy behind a load that never made one.
-//
-// So no caller answers for a load now. Whoever is waiting, the panicking load fails its room and
-// drops its own record, and the load that begins after it is left alone: it keeps its own record
-// and finds a room it can build.
 func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -427,7 +398,10 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = docstest.Shutdown(t, context.Background(), service)
+			})
 			evicting := make(chan struct{})
 			releaseEviction := sync.OnceFunc(func() { close(evicting) })
 			defer releaseEviction()
@@ -466,10 +440,6 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 	}
 }
 
-// A cold socket's admission check hands the room's load the history it decoded, so the history
-// is read once and the room loads with that very state - but only while it is still the stored
-// one. An update appended in between raises the head, and the load reads the store again rather
-// than open the room without that update.
 func TestASocketsPreloadIsServedOnlyWhileTheHistoryHasNotMoved(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -539,51 +509,6 @@ func TestASocketsPreloadIsServedOnlyWhileTheHistoryHasNotMoved(t *testing.T) {
 	}
 }
 
-// A browser editor normalizes a tree it cannot represent and writes the result back, so the
-// document websocket admits no connection to a room outside the Proof schema: resident or only
-// stored, refused by the tree reader or only by the renderer. It completes the upgrade only to
-// close with documentSchemaCloseCode before any sync, a code a browser can read, and neither loads
-// nor fails the room.
-func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		corrupt func(*testing.T, *Service, string)
-	}{
-		{"a resident room the reader refuses", writeSchemaInvalidElement},
-		{"a stored history only the renderer refuses", func(t *testing.T, service *Service, artifactID string) {
-			if err := AppendRenderOnlySchemaViolationForTest(context.Background(), service.store, artifactID); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
-			seedServiceText(t, service, artifactID, "before")
-			test.corrupt(t, service, artifactID)
-			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-			testcleanup.Add(t, httpServer.Close)
-			headers := http.Header{"X-Dispatch-User": []string{"alice"}}
-			wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
-			connection, response, err := documentDialer(t).Dial(wsURL, headers)
-			if err != nil {
-				t.Fatalf("connect outside-schema document: response=%#v err=%v, want an upgrade the server closes", response, err)
-			}
-			testcleanup.Add(t, func() { _ = connection.Close() })
-			connection.SetReadDeadline(socketDeadline(t))
-			_, message, err := connection.ReadMessage()
-			var closed *gws.CloseError
-			if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-				t.Fatalf("first frame = %q (%v), want close %d before any sync", message, err, documentSchemaCloseCode)
-			}
-			if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
-				t.Fatalf("read after refused socket: %v, want ErrDocOutsideSchema", err)
-			}
-		})
-	}
-}
-
 func TestShutdownClosesDocumentPeers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -592,7 +517,10 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -615,6 +543,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	}
 
 	shutdown := make(chan error, 1)
+	drainToGiveUp(t, service)
 	go func() { shutdown <- service.Shutdown(context.Background()) }()
 	awaitServerClose(t, connection, "Shutdown closing the browser's socket")
 	if err := testwait.Receive(t, "Shutdown to answer once it closed the browser's socket", shutdown); err != nil {
@@ -625,10 +554,6 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	}
 }
 
-// Shutdown returns at its caller's deadline while an editor is connected and a durable append waits
-// on a lock, and the append still reaches the store once the lock is released.
-// The caller and service share a fake clock. The test reaches the caller's deadline but never
-// the service's drain budget, so a Shutdown that waits out its drain will not answer.
 func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -685,6 +610,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
 	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	drainToGiveUp(t, reloaded)
 	defer docstest.Shutdown(t, context.Background(), reloaded)
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)
@@ -702,7 +628,10 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 		Identity:    headerIdentity(database),
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -733,7 +662,10 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)

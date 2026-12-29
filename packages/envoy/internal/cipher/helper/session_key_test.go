@@ -13,12 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey drives the kind-free pair against a real
-// broker: enroll-session-key enrolls a key the helper never held as kind session, under the
-// operator's machine login, and that key's own proof is accepted; unenroll-session-key ends it, so
-// the same proof is refused.
 func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
@@ -59,8 +56,6 @@ func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	}
 }
 
-// rawCall writes line to the helper's socket as a client of another release would and reads its
-// one reply, so a test pins the bytes an older client sends rather than this release's Request.
 func rawCall(t *testing.T, sock, line string) Response {
 	t.Helper()
 	conn, err := net.Dial("unix", sock)
@@ -68,7 +63,11 @@ func rawCall(t *testing.T, sock, line string) Response {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		if err := conn.SetDeadline(giveUp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := conn.Write([]byte(line + "\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -83,9 +82,6 @@ func rawCall(t *testing.T, sock, line string) Response {
 	return resp
 }
 
-// TestSignRequestSignsTheLifetimeItIsAsked: sign-request with lifetime_seconds signs that lifetime
-// into the request object, the claim the broker grants for, and without it signs none, so the
-// grant lasts until the session ends.
 func TestSignRequestSignsTheLifetimeItIsAsked(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -104,9 +100,6 @@ func TestSignRequestSignsTheLifetimeItIsAsked(t *testing.T) {
 	}
 }
 
-// TestSignRequestSignsTheTargetItIsAsked: sign-request with locations signs them into its one
-// agent_secret detail, the target the broker narrows that secret's profile to, as they came; and
-// without them signs none, a request for the whole profile.
 func TestSignRequestSignsTheTargetItIsAsked(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -114,13 +107,17 @@ func TestSignRequestSignsTheTargetItIsAsked(t *testing.T) {
 		t.Fatalf("register: %+v", reg)
 	}
 	for _, locations := range [][]string{{"https://github.com/acme-org/proofs", "https://github.com/acme-org/widgets"}, {"https://github.com/acme-org"}, nil} {
-		resp := r.call(t, Request{Op: "sign-request", Secrets: []string{"GITHUB_READ"}, Reason: "x", Locations: locations})
+		label := &record.SessionLabel{ID: "session-a", Title: "Review the changes"}
+		resp := r.call(t, Request{Op: "sign-request", Secrets: []string{"GITHUB_READ"}, Reason: "x", Locations: locations, SessionLabel: label})
 		if !resp.OK {
 			t.Fatalf("sign-request locations %q: %+v", locations, resp)
 		}
 		ro, err := record.VerifyRequestObject(resp.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, time.Now())
 		if err != nil || len(ro.Details) != 1 || ro.Details[0].Identifier != "GITHUB_READ" || !slices.Equal(ro.Details[0].Locations, locations) {
 			t.Fatalf("sign-request locations %q signed %+v (%v); want one detail for GITHUB_READ with those locations", locations, ro.Details, err)
+		}
+		if got := ro.SessionLabel.TitleFor(label.ID); got != label.Title {
+			t.Fatalf("signed title for %s = %q, want %q", label.ID, got, label.Title)
 		}
 	}
 }

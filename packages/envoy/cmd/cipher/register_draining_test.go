@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drainingHelper listens at a fresh socket and answers register DRAINING for its first drains
-// calls, then enrolled; it counts the calls.
 func drainingHelper(t *testing.T, drains int32) (string, *atomic.Int32) {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")

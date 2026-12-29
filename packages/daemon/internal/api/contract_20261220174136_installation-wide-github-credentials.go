@@ -9,10 +9,6 @@ package api
 // reaches now (DaemonAPINarrowedGitHub).
 const installationWideGithubCredentialsContract = 20261220174136
 
-// DaemonAPIInstallationWideGitHub is the number this build gives the
-// installation-wide-github-credentials entry: the first contract whose pods are made with a gh
-// directory for every owner their role's App is installed on again, the end of the narrowed
-// window that DaemonAPINarrowedGitHub starts.
 func DaemonAPIInstallationWideGitHub() int {
 	return entryNumber(installationWideGithubCredentialsContract)
 }

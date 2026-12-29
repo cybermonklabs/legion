@@ -8,10 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A row keeps a decline as three columns and Go as one optional value (RootAsk.Decline): declined
-// is the column that says there is one, and the note and the words are its two parts, each null
-// where Dispatch recorded none. The scan below builds the value from the three, and the write
-// takes it apart again.
 const rootAskColumns = `issue, ask, coalesce(kind, ''), coalesce(artifact, ''), open, seq, coalesce(waiting_on, ''), waiting_on_seq,
 	coalesce(closed_by, ''), closed_seq, by_tree, person_seq, person_answer_seq, declined, coalesce(declined_note, ''), coalesce(declined_words, '')`
 

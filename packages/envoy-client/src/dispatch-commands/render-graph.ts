@@ -45,7 +45,9 @@ function isItemKind(kind: string | undefined): kind is ItemKind {
 
 export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
-  const words = direction === "out" ? edge.kind : inboundWords([edge.kind]);
+  const relation =
+    edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
+  const words = direction === "out" ? relation : inboundWords([relation]);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null

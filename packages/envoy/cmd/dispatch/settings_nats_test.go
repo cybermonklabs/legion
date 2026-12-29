@@ -10,10 +10,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -38,7 +43,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := natsConnect(nil, remote); !errors.Is(err, bus.ErrRemoteNATS) {
 			t.Errorf("unset: connect %s = %v, want a refusal", remote, err)
 		}
-		// Allowed, the connect goes on to the credential, which here fails before any dial.
 		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
 			t.Errorf("ENVOY_ALLOW_REMOTE_NATS=1: connect %s = %v, want it past the refusal", remote, err)
 		}
@@ -47,9 +51,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
-		// With the reach opted in, the refusal is the address check's: a URL is not host:port.
-		// The connect through a proxy the setting names is TestTheNATSSOCKS5ProxyCarriesTheConnect,
-		// whose ten seconds of the bus's tries run beside the package's other tests.
 		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
@@ -64,17 +65,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "-1", "6", "x"} {
 			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
 		}
-		// The sweep and redeliver-webhooks both open the bucket. One server refuses more
-		// than one copy; stream_replicas_test.go holds the equivalent raise on a cluster.
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
 		client := connectSettingsBus(t, url)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
-		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
-		// every process shares, so each needs the database that holds them.
 		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil, nil)
 		if err != nil {
 			t.Fatalf("build the webhook sweeper: %v", err)
 		}
@@ -123,6 +120,49 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
 		}
 	},
+	"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
+		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
+		}
+		_, url := testnats.Start(t)
+		writes := testnats.WatchStreamWrites(t, url)
+		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
+		log := slog.New(&logtest.Recorder{})
+		client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(env.lookup), bus.WithLogger(log))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if got, _ := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
+		}
+		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+		var notMade *bus.StoreNotMadeError
+		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+bus.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == bus.RepairBucketsCreate {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *bus.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
+		}
+		for _, stream := range []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket} {
+			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after Dispatch's start: %v, want none made", stream, err)
+			}
+		}
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch asked for stream writes: %v", got)
+		}
+		fixture := connectSettingsBus(t, url)
+		bustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
+			Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
+			Storage: natsgo.FileStorage, Replicas: 1,
+		})
+		writes.Take(t)
+		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
+		}
+		client.Close()
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing bucket asked for stream writes: %v", got)
+		}
+	},
 	"NATS_NKEY_SEED": func(t *testing.T) {
 		if err := natsConnect(map[string]string{"NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED does not hold a valid nkey seed") {
 			t.Errorf("NATS_NKEY_SEED: err = %v, want the seed refused", err)
@@ -136,8 +176,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"NATS_SERVICE_TOKEN_FILE": func(t *testing.T) {
-		// A token file that could not be read is named by the variable and the system's reason,
-		// never its path: the path is where a person who pasted the token itself put it.
 		missing := filepath.Join(t.TempDir(), "missing")
 		err := natsConnect(map[string]string{"NATS_SERVICE_TOKEN_FILE": missing}, localNATS)
 		if err == nil || !strings.Contains(err.Error(), "NATS_SERVICE_TOKEN_FILE names a service token file that could not be read: open: no such file or directory") || strings.Contains(err.Error(), missing) {

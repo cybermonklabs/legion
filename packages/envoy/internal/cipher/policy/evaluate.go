@@ -212,10 +212,6 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	case reason != "":
 		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 	}
-	// After the project rule: a secret whose use a private project's owner limits goes to such a
-	// credential only behind the airlock, where the proxy holds each post to the channels that
-	// owner named, which only a kind puts a name behind (Secret.Proxy). Outside it the release
-	// hands over the real token, which the session could then spend anywhere.
 	if secret.ProjectChannels != "" && secret.Proxy == "" && r.ListsPrivate() {
 		return Decision{Outcome: Deny, Reason: ReasonProjectChannelsNeedAirlock, Source: secret.Source}, nil
 	}

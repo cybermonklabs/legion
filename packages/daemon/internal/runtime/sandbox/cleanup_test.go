@@ -21,21 +21,20 @@ import (
 
 const childIssue = "LEGION-209"
 
-// cleanupRig is a tree of two issues, LEGION-208 and its child LEGION-209, as the API holds them:
-// each issue's Sandbox, the pod it owns and the disk that pod owns, its own generic ephemeral
-// volume (issuePod.disk), and Sandboxes the tree's cleanup must leave alone, another tree's
-// and the image probe's. Every Sandbox delete's options are recorded, and a Sandbox's foreground
-// delete removes its pod, and with the pod the pod's disk, as garbage collection would.
 type cleanupRig struct {
 	*rig
 	root, child, other, probe string
-	// disks are the claims of the tree's issue pods' own disks (issueDiskName), by Sandbox name.
-	disks          map[string]string
-	sandboxDeletes map[string]metav1.DeleteOptions
-	pvcDeletes     map[string]metav1.DeleteOptions
+	disks                     map[string]string
+	sandboxDeletes            map[string]metav1.DeleteOptions
+	pvcDeletes                map[string]metav1.DeleteOptions
 }
 
 func newCleanupRig(t *testing.T) *cleanupRig {
+	t.Helper()
+	return newTreeCleanupRig(t, false)
+}
+
+func newTreeCleanupRig(t *testing.T, scopedChild bool) *cleanupRig {
 	t.Helper()
 	c := &cleanupRig{
 		root: SandboxName(rootToken), child: SandboxName(childToken), other: "legion-legion-legion-300", probe: "legion-probe-cleanup",
@@ -48,6 +47,17 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 	rootSandbox.SetResourceVersion("sandbox-rv-root")
 	childSandbox := sandboxObject(t, c.child, "uid-sandbox-child", modeRunning, childLabels)
 	childSandbox.SetResourceVersion("sandbox-rv-child")
+	if scopedChild {
+		s, err := decodeSandbox(withKeptTemplate(t, childSandbox, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Spec.VolumeClaimTemplates[0].Metadata.Labels[labelScopedVolume] = "true"
+		childSandbox, err = encodeSandbox(*s)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	otherSandbox := sandboxObject(t, c.other, "uid-sandbox-other", modeRunning,
 		map[string]string{labelProject: testProject, labelTree: "LEGION-300", labelIssue: "LEGION-300"})
 	probeSandbox := sandboxObject(t, c.probe, "uid-sandbox-probe", modeRunning,
@@ -58,14 +68,22 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 		labels map[string]string
 	}{c.root: {"uid-sandbox-root", rootLabels}, c.child: {"uid-sandbox-child", childLabels}} {
 		pod := podObject(sandbox, "uid-pod-"+sandbox, string(issue.uid), issue.labels, runningStatus())
+		owner := metav1.OwnerReference{
+			APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true), BlockOwnerDeletion: new(true),
+		}
+		if scopedChild && sandbox == c.child {
+			owner.APIVersion, owner.Kind, owner.UID = childSandbox.GetAPIVersion(), childSandbox.GetKind(), issue.uid
+		}
 		objects = append(objects, pod, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
 			Name: c.disks[sandbox], Namespace: testNamespace, UID: "uid-pvc-" + issue.uid, ResourceVersion: "pvc-rv-" + sandbox,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true), BlockOwnerDeletion: new(true),
-			}},
+			OwnerReferences: []metav1.OwnerReference{owner},
 		}})
 	}
-	c.rig = newRig(t, objects, withoutController())
+	options := []rigOption{withoutController()}
+	if scopedChild {
+		options = append(options, withOptions(scopedCodexOptions))
+	}
+	c.rig = newRig(t, objects, options...)
 	c.dyn.PrependReactor("delete", "sandboxes", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		delete := action.(k8stesting.DeleteAction)
 		options := delete.GetDeleteOptions()
@@ -90,8 +108,6 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 	return c
 }
 
-// deletes are the Sandbox deletes the runtime requested, sorted: the census deletes them in the
-// order the API listed them, which the test does not fix.
 func (c *cleanupRig) deletes() []string {
 	var out []string
 	for _, a := range c.writes() {
@@ -103,8 +119,6 @@ func (c *cleanupRig) deletes() []string {
 	return out
 }
 
-// disk is the tracker's copy of the claim of the disk the pod of Sandbox name owns, or nil once
-// garbage collection removed it with that pod.
 func (c *cleanupRig) disk(sandbox string) *corev1.PersistentVolumeClaim {
 	pvc, err := c.kube.CoreV1().PersistentVolumeClaims(testNamespace).Get(context.Background(), c.disks[sandbox], metav1.GetOptions{})
 	if err != nil {
@@ -113,11 +127,6 @@ func (c *cleanupRig) disk(sandbox string) *corev1.PersistentVolumeClaim {
 	return pvc
 }
 
-// Every issue Sandbox of the tree is deleted with foreground propagation and awaited, so garbage
-// collection removes the pod each one owns, and with it the disk that pod owns, before the
-// Sandbox is absent; the restricted runtime makes no PVC request itself. Each delete is fenced to
-// the listed object's UID and resourceVersion, so a stale cleanup cannot delete a replacement.
-// Another tree's Sandbox and the image probe's are left alone.
 func TestATreeCleanupForegroundDeletesEveryIssueSandboxAndItsVolume(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
@@ -155,8 +164,6 @@ func TestATreeCleanupForegroundDeletesEveryIssueSandboxAndItsVolume(t *testing.T
 	}
 }
 
-// The API's listing is read again after the Sandboxes it named are gone: an issue Sandbox it did
-// not name the first time is deleted too.
 func TestATreeCleanupListsAgainUntilNoSandboxRemains(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
@@ -186,9 +193,6 @@ func TestATreeCleanupListsAgainUntilNoSandboxRemains(t *testing.T) {
 	}
 }
 
-// A delete the object's change since the listing refused (a status write moved its
-// resourceVersion) is no failure: the listing is read again and the delete fenced to what it now
-// names.
 func TestATreeCleanupListsAgainAfterAConflict(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
@@ -208,8 +212,6 @@ func TestATreeCleanupListsAgainAfterAConflict(t *testing.T) {
 	}
 }
 
-// A failed delete fails the cleanup, leaving that Sandbox and its pod's disk, and the same cleanup
-// run again finishes it: the Sandboxes already gone are not asked for again.
 func TestATreeCleanupThatFailedFinishesOnItsRetry(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
@@ -248,8 +250,6 @@ func TestATreeCleanupThatFailedFinishesOnItsRetry(t *testing.T) {
 	}
 }
 
-// A tree the API lists no Sandbox of, as one closed before its first launch, is released at once:
-// nothing is written.
 func TestATreeCleanupOfATreeWithNoSandboxWritesNothing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withoutController())
@@ -262,11 +262,6 @@ func TestATreeCleanupOfATreeWithNoSandboxWritesNothing(t *testing.T) {
 	}
 }
 
-// A Sandbox of the tree whose issue has moved to a tree of its own — a child whose hand-over is
-// pending, or one carried into a tree that is open or can still be admitted — is deleted with the
-// rest of the tree: an issue pod's disk is the pod's own, so the carried child has nothing to
-// carry and its next launch creates a Sandbox of its own. The orphan sweep then has nothing of
-// the old tree left to judge.
 func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -280,7 +275,7 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 			c := newCleanupRig(t)
 			c.store.homes[childIssue] = childIssue
 			if !tc.opened {
-				c.store.close(childIssue) // no lifecycle of the child's tree: TreeLive reads false
+				c.store.close(childIssue)
 			}
 			if err := c.r.CleanupTree(c.ctx, testTree); err != nil {
 				t.Fatalf("cleanup: %v", err)
@@ -304,17 +299,73 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 	}
 }
 
-// The sweep keeps an issue Sandbox whose issue belongs to the tree it is labelled with, though
-// that tree is not live: a child carried into a tree of its own, whose launch created this
-// Sandbox and may already run a pod in it, while the child waits for the admission that opens its
-// tree (Store.IssueSandboxHome). Once the child belongs nowhere — it left the line before
-// admission, or its tree closed — the Sandbox is deleted, as every other orphan is.
+func TestOldTreeCleanupKeepsScopedDiskOnlyWhenACarriedChildHasALiveHome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		reap func(*cleanupRig) error
+	}{
+		{"tree cleanup", func(c *cleanupRig) error { return c.r.CleanupTree(c.ctx, testTree) }},
+		{"orphan sweep", func(c *cleanupRig) error { return c.r.ReconcileOrphans(c.ctx, nil, 0) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, live := range []bool{true, false} {
+				t.Run(map[bool]string{true: "admitted", false: "handover pending"}[live], func(t *testing.T) {
+					c := newTreeCleanupRig(t, true)
+					c.store.close(testTree)
+					c.store.mu.Lock()
+					c.store.homes[childIssue] = childIssue
+					c.store.mu.Unlock()
+					if !live {
+						c.store.close(childIssue)
+					}
+					before, disk := c.sandbox(c.child), c.disk(c.child)
+					if before == nil || !ownsScopedVolume(before) || disk == nil {
+						t.Fatal("the carried child did not start with its own scoped disk")
+					}
+					if err := tc.reap(c); err != nil {
+						t.Fatalf("reap old tree: %v", err)
+					}
+					if c.sandbox(c.root) != nil || c.disk(c.root) != nil {
+						t.Fatal("the old tree's own Sandbox and disk were kept")
+					}
+					held, heldDisk := c.sandbox(c.child), c.disk(c.child)
+					if !live {
+						if held != nil || heldDisk != nil {
+							t.Fatal("the pending handover's Sandbox and disk were kept")
+						}
+						return
+					}
+					if held == nil || held.UID != before.UID || held.Labels[labelTree] != testTree ||
+						heldDisk == nil || heldDisk.UID != disk.UID {
+						t.Fatal("the admitted child's Sandbox or disk changed during the old tree's cleanup")
+					}
+					spec := childSpec(t)
+					spec.Tree = childIssue
+					spec.KeepIssueVolume = true
+					relabel := launchOf(t, c.r, spec)
+					s, err := c.r.ensureSandbox(c.ctx, relabel)
+					if err != nil || s == nil || s.UID != before.UID || s.Labels[labelTree] != childIssue {
+						t.Fatalf("the carried child's launch did not relabel the kept Sandbox: %+v, %v", s, err)
+					}
+					c.store.close(childIssue)
+					if err := c.r.CleanupTree(c.ctx, childIssue); err != nil {
+						t.Fatalf("reap child's own tree: %v", err)
+					}
+					if c.sandbox(c.child) != nil || c.disk(c.child) != nil {
+						t.Fatal("closing the child's own tree kept its Sandbox or disk")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestTheSweepKeepsTheSandboxOfAnIssueWhoseHomeIsTheTreeItIsLabelledWith(t *testing.T) {
 	t.Parallel()
 	name := "legion-legion-legion-209"
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-child", modeSuspended,
 		map[string]string{labelProject: testProject, labelTree: childIssue, labelIssue: childIssue})}, withoutController())
-	g.store.close(childIssue) // admission has not opened the child's tree: TreeLive reads false
+	g.store.close(childIssue)
 	g.store.homes[childIssue] = childIssue
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
 		t.Fatal(err)
@@ -395,14 +446,11 @@ func TestReconcileOrphansRetiresProjectRulesFromKeptSandbox(t *testing.T) {
 	}
 }
 
-// A carried issue's Sandbox the new tree's launch relabelled after the census listed it is left to
-// that tree: the delete is fenced to the uid and resourceVersion the census read, which the API
-// refuses with 409 once the launch has written it, and the listing read again no longer names it.
 func TestATreeCleanupLeavesASandboxTheNewTreeRelabelledFirst(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
 	var mu sync.Mutex
-	var childDeletes int // the reactor answers ahead of the rig's recorder, so it keeps its own count
+	var childDeletes int
 	c.dyn.PrependReactor("delete", "sandboxes", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		mu.Lock()
 		defer mu.Unlock()

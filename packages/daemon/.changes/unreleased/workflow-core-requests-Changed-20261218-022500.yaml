@@ -13,8 +13,7 @@ body: |-
     `20261222023602_start_fresh`). A move back out of the retro or the merge carries the open
     defects of the task, and every return is counted once, including a return to the same step.
     A merger's move back keeps its retro open so the retro can still report on that run.
-    The route refuses a reason that Dispatch would reject before it sends a fact to the core. A task a
-    failure held before this release keeps its `retry_or_escalate` release.
+    The route refuses a reason that Dispatch would reject before it sends a fact to the core.
 time: 2026-12-18T02:25:00Z
 custom:
     Issue: INFRA-3570

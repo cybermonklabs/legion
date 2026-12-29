@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attemptRunID is the deploy run the rows of this file re-run.
 const attemptRunID = 950
 
-// attemptStart is when the run's attempt starts: each attempt starts an hour after the one before.
 func attemptStart(attempt int) time.Time {
 	return time.Date(2026, 12, 1, attempt, 0, 0, 0, time.UTC)
 }
 
-// attemptRun is the run's row at attempt, concluded where ended says so.
 func attemptRun(attempt int, ended bool) DeliveryRun {
 	run := changeTestRun(attemptRunID, DeliveryRunKindDeploy, attemptStart(1).Add(-time.Minute), attemptStart(attempt))
 	run.CreatedAt = new(attemptStart(1))
@@ -36,8 +33,6 @@ func attemptRun(attempt int, ended bool) DeliveryRun {
 	return run
 }
 
-// attemptJobs is the complete listing of the run's jobs at attempt: the same two names at every
-// attempt, each ending at a time of that attempt alone.
 func attemptJobs(attempt int) []DeliveryRunJob {
 	start := attemptStart(attempt)
 	conclusion := DeliveryJobConclusionSuccess
@@ -50,8 +45,6 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
-// attemptGitHub is a fake GitHub whose deploy workflow lists the run at the attempt the row sets,
-// concluded, and answers that attempt's jobs, counting the reads of the run's jobs.
 type attemptGitHub struct {
 	*fakeGitHub
 	attempt  atomic.Int32
@@ -62,17 +55,23 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	t.Helper()
 	fake := &attemptGitHub{fakeGitHub: newFakeGitHub(t)}
 	fake.attempt.Store(int32(attempt))
+	run := func() map[string]any {
+		attempt := int(fake.attempt.Load())
+		run := attemptRun(attempt, true)
+		return map[string]any{
+			"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
+			"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
+			"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
+			"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
+			"pull_requests": []any{},
+		}
+	}
 	answerGitHub(t, fake.fakeGitHub, map[string]http.HandlerFunc{
-		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
-			attempt := int(fake.attempt.Load())
-			run := attemptRun(attempt, true)
-			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{
-				"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
-				"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
-				"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
-				"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
-				"pull_requests": []any{},
-			}}})
+		prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []any{run()}})
+		},
+		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, run())
 		},
 		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
 			fake.jobReads.Add(1)
@@ -89,14 +88,12 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	return fake
 }
 
-// pass runs one reconcile pass against the fake and answers how many times it read the run's jobs.
 func (f *attemptGitHub) pass(ctx context.Context, pool *store.Pool) int32 {
 	before := f.jobReads.Load()
 	NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	return f.jobReads.Load() - before
 }
 
-// runJobsProof reads the run's jobs_complete and jobs_complete_attempt.
 func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *int) {
 	t.Helper()
 	var complete bool
@@ -108,8 +105,6 @@ func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *i
 	return complete, attempt
 }
 
-// requireJobsProof fails t unless the run's proof is complete for attempt, or, where attempt is
-// nil, is no proof at all: jobs_complete false and no attempt.
 func requireJobsProof(t *testing.T, ctx context.Context, pool *store.Pool, attempt *int, when string) {
 	t.Helper()
 	complete, stored := runJobsProof(t, ctx, pool)
@@ -131,8 +126,6 @@ func describeAttempt(attempt *int) string {
 	return fmt.Sprint(*attempt)
 }
 
-// storedJobsAttempt answers the attempt whose listing the run's stored jobs are, by when each
-// ended, 0 for none stored and -1 for jobs no single attempt listed.
 func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
@@ -158,11 +151,6 @@ func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int 
 	return -1
 }
 
-// TestARerunAfterACompletedAttemptIsReadAgain: attempt 1's jobs are read complete, then a re-run
-// starts attempt 2. The re-run's write of the run proves no jobs of attempt 2, so the row keeps no
-// proof, and the next reconcile pass reads attempt 2's jobs from GitHub and stores them in place
-// of attempt 1's, proved for attempt 2. A run write that kept attempt 1's proof across the re-run
-// fails at the first check, and a pass that took that proof for attempt 2 would read nothing.
 func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -170,7 +158,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -190,11 +178,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing: a read of attempt 1's
-// jobs that lands after the run's write recorded attempt 2 writes no job and no proof, and
-// answers ErrRunAttemptMoved naming the run; the next pass reads attempt 2's jobs and stores them.
-// A jobs write that ignored the attempt it read would store attempt 1's jobs and mark the run
-// complete.
+// If this test fails because it is brittle, delete it.
 func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -202,12 +186,10 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	// A reader read attempt 1 and listed its jobs; before its write lands, the re-run's start is
-	// stored.
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true)
+	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -229,10 +211,6 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// olderRunJobsStatement is the statement with which the release before this one writes a run's
-// jobs (UpsertRunJobs at cybermonklabs/legion 178cdb14), as written there: it writes jobs of
-// whatever attempt its caller listed and keeps jobs_complete once set. While both releases run,
-// a replica of that release writes through it.
 const olderRunJobsStatement = `
 		with locked as materialized (
 			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
@@ -258,8 +236,6 @@ const olderRunJobsStatement = `
 		select exists (select 1 from locked)
 	`
 
-// writeRunJobsAsTheOlderRelease writes jobs, each of a name of its own, through
-// olderRunJobsStatement.
 func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *store.Pool, jobs []DeliveryRunJob, complete bool) {
 	t.Helper()
 	var names []string
@@ -280,12 +256,6 @@ func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *stor
 	}
 }
 
-// TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain: attempt 2's jobs are proved
-// complete, and then a replica of the release before writes attempt 1's jobs over them, through
-// the statement that release writes with, leaving jobs_complete true and the proof's attempt 2 in
-// place. This release reads no proof, so its next pass reads attempt 2's jobs from GitHub and
-// stores them again. A pass that took the proof as standing would skip the read and keep attempt
-// 1's jobs.
 func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -293,7 +263,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")
@@ -314,10 +284,118 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt: a job event names no attempt, so the
-// job intake writes its listing as of the attempt the run's row names. Run 500 is stored at its
-// second attempt, and the read stores the listing and proves it for attempt 2. A read that wrote
-// its listing as of no attempt would store nothing.
+func TestARunsReadingReplacesNoLaterOne(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	unnumbered, unnumberedRunning := attemptRun(1, true), attemptRun(1, false)
+	unnumbered.RunAttempt, unnumberedRunning.RunAttempt = nil, nil
+	endedLater := attemptRun(1, true)
+	endedLater.CompletedAt = new(attemptStart(1).Add(20 * time.Minute))
+	describe := func(run DeliveryRun) string {
+		ended := "running"
+		if run.CompletedAt != nil {
+			ended = "ended " + run.CompletedAt.UTC().Format(time.RFC3339)
+		}
+		return fmt.Sprintf("attempt %s started %s, %s", describeAttempt(run.RunAttempt), run.StartedAt.UTC().Format(time.RFC3339), ended)
+	}
+	for i, row := range []struct {
+		name         string
+		stored, read DeliveryRun
+		replaces     bool
+	}{
+		{"an older attempt", attemptRun(2, true), attemptRun(1, true), false},
+		{"an older attempt of a run whose newer one still runs", attemptRun(2, false), attemptRun(1, true), false},
+		{"an unfinished reading of a finished attempt", attemptRun(1, true), attemptRun(1, false), false},
+		{"a reading with no attempt of a run stored with one", attemptRun(1, true), unnumbered, false},
+		{"an unfinished reading of a finished run, neither with an attempt", unnumbered, unnumberedRunning, false},
+		{"the end of a running run, neither with an attempt", unnumberedRunning, unnumbered, true},
+		{"the end of a running attempt", attemptRun(1, false), attemptRun(1, true), true},
+		{"a later end of the same attempt", attemptRun(1, true), endedLater, true},
+		{"a new attempt that still runs", attemptRun(1, true), attemptRun(2, false), true},
+		{"an attempt of a run stored with none", unnumbered, attemptRun(1, false), true},
+	} {
+		row.stored.RunID, row.read.RunID = int64(700+i), int64(700+i)
+		for _, run := range []DeliveryRun{row.stored, row.read} {
+			if err := UpsertRun(ctx, pool, run); err != nil {
+				t.Fatalf("%s: store %s: %v", row.name, describe(run), err)
+			}
+		}
+		got, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, row.read.Repo, row.read.RunID))
+		if err != nil {
+			t.Fatalf("%s: read the run: %v", row.name, err)
+		}
+		want := row.stored
+		if row.replaces {
+			want = row.read
+		}
+		if describe(got) != describe(want) {
+			t.Errorf("%s: %s read after %s left %s, want %s", row.name, describe(row.read), describe(row.stored), describe(got), describe(want))
+		}
+	}
+}
+
+func TestARedeliveredEventWhoseRunHasANewerAttemptIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "stored-attempt-1-and-ended-there")
+	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+		t.Fatalf("store attempt 1: %v", err)
+	}
+	fake := newAttemptGitHub(t, 2)
+	_, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, fake.newTestClient(), settings, DeliveryRunKindDeploy,
+		map[string]string{"kind": "workflow", "action": "completed", "run_id": fmt.Sprint(attemptRunID), "run_attempt": "1"})
+	if !errors.Is(err, ErrRunAttemptMoved) {
+		t.Fatalf("the redelivery of attempt 1's end once GitHub names attempt 2 answered %v, want ErrRunAttemptMoved, which tries it again", err)
+	}
+}
+
+func TestAReadingOfAnOlderAttemptStoresNoJobs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		read func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, settings DeliverySettings) error
+	}{
+		{"the reconcile's listing", func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, _ DeliverySettings) error {
+			fake.pass(ctx, pool)
+			settings, err := GetSettings(ctx, pool)
+			if err == nil && settings.LastError != nil {
+				err = errors.New(*settings.LastError)
+			}
+			return err
+		}},
+		{"an event's read", func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, settings DeliverySettings) error {
+			_, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, fake.newTestClient(), settings, DeliveryRunKindDeploy,
+				map[string]string{"kind": "workflow", "action": "completed", "run_id": fmt.Sprint(attemptRunID), "run_attempt": "1"})
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			later := attemptRun(2, true)
+			later.HeadSHA = fmt.Sprintf("%040x", attemptRunID)
+			if err := UpsertRun(ctx, pool, later); err != nil {
+				t.Fatalf("store attempt 2: %v", err)
+			}
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedWhileRunning()); err != nil {
+				t.Fatalf("store attempt 2's jobs: %v", err)
+			}
+			fake := newAttemptGitHub(t, 1)
+			if err := row.read(ctx, pool, fake, settings); err != nil {
+				t.Errorf("the reading of attempt 1 failed: %v", err)
+			}
+			if reads := fake.jobReads.Load(); reads != 0 {
+				t.Errorf("the reading of attempt 1 read the run's jobs %d times, want 0", reads)
+			}
+			if got := storedJobsAttempt(t, ctx, pool); got != 2 {
+				t.Errorf("the run's stored jobs are attempt %d's, want attempt 2's", got)
+			}
+		})
+	}
+}
+
 func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

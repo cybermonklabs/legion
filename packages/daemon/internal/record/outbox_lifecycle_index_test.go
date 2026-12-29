@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// TestTheProjectKindDueIndexMatchesTheCodeDefinition reads the partial index predicate of
-// outbox_project_kind_due from the database and compares it to the kinds the code says it names
-// (projectKindDueKinds): the lifecycle lane's kinds and the core-point lane's. A kind of either lane
-// added to the code but not to a migration, or removed from the code but not from the migration,
-// fails this test.
 func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -25,8 +20,6 @@ func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 		t.Fatalf("outbox_project_kind_due index not found: %v", err)
 	}
 	t.Logf("index predicate: %s", predicate)
-	// pg_get_expr returns either '{kind1,kind2}'::text[] or ARRAY['kind1'::text, 'kind2'::text, ...].
-	// Extract kind names from both forms.
 	re := regexp.MustCompile(`'([a-z_]+)'`)
 	matches := re.FindAllStringSubmatch(predicate, -1)
 	if len(matches) == 0 {

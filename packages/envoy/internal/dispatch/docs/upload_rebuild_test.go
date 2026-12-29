@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rebuildUpload refuses a rebuild wherever a room of the document may be open, as the decode cap's
-// refusal with the next step for that cause, and leaves the stored history as it was: a live
-// process that is no member, a live process of another build, a member this process cannot hear,
-// since its own listener is not connected, another rebuild of the document, and a room that starts
-// to load in this process after the write read the document cold. With none of those it stores the
-// seed as the document's whole history and the replaced history's clients as retired. Each attempt
-// calls rebuildUpload on a small document inside a joined write; it does not weigh the live state
-// against the cap, its caller does. A fork read warm is refused before these checks, as a second
-// guard: the room it was read from is resident, which roomHeld finds too.
 func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -87,10 +78,6 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	}
 }
 
-// An upload's rebuild in one process asks every other process whether it holds a room of the
-// document, and is refused by a member whose room is still loading, which answers that it holds
-// it (roomHeld), not by its resident rooms alone. Task A rebuilds; task B's load is held at the
-// start of its hook. Both run room sync, so each is a member that hears the other.
 func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "Text.\n")
@@ -106,10 +93,6 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-// A member that stays silent past the wait refuses an upload's rebuild: the asker hears the other
-// members and waits for every answer, and one that does not come is a room that may be open. The
-// service runs room sync, so it is a member that hears answers, and the refusal comes only after
-// the wait (askMembers' timer), where a process that cannot hear refuses at once.
 // If this test fails because it is brittle, delete it.
 func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	t.Parallel()
@@ -129,11 +112,6 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
 }
 
-// A process counts once however many listener connections Postgres lists for it. When a listener
-// redials, Postgres can keep the old backend until TCP keepalive finds the dead peer, so the
-// process shows twice for that time; counted twice, it would hide a live process that is no
-// member. Here the service's own listener stands beside a second connection under its name, and
-// two processes of this build are live: the service's own row and one that is no member.
 func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -202,11 +180,6 @@ func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func()
 	return let, result
 }
 
-// A browser that held a document before its rebuild still holds the replaced history, and the
-// whole-state message it sends when it connects again hands all of it back. The room refuses an
-// update carrying a struct or a delete range of a client the document's rebuilds retired, which it
-// read from the store at its load, before the apply, and closes that browser with the code the
-// editor answers by loading the document afresh. An update of any other client reaches the apply.
 func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

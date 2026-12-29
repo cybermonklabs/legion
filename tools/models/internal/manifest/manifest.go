@@ -1,4 +1,3 @@
-// Package manifest loads and validates the model catalog without running any model checker.
 package manifest
 
 import (
@@ -12,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -19,13 +19,10 @@ import (
 
 const Path = "tests/models/manifest.json"
 
-// Error is a manifest refusal, distinct from a missing prerequisite or an output failure.
 type Error struct{ message string }
 
 func (e *Error) Error() string { return e.message }
 
-// Manifest retains the original fields and their order; it adds no optional field that was absent.
-// Do not write the effective defaults back into this document.
 type Manifest struct {
 	document object
 	models   []any
@@ -119,16 +116,15 @@ func read(root string) (Manifest, error) {
 	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", "go.work"}
-
-// Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
 	start, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
 	for dir := start; ; dir = filepath.Dir(dir) {
-		if fileKind(filepath.Join(dir, rootMarkers[0]), "file") && fileKind(filepath.Join(dir, rootMarkers[1]), "file") {
+		rootModule := RegularFile(filepath.Join(dir, "go.mod")) && fileKind(filepath.Join(dir, "tools/models"), "directory")
+		workspace := RegularFile(filepath.Join(dir, "tools/go.mod")) && RegularFile(filepath.Join(dir, "go.work"))
+		if rootModule || workspace {
 			return dir, nil
 		}
 		if filepath.Dir(dir) == dir {
@@ -137,11 +133,13 @@ func Root(start string) (string, error) {
 	}
 }
 
-func Load(ctx context.Context, root string) (Manifest, error) {
-	return load(ctx, root, nil)
+// Load reads the catalog and checks it. Where models are named, it checks those alone and returns
+// a catalog of them; the ID of each other model must still be a unique one.
+func Load(ctx context.Context, root string, models ...string) (Manifest, error) {
+	return load(ctx, root, nil, models...)
 }
 
-func load(ctx context.Context, root string, record func(string)) (Manifest, error) {
+func load(ctx context.Context, root string, record func(string), named ...string) (Manifest, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return Manifest{}, errors.New("missing prerequisite: git is not on PATH")
@@ -155,6 +153,7 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	var kept []any
 	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
@@ -166,10 +165,15 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		if err := v.unique(model.get("id"), ids, "id", modelIDPattern); err != nil {
 			return Manifest{}, err
 		}
+		if len(named) != 0 && !slices.Contains(named, model.text("id")) {
+			continue
+		}
 		if err := v.model(ctx, model); err != nil {
 			return Manifest{}, err
 		}
+		kept = append(kept, model)
 	}
+	m.models = kept
 	return m, nil
 }
 
@@ -181,7 +185,6 @@ func modelValidator(i int, model object) validator {
 	return validator{prefix: fmt.Sprintf("manifest: models[%d] (%s).", i, name)}
 }
 
-// List writes the raw manifest as JSON or prints the settings with effective TLC timeouts.
 func (m Manifest) List(w io.Writer, asJSON bool) error {
 	var out bytes.Buffer
 	if asJSON {
@@ -225,7 +228,7 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") && !depth.has("faults") {
+		if !depth.has("exhaustive") && !depth.has("faults") && !depth.has("inductive") {
 			continue
 		}
 		depth = clone(depth)
@@ -242,9 +245,26 @@ func effectiveDepths(depths object) object {
 		if depth.has("faults") {
 			depth.put("faults", effectiveFaults(depth))
 		}
+		if depth.has("inductive") {
+			depth.put("inductive", effectiveInductive(depth.obj("inductive")))
+		}
 		result.put(name, depth)
 	}
 	return result
+}
+
+func effectiveInductive(inductive object) object {
+	bounds := clone(inductive)
+	if !bounds.has("timeout") {
+		bounds.put("timeout", DefaultInductiveTimeout)
+	}
+	if !bounds.has("heap") {
+		bounds.put("heap", DefaultInductiveHeap)
+	}
+	if !bounds.has("faults") {
+		bounds.put("faults", true)
+	}
+	return bounds
 }
 
 func effectiveFaults(depth object) object {
@@ -309,10 +329,8 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-// OneLine collapses whitespace in a diagnostic.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// RegularFile reports whether path resolves to a regular file.
 func RegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()

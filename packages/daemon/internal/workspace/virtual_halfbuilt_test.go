@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// failUnshallow is a runner whose every `git fetch --unshallow` fails as a GitHub 502 does: the
-// commit-history step of a virtual provision stopped after jj-init put its clone in place.
 type failUnshallow struct{ Runner }
 
 func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error) {
@@ -27,13 +25,13 @@ func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error)
 	return r.Runner.Run(ctx, command)
 }
 
-// A checkout made instead of a virtual workspace on a clone whose virtual provision stopped at
-// commit-history makes that clone's history whole: the provision put the clone in place with a
-// shallow boundary, and the release's read of the checkout's work, which walks every commit
-// origin's refs reach (historyWhole), would otherwise fail on every commit of work it finds, and
-// the pod would be kept for good. The next provision, in the same pod once vwsd went unready or
-// in the next pod on the volume, checks out on that clone; its read of an unpushed change answers.
-// The control is the same checkout after a virtual provision that ended whole.
+func requireOriginAlone(t *testing.T, clone, when string) {
+	t.Helper()
+	if remotes := strings.Fields(runSetup(t, clone, "git", "remote")); !slices.Equal(remotes, []string{"origin"}) {
+		t.Errorf("%s the clone names the remotes %q, want origin alone: legion gh refuses a remote with no URL", when, remotes)
+	}
+}
+
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -66,6 +64,11 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			} else {
 				r.provision()
 			}
+			requireOriginAlone(t, checkout.Clone, "after the first provision")
+			between := r.history.write(map[string]*string{"moved.txt": new("main moved on again\n")}, "main moved on again")
+			passed := r.history.git("rev-parse", between+":moved.txt")
+			r.history.write(map[string]*string{"moved.txt": new("main moved on once more\n")}, "main moved on once more")
+			r.history.push("main")
 			r.mu.Lock()
 			r.status, r.mounts = vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "vwsd not ready"), nil
 			r.mu.Unlock()
@@ -77,6 +80,15 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			requireFallback(t, r, next, "vwsd not ready")
 			if _, err := os.Lstat(filepath.Join(next.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the checkout's clone still has a .git/shallow (%v), want its history whole", err)
+			}
+			requireOriginAlone(t, next.Clone, "after the checkout")
+			if held := strings.TrimSpace(runSetup(t, next.Clone, "git", "rev-parse", "refs/remotes/origin/main~1")); held != between {
+				t.Fatalf("the commit before the clone's main is %s after the checkout, want %s", held, between)
+			}
+			probe := exec.Command("git", "cat-file", "-e", passed)
+			probe.Dir, probe.Env = next.Clone, append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
+			if err := probe.Run(); probe.ProcessState == nil || probe.ProcessState.ExitCode() != 1 {
+				t.Errorf("the read of the content %s, which no checkout needs, ended with %v, want exit 1: the partial clone's fetch leaves contents out", passed, err)
 			}
 			runIn := func(at string, args ...string) (string, error) {
 				command := exec.Command(args[0], args[1:]...)

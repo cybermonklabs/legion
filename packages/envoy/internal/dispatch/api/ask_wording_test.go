@@ -38,8 +38,6 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 		Question string `json:"question"`
 	}](t, created)
 
-	// The edit sends options alone, so what it is held to is the question already stored plus
-	// the options it sends: one unit past the bound between them.
 	room := contracts.DispatchEventBodyMax + 1 - text.Units16(ask.Question)
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 		"options": []map[string]string{{"label": "Ship", "description": strings.Repeat("c", room-len("Ship"))}},
@@ -48,15 +46,12 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	assertCapExceeded(t, "an edit sending options alone", edited, "question and options",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 
-	// An ask block is an ask the document writes, so the same bound refuses the document's
-	// save and nothing of it is stored.
 	block := ":::ask{#big urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
 		strings.Repeat("q", contracts.DispatchEventBodyMax) + "\n\n- Ship: Release it\n:::\n"
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 	})
-	// The wording is the 32,000-unit question plus "Ship" and "Release it": 32,014 units.
 	body := refused.Body.String()
 	if refused.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_ASK_BLOCK"`) ||
 		!strings.Contains(body, `ask block \"big\" is 14 characters over the 32000-character limit on its question and options (32014/32000)`) {

@@ -1,7 +1,7 @@
-# unbounded-scan-delay: let clock ticks expire a continuously subscribed record before its periodic scan; violates subscriberLeaseLive.
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -672,7 +672,6 @@
+@@ -762,7 +762,6 @@
    /// it read before the next tick (a stated bound).
    action tick: bool = all {
      PRS.forall(i => inflight.get(i).length() == 0),

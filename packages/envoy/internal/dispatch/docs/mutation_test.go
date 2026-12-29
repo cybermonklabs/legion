@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A write outside Join would reach no transaction to weigh it in and no ledger to record it, so
-// every document write refuses to run, whichever entry point it comes through, and writes nothing:
-// the document keeps its tree and its updates.
 func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -79,7 +77,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
-			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice)
+			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
 			return err
 		}},
 	} {
@@ -100,7 +98,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +143,10 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -191,14 +195,6 @@ func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
-// A replacement that names no token is taken unchecked, as every replacement was before #3000,
-// since no deployed `dispatch` client can name one on `dispatch artifact` (INFRA-4980); the
-// refusal of a missing token comes back once every deployed client sends one. A replacement that
-// names a token is still checked, on the tree the write has already read and under its own lock:
-// one naming a token the document has moved past is refused and leaves the document as it was,
-// and one naming the live token is taken. A replacement of a document whose live tree is outside
-// the Proof schema names no token either, since such a tree has none for any caller to name
-// (TestRepairingUploadNeedsNoToken in api).
 func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -286,7 +282,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	service.ScheduleSettlement(artifactID)
@@ -339,7 +335,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	ledger.publish()
@@ -381,13 +377,6 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
-// A live write's fork read takes the issue's state from the read beside the document owner's
-// lock rather than reading it again (allowWriteInject), and still refuses what an injection into
-// the room refuses: a room whose record reads its issue closed (roomClosed). Here a browser opens
-// the document once its issue has closed, so the room's load records the issue closed, and the
-// issue reopens without this process hearing it: the owner's read finds the issue open while the
-// room's record still reads it closed, and the edit is refused for the closed issue. Once the
-// room hears the reopen, the same edit is taken.
 func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -416,10 +405,6 @@ func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwner
 	waitForDocumentText(t, service, artifactID, "after\n")
 }
 
-// A closed issue still takes a comment, so its document still takes the comment's anchor under
-// WithCommentMarks - the comment mark, its margin record and the version the anchor is pinned
-// to - and nothing else under it: a suggestion's mark and a content edit are refused as they are
-// without it, and so is a comment mark made without it.
 func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -536,10 +521,6 @@ func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 	}
 }
 
-// Another build may have written the latest version: during a release two builds serve one
-// database, and an older renderer escapes some text differently. While no update since that
-// version changed the content, a snapshot writes no version, even though this build renders the
-// document differently, as settlement writes none.
 func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedContent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -585,11 +566,6 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 	}
 }
 
-// A version another renderer version wrote holds its renderer's spelling of the document, and an
-// edit typed and undone since it changed the content and changed it back. An anchor's snapshot
-// renders the same tree in this build's spelling, which the version holds in another: it writes no
-// version, so an approval of that version still reads approved. An edit that stays is still
-// versioned.
 func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -720,12 +696,6 @@ func TestVersionCaptureDoesNotClearAuthorsFromLaterEdits(t *testing.T) {
 	}
 }
 
-// An author pending when a transaction's named version takes its authors who edits again in a
-// browser before the transaction commits is credited on the named version, which holds the first
-// edit, and on the version that holds the second. While the transaction holds the document's
-// writer slot the second edit's observer arms no settlement, so the version's commit met the
-// author's newer credit under the key it had taken (LEGION-503). The transaction's own write is
-// credited on the named version alone.
 func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -771,11 +741,6 @@ func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *test
 	}
 }
 
-// An edit a browser makes after a transaction's named version has brought its fork up to date
-// with the room is not in the version, so the version does not credit its author: the version
-// takes its authors before that read. The version the edit's own settlement writes holds the edit
-// and credits its author alone; the transaction's own write is credited on the named version
-// (LEGION-503).
 func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -830,23 +795,9 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 	}
 }
 
-// A room-backed snapshot bounds the in-flight credits it lists before it reads the room. A browser
-// edit between those steps is in that snapshot, and the snapshot stores its update, with its
-// credit, before it versions (Ledger.flushThrough), so the edit's append writes its author to the
-// pending authors the snapshot then lists: the snapshot credits the author although the credit
-// followed the bound, and no later version credits them again.
 func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -875,6 +826,9 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit snapshot: %v", err)
 	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("snapshot %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", snapshot.Version.Number, notice.lastEditor, named)
+	}
 
 	service.afterCaptureAuthorsTake = nil
 	release()
@@ -898,7 +852,10 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("warm cold document: %v", err)
@@ -952,14 +909,6 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 	}
 }
 
-// A joined write whose transaction changes nothing writes nothing, and ygo hands the fork's
-// observers no update for that transaction: it appends no update, writes no version, leaves
-// the document's owed settlement marked when it was and naming whom it named, and keeps the
-// transaction's fork for the transaction's next write. That holds for an ask-state write naming
-// the state the block already holds and for any rewrite whose edit changes nothing. The write
-// that first resolved the block changed the document, and appended its update and marked the
-// settlement owed. The ask-state writes are made while another build serves (serveTwoBuilds):
-// on a fleet of one build an issue's close writes no ask's state into a document at all.
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1161,9 +1110,6 @@ func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 	}
 }
 
-// A live document edit is a reference write like any other: the settle event names the counted
-// nodes its new markdown cites, so a reader holding those nodes' batched backlink counts — an
-// Inbox row's ask — refreshes without reading the graph.
 func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1202,13 +1148,6 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	}
 }
 
-// SnapshotVersion and NamedVersion are the two version writers the API's document handlers call,
-// and each reports what its markdown moved in the reference graph: the caller names those targets
-// on the artifact event it appends, so a batched backlink count refreshes without a reload. Each
-// edit also arms the room's settlement, which writes the same version itself once its delay
-// passes, and then the writer under test reports no change: SnapshotVersion writes nothing, and
-// NamedVersion writes a copy whose references settlement already indexed. So settlement waits an
-// hour here, as in every test of a version writer's own write.
 func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1271,9 +1210,6 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	}
 }
 
-// VersionOf builds the version the accessor's Metadata describes, field for field, its authors
-// decoded from the JSON the row stores, and refuses authors that decode to no list of actors with
-// the decode's error.
 func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	t.Parallel()
 	summary, mime, sha, size := "checkpoint", "text/markdown", "ab12", 7
@@ -1295,4 +1231,72 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
+}
+
+func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const plan = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	artifactID := createDocument(t, database, plan)
+	service := newTestServiceOn(t, database)
+	tree, err := pmdoc.Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		for range 2 {
+			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write versions 2 and 3 in one write: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored task run starts: %v", err)
+	}
+	if want := `{"2": true, "3": true}`; stored != want {
+		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
+	}
+}
+
+func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
+	t.Parallel()
+
+	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
+	markdown := func(reference, command string) string {
+		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+	}
+	for _, test := range []struct {
+		name     string
+		markdown string
+		want     []string
+	}{
+		{"bare reference", markdown("r-read", "    printf 'result'"), []string{"line 3:", `attribute "serves"`, `"r-read"`}},
+		{"indented code", markdown(qualified, "    printf 'result'"), []string{"line 6:", "indented code block", `typed block "plan_task"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := SeedRendering(test.markdown)
+			if !errors.Is(err, ErrInvalidMarkdown) {
+				t.Fatalf("seed rendering error = %v, want invalid Markdown", err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("seed rendering error = %q, missing %q", err, want)
+				}
+			}
+		})
+	}
+	t.Run("qualified reference and inline code", func(t *testing.T) {
+		if _, err := SeedRendering(markdown(qualified, "Run `printf 'result'`.")); err != nil {
+			t.Fatalf("seed rendering of the valid task: %v", err)
+		}
+	})
 }

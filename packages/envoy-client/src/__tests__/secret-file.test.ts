@@ -3,7 +3,7 @@ import { chmodSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { nkeys } from "nats";
+import { nkeys } from "@nats-io/nats-core";
 import { readSecretFile } from "../secret-file";
 
 setDefaultTimeout(HANG_GUARD_MS);
@@ -36,6 +36,7 @@ describe("readSecretFile", () => {
     expect(statSync(file).mode & 0o777).toBe(0o640);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("throws naming the variable, never the path, for an unreadable or empty file", async () => {
     const dir = makeDirectory();
     const missing = path.join(dir, "missing");

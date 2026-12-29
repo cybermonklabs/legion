@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimWithoutSecret looks in the machine first and uses a project-scoped store lookup.
-// After failed secret authentication, read the store even for a held claim so a store failure
-// cannot reveal that the daemon holds it. The boot-token path has already proved its launch.
 func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, token claim.Token, one, the string, afterSecretFailure bool) (c supervise.Claim, held, found, read bool) {
 	machine, held := s.supervisor.Machine(token)
 	if held && !afterSecretFailure {
@@ -34,41 +31,17 @@ func provesTerminalClaim(c supervise.Claim, secret string) bool {
 		subtle.ConstantTimeCompare(c.TerminalCapabilityHash, capabilityHash(secret)) == 1
 }
 
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
-	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
-	if !read {
-		return "could not read the claim of the report"
-	}
-	if found && c.State == supervise.StateRetired && provesTerminalClaim(c, secret) {
-		s.refuseRetiredReport(w, r)
-		return retiredReportRefusal
-	}
-	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-	return claim.InvalidSecret.Message
-}
-
-const retiredReportRefusal = "the claim is retired; the report was not recorded"
-
-// refuseRetiredReport answers an activity or turn-outcome report of a retired claim 409
-// claim.RetiredClaimCode.
-func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, retiredReportRefusal)
-}
-
-// bootOperation is what a boot-token caller asks for (claimByBootToken), as its logs and
-// refusals name it.
 type bootOperation string
 
 const (
 	bootTurnOutcome          bootOperation = "turn outcome"
 	bootRepositoryVisibility bootOperation = "repository visibility"
+	bootTaskDelivery         bootOperation = "task delivery"
 )
 
-// retiredRefusal is the sentence of a retired claim's 409: a report was not recorded, a read was
-// refused.
-func (o bootOperation) retiredRefusal() string {
-	if o == bootRepositoryVisibility {
-		return "the claim is retired; the read was refused"
+func (o bootOperation) endedRefusal() string {
+	if o == bootRepositoryVisibility || o == bootTaskDelivery {
+		return "the claim's session has ended; the read was refused"
 	}
-	return retiredReportRefusal
+	return "the claim's session has ended; the report was not recorded"
 }

@@ -21,35 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// A stop of print after each call by which it changes the file system leaves the spec files as they
-// were before the run or as the run leaves them, byte for byte, and tree takes them; the next run of
-// print ends as a run with no stop ends, and leaves the tree as a run with no stop leaves it, each
-// entry that is no spec file the same inode, and nothing beside the directory. Each change
-// that print makes goes through one seam, fileSystem, so the test stops a run as a kill stops it:
-// after the stop, each call changes nothing and fails. The seam's sync does not flush (stopFS): a
-// kill loses no page cache, so no assertion here can see a flush, and each sync is still a call of
-// the seam, which a run stops after and counts. The run with no stop counts the calls. Then a
-// run stops after each prefix of its calls, each stop a parallel subtest of its own: after 0 calls,
-// after 1, and on to the whole run, so the stops are one more than the calls. In each
-// run, the one with no stop, each stopped run and each next run, the test compares the tree before
-// each call with the tree after the call before it, and at the end of the run, so a change made
-// beside the seam is a fault on each path of print: the one with no stop, and the paths of a
-// failure and of the clean-up that a stop and the next run take (removeNew, undoNew, finishOld,
-// keep, cleanLeftovers, removeDirs).
-//
-// The shapes: a run that changes one file, several files, or adds a file; a run that moves a node
-// out of a file into a new file; a run over a directory that holds entries that print does not own
-// (a file, a subdirectory and a symbolic link); a run into a directory that does not exist, which
-// the lock makes; a run where the system refuses each hard link, so print copies each file that it
-// keeps; a run over such entries where the system refuses a rename that keeps an existing name, so
-// each file and link moves back by a second name and a removal, and each directory by taking its
-// name and renaming over it; and a run that print refuses, because the
-// system refuses the exchange, whose next run is refused too and leaves the tree as it was. No run
-// of print removes a spec file: the files that it
-// leaves hold each file that it read (specgraph.ReadLayout keeps each), and Layout.Place empties
-// none, so the shape nearest to that one moves a node out of a file. Two controls must fail: the
-// write of the head before this change, which renamed its files one at a time, and a change made
-// beside the seam.
 func TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter(t *testing.T) {
 	t.Parallel()
 	const limit = 4096

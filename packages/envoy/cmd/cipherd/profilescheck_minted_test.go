@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// checkProfiles runs `profiles check` on the file profiles holds with args after it, and answers
-// its exit status, its stdout and its stderr.
 func checkProfiles(t *testing.T, profiles string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -16,20 +14,10 @@ func checkProfiles(t *testing.T, profiles string, args ...string) (int, string, 
 	return code, stdout.String(), stderr.String()
 }
 
-// withKinds is profiles, a profiles file mintedProfiles wrote, with kinds, a JSON list of kinds,
-// declared before its profiles.
 func withKinds(profiles, kinds string) string {
 	return `{"kinds": ` + kinds + `, ` + strings.TrimPrefix(profiles, "{")
 }
 
-// TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock: `profiles check` refuses, exit 1, naming
-// the profile and the fault, every dpop block the boot refuses for its shape alone - a "*." host,
-// two hosts, no allow list, a header other than Authorization, a kind whose hosts hold its host -
-// whatever its arguments (config.MintedEntryRules). Given --private-upstream, the value the
-// broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, it also refuses a dpop block of another host than
-// the destination's, and takes the destination's with no line saying anything was not checked.
-// Without the flag it takes that block, exits 0 and writes one line saying the block's tie to the
-// destination was not checked, so the command says what it could not see.
 func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	t.Parallel()
 	wildcard := `[{"name": "wildcard", "hosts": ["*.test"], "ways": ["swap"]}]`
@@ -83,22 +71,15 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckSaysWhichBlockANameIsServedBehind: a file compared with itself, at one
-// generation and one configuration (configFlags), with a store that holds what its profile needs,
-// lists each name behind a block with the block it is served behind - a dpop block's as behind its
-// dpop block, the words the report keeps for a block of kind
-// dpop, and an old file's block of no kind as behind its proxy block - so a report that called
-// every block the one or the other fails a row. A dpop block is made from no stored secret, so its
-// store holds an unrelated one; an old block is its source's, so its store holds that source.
 // If this test fails because it is brittle, delete it.
 func TestProfilesCheckSaysWhichBlockANameIsServedBehind(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, profiles, store, line string }{
 		{"a dpop block", mintedProfiles(`"dispatch.test"`, []string{"FIRST_TOKEN"}),
-			`[{"name": "projects/example/secrets/agent-secrets-other-token", "annotations": {}}]`,
+			`[{"name": "projects/example/secrets/agent-secrets-other-token", "annotations": {"owner": "shared"}}]`,
 			`served "FIRST_TOKEN": behind its dpop block`},
 		{"an old file's block of no kind", `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}]}`,
-			`[{"name": "projects/example/secrets/agent-secrets-token", "annotations": {"tier": "agent"}}]`,
+			`[{"name": "projects/example/secrets/agent-secrets-token", "annotations": {"owner": "shared", "tier": "agent"}}]`,
 			`served "TOKEN": behind its proxy block`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

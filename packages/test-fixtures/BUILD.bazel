@@ -11,10 +11,26 @@ bun_script_test(
         "//packages/test-fixtures/sleep-rule:list.ts",
         "//packages/test-fixtures/sleep-rule:listed.ts",
     ],
+    tools = ["node"],
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
-# exports map names them, and its tsconfig.json.
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "src/bun-child-environment.ts",
+        "src/deadline.ts",
+        "src/environment.ts",
+        "src/mise-environment.ts",
+        "src/remove-trees.ts",
+        "src/row-clock.ts",
+        "src/row-deadline.ts",
+        "src/temporary-directories.ts",
+        "src/timer-record.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -28,12 +44,8 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

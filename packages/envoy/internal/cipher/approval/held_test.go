@@ -15,20 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// bob is a person of the domain whom the Dispatch stand-in never holds: the control who decides a
-// shared secret's request beside ada, whom it answers held once the test holds her.
 const bob = "bob@example.com"
 
-// heldWords is the broker's refusal of a held person's credential, naming person: what the page
-// answers a held approver's decision.
 func heldWords(person string) string {
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
 }
 
-// brokerAccount is the bearer the broker presents to the Dispatch stand-in: the stand-in's own, or,
-// once refused is set, one the stand-in answers 403, as a Dispatch that does not list the broker's
-// account answers it.
 type brokerAccount struct {
 	bearer  string
 	refused atomic.Bool
@@ -41,10 +34,6 @@ func (a *brokerAccount) Read() (string, error) {
 	return a.bearer, nil
 }
 
-// holdRig is newRig's broker with the hold of refused people wired as cmd/cipherd wires it where
-// BROKER_PROJECT_ACCESS_URL is set: one real hold.Gate over the Dispatch stand-in and the rig's own
-// database, given to the approval page and to the API's routes (withHold). The gate and its
-// Dispatch client read a clock the test moves past the client's cache of an answer.
 type holdRig struct {
 	*rig
 	dispatch *projectaccesstest.Server
@@ -54,30 +43,23 @@ type holdRig struct {
 
 func (h *holdRig) now() time.Time { return time.Now().Add(time.Duration(h.ahead.Load())) }
 
-// pastCache moves the clock past every answer the gate's client keeps.
 func (h *holdRig) pastCache() { h.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }
 
-// hold has Dispatch answer person held from the gate's next check of them.
 func (h *holdRig) hold(person string) {
 	h.dispatch.SetHeld(person, true)
 	h.pastCache()
 }
 
-// release has Dispatch answer person not held again from the gate's next check of them, as
-// their next sign-in does.
 func (h *holdRig) release(person string) {
 	h.dispatch.SetHeld(person, false)
 	h.pastCache()
 }
 
-// refuseAccount has Dispatch refuse the broker's own account from the gate's next check on.
 func (h *holdRig) refuseAccount() {
 	h.account.refused.Store(true)
 	h.pastCache()
 }
 
-// newHoldRig is newRig with the hold, over a stand-in holding every person of the rig as a full
-// member.
 func newHoldRig(t *testing.T) *holdRig {
 	t.Helper()
 	h := &holdRig{dispatch: projectaccesstest.NewServer(t, nil, map[string]string{
@@ -93,11 +75,6 @@ func newHoldRig(t *testing.T) *holdRig {
 	return h
 }
 
-// TestHeldApproverDecisionIsRefused: a decision on the approval page by a person Dispatch holds,
-// whose session signed in before the hold, is refused with the page's refusal, 403 in the
-// broker's words, approve and deny alike, and decides nothing, while the record's own page is
-// served to her; bob's decision is made. While Dispatch refuses the broker's own account every
-// decision is the page's 503 refusal and decides nothing.
 // If this test fails because it is brittle, delete it.
 func TestHeldApproverDecisionIsRefused(t *testing.T) {
 	r := newHoldRig(t)

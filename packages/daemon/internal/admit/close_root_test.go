@@ -11,9 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root its architect closes before its first phase frees its admission slot in the same fact,
-// and the next waiting root takes it: no human status write is needed to end the tree. Each slot
-// change is one journal line naming the issue, the slots the project holds after it, and the cap.
+// If this test fails because it is brittle, delete it.
 func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -26,6 +24,8 @@ func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v", result.Refusal, err)
 	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-750", Index: 0, AdmittedAt: fixedNow}})
+	applyDispatchClose(t, pool, admission, admission.engine, "LEGION-750")
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {

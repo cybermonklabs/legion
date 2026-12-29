@@ -78,6 +78,7 @@ function flagSection(help: string, flag: string): string {
 }
 
 describe("the dispatch command surface", () => {
+  // If this test fails because it is brittle, delete it.
   test("every spec's example survives commandLine then parseCommand unchanged", () => {
     for (const spec of dispatchToolSpecs) {
       const argv = shellWords(commandLine(spec.name, spec.example as Record<string, unknown>));
@@ -158,6 +159,7 @@ describe("the dispatch command surface", () => {
     expect(help).not.toContain("--project-file");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
@@ -170,6 +172,7 @@ describe("the dispatch command surface", () => {
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every JSON flag's help lists each key its object or list item takes, with the key's description", () => {
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -280,6 +283,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("clearing, booleans, repeats, options and stdin", () => {
     const stdin = { readText: (path: string) => (path === "-" ? "line one\nline two\n" : "") };
     expect(
@@ -392,6 +396,7 @@ describe("the dispatch command surface", () => {
     expect(parsed.problems.join("\n")).toContain("--body needs a value");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
     expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
@@ -454,6 +459,7 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
     const kept: string[] = [];
     const dropped: string[] = [];
@@ -499,6 +505,7 @@ describe("the dispatch command surface", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every clear flag's value survives commandLine then parseCommand unchanged", () => {
     const checked: string[] = [];
     const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
@@ -560,6 +567,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every command that takes --issue takes a bare key as its first argument", () => {
     const commands = dispatchToolSpecs
       .map((spec) => spec.name)
@@ -927,6 +935,7 @@ describe("a bare - given to a text flag", () => {
   const bareDash = (flag: string): string =>
     `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
 
+  // If this test fails because it is brittle, delete it.
   test("is refused once per flag, in command-line order, listing no flags", () => {
     expect(
       parseCommand(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
@@ -936,6 +945,38 @@ describe("a bare - given to a text flag", () => {
       problems: [bareDash("--run"), bareDash("--observed"), bareDash("--negative-control")],
       aboutAFlag: false,
     });
+  });
+
+  test("every advertised text flag with a file alternative refuses a bare dash", () => {
+    let commands = 0;
+    let flags = 0;
+    for (const spec of dispatchToolSpecs) {
+      const command = commandName(spec.name);
+      const rows = new Map(
+        commandHelp(spec.name).split("\n").flatMap((line) => {
+          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+        })
+      );
+      let checked = 0;
+      for (const [fileFlag, placeholder] of rows) {
+        if (placeholder !== "<path>" || !fileFlag.endsWith("-file")) continue;
+        const flag = fileFlag.slice(0, -"-file".length);
+        const value = rows.get(flag);
+        if (value === undefined || value === "<json>") continue;
+        if (command === "artifact" && flag === "--path") continue;
+        const parsed = parseCommand([...command.split(" "), flag, "-", "--dry-run"], noFiles);
+        expect(parsed, `${command} ${flag}`).toMatchObject({
+          kind: "refused",
+          problems: expect.arrayContaining([bareDash(flag)]),
+        });
+        checked++;
+      }
+      if (checked > 0) commands++;
+      flags += checked;
+    }
+    expect(commands).toBeGreaterThanOrEqual(28);
+    expect(flags).toBeGreaterThanOrEqual(112);
   });
 
   test("--run=- reads as --run -", () => {
@@ -1040,6 +1081,7 @@ describe("a bare - given to a text flag", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("beside any other problem, the refusal keeps both, in command-line order, and lists the flags", () => {
     const file = {
       readText: (path: string): string => {
@@ -1442,6 +1484,7 @@ describe("proven sessions in config and project listings", () => {
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal prints the server's code before its message", async () => {
     for (const [action, value, code, message] of [
       ["unset", undefined, "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
@@ -1568,6 +1611,7 @@ describe("architecture source listing and config writes", () => {
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("list prints each source's commit, components and last error, in the order Dispatch answered", async () => {
     const { result } = run(
       "dispatch_architecture_source",

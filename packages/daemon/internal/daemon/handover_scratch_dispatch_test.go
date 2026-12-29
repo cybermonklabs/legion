@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A finished root's hand-over of a child it leaves mid-run is one write to Dispatch, so the one
-// event Dispatch makes of it carries both the todo and the legion label, under the daemon's own
-// actor: that event is what admission takes the child in by as an orphan (LEGION-624). The labels
-// the child already carried are kept.
 func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -48,13 +44,12 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
-	daemonDispatch := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	daemonDispatch := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
 	}
 
-	// The closed tree, as the record holds it once its root's linger ended with the root done.
 	const root = "LEGION-900"
 	until := time.Now().UTC()
 	parent := root

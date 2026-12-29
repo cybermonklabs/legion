@@ -51,12 +51,6 @@ func versionAgreesWithItsRow(t *testing.T, service *Service, document string, ro
 	return askAgreesWithItsNode(firstAsk(tree), row, onItsNode(row, answers))
 }
 
-// An ask row can hold, raw, the carriage return that a character reference of its block, &#13;,
-// decodes to, in its question, an option's label and an option's description, where settlement
-// reads the block's CRs as line feeds. Both are read with line feeds, so the row asks what its
-// block asks: the document's settlement takes no edit from the block into an open row and writes
-// nothing back into a decided ask's block, so it logs neither that write nor a failure to make it,
-// and the version's block agrees with its decided row as the approval carry reads it.
 // If this test fails because it is brittle, delete it.
 func TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks(t *testing.T) {
 	t.Parallel()

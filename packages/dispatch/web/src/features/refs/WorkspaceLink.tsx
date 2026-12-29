@@ -12,16 +12,15 @@ import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
-  open: (sessionId: string, source: HTMLAnchorElement) => boolean;
+  open: (sessionId: string, source: HTMLElement) => boolean;
   shown: boolean;
 }
 
 export const AgentWorkspaceNavigation = createContext<AgentWorkspaceLinkState | null>(null);
 
-/** Only a standalone live view can replace a pane. Leave an explicit query or fragment intact. */
 export function openStandaloneAgentPath(
   workspace: AgentWorkspaceLinkState | null,
-  source: HTMLAnchorElement,
+  source: HTMLElement,
   pathname: string,
   search = "",
   hash = ""
@@ -31,8 +30,6 @@ export function openStandaloneAgentPath(
   return sessionId != null && workspace.open(sessionId, source);
 }
 
-/** Preserve the standalone URL for sharing and new tabs. A plain click can open in the active
- *  pane instead. The workspace decides whether this click needs a new history entry. */
 function followWorkspaceLink(
   workspace: AgentWorkspaceLinkState | null,
   event: MouseEvent | ReactMouseEvent<HTMLElement>,
@@ -51,12 +48,10 @@ function followWorkspaceLink(
   }
 }
 
-/** Markdown can render native anchors outside React Router's Link component. */
 export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): void {
   useEffect(() => {
     const follow = (event: MouseEvent) => {
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      // The editor owns clicks in editable text. A drag that ends on a link also stays native.
       if (
         !(anchor instanceof HTMLAnchorElement) ||
         anchor.isContentEditable ||

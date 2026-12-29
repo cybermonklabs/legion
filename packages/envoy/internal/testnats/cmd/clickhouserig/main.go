@@ -1,31 +1,3 @@
-// Command clickhouserig is the Go half of scripts/clickhouse-identity-rig.sh, which shows on a
-// throwaway NATS cluster and a ClickHouse server that the event store's reader, Redpanda Connect,
-// reads ClickHouse's durables through the identity the NATS auth service admits it by
-// (natscallout's decideClickHouse), across restarts and a credential rotation. Each subcommand does
-// one step the script names, and prints what it saw on stdout, one line per fact:
-//
-//	keys     makes every key of the rig: the auth callout's three, ClickHouse's issuer and two user
-//	         keys, and the static users' seeds, and writes their public keys to keys.env
-//	jwt      issues ClickHouse's user JWT, signed by its issuer, and writes it in place of the old
-//	         one in one rename
-//	config   writes each cluster member's nats-server configuration, every client in the global
-//	         account behind the auth callout as the hub keeps them, or the password-user server's
-//	         (-global)
-//	setup    makes the notification stream (testnatsstream.Provision), ClickHouse's durable as the
-//	         listener makes it (bus.Client.EnsureClickHouseDurable), then the lane of the listener's
-//	         record of a refused message's end, and the CI stream with the durables no code here makes
-//	recreate deletes a durable and creates it again, from the stream's first message or its next
-//	publish  publishes numbered messages until it is stopped, and writes the id of each one a
-//	         stream acknowledged
-//	nonce    a nonce published on a reply subject by the subscriber's peer, one published on the
-//	         same subject by another identity, and which of them the subscriber received
-//	pull     a pull from one durable as one identity, and the messages it drew
-//	subjects the subjects the reader's own connections published and subscribed, read from the
-//	         servers' trace logs, judged against natsgrant.ClickHouse
-//
-// It is a test fixture, not a product, and lives under internal/testnats so nothing outside this
-// module can import it. Every key it makes is the rig's own and lives as long as the rig's work
-// directory.
 package main
 
 import (

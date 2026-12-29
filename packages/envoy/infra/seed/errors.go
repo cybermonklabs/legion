@@ -12,9 +12,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// failed is "<call> <resource> failed: <code>", every store's error for a call that failed: a gRPC
-// status's code, an AWS error's code, or what errorClass names it. It never carries the error's own
-// text, which can quote the request.
 func failed(call, resource string, err error) error {
 	if s, ok := status.FromError(err); ok {
 		return fmt.Errorf("%s %s failed: %s", call, resource, s.Code())
@@ -22,13 +19,8 @@ func failed(call, resource string, err error) error {
 	return fmt.Errorf("%s %s failed: %s", call, resource, errorClass(err))
 }
 
-// sdkWrappers are the error types the SDK and fmt wrap a failure in, which name nothing of it: a
-// lost answer is an OperationError around a MaxAttemptsError around a ResponseError (both the AWS
-// and the smithy one are http.ResponseError) around the RequestSendError that says what happened.
 var sdkWrappers = []string{"*smithy.OperationError", "*retry.MaxAttemptsError", "*http.ResponseError", "*fmt.wrapError"}
 
-// errorClass names err without its text: its name when it has one (errorName), otherwise the type
-// of the first error in its chain that is not one of the SDK's wrappers, such as RequestSendError.
 func errorClass(err error) string {
 	if name, ok := errorName(err); ok {
 		return name
@@ -43,8 +35,6 @@ func errorClass(err error) string {
 	}
 }
 
-// errorName names err when it says what happened without its text: an AWS error's code, or a
-// context's end.
 func errorName(err error) (string, bool) {
 	var api smithy.APIError
 	switch {
@@ -58,10 +48,6 @@ func errorName(err error) (string, bool) {
 	return "", false
 }
 
-// countVersions adds up the versions each page of a store's listing holds, page by page from the
-// first (token ""), until a page names no next one. A listing that hands out one page token twice
-// fails, naming call and name: neither store's own paging handles it, since the AWS SDK's paginator
-// stops quietly, which would undercount, and the Secret Manager iterator follows it forever.
 func countVersions(call, name string, page func(token string) (n int, next string, err error)) (int, error) {
 	handedOut := map[string]bool{}
 	count, token := 0, ""

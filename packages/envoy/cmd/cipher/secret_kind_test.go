@@ -413,8 +413,6 @@ func TestARetagThatLeavesASecretUnservableToItsRequestersWritesNothing(t *testin
 	})
 }
 
-// groupOwner is the owner tag of a secret a Google group owns, as the broker reads it
-// (policy.ValidGroupOwner): group: and the group's lowercase email.
 const groupOwner = "group:approvers@example.com"
 
 // TestSecretCreateWritesTheGroupForm: --owner and --requesters take a group as group: and its
@@ -570,8 +568,6 @@ func TestACreateThatNamesNoneAsItsGitHubOwnersWritesNothing(t *testing.T) {
 	})
 }
 
-// countingTagWrites is a awstest.Local that counts DescribeSecret, TagResource and UntagResource
-// calls and can refuse UntagResource as IAM refuses it.
 type countingTagWrites struct {
 	*awstest.Local
 	describes, tags, untags int
@@ -596,14 +592,12 @@ func (c *countingTagWrites) UntagResource(ctx context.Context, in *secretsmanage
 	return c.Local.UntagResource(ctx, in, o...)
 }
 
-// typeTaggedSecret is a github-app secret name holding an App's value, with a max grant of an hour.
 func typeTaggedSecret(name string) memory.Secret {
 	secret := policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	secret.Tags[policy.TagMaxGrant] = "1h"
 	return secret
 }
 
-// awsSecret is s, a policytest fixture, as Secrets Manager holds it, on the agent-secrets key.
 func awsSecret(s memory.Secret) awstest.LocalSecret {
 	return awstest.LocalSecret{Name: s.Name, KmsKeyID: awstest.KeyARN, Tags: s.Tags, Value: s.Value}
 }
@@ -723,19 +717,6 @@ func TestSecretRetagSetsAndRemovesMaxGrant(t *testing.T) {
 	})
 }
 
-// TestTagRefusalRefusesAReasonNoArmNames pins the client's answer on both ways into tagRefusal's
-// one fallback: a usage error quoting the reason that refused the secret, never nil. Every other
-// arm turns one of policy.TagRules' reasons, or one of policy.RequesterRule's faults, into the
-// flag that fixes it; the fallback carries the rest, and refusing there holds the client to the
-// broker's rules where answering nil would let a write through that the broker refuses on the
-// reread.
-//
-// The two ways in are a reason no case names, and policy.ReasonRequestersNotOwner under a fault
-// no case of the inner switch names. The second set is the one that reaches it: no type, so the
-// google-service-account conditions are all skipped, a BoundAccount the deployment binds to one
-// person (dev-x@p.iam.gserviceaccount.com) and a requesters list naming the service builder, for
-// which policy.RequesterRule answers RequesterFaultServiceOnDevAccount — checked here, so the
-// case cannot quietly start passing through an arm that does name its fault.
 func TestTagRefusalRefusesAReasonNoArmNames(t *testing.T) {
 	t.Parallel()
 	onDevAccount := policy.TagSet{
@@ -771,9 +752,6 @@ func TestTagRefusalRefusesAReasonNoArmNames(t *testing.T) {
 	}
 }
 
-// TestTagRefusalNamesTheFederationTypesRules: a federation secret written at agent tier is refused
-// naming --tier human and the reason, not by the fallback; and one with no max-grant is refused
-// naming its own type, not google-service-account's.
 func TestTagRefusalNamesTheFederationTypesRules(t *testing.T) {
 	t.Parallel()
 	agent := policy.TagSet{Type: policy.TypeAnthropicFederation, Owner: "ada@example.com", Tier: policy.TierAgent, Requesters: "ada@example.com", MaxGrant: time.Hour}
@@ -790,8 +768,6 @@ func TestTagRefusalNamesTheFederationTypesRules(t *testing.T) {
 	}
 }
 
-// appKeyPEM is the private key policytest.TypeValue's github-app value holds, in PEM: the one
-// GitHub App key these tests store.
 func appKeyPEM(t *testing.T) string {
 	t.Helper()
 	var fields map[string]string
@@ -801,7 +777,6 @@ func appKeyPEM(t *testing.T) string {
 	return fields["private_key"]
 }
 
-// appValue is a github-app value holding fields and nothing else.
 func appValue(t *testing.T, fields map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
@@ -811,21 +786,14 @@ func appValue(t *testing.T, fields map[string]string) string {
 	return string(encoded)
 }
 
-// unparsableAppKey is a PEM block of the private key's type whose bytes are no key at all.
 func unparsableAppKey() string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("no key")}))
 }
 
-// leak is a word each refused value below carries where it can, beside the key material: no
-// refusal may print it.
 const leak = "s3cr3t"
 
-// refusedTypeValue is a value its type's minter refuses, and name says what is wrong with it.
 type refusedTypeValue struct{ secretType, name, value string }
 
-// refusedTypeValues are, for each of the four types, values its minter refuses: for github-app a
-// value that is not a JSON object, no app_id, an app_id that is not digits, no private_key, a key
-// that does not parse and one that cannot sign.
 func refusedTypeValues(t *testing.T) []refusedTypeValue {
 	t.Helper()
 	key := appKeyPEM(t)
@@ -847,10 +815,6 @@ func refusedTypeValues(t *testing.T) []refusedTypeValue {
 	}
 }
 
-// mintRefusal is type's minter's answer to value, run as the broker runs it, with the stored
-// value the first thing it reads (the Azure minter on its own configured human-tier secret, the
-// GitHub App minter under a profile's scope, which it refuses a mint without): the words a
-// client's refusal of the same value must carry.
 func mintRefusal(t *testing.T, secretType, value string) string {
 	t.Helper()
 	req := secrets.MintRequest{Name: "TYPE_KEY", Source: "TYPE_KEY", HumanTier: true, Value: value, GitHub: &secrets.GitHubScope{
@@ -875,9 +839,6 @@ func mintRefusal(t *testing.T, secretType, value string) string {
 	return err.Error()
 }
 
-// typeArgs are the flags beside --type type that a create or a retag names so the tags it leaves
-// are ones the broker serves: a github-app secret's GitHub owners, and a google-service-account
-// secret's requesters and hour-long cap.
 func typeArgs(secretType string) []string {
 	switch secretType {
 	case policy.TypeGitHubApp:
@@ -913,11 +874,8 @@ func TestSecretCreateSetAndRetagRefuseEveryValueTheTypesMinterRefuses(t *testing
 				}
 				_, madeFirst := store.(gcpTypeStore)
 				for _, form := range []struct {
-					args []string
-					// wrote reports whether the form left anything written: a secret created, a
-					// version set, a tag retagged.
-					wrote func() bool
-					// rereads is the names the form asks the broker to reread.
+					args    []string
+					wrote   func() bool
 					rereads []string
 				}{
 					{append([]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", row.secretType}, typeArgs(row.secretType)...), func() bool { return store.has(t, "NEW_KEY") }, nil},

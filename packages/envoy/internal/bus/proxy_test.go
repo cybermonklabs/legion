@@ -70,6 +70,12 @@ func (p *relayProxy) url() string { return p.relayed }
 
 func (p *relayProxy) hold() { p.holding.Store(true) }
 
+func (p *relayProxy) newestClient() net.Conn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.links[len(p.links)-1].client
+}
+
 func (p *relayProxy) serve() {
 	for {
 		client, err := p.listener.Accept()

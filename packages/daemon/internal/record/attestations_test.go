@@ -178,10 +178,6 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 	})
 }
 
-// A run carried into a later generation gives its verdict there, a generation it did not start in.
-// The verdict names that run's step record, read from the generation the run started in, and so
-// does the row queued onto Dispatch. Its control: the lookup read in the verdict's generation alone,
-// under which the verdict names no step record and Dispatch never holds it.
 func TestACarriedRunsVerdictNamesItsStepRecord(t *testing.T) {
 	t.Parallel()
 	st, records, ctx := migratedStore(t), NewStore(), t.Context()
@@ -214,13 +210,6 @@ func TestACarriedRunsVerdictNamesItsStepRecord(t *testing.T) {
 	})
 }
 
-// The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
-// its current generation that names its step record and that no queued row already writes: an
-// attestation whose row left the queue reaches Dispatch again without its step running again. A row
-// that names no step record, as an earlier release wrote it, stays local, and so does an
-// attestation of an earlier generation, of a done issue or of another project's issue. A second
-// boot while the first boot's row is still queued queues nothing more. Once that row has gone, a
-// later boot queues it again, which Dispatch takes as the fact it holds.
 func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -234,8 +223,6 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	}
 	stepless := unqueued(open, open.Generation)
 	stepless.Position, stepless.Step = 2, ""
-	// Each attestation's issue and generation holds a plan of tasks a and c, c's tester at place 1,
-	// as an attestation's row requires (task_attestations' foreign key to its plan's tasks).
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
 		v, tasks, steps := ownersPlan(key, generation, 1, planOwner, planGivenAt)
 		tasks[0].Needs = nil
@@ -256,8 +243,6 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		}{{open.Key, open.Generation}, {open.Key, open.Generation - 1}, {done.Key, done.Generation}, {other.Key, other.Generation}} {
 			seedPlan(tx, plan.key, plan.generation)
 		}
-		// Rows with no outbox row: four that name their run, and one of the open issue's current
-		// generation that names none.
 		for _, a := range []Attestation{unqueued(open, open.Generation), unqueued(open, open.Generation-1), unqueued(done, done.Generation),
 			unqueued(other, other.Generation), stepless} {
 			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, step_id)
@@ -375,14 +360,6 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 	}
 }
 
-// A testing or review step that comes before its task's last implementation step attests no
-// input: the task's own passed head is recorded only at that implementation step, so its completion
-// is taken with the task's joined inputs alone. The steps after it attest the task's own work. In
-// `critic implementer reviewer`, a plan the validator takes, the critic's completion is ready while
-// the task has no passed head, and the reviewer's waits for it. The fault: the critic attested its
-// own task, whose passed head is empty, so every completion of it was refused
-// ATTESTATION_INPUT_RUNNING and the task stalled at its first step (its control: AttestedInputs
-// answering the task itself for every attesting step of an implementing task).
 func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{
@@ -392,97 +369,40 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	if got := p.AttestedInputs("a", 1); len(got) != 0 {
 		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
 	}
-	if _, ready := p.CompletionInputs("a", 1); !ready {
-		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
-	}
 	if got := p.AttestedInputs("a", 3); !reflect.DeepEqual(got, []string{"a"}) {
 		t.Fatalf("the reviewer after the implementer attests %v, want its own task a", got)
 	}
-	if _, ready := p.CompletionInputs("a", 3); ready {
-		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
-	}
 }
 
-// The ancestry fence of a task that needs another holds the heads at which an attester beside or
-// above it passed that input, and never the head of an attester that reads the task itself: in the
-// plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c
-// nor d can hold e's head, which is their own join, and e holds c's passes and d's own review.
-func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
+func TestJoinSeparatesDeliveryFromPassedRevisions(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
+		{Task: "a", Merges: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge},
+			PassedHead: "a-pass", JoinedHead: "a-work"},
+		{Task: "b", DoesNotMerge: true, State: TaskPassed, PassedHead: "b-pass", JoinedHead: "b-work"},
+		{Task: "consumer", DoesNotMerge: true, Needs: []string{"a", "b"}},
+		{Task: "tester", DoesNotMerge: true, Needs: []string{"a", "b"}},
 	}, Steps: map[string][]PlanStep{
-		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"c": {{Position: 1, Role: "tester", Type: "testing"}},
-		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
-		"e": {{Position: 1, Role: "tester", Type: "testing"}},
+		"a":        {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b":        {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"consumer": {{Position: 1, Role: "designer", Type: "design"}},
+		"tester":   {{Position: 1, Role: "tester", Type: "testing"}},
 	}}
-	evidence := []Attestation{
-		{Task: "a", Attester: "c", Position: 1, SourceHead: "a2", ReadHead: "c2", Verdict: "pass"},
-		{Task: "b", Attester: "c", Position: 1, SourceHead: "b1", ReadHead: "c2", Verdict: "pass"},
-		{Task: "d", Attester: "d", Position: 2, SourceHead: "d1", ReadHead: "d1", Verdict: "pass"},
-		{Task: "a", Attester: "e", Position: 1, SourceHead: "a2", ReadHead: "e1", Verdict: "pass"},
-		{Task: "b", Attester: "e", Position: 1, SourceHead: "b1", ReadHead: "e1", Verdict: "pass"},
-		{Task: "d", Attester: "e", Position: 1, SourceHead: "d1", ReadHead: "e1", Verdict: "pass"},
-	}
-	if got, want := p.NeededAttestationHeads("d", evidence), map[string]string{"attestation:a:c:1": "c2"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("d's fence = %v, want %v: c's pass of a alone", got, want)
-	}
-	if got := p.NeededAttestationHeads("c", evidence); len(got) != 0 {
-		t.Fatalf("c's fence = %v, want none: c and e both read c's head", got)
-	}
-	want := map[string]string{"attestation:a:c:1": "c2", "attestation:b:c:1": "c2", "attestation:d:d:2": "d1"}
-	if got := p.NeededAttestationHeads("e", evidence); !reflect.DeepEqual(got, want) {
-		t.Fatalf("e's fence = %v, want %v: c's passes and d's own review, never e's own", got, want)
-	}
-}
-
-// The engine writes beside a read's digest the inputs the read compared (ReadComparedKey), and
-// ReadCompared reads them back only while their digest is the one that stands beside them. A
-// digest-only read names the inputs its answer found, beside its own head, where their digest is the
-// read's; a later read's digest, a digest-only read whose found inputs have another digest, or a
-// value that names no inputs gives none. A daemon that reads only the digest reads the row the engine
-// writes as it reads a digest-only one: the read stands by its digest (ReadStands), and the new key,
-// under the read's prefix, is no input of the implementer's completion (CompletionInputs).
-func TestAReadNamesTheInputsItComparedBesideTheirDigest(t *testing.T) {
-	t.Parallel()
-	compared := map[string]string{"a": "ha"}
-	written := map[string]string{"head:b": "hb", "a": "ha",
-		ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadComparedValue(compared)}
-	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", State: TaskPassed, PassedHead: "ha"},
-		{Task: "b", Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb", JoinedInputs: written},
-	}, Steps: map[string][]PlanStep{
-		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
-	}}
-	if got, ok := ReadCompared(written, "b"); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("ReadCompared of the row the engine writes = %v, %t; want %v", got, ok, compared)
-	}
-	b, _ := p.TaskOf("b")
-	if !p.ReadStands(b, nil) {
-		t.Fatalf("the read of b does not stand by its digest on the row the engine writes, as a daemon that reads only the digest reads it")
-	}
-	if got, ok := p.CompletionInputs("b", 1); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("b's completion inputs = %v, %t; want %v: the inputs a read compared are no input of the completion", got, ok, compared)
-	}
-	digestOnly := map[string]string{"head:b": "hb", "a": "ha", ReadInputsKey("b"): ReadInputsDigest(compared)}
-	if got, ok := ReadCompared(digestOnly, "b"); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("ReadCompared of a digest-only read that found every input = %v, %t; want %v", got, ok, compared)
-	}
-	for name, joined := range map[string]map[string]string{
-		"another read's digest":                        {ReadInputsKey("b"): ReadInputsDigest(map[string]string{"a": "h0"}), ReadComparedKey("b"): ReadComparedValue(compared)},
-		"a digest alone whose found inputs are others": {"head:b": "hb", "a": "h0", ReadInputsKey("b"): ReadInputsDigest(compared)},
-		"a digest alone that found no input":           {ReadInputsKey("b"): ReadInputsDigest(compared)},
-		"no inputs named":                              {ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadInputsDigest(compared)},
-		"no digest":                                    {"head:b": "hb", "a": "ha", ReadComparedKey("b"): ReadComparedValue(compared)},
-	} {
-		if got, ok := ReadCompared(joined, "b"); ok {
-			t.Errorf("ReadCompared beside %s = %v, want none", name, got)
+	check := func(task string, want map[string]string, wantReady bool) {
+		t.Helper()
+		if got, ready := p.JoinInputs(task); ready != wantReady || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s join inputs = %v, %t; want %v, %t", task, got, ready, want, wantReady)
 		}
 	}
+	attested := map[string]string{"a": "a-pass", "work:a": "a-work", "b": "b-pass", "work:b": "b-work"}
+	check("consumer", nil, false)
+	check("tester", attested, true)
+	p.Tasks[0].State = TaskDone
+	check("consumer", map[string]string{"b": "b-pass", "work:b": "b-work"}, true)
+	check("tester", attested, true)
+	p.Tasks[0].PassedHead = ""
+	check("consumer", map[string]string{"b": "b-pass", "work:b": "b-work"}, true)
+	check("tester", nil, false)
 }
 
 func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {

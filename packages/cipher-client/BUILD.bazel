@@ -1,9 +1,12 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _DEVICE_TESTS = [
     "src/__tests__/device-login*.test.ts",
 ]
+
+_RENEWAL_CYCLE_TEST = "src/__tests__/renewal-cycle.test.ts"
 
 _TYPESCRIPT = [
     "scripts/**/*.ts",
@@ -35,6 +38,22 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_renewal_cycle",
+    size = "small",
+    srcs = [_RENEWAL_CYCLE_TEST],
+    data = glob(
+        ["src/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "test/device-logins.ts",
+        "test/metadata-server.ts",
+        "test/sign-ins.ts",
+        "tsconfig.json",
+    ] + _WORKSPACE_DEPS,
+)
+
+bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
@@ -42,7 +61,7 @@ bun_test(
             "scripts/**/*.test.ts",
             "src/**/*.test.ts",
         ],
-        exclude = _DEVICE_TESTS,
+        exclude = _DEVICE_TESTS + [_RENEWAL_CYCLE_TEST],
     ),
     data = glob(
         [
@@ -54,6 +73,7 @@ bun_test(
         "bunfig.toml",
         "scripts/print-trade.ts",
         "tsconfig.json",
+        "//packages/contracts:fixtures/envoy-native/token-answer.json",
         "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
@@ -79,11 +99,13 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = [":typecheck_files"],
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 filegroup(
@@ -104,11 +126,10 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 
 all_files()
+
+workspace_sources(name = "tree")

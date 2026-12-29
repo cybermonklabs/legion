@@ -1,10 +1,4 @@
 #!/bin/sh
-# Run the real launcher from source without building or publishing an image. This uses an
-# isolated user/mount namespace and a private /opt and /legion on TMPDIR; it touches no installed
-# launcher or live pod cache. It downloads the real pinned Google archive twice (normal install
-# and deliberately wrong digest), never a fake server or a test-only production override.
-# Requires Linux user/mount namespaces, mount, curl, unzip, flock, setsid and Chrome's libraries.
-# This is not the uid-1000 built-image acceptance proof: inside the user namespace it runs as 0.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 version=$(sed -n 's/^ARG CHROMIUM_VERSION=//p' "$here/../worker.Dockerfile")

@@ -36,6 +36,9 @@ One issue, `READER-1`, holds a document in each approval state a reader is given
 - `awaiting`: `awaiting.md`, whose approval the agent requests.
 - `draft`: `draft.md`, which nobody reviewed.
 
+A child of `BRK-1` supplies the `parent_approved` event. Its parent architect approves the
+child's spec through `POST /api/v2/issues/{key}/parent-approvals`.
+
 ## The files
 
 Each route file is one JSON object of the answers by scenario, in the order the capture took them.
@@ -49,7 +52,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 | `v1-reviews-trees.json` | the same read with `Dispatch-Trees: 1` | as above |
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |
 | `write-answers.json` | each review route's 201, and both answers of `POST /api/v1/artifacts/{id}/approval-requests` | `v1_reviews`, `v1_approval_requests_standing` (200 on the approved spec), `v1_version_reviews`, `v1_plan_reviews`, `v2_plan_reviews`, `v2_reviews`, `v1_approval_requests_open` (201 on `awaiting.md`) |
-| `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`) |
+| `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`), `parent_approved` |
 
 ## What the capture normalizes
 
@@ -58,8 +61,8 @@ own kind. `readerNormalizer` and the patterns above it in
 `packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go` state which values and what
 replaces each.
 
-`events.json` holds six events of the issue's log, so an event id elsewhere, such as the
-`opened_event_id` of the open approval request in `write-answers.json`, may name an event that file
+`events.json` holds selected events from the logs. An event id elsewhere, such as the
+`opened_event_id` of the open approval request in `write-answers.json`, can name an event the file
 does not hold.
 
 `daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,

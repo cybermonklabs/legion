@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,6 +34,7 @@ type settlement struct {
 	state          *roomState
 	doc            *crdt.Doc
 	generation     uint64
+	started        time.Time
 	stoppedShort   func(error) settleOutcome
 	cursor         *roomCursor
 	ledger         *Ledger
@@ -51,6 +54,7 @@ type settlement struct {
 	renamed        []stampedAsk
 	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
+	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation
 	readHead       int64
@@ -86,7 +90,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
-	settle := &settlement{service: s, room: room, generation: generation}
+	settle := &settlement{service: s, room: room, generation: generation, started: time.Now()}
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
@@ -131,8 +135,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	tx, err := s.store.Pool.Begin(ctx)
+	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -142,7 +146,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}
-	ledger.writer = tx
+	ledger.openQueue(tx, writequeue.Hooks{})
 	settle.ledger, settle.tx = ledger, tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
@@ -177,9 +181,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 }
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("take the revision fence of document %s", artifactID), `
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
 		select 1 from document_block_versions where artifact_id = $1 for no key update
 	`, artifactID)
+		return nil
+	})
 }
 
 func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, settleOutcome) {
@@ -235,27 +242,27 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		st.service.failRoom(st.room, err)
+		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
 }
 
 func endsOnRefusal(err error) bool {
-	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal) || errors.Is(err, errSocketProjectAccess)
 }
 
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
-	s.discardSuppressedPersistence(st.room, st.slots...)
+	defer s.discardSuppressedPersistence(st.room, st.slots...)
 	instance := s.instanceOf(st.doc)
-	if instance != nil && instance.cursor.droppedRefusal() && !instance.issueCloseStarted.Load() {
-		s.log().Info("dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+	if instance != nil && instance.cursor.droppedRefusal() && instance.refusedAppendClose.Load() != appendCloseIssue {
+		s.log().Info("dispatch: document settlement ended on a room update the store will never hold; the room closes and the document settles from the store",
 			"room", st.room)
 		return settleOutcome{}
 	}
-	s.refuseClosedIssueAppend(st.room, instance)
+	s.refuseClosedIssueAppend(st.room, instance, st.started)
 	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
@@ -263,12 +270,11 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
-	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
+	return instance != nil && (instance.refusedAppendClose.Load() == appendCloseIssue || instance.cursor.droppedRefusal())
 }
 
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
-		st.service.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.abandon(err)
@@ -276,11 +282,18 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
-	st.reconciled = st.read
+	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+		rendering := s.renderingOf(st.doc)
+		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
+		positioned := false
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin)
+			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, func() {
+				if rendering != nil {
+					read.point.seq, positioned = rendering.seq, true
+				}
+			})
 			return stampErr
 		})
 		st.keep(slot, update)
@@ -292,6 +305,11 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		if slot != nil {
 			st.stamp = update
+		}
+		if positioned {
+			if err := st.stampRead(ctx, read, rendering); err != nil {
+				return settleDone, st.abandon(err)
+			}
 		}
 	}
 
@@ -322,6 +340,19 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	return settleOn, settleOutcome{}
 }
 
+func (st *settlement) stampRead(ctx context.Context, read settlementRead, rendering *roomRendering) error {
+	s := st.service
+	if st.stamp == nil {
+		s.drainReadPoint(st.room, rendering, read.point.seq)
+	}
+	credit, err := s.settlementCredit(ctx, st.tx, st.state, st.room, read)
+	if err != nil {
+		return err
+	}
+	st.credit, st.reconciledAt = credit, read
+	return nil
+}
+
 func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx := st.service, st.room, st.tx
 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
@@ -340,7 +371,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.ledger.runQueue(ctx, nil); err != nil {
+	if err := st.ledger.writes.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
@@ -378,7 +409,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
-	if err := ledger.flushThrough(ctx, tx, room, st.first.point); err != nil {
+	if err := ledger.flushThrough(ctx, tx, room, st.reconciledAt.point); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's read: %w", err))
 	}
 	if st.stamp != nil {
@@ -400,7 +431,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	}
 
 	st.versioned = st.reconciled
-	versionRead := st.first
+	versionRead := st.reconciledAt
 	if len(st.slots) > 0 {
 		update, err := mergeUpdates(st.updates)
 		if err != nil {
@@ -417,16 +448,16 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 		st.versioned = versionRead.tree
 	}
-	credit, err := settlementCredit(ctx, tx, st.state, room, versionRead)
+	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
 	st.credit = credit
-	snapshotCursor, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	st.snapshotCursor = snapshotCursor
+	st.snapshotCursor = stored.head
 	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
 		s.afterSettleVersionRead(room)
 	}

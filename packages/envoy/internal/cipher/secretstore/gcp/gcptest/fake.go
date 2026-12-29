@@ -1,8 +1,3 @@
-// Package gcptest holds the GCP store's fake and the test helpers its tests and agent-secrets'
-// tests share: FakeSecretManager, which answers every Secret Manager call the GCP store and its
-// writer make, as the real service answers them; Start, which serves it to the broker's own
-// client; UseFake, which serves it to the writer; and the helpers that choose the writer's Google
-// sign-in and stand in for gcloud (use.go). Only tests import it.
 package gcptest
 
 import (
@@ -27,38 +22,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 )
 
-// Project is the project the store's tests hold secrets in, by its number, as Secret Manager
-// names it.
 const Project = "projects/000000000000"
 
-// Stored is a secret as a store test describes it, with one version at most: its metadata, its
-// latest version's state and key, and its value.
 type Stored struct {
-	Annotations map[string]string
-	// Labels are the secret's labels, which `agent-secrets secret create` sets one of
-	// (agent-secrets-create): the GCP store reads that one alone (secretstore.CreateLabel), to mark
-	// a secret the create left with no version as unfilled (Listing.Unfilled).
-	Labels map[string]string
-	// ReplicationKey is the key the secret's replication policy names; "" is Google's default.
-	ReplicationKey string
-	// VersionKey is the key the latest version was encrypted with; "" is Google's default.
-	VersionKey string
-	// NoVersion is a secret with no version at all.
-	NoVersion bool
-	State     secretmanagerpb.SecretVersion_State
-	// Expires, when set, is the secret's expire_time, and Created its create_time.
-	Expires, Created time.Time
-	// DenyVersion and KeyUnusable are FakeSecret's.
+	Annotations              map[string]string
+	Labels                   map[string]string
+	ReplicationKey           string
+	VersionKey               string
+	NoVersion                bool
+	State                    secretmanagerpb.SecretVersion_State
+	Expires, Created         time.Time
 	DenyVersion, KeyUnusable bool
 	Value                    []byte
-	// Number is the latest version's number, the last segment of the name GetSecretVersion
-	// answers for versions/latest; "" is 1.
-	Number string
+	Number                   string
 }
 
-// Secret is s as the fake holds the secret name.
 func (s Stored) Secret(name string) *FakeSecret {
 	secret := &secretmanagerpb.Secret{Name: name, Annotations: s.Annotations, Labels: s.Labels, Etag: "1"}
 	auto := &secretmanagerpb.Replication_Automatic{}
@@ -92,7 +73,6 @@ func (s Stored) Secret(name string) *FakeSecret {
 	return held
 }
 
-// NewFake is a fake holding secrets, each by its full resource name.
 func NewFake(secrets map[string]Stored) *FakeSecretManager {
 	f := NewFakeSecretManager()
 	for name, s := range secrets {
@@ -101,8 +81,6 @@ func NewFake(secrets map[string]Stored) *FakeSecretManager {
 	return f
 }
 
-// HoldScratchTest puts scratch-test under SettingsPrefix in f, owned by ada@example.com at tier
-// agent, with one enabled version, as an earlier write left it, and answers its resource name.
 func HoldScratchTest(f *FakeSecretManager) string {
 	id := SettingsPrefix + "scratch-test"
 	f.Mu.Lock()
@@ -115,8 +93,6 @@ func HoldScratchTest(f *FakeSecretManager) string {
 	return id
 }
 
-// Start serves f over TLS on a loopback port and answers the broker's own Secret Manager client
-// (gcp.NewClient, its retries included) dialled to it with no credentials. Both end with t.
 func Start(t *testing.T, f *FakeSecretManager) *secretmanager.Client {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -139,15 +115,9 @@ func Start(t *testing.T, f *FakeSecretManager) *secretmanager.Client {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})), grpc.UnaryInterceptor(f.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(srv, f)
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(srv.Stop)
-	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: pool, ServerName: "127.0.0.1"})))
+	conn, err := grpc.NewClient(testgrpc.Serve(t, srv), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: pool, ServerName: "127.0.0.1"})))
 	if err != nil {
 		t.Fatal(err)
 	}

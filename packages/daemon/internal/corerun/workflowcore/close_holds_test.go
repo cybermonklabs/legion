@@ -12,12 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A tell_close_holds tells the owner, once, each link of the issue's set that holds the close of a
-// merge already made, as the engine's tellHolds does: an open linked pull request is named in one
-// pr-holds-close notice, and the same effect again names it no more.
 func TestTellCloseHoldsTellsEachHoldingLinkOnce(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Merging, nil)
+	r := newRig(t, phase.Merging)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

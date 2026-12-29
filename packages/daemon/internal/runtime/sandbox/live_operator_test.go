@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's operator-pod checks: the root pod carries the operator's ServiceAccount
-// and projected token, starts its agent on Legion's pod baseline under the operator's overlay, and
-// hands the agent the providers Secret's keys while its shim never holds them. The rig is
-// live_test.go.
-
 package sandbox
 
 import (
@@ -15,6 +10,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,15 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// operator-token: the root pod runs as the operator's ServiceAccount with no API server token —
-// asserted in every mode, LEGION_E2E_MODEL_ROUTE=key-file included, since neither fact depends on
-// which model route the operator pod fixture carries. Under gateway, it also holds the one
-// projected token the operator's pod asks for — its audience, its lifetime, at its mount, read
-// into the harness's memory with only its claims printed — which key-file's pod-key-file.yml
-// mounts none of (no gateway to authenticate to), so that part is skipped under key-file alone,
-// never because the fixture happens to lack a token for some other reason: a fixture that claims
-// gateway but ships no projected token is a real bug this check must still catch, not a reason to
-// skip silently.
 func (r *liveRig) checkOperatorToken() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -97,15 +84,11 @@ func (r *liveRig) checkOperatorToken() error {
 	return nil
 }
 
-// fixtureToken is the operator pod's one projected ServiceAccount token: where the agent's container
-// reads it, and what the API server must have issued.
 type fixtureToken struct {
 	file, audience string
 	lifetime       time.Duration
 }
 
-// projectedToken finds the fixture's token: the one projected serviceAccountToken source, and the
-// mount of its volume.
 func projectedToken(pod Pod) (fixtureToken, error) {
 	var found []fixtureToken
 	for _, volume := range pod.Volumes {
@@ -133,21 +116,6 @@ func projectedToken(pod Pod) (fixtureToken, error) {
 	return found[0], nil
 }
 
-// pod-baseline: the agent the root's shim started runs on Legion's pod baseline (internal/
-// podsafety): PI_CONFIG_FILES is the operator's own, which the baseline hands through untouched;
-// PI_CONFIG_DIR is set, which the operator left unset, and the operator's
-// own variables are kept; Oh My Pi's two session variables are the runtime's, not the baseline's
-// file default — under the session database the daemon requires (the run's session_store is
-// postgres) the runtime sets OMP_SESSION_STORAGE=sql and points OMP_SESSION_SQL_DSN_FILE at the
-// URL the providers volume projects; neither OTEL_SDK_DISABLED nor PI_AUTO_QA,
-// which no baseline sets any more, is there; the agent's XDG_STATE_HOME is the architect's own
-// (roleStateHome; the root claim is the architect), and the shim made Oh My Pi's profile directory
-// under it (podsafety.EnsureStateHome) before Oh My Pi started, since Oh My Pi reads the variable
-// only where that directory exists; the shim itself (the agent's parent; the container's PID 1 is
-// its launcher) runs on the operator's value alone. Then the image's Oh My Pi, under the agent's
-// environment, reads a repository's remote compaction endpoint as the repository set it, and reads
-// an operator overlay's endpoint over the repository's once one named after the agent's overlays
-// sets it.
 func (r *liveRig) checkPodBaseline() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -173,6 +141,15 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil {
 		return err
 	}
+	generation, err := strconv.ParseUint(agent["LEGION_GENERATION"], 10, 64)
+	if err != nil || generation == 0 {
+		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
+	}
+	overlays := agent["PI_CONFIG_FILES"]
+	staged, found := strings.CutPrefix(overlays, operatorOverlays+":")
+	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
+		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
+	}
 	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
@@ -183,6 +160,7 @@ func (r *liveRig) checkPodBaseline() error {
 	for name, value := range r.pod.Env {
 		want[name] = value
 	}
+	want["PI_CONFIG_FILES"] = overlays
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if agent[name] != want[name] {
 			return fmt.Errorf("the agent (pid %s) has %s=%q, want %q", pid, name, agent[name], want[name])
@@ -205,14 +183,10 @@ func (r *liveRig) checkPodBaseline() error {
 		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
-	if shim["PI_CONFIG_FILES"] != operatorOverlays {
-		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want the operator's %q alone", shimPid, shim["PI_CONFIG_FILES"], operatorOverlays)
+	if shim["PI_CONFIG_FILES"] != overlays {
+		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want %q", shimPid, shim["PI_CONFIG_FILES"], overlays)
 	}
-	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s, the operator's alone", shimPid, shim["PI_CONFIG_FILES"])
-	// One `omp config get` under the agent's environment, verbatim, in a scratch repository whose
-	// .omp/config.yml sets remote compaction. With "operator" as $3 a
-	// scratch operator overlay setting the endpoint is named after the agent's own overlays, where
-	// the fixture's overlay stands (the fixture's, the production example, names no endpoint).
+	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s", shimPid, overlays)
 	const read = `set -e
 export SETTING=$2
 repo=$(mktemp -d)
@@ -228,6 +202,7 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 		setting, overlays string
 		want              any
 	}{
+		{"eval.autoBackground.enabled", "agent", true},
 		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
 		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {
@@ -249,7 +224,6 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 	return nil
 }
 
-// procEnviron is a pod process's environment, as the operator reads /proc/<pid>/environ.
 func (r *liveRig) procEnviron(c *liveClaim, pid string) (map[string]string, error) {
 	out, err := r.exec(c, "sh", "-c", `tr '\0' '\n' <"/proc/$1/environ"`, "environ", pid)
 	if err != nil {
@@ -264,11 +238,6 @@ func (r *liveRig) procEnviron(c *liveClaim, pid string) (map[string]string, erro
 	return env, nil
 }
 
-// procCmdline is a pod process's argv, as the operator reads /proc/<pid>/cmdline: the shim's own
-// (stalePluginInstall, below) carries the launch command the launcher forked it with forever,
-// since the shim never execs again after that fork — only the agent it then forks does, through
-// the install script and into the stub, which is why that process's own cmdline (agentPid) loses
-// every argument it started with.
 func (r *liveRig) procCmdline(c *liveClaim, pid string) ([]string, error) {
 	out, err := r.exec(c, "sh", "-c", `tr '\0' '\n' <"/proc/$1/cmdline"`, "cmdline", pid)
 	if err != nil {
@@ -277,12 +246,6 @@ func (r *liveRig) procCmdline(c *liveClaim, pid string) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
-// provider-key: the root's shim hands its agent the providers Secret's key (--provider-env-dir) and
-// never holds it: the agent's environment carries the Secret's value under the variable
-// provider_keys names, and the shim's (the agent's parent) carries no such variable. Under
-// LEGION_E2E_MODEL_ROUTE=key-file, the same holds for ANTHROPIC_API_KEY (liveAnthropicKeyVariable,
-// runtimeOptions's doc comment), the providers Secret's own second key in that mode: the agent's
-// environment carries the Secret's value under that exact name, and the shim's does not.
 func (r *liveRig) checkProviderKey() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -343,9 +306,8 @@ func (r *liveRig) checkProviderKey() error {
 	return nil
 }
 
-// agentPid is the pid of a claim's stub agent, `exec sleep infinity`, which the loop finds.
 func (r *liveRig) agentPid(c *liveClaim) (string, error) {
-	const findAgent = `for d in /proc/[0-9]*; do [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
+	const findAgent = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
 	pid, err := r.exec(c, "sh", "-c", findAgent)
 	if err != nil {
 		return "", err
@@ -356,9 +318,6 @@ func (r *liveRig) agentPid(c *liveClaim) (string, error) {
 	return pid, nil
 }
 
-// shimPid is the pid of the `legion worker-shim` that started the agent at pid agent, its parent,
-// whose argv[1] is `worker-shim`. The `roles` container's PID 1 is its `legion launcher`, which
-// starts a shim for each generation of every role.
 func (r *liveRig) shimPid(c *liveClaim, agent string) (string, error) {
 	const findShim = `parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$1/status") && [ "$(tr '\0' '\n' <"/proc/$parent/cmdline" | sed -n 2p)" = worker-shim ] && echo "$parent"`
 	pid, err := r.exec(c, "sh", "-c", findShim, "shim", agent)

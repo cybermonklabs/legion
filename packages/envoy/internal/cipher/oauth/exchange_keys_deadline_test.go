@@ -12,22 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnExchangeWaitsForAnUnreadKeySetByItsKeysWaitArm: a GitHub workflow run's trade, whose
-// issuer's key set the broker has not read yet, waits for the set's first read until the deadline
-// ExchangeConfig.KeysWaitArm gives the exchange's key lookups (exchangeKeysContext). "ended": an
-// arm whose deadline has passed before the trade asks for a key is answered 503
-// temporarily_unavailable with code ISSUER_UNAVAILABLE and Retry-After 5, the key set's default
-// FailureSpacing, since the key source answers a wait whose deadline has passed ErrKeySet. "the
-// test's arm": the test's give-up (testwait.BoundArm) is answered 200. Only "ended" depends on the
-// arm reaching the key lookup: the local issuer answers well within the production limit,
-// exchangeReadLimit.
 func TestAnExchangeWaitsForAnUnreadKeySetByItsKeysWaitArm(t *testing.T) {
 	t.Parallel()
 	trade := func(t *testing.T, arm oidc.WaitArm) (int, http.Header, map[string]any) {
 		t.Helper()
 		f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = arm }, func(id *identities) {
 			id.githubIssuer.Keys = oidc.NewKeysAt(id.githubIssuer.URL+"/keys", oidc.WithWaitArm(testwait.BoundArm(t)))
-		})
+		}, keptCold("the trade waits for the GitHub key set's first read by its keys wait arm"))
 		return f.post(t, "/token", exchangeForm(f.workflowToken(t, "first-read-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
 	}
 	t.Run("ended", func(t *testing.T) {

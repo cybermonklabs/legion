@@ -1,11 +1,3 @@
-/**
- * Block ids across two browsers and the server, now that the block-id plugin stamps only
- * inside the ranges a local edit changed. One editor's id for a block it created is the id
- * every replica ends on; two editors that split the same paragraph at once still leave every
- * block an id of its own; and a block that arrives without one - a peer's, or the server's
- * before settlement wrote it - is left alone by both editors until the server's id arrives.
- */
-
 import { expect, test } from "bun:test";
 import { splitBlock } from "@milkdown/kit/prose/commands";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -74,8 +66,6 @@ test("a block that arrives without an id keeps none until the server's id arrive
       expect(blockIds(view.state.doc)[1]).toBeNull();
     }
 
-    // A local edit elsewhere - in the first paragraph - stamps nothing: the unidentified block
-    // is outside every range the edit changed, and is the server's to name.
     for (const view of [alice, bob]) {
       view.dispatch(view.state.tr.insertText("!", endOfParagraph(view.state.doc, 0)));
     }
@@ -85,7 +75,6 @@ test("a block that arrives without an id keeps none until the server's id arrive
       expect(blockIds(view.state.doc)[1]).toBeNull();
     }
 
-    // Settlement names it, as it names every block a browser did not create.
     const settled = crypto.randomUUID();
     paragraph.setAttribute(BLOCK_ID_ATTR, settled);
     sync();

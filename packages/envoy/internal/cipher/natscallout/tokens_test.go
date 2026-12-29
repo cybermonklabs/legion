@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubVerifier is a caller verifier of one kind and of the issuers it is given, which answers what
-// it is told and counts how often it was asked.
 type stubVerifier struct {
 	kind    identity.Kind
 	issuers []string
@@ -38,24 +36,16 @@ func (s *stubVerifier) VerifyCaller(context.Context, string) (identity.Caller, e
 	return s.caller, s.err
 }
 
-// issuedBy is an unsigned token naming issuer, which only the choice of verifier reads.
 func issuedBy(issuer string) string {
 	raw, _ := json.Marshal(map[string]string{"iss": issuer})
 	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(raw) + ".unsigned"
 }
 
-// A service's platform token goes to the verifier that takes the issuer it names, unverified, and
-// is answered with that verifier's account, issuer and times: a Kubernetes token's subject and the
-// name of the issuer of BROKER_K8S_OIDC_ISSUER that signed it, whichever of the named issuers that
-// is, or a Google token's verified email. A Google token whose email is not verified, a token of an
-// issuer this broker verifies no NATS tokens for, and a token whose verifier refuses it are each
-// refused. The kubernetes provider's own NATS verifier over two named issuers takes a token of
-// each and answers its issuer's name.
 func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://first.example", "https://second.example"}, caller: identity.Caller{
-		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour),
+		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour), Pod: "pod-uid-1",
 	}}
 	googleTokens := &stubVerifier{kind: google.Kind, issuers: []string{"https://accounts.google.com"}, caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, IssuedAt: now, Expiry: now.Add(time.Hour),
@@ -68,6 +58,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	require.Equal(t, "second", caller.Issuer)
 	require.Equal(t, now, caller.IssuedAt)
 	require.Equal(t, now.Add(time.Hour), caller.Expiry)
+	require.Equal(t, "pod-uid-1", caller.Pod)
 	require.Equal(t, 1, k8s.asked)
 	require.Equal(t, 0, googleTokens.asked)
 	_, err = tokens.Verify(t.Context(), issuedBy("https://first.example"))
@@ -116,12 +107,6 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	}
 }
 
-// TestNATSPicksTheVerifierByTheTokensExactIssuer: the token's own iss, read before it is verified,
-// picks the one verifier whose issuer is exactly that string. A token naming neither verifier's
-// issuer is refused naming the issuer, and neither verifier is asked, so no token is judged by a
-// verifier of another kind; a Google token is verified by the Google verifier alone (Review focus
-// 1: Google's tokens name accounts.google.com both with and without a scheme, and the auth service
-// takes only the spelling its verifier holds).
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://cluster.example"}}

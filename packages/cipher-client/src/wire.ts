@@ -22,6 +22,12 @@ export const FORM_AS_OF = "as_of";
 
 export const FORM_APPROVE = "approve";
 
+export const FORM_PATHS = "envoy_paths";
+
+export const FORM_REPLACES = "envoy_replaces";
+
+export const PATH_TRY_AGAIN = "try_again";
+
 export const HEADER_DPOP_HOLDER = "DPoP-Holder";
 
 export const SUBJECT_TOKEN_TYPE_KUBERNETES =
@@ -30,6 +36,8 @@ export const SUBJECT_TOKEN_TYPE_KUBERNETES =
 export const SUBJECT_TOKEN_TYPE_GOOGLE = "urn:envoy:params:oauth:token-type:google-identity";
 
 export const SUBJECT_TOKEN_TYPE_GITHUB = "urn:envoy:params:oauth:token-type:github-workflow-run";
+
+export const SUBJECT_TOKEN_TYPE_PANE = "urn:envoy:params:oauth:token-type:pane-session";
 
 export const SUBJECT_TOKEN_TYPE_PERSON = "urn:envoy:params:oauth:token-type:person-google-identity";
 

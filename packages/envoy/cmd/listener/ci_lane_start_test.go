@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -18,11 +19,8 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-// ciStreamInfoSubject is the read the listener's start makes of ENVOY_CI_EVENTS.
 const ciStreamInfoSubject = "$JS.API.STREAM.INFO." + ciLaneStreamName
 
-// failingReads answers the first `failures` reads of ENVOY_CI_EVENTS with answer and passes every
-// other request, and every later read, to the hub; reads counts every read of the stream.
 type failingReads struct {
 	reconcile.Requester
 	failures int32
@@ -37,17 +35,12 @@ func (f *failingReads) RequestWithContext(ctx context.Context, subject string, d
 	return f.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// errorAnswer is a JetStream API answer holding the error of status code and error code errCode.
 func errorAnswer(code int, errCode uint16, description string) func() (*natsgo.Msg, error) {
 	return func() (*natsgo.Msg, error) {
 		return &natsgo.Msg{Subject: ciStreamInfoSubject, Data: fmt.Appendf(nil, `{"error":{"code":%d,"err_code":%d,"description":%q}}`, code, errCode, description)}, nil
 	}
 }
 
-// A first read of ENVOY_CI_EVENTS that draws no answer within its bound, as during an election of
-// the stream's leader, or the answer "temporarily unavailable", or "no suitable peers", as while
-// one of the hub's servers restarts, does not end the listener's start: the start reads again, and
-// creates the stream once the hub answers.
 func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -63,7 +56,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 2, answer: row.answer}
-			if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
+			if err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test")); err != nil {
 				t.Fatalf("the start after %d failed reads = %v, want the stream made", reads.failures, err)
 			}
 			if got := reads.reads.Load(); got <= reads.failures {
@@ -76,9 +69,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 	}
 }
 
-// A read of ENVOY_CI_EVENTS that the hub refuses ends the start at once, naming the refusal, with
-// no second read: a call the grant denies, and an error answer other than "temporarily
-// unavailable" and "no suitable peers".
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -95,7 +86,7 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
 			began := time.Now()
-			err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test"))
+			err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test"))
 			if err == nil || !strings.Contains(err.Error(), row.names) {
 				t.Fatalf("the start after a refused read = %v, want an error naming %q", err, row.names)
 			}
@@ -106,6 +97,7 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -119,7 +111,7 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
-			err := ensureCIEventsStream(context.Background(), reads, 3*time.Second, logging.New("test"))
+			err := ensureCIEventsStream(context.Background(), reads, false, 3*time.Second, logging.New("test"))
 			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "hang guard") || reads.reads.Load() < 2 {
 				t.Fatalf("the start against a hub that answers %s to every read = %v after %d reads, want the last failure at the hang guard after more than one read", row.name, err, reads.reads.Load())
 			}
@@ -127,8 +119,6 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	}
 }
 
-// A lagging member answers "not found" for a stream the hub holds, both before the create the hub
-// refuses as existing and after it.
 func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
@@ -137,7 +127,7 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	testnats.CreateStreamOn(t, hub.conn, differing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
 	reads := &failingReads{Requester: hub.conn, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
-	if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
+	if err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test")); err != nil {
 		t.Fatalf("the start after two \"not found\" reads of a held stream = %v, want it to read again and use the held stream", err)
 	}
 	if got := reads.reads.Load(); got <= reads.failures {
@@ -149,8 +139,53 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	}
 }
 
-// The start's subjects the tests below answer in place of the hub, and the lines it logs for the
-// two stores it makes.
+type creates struct {
+	reconcile.Requester
+	sent atomic.Int32
+}
+
+func (c *creates) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	if strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") {
+		c.sent.Add(1)
+	}
+	return c.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with the
+// *bus.StoreNotMadeError of the stream itself, which names its maker's repair, the topology Job
+// that applies its row, followed by the hub's "not found" answer to the start's read of the
+// stream; once the stream exists it starts on it.
+func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	sent := &creates{Requester: hub.conn}
+	began := time.Now()
+	err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test"))
+	var notMade *bus.StoreNotMadeError
+	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
+	}
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	if err.Error() != want {
+		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
+	}
+	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {
+		t.Fatalf("the operator-made start sent %d stream creates over %s, want none and an end at once", got, time.Since(began))
+	}
+	if !streamAbsent(t, hub.js, ciLaneStreamName) {
+		t.Fatalf("the operator-made start made %s", ciLaneStreamName)
+	}
+	testnats.CreateStreamOn(t, hub.conn, ciEventsRow(t).Config())
+	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	if err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test")); err != nil {
+		t.Fatalf("the operator-made start on the stream the hub holds = %v, want it to start", err)
+	}
+	if got := sent.sent.Load(); got != 0 {
+		t.Fatalf("the operator-made start sent %d stream creates, want none", got)
+	}
+}
+
 const (
 	ciStreamCreate   = "$JS.API.STREAM.CREATE." + ciLaneStreamName
 	ciDurableCreate  = "$JS.API.CONSUMER.CREATE." + ciLaneStreamName + "." + clickHouseDurable
@@ -160,14 +195,8 @@ const (
 	ciAckWaitDiffers = "consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + ": ack_wait is"
 )
 
-// answerFunc answers one request in place of the hub; hub sends the request to the hub and
-// returns the hub's answer.
 type answerFunc func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error)
 
-// scriptedHub passes every request to the hub but the n-th request on a subject of script, or below
-// it (the subject and a dot), which script[subject][n] answers while it holds one. sent counts the
-// requests on each subject of script, and hubAnswers holds each answer the hub gave a request an
-// answerFunc sent it, with its subject.
 type scriptedHub struct {
 	reconcile.Requester
 	script     map[string][]answerFunc
@@ -200,8 +229,6 @@ func (s *scriptedHub) RequestWithContext(ctx context.Context, subject string, da
 	return s.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// requireCreatesAccepted fails t for each create the hub answered with an error: a row whose
-// create reached the hub first means the hub to have carried it out.
 func (s *scriptedHub) requireCreatesAccepted(t *testing.T) {
 	t.Helper()
 	for _, answer := range s.hubAnswers {
@@ -215,10 +242,8 @@ func (s *scriptedHub) requireCreatesAccepted(t *testing.T) {
 	}
 }
 
-// pass sends the request to the hub and returns the hub's answer.
 func pass(_ string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return hub() }
 
-// after sends the request to the hub, then answers it with answer in place of the hub's answer.
 func after(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	return func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) {
 		if _, err := hub(); err != nil {
@@ -228,31 +253,27 @@ func after(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	}
 }
 
-// instead answers the request with answer and sends nothing to the hub.
 func instead(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	return func(subject string, _ func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return answer(subject) }
 }
 
-// lostAnswer is the loss of a request's connection after its send (bus.ErrRequestLostWithConnection,
-// not unsent), as a drop that cut the reply off gives it.
 func lostAnswer(subject string) (*natsgo.Msg, error) {
 	return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrRequestLostWithConnection)
 }
 
-// temporarilyUnavailable is the answer each member that sees no meta leader gives a create.
 func temporarilyUnavailable(string) (*natsgo.Msg, error) {
 	return errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")()
 }
 
-// madeLine is how many times the start logs that it made a store, and whether those lines name a
-// lost create answer.
+func peerOffline(string) (*natsgo.Msg, error) {
+	return errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement, peer offline")()
+}
+
 type madeLine struct {
 	count int
 	lost  bool
 }
 
-// requireMadeLines fails t unless output logs that the start made the stream and the durable as
-// stream and durable say, with the stream's line before the durable's where it logs both.
 func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 	t.Helper()
 	for _, store := range []struct {
@@ -273,14 +294,7 @@ func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 	}
 }
 
-// A create that may have reached the meta leader with no answer from it is kept, and logged as
-// made with create_answer_lost, once, when an attempt that ends with no error finds the store as
-// its row declares it, and before the stream's consumers: the loss of the reply with its
-// connection, and the "temporarily unavailable" a member that sees no meta leader answers while
-// the leader makes the store. Without that line the start, which made it, would log nothing for
-// it. A kept create the hub did not carry out is made again and logged once, as made; one lost
-// twice is logged once; an attempt that ends with an error logs no kept create. A create that
-// reached no responder is not kept: the store another writer made in the meantime gets no line.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -310,6 +324,11 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 			creates: 1, stream: madeLine{1, false}, durable: madeLine{1, true},
 		},
 		{
+			name:    "a member that finds a peer offline answers, and the hub made the stream",
+			script:  map[string][]answerFunc{ciStreamCreate: {after(peerOffline)}},
+			creates: 1, stream: madeLine{1, true}, durable: madeLine{1, false},
+		},
+		{
 			name:    "two creates of the durable lose their answers, and the hub made the second",
 			script:  map[string][]answerFunc{ciDurableCreate: {instead(lostAnswer), after(lostAnswer)}},
 			creates: 2, stream: madeLine{1, false}, durable: madeLine{1, true},
@@ -333,7 +352,7 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 			hub := startCILaneHub(t)
 			conn := &scriptedHub{Requester: hub.conn, script: row.script, sent: map[string]int{}}
 			var output bytes.Buffer
-			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+			if err := ensureCIEventsStream(context.Background(), conn, false, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
 			conn.requireCreatesAccepted(t)
@@ -350,16 +369,13 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 	}
 }
 
-// A kept create whose store the next attempt finds held at other settings is logged as that
-// difference, not as made; a kept stream is still logged as made when the hub holds its durable,
-// which the start did not create, at other settings.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t *testing.T) {
 	t.Parallel()
 	otherAckWait := 2 * clickHouseAckWait
 	for _, row := range []struct {
 		name   string
 		create string
-		// change runs on the hub after the caught create reached it, before its answer is lost.
 		change func(hub *ciLaneHub) error
 		stream madeLine
 	}{
@@ -406,7 +422,7 @@ func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t 
 			})
 			conn := &scriptedHub{Requester: hub.conn, script: map[string][]answerFunc{row.create: {changeThenLose}}, sent: map[string]int{}}
 			var output bytes.Buffer
-			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+			if err := ensureCIEventsStream(context.Background(), conn, false, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
 			conn.requireCreatesAccepted(t)

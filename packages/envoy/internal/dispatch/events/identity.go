@@ -2,6 +2,8 @@ package events
 
 import (
 	"context"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -9,13 +11,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OpenedEventIDs resolves each ask's identity to the lowest id among its
-// ask.opened, ask.answered, ask.resolved and ask.edited events. The opening event
-// comes first unless it was pruned from a legacy ask.
-//
-// It reads the asks' events at the cut that ctx carries, or at the present where it
-// carries none. QueueOpenedEventIDs runs the same query and scan in a batch;
-// AskOpenedEventIDSQL reads the same identity for one ask with its row.
+// EnvelopeEventID formats the Envoy envelope event_id and dedupe_key of one Dispatch event row.
+func EnvelopeEventID(id int64) string {
+	return "dispatch-" + strconv.FormatInt(id, 10)
+}
+
+// ParseEnvelopeEventID parses an Envoy envelope event_id produced by EnvelopeEventID.
+func ParseEnvelopeEventID(raw string) (int64, bool) {
+	digits, ok := strings.CutPrefix(raw, "dispatch-")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != digits {
+		return 0, false
+	}
+	return id, true
+}
+
 func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))
 	if len(askIDs) == 0 {
@@ -32,10 +45,6 @@ func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[
 	return result, nil
 }
 
-// QueueOpenedEventIDs is the batched half: it queues in b OpenedEventIDs's statement for the cut
-// that ctx carries, or for the present where it carries none (openedEventIDsQuery), and reads its
-// rows into into, keyed by ask id. The caller sends b under ctx. No ask queues nothing and leaves
-// into as it is, so a caller need not ask whether it has any.
 func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, into map[string]int64) {
 	if len(askIDs) == 0 {
 		return
@@ -45,13 +54,8 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 	})
 }
 
-// Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
-// AskOpenedEventIDSQL selects the identity of the ask aliased a at the cut ctx
-// carries, or at the present, and returns SQL NULL if no event qualifies.
-// Group by ask id so the planner can aggregate the matching rows instead of
-// walking the events primary key for min.
 func AskOpenedEventIDSQL(ctx context.Context) string {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return `(select min(e.id)
@@ -66,14 +70,11 @@ func AskOpenedEventIDSQL(ctx context.Context) string {
 		group by e.payload->>'id')`
 }
 
-// AskOpenedEventExistsSQL checks for a qualifying event for the ask aliased a
-// without selecting its id. The write path only reads at the present.
 const AskOpenedEventExistsSQL = `exists (select 1
 		from events e
 		where e.type in ` + openedEventTypes + `
 		  and e.payload->>'id' = a.id::text)`
 
-// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids.
 const openedEventIDsStatement = `
 		select e.payload->>'id', min(e.id)
 		from events e
@@ -82,10 +83,6 @@ const openedEventIDsStatement = `
 		group by e.payload->>'id'
 	`
 
-// openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:
-// openedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
-// from asof.AskEventsAtCut and tests the types and groups outside it; the present keeps its own
-// statement, since only a read at a cut may take events_ask_state (migration 20261120004316).
 func openedEventIDsQuery(ctx context.Context) string {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -99,8 +96,6 @@ func openedEventIDsQuery(ctx context.Context) string {
 	`
 }
 
-// scanOpenedEventIDs reads the rows openedEventIDsQuery's statement returns into result, keyed by
-// ask id.
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
 	for rows.Next() {
 		var askID string

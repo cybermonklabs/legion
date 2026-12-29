@@ -2,7 +2,6 @@ package mergebot
 
 import "context"
 
-// StagingHoldReader distinguishes whole-group failures from one-unit failures.
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
@@ -21,7 +20,6 @@ func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
 	return h.History.Holds(base) || (cooldowns && h.Cooldown.Active)
 }
 
-// StagingUnits keeps each stacked chain together, in admission order.
 func StagingUnits(members []Member) [][]Member {
 	var units [][]Member
 	unitOf := make(map[int]int, len(members))
@@ -37,8 +35,6 @@ func StagingUnits(members []Member) [][]Member {
 	return units
 }
 
-// ReadStagingHolds performs one whole-group lookup and one per stacked prefix.
-// Each lookup reads at most three rows through its exact-head partial index.
 func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string, members []Member) ([]StagingMemberHold, error) {
 	if len(members) == 0 {
 		return nil, nil
@@ -74,8 +70,6 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 	return holds, nil
 }
 
-// EligibleAfterStagingHolds never mutates its input. A held prefix removes its
-// upper layers, but a strict part of a held chain remains different work.
 func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) []Member {
 	return eligibleAfterStagingHolds(members, base, holds, true)
 }
@@ -85,8 +79,6 @@ func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMem
 	return eligible
 }
 
-// splitByStagingHolds splits members by holds: the members no hold blocks, and, by number, the
-// hold that blocks each of the others.
 func splitByStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
 	if len(holds) == 0 {
 		return members, nil

@@ -10,48 +10,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
+func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	request := h.waitForRequest(0)
-	for index, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
-		h.verifyPass()
-		stopped := h.requireProofStop(request)
-		if stopped.VerifyStops != index+1 || stopped.VerifyStopped != before.Claim.Hash || stopped.Hash() != before.Hash() ||
-			stopped.VerifyRetryAt != readAt.Add(backoff).UnixMilli() {
-			t.Fatalf("stop %d did not preserve the snapshot and %s backoff: before %+v, after %+v", index+1, backoff, before, stopped)
-		}
-		h.requireProofRequestGone(request)
-		h.noSettlement(settlements, "after each stopped episode in the full cadence")
-		h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Millisecond))
-		if state, _, _ := h.record(); state.Claim != nil || state.VerifyStops != index+1 || len(h.requests()) != 0 {
-			t.Fatalf("stop %d started its successor before VerifyRetryAt: %+v", index+1, state)
-		}
-		if index < 4 {
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			next := h.waitForRequest(request.Revision)
-			if next.Episode <= request.Episode || next.ClaimID == request.ClaimID {
-				t.Fatalf("the successor reused its retired incarnation: old %+v, new %+v", request, next)
-			}
-			request = next
-		}
+	h.verifyPass()
+	stopped := h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Hour))
+	h.verifyPass()
+	h.noSettlement(settlements, "two hours after retiring an obsolete running-suite episode")
+	if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || len(h.requests()) != 0 {
+		t.Fatalf("the retired episode did not stay stopped: before %+v, after %+v, requests %+v", stopped, after, h.requests())
 	}
-	h.noSettlement(settlements, "past ninety minutes of retired running-suite episodes")
 	h.requireNoProofErrors()
-	if got := h.verifyRequestWrites(writes); got != 5 {
-		t.Fatalf("verify request puts = %d, want one for each of five episodes", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("verify request puts = %d, want the retired episode alone", got)
 	}
-	h.assertRunningSuiteReads(5, 5)
+	h.assertRunningSuiteReads(1, 1)
 }
 
 func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
@@ -62,7 +53,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	h.seedHead(gitHubRepository, 8, headSHA, "open", longAgo)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	h.github.setPull(gitHubRepository, 8, "open", headSHA)
-	// A SHA-wide list names only the obsolete pull. It must not decide either pull's fate.
 	h.github.mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"number":7,"state":"closed","head":{"sha":"` + headSHA + `"}}]`))
 	})
@@ -76,7 +66,7 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 		h.verifyPass()
 		h.requireProofHold(held)
 	}
-	h.noSettlement(obsoleteSettlements, "while the obsolete pull's episodes retire")
+	h.noSettlement(obsoleteSettlements, "after the obsolete pull's episode retired")
 	h.noSettlementAt(heldSettlements, "while the other pull at the same SHA remains current", gitHubOwner, gitHubName, "8")
 	if got := h.proofEpisodeErrors(held.Revision); got != 0 || h.proofEpisodeHolds(held.Revision) == 0 {
 		t.Fatalf("the current pull, which Dispatch holds, logged %d ten-minute ERRORs and %d held lines, want none and some:\n%s",
@@ -85,13 +75,13 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	if got := h.proofEpisodeErrors(obsolete.Revision); got != 0 {
 		t.Fatalf("the retired pull logged %d ERRORs:\n%s", got, h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(obsoleteWrites); got != 2 {
-		t.Fatalf("obsolete pull request puts = %d, want its first episode and five-minute successor", got)
+	if got := h.verifyRequestWrites(obsoleteWrites); got != 1 {
+		t.Fatalf("obsolete pull request puts = %d, want the retired episode alone", got)
 	}
 	if got := h.verifyRequestWrites(heldWrites); got != 1 {
 		t.Fatalf("current pull request puts = %d, want its one held request", got)
 	}
-	h.requireProofReads(14, 2)
+	h.requireProofReads(13, 1)
 	if got := h.github.countPath("/repos/" + gitHubRepository + "/pulls/8"); got != 1 {
 		t.Fatalf("current pull named reads = %d, want one", got)
 	}
@@ -100,8 +90,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	}
 }
 
-// A failure of currentness evidence never becomes a permanent failure of the whole verify
-// request. Failed attempts share the same per-process thirty-minute bound as usable answers.
 func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -146,8 +134,6 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 			for minute := 0; minute <= 31; minute++ {
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
-				// A 429's actual budget refusal must not hide an unbounded attempt map.
-				// Pass the recorded limit before the next pass; do not shorten a product wait.
 				if row.status == http.StatusTooManyRequests {
 					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
 						t.Fatalf("pass the answered rate limit: %v", err)
@@ -191,7 +177,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				h, settlements, writes := runningSuiteHarness(t)
 				h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 				request := h.waitForRequest(0)
-				// Mint before the limit, so this tests the installation gate as well as the App's.
 				if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
 					t.Fatalf("prime the real installation client: %v", err)
 				}
@@ -206,8 +191,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				h.reconciler.Verify(ctx)
 				h.requireProofHold(request)
 				until := h.ciClock.Now().Add(13 * time.Minute)
-				// The store can hold Dispatch's mark before the listener's watch delivers it.
-				// Wait for a summary pass on that revision before driving the verify timeouts.
 				h.noSettlement(settlements, "before the first verify timeout")
 				h.advanceSummaryTo(until)
 				h.noSettlement(settlements, "while a limit or cancellation prevents currentness evidence")
@@ -219,10 +202,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
-				// A whole read that ends under a limit has found the suite running and holds the
-				// answer: its hold starts the listener's count again at the look that finds it, so the
-				// ERROR comes ten minutes after that look rather than after the request. A read the
-				// limit stopped first, or a cancelled pass, writes no hold.
 				holds := 0
 				if afterWhole && gate != "cancellation" {
 					holds = 1
@@ -233,6 +212,85 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				}
 			})
 		}
+	}
+}
+
+func TestRunningSuiteCurrentnessRetriesAnUnsentNamedReadOnTheNextPass(t *testing.T) {
+	t.Parallel()
+	for _, gate := range []string{"hold", "budget"} {
+		t.Run(gate+" during the REST turn", func(t *testing.T) {
+			t.Parallel()
+			h, settlements, writes := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+			request := h.waitForRequest(0)
+			token, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName)
+			if err != nil {
+				t.Fatalf("prime the real installation client: %v", err)
+			}
+			turns := clocktest.New(h.ciClock.Now())
+			h.reconciler.passClock = turns
+			pace := VerifyRequestPace
+			if gate == "budget" {
+				pace = 20 * time.Second
+			}
+			h.reconciler.VerifyPace = pace
+			started := turns.Now()
+			resume := started.Add(2 * pace)
+			if gate == "budget" {
+				resume = started.Add(25 * time.Second)
+			}
+			ctx, cancel := context.WithCancel(h.ctx)
+			defer cancel()
+			ended := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				testwait.ReceiveInCleanup(t, "the verify pass after its blocked REST turn", ended)
+			})
+			go func() {
+				defer close(ended)
+				h.reconciler.Verify(ctx)
+			}()
+			turns.AwaitArmedAt(t, "the check-suite REST turn", started.Add(pace))
+			turns.Advance(pace)
+			turns.AwaitArmedAt(t, "the named-pull REST turn", started.Add(2*pace))
+			if gate == "hold" {
+				path := "/repos/" + gitHubRepository
+				h.github.rateLimitNext(path)
+				_, status, header, err := h.reconciler.GitHub.Read(h.ctx, token, path)
+				if err != nil || status != http.StatusForbidden || header.Get("X-RateLimit-Remaining") != "0" {
+					t.Fatalf("the same client's concurrent read answered HTTP %d, headers %v, error %v, want a newly learned installation hold", status, header, err)
+				}
+			}
+			turns.Set(resume)
+			testwait.Receive(t, "the verify pass whose named read sent nothing", ended)
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("the outer pass context ended before the next pass: %v", err)
+			}
+			h.requireProofReads(1, 0)
+			h.requireProofHold(request)
+			h.noSettlement(settlements, "after currentness was stopped before its HTTP request")
+
+			if gate == "hold" {
+				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
+					t.Fatalf("end the learned installation hold: %v", err)
+				}
+				h.github.clock.Advance(91 * time.Second)
+			}
+			h.advanceSummaryTo(h.ciClock.Now().Add(time.Minute))
+			h.reconciler.VerifyPace = 0
+			h.verifyPass()
+			if got := h.github.countPath(namedPullPath); got != 1 {
+				t.Fatalf("the next pass sent %d named-pull reads after the %s ended, want one without waiting thirty minutes", got, gate)
+			}
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+			h.noSettlement(settlements, "after the next pass retired the obsolete episode")
+			h.requireNoProofErrors()
+			h.requireProofReads(2, 1)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the same episode throughout the blocked turn and retry", got)
+			}
+		})
 	}
 }
 
@@ -263,14 +321,12 @@ func TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) 
 	if h.proofEpisodeErrors(old.Revision) != 0 || h.proofEpisodeErrors(next.Revision) != 0 {
 		t.Fatalf("an ended or retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("request puts = %d, want the changed episode, its retired successor and the next unproved episode", got)
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want one for each observed snapshot", got)
 	}
 	h.requireProofReads(2, 2)
 }
 
-// The deletion callback drives the listener to its actual timeout before returning. A mutant
-// that deletes before stopping must therefore reach giveUp's ERROR, not merely win a timing race.
 func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -278,8 +334,8 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	request := h.waitForRequest(0)
 	started := h.ciClock.Now()
 	writer := h.interposeProofWriter()
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
-		if err := writer.Writer.DoneVerifying(ctx, head, revision); err != nil {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
+		if err := writer.Writer.DoneVerifying(ctx, request); err != nil {
 			return err
 		}
 		h.advanceSummaryTo(started.Add(2 * time.Minute))
@@ -296,8 +352,8 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 {
 		t.Fatalf("the retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -318,9 +374,9 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 			request := h.waitForRequest(0)
 			writer := h.interposeProofWriter()
 			deletes := 0
-			writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+			writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 				deletes++
-				return writer.Writer.DoneVerifying(ctx, head, revision)
+				return writer.Writer.DoneVerifying(ctx, request)
 			}
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
 				if row.outcome == cistore.RetirementAnswered {
@@ -362,6 +418,34 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 	}
 }
 
+// Another Dispatch process stops the episode while this pass reads the request's own pull request.
+// This pass's stop then finds the episode ended and writes nothing, so it logs no retirement, only
+// a line of its own, and deletes the request (INFRA-7964).
+func TestAnObsoleteEpisodeFoundEndedLogsNoRetirement(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	request := h.waitForRequest(0)
+	writer := h.interposeProofWriter()
+	h.duringProofRead(namedPullPath, h.verifyPass, func() {
+		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cistore.RetirementStopped || revision == 0 {
+			t.Fatalf("the other process's stop = %v at revision %d (%v), want a stop", outcome, revision, err)
+		}
+	})
+	h.requireProofRequestGone(request)
+	if lines := h.lines(verifyRetired); len(lines) != 0 {
+		t.Fatalf("a pass whose stop found the episode ended logged %d retirements, want none:\n%s", len(lines), h.logs.String())
+	}
+	found := h.lines(verifyFoundEnded)
+	if len(found) != 1 || number(t, found[0], "request") != int(request.Revision) || found[0]["pull_state"] != "closed" {
+		t.Fatalf("the pass logged %v, want one line naming the request and the pull request read that found it obsolete", found)
+	}
+	if _, ok := found[0]["stop_revision"]; ok {
+		t.Fatalf("the pass that wrote no stop named a stop revision: %v", found[0])
+	}
+	h.requireProofReads(1, 1)
+}
+
 func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -370,18 +454,18 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	h.makeProofTTLOld()
 	writer := h.interposeProofWriter()
 	failures := 3
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 		if failures > 0 {
 			failures--
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
-			err := writer.Writer.DoneVerifying(ended, head, revision)
+			err := writer.Writer.DoneVerifying(ended, request)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the canceled delete answered %v, want context.Canceled", err)
 			}
 			return err
 		}
-		return writer.Writer.DoneVerifying(ctx, head, revision)
+		return writer.Writer.DoneVerifying(ctx, request)
 	}
 	h.verifyPass()
 	stopped := h.requireProofStop(request)
@@ -391,8 +475,6 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	}
 	h.verifyPass()
 	h.requireProofReads(1, 1)
-	// A fresh process has no in-memory retirement. It reads once, finds the episode ended,
-	// then retries only its failed delete, without another read or another stop.
 	restarted := h.replica()
 	restarted.Open = h.reconciler.Open
 	restarted.Logger = h.reconciler.Logger
@@ -428,9 +510,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want := before
 	want.Claim = nil
 	want.Generation++
-	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, readAt.Add(5*time.Minute).UnixMilli()
-	// The whole read held its answer on the running suite before the retirement, and wrote that
-	// hold (cistore.Writer.MarkHeld), which the stop leaves as it is.
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, 0
 	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
@@ -441,8 +521,8 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 || !after.Checks["merge-window"].MergeWindow {
 		t.Fatalf("the marked record's retired episode logged an ERROR or lost the mark:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -470,8 +550,8 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 			}
 			if boundary == "after the request read" {
 				writer := h.interposeProofWriter()
-				writer.afterRequests = func() {
-					writer.afterRequests = nil
+				writer.afterLookup = func() {
+					writer.afterLookup = nil
 					recreate()
 				}
 				h.verifyPass()
@@ -535,8 +615,8 @@ func TestARefreshOrTakeoverDuringCurrentnessReadStillRetiresTheEpisode(t *testin
 			if h.proofEpisodeErrors(request.Revision) != 0 {
 				t.Fatalf("the retired claim logged an ERROR:\n%s", h.loopLogs.String())
 			}
-			if got := h.verifyRequestWrites(writes); got != 2 {
-				t.Fatalf("request puts = %d, want the surviving episode and its unproved successor", got)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the retired episode alone", got)
 			}
 			h.requireProofReads(1, 1)
 		})
@@ -604,18 +684,18 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()
 	deletes := 0
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 		deletes++
 		if deletes == 1 {
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
-			err := writer.Writer.DoneVerifying(ended, head, revision)
+			err := writer.Writer.DoneVerifying(ended, request)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the canceled delete answered %v, want context.Canceled", err)
 			}
 			return err
 		}
-		return writer.Writer.DoneVerifying(ctx, head, revision)
+		return writer.Writer.DoneVerifying(ctx, request)
 	}
 	h.verifyPass()
 	h.requireProofStop(old)
@@ -636,8 +716,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
 			t.Fatalf("move the listener to the recreated bucket: %v", err)
 		}
-		// Pad the recreated stream before the record, claim and verify request puts so the
-		// new bucket's live verify request lands at the exact revision the cached retry holds.
 		for seq := uint64(3); seq < old.Revision; seq++ {
 			if _, err := h.ci.Put("pad."+strconv.FormatUint(seq, 10), []byte("{}")); err != nil {
 				t.Fatalf("pad the recreated bucket before revision %d: %v", old.Revision, err)
@@ -714,7 +792,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	h.verifyPass()
 	assertNewBucketIntact("after the cached retry pass", 1)
 
-	// A further pass still listing the old stream's request changes nothing.
 	h.verifyPass()
 	assertNewBucketIntact("after a further pass", 2)
 
@@ -727,7 +804,164 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	}
 }
 
-// A TTL-old episode stays stopped, with no successor, past the earlier give-up and ERROR points.
+func TestACachedGiveUpKeepsARecreatedBucketsUnreadRequestWhileItsProbeIsInFlight(t *testing.T) {
+	t.Parallel()
+	const ttl = 7 * 24 * time.Hour
+	h, settlements, _ := runningSuiteHarness(t, cistore.WithTTL(ttl))
+	var waits watchWaits
+	requests := cistore.NewVerifyWatch(logging.New("writer"), append(waits.options(), kvwatch.WithNow(h.ciClock.Now))...)
+	t.Cleanup(func() { requests.End(h.natsGiveUp) })
+	var probe *kvwatchtest.HeldStreamRead
+	h.reconciler.Open = func() (Writer, error) {
+		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
+			cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
+			cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+				if probe == nil {
+					probe = kvwatchtest.NewHeldStreamRead(t, kv.Streams())
+				}
+				return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), probe)
+			}))
+	}
+	old := h.waitForRequest(0)
+	before, _, _ := h.record()
+	issue := h.issueInRepository(gitHubRepository, 7)
+	mark := h.lastMark()
+	h.failMarkOnce(issue)
+	h.github.answerStatus(checkRunsPath, http.StatusNotFound)
+
+	h.verifyPass()
+
+	h.requireMarks(mark, map[string]int{}, "the permanent failure whose issue mark failed")
+	if !h.listing().holds(old.Head, old.Revision) {
+		t.Fatal("the failed issue mark did not keep the given-up request queued")
+	}
+	if failed, held := h.reconciler.heldVerifyFailure(old); !held || !failed.gaveUp || !failed.unmarked {
+		t.Fatalf("the failed issue mark left failure %+v (held %v), want a pending permanent give-up", failed, held)
+	}
+	if got := len(h.lines(verifyGaveUp)); got != 1 {
+		t.Fatalf("permanent give-ups = %d, want 1", got)
+	}
+	reads := h.github.countPath(checkRunsPath)
+	h.advanceSummaryTo(h.ciClock.Now().Add(61 * time.Minute))
+	if got := h.ciStreamInfo().Config.MaxAge; got != ttl {
+		t.Fatalf("the pending request's bucket TTL = %s, want %s", got, ttl)
+	}
+	if !h.listing().holds(old.Head, old.Revision) {
+		t.Fatal("the pending permanent give-up disappeared during the sixty-one-minute lease absence")
+	}
+
+	probe.Hold()
+	probeWait := waits.armed(t, "stream probe", 2*time.Second)
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		probeWait.fire()
+	}()
+	testwait.Receive(t, "the real verify watch's in-flight stream probe", probe.Reached())
+	defer probe.Let()
+	replacedAt := h.ciClock.Now()
+	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the old CI bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(t, h.bus.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: ttl,
+	})
+	ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the replacement CI bucket: %v", err)
+	}
+	h.ci = ci
+	if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+		t.Fatalf("move the real listener to the replacement bucket: %v", err)
+	}
+	for next := h.ciStreamInfo().State.LastSeq + 1; next+2 < old.Revision; next++ {
+		if _, err := h.ci.Put("pad."+strconv.FormatUint(next, 10), []byte("{}")); err != nil {
+			t.Fatalf("pad the replacement bucket before revision %d: %v", old.Revision, err)
+		}
+	}
+	before.Claim = nil
+	before.LastEventAt = replacedAt.UnixMilli()
+	h.putProofRecord(before)
+	freshReader, err := h.openWriter(h.ciClock.Now)()
+	if err != nil {
+		t.Fatalf("bind a fresh request reader: %v", err)
+	}
+	fresh := drivenUntil(h, "the replacement bucket's real listener claim and request", func() (contracts.CIVerifyRequest, bool) {
+		listed, err := freshReader.VerifyRequests(h.ctx)
+		if err != nil {
+			t.Fatalf("list the replacement bucket's requests: %v", err)
+		}
+		for _, request := range listed {
+			if request.Head == old.Head && request.Stream != old.Stream {
+				return request, true
+			}
+		}
+		return contracts.CIVerifyRequest{}, false
+	})
+	if h.ciClock.Now().Sub(replacedAt) < listenerDebounce {
+		t.Fatalf("the listener's replacement claim bypassed its %s debounce", listenerDebounce)
+	}
+	select {
+	case <-probed:
+		t.Fatal("the old watch's stream probe returned before the replacement listener's debounce")
+	default:
+	}
+	if fresh.Revision != old.Revision || fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID || fresh.ClaimID == "" {
+		t.Fatalf("the replacement request did not reuse only the numeric revision: old %+v, fresh %+v", old, fresh)
+	}
+	freshRecord, freshRevision, ok := h.record()
+	if !ok || freshRecord.Claim == nil || freshRecord.Claim.ID != fresh.ClaimID {
+		t.Fatalf("the real replacement listener did not keep its new claim: %+v", freshRecord)
+	}
+	stale, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("rebind the writer against the replacement bucket: %v", err)
+	}
+	if held, _, current, err := stale.VerifyRequest(old.Head); err != nil || !current || held != old {
+		t.Fatalf("the delayed probe did not leave the old watch following its cached request: %+v, held %v, %v", held, current, err)
+	}
+
+	h.verifyPass()
+
+	h.requireMarks(mark, map[string]int{issue: 1}, "the cached give-up's retried issue mark")
+	entry, err := h.ci.Get(verifyRequestKey(fresh.Head))
+	if err != nil {
+		t.Fatalf("the cached give-up deleted the replacement stream's unread request at revision %d: %v", fresh.Revision, err)
+	}
+	if entry.Revision() != fresh.Revision {
+		t.Fatalf("the cached give-up rewrote the replacement request to revision %d, want %d", entry.Revision(), fresh.Revision)
+	}
+	if after, revision, ok := h.record(); !ok || revision != freshRevision || !reflect.DeepEqual(after, freshRecord) {
+		t.Fatalf("the cached give-up changed the replacement claim: before %+v at %d, after %+v at %d", freshRecord, freshRevision, after, revision)
+	}
+	if got := h.github.countPath(checkRunsPath); got != reads {
+		t.Fatalf("the cached give-up sent %d extra reads before cleanup, want none", got-reads)
+	}
+	if listed, err := freshReader.VerifyRequests(h.ctx); err != nil || len(listed) != 1 || listed[0] != fresh {
+		t.Fatalf("the fresh watch no longer queues the unread replacement request: %+v (%v)", listed, err)
+	}
+	h.noSettlement(settlements, "after rejecting cleanup of the replacement stream's unread request")
+
+	probe.Let()
+	testwait.Receive(t, "the delayed stream probe to return", probed)
+	h.reconciler.Open = func() (Writer, error) { return freshReader, nil }
+	h.github.answerStatus(checkRunsPath, 0)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.verifyPass()
+	if got := h.github.countPath(checkRunsPath); got != reads+1 {
+		t.Fatalf("the fresh claim's full reads = %d, want one after the original refusal", got-reads)
+	}
+	if state, _, _ := h.record(); state.VerifiedRev != fresh.Revision || state.VerifiedStream != fresh.Stream {
+		t.Fatalf("the fresh claim received no answer after its full read: %+v", state)
+	}
+	if h.listing().holds(fresh.Head, fresh.Revision) {
+		t.Fatal("the fresh request remains queued after its own full read answered it")
+	}
+	if settled := h.settlement(settlements, "after the replacement request's own full read"); settled.Passed.Count != 1 {
+		t.Fatalf("the replacement claim's settlement = %+v, want ci-ok passed", settled)
+	}
+}
+
 func TestATTLOldRunningSuiteRetirementStaysStopped(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

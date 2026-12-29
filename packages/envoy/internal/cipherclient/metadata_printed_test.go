@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestMetadataDescribeNeverPrintsTheAudiencesCredential: AGENT_SECRETS_MACHINE_AUDIENCE is a
-// configured value, usually the broker's URL. Describe is in every trade's log line
-// (Client.logf, "identity") and every trade error ("trade %s at %s"), so an audience carrying a
-// credential, or one that is no URL, prints by its setting alone, as ProjectedToken.Describe
-// names AGENT_SECRETS_MACHINE_TOKEN_FILE. Control: a plain audience prints whole.
 func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2audpw7c1"
@@ -32,9 +27,6 @@ func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
 	}
 }
 
-// TestARefusedPersonIsNamedAndNotEchoed: an AGENT_SECRETS_PERSON that names nobody signed in is a
-// refused value from the environment, so the refusal names the variable and the people signed in,
-// not the value. Control: a person who is signed in is chosen.
 func TestARefusedPersonIsNamedAndNotEchoed(t *testing.T) {
 	t.Parallel()
 	store := storeFor(t)

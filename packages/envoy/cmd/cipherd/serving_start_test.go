@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestABrokerThatDiesBeforeServingRecordsNoServingBeat runs the REAL broker binary configured so
-// that its boot fails after the bind but before srv.Serve: the test holds oauth_provider_secret
-// locked in a transaction of its own, so the broker's read of its OAuth secret, one of the boot
-// calls that run after the bind, waits out its bound (oauthSecretReadTimeout: ten of the test
-// build's 50 ms units here, BROKER_TEST_SECOND=50ms, where production waits 10 s) and fails, and
-// the broker exits non-zero having served nothing. A beat is a record that a broker is serving, so
-// this broker must leave broker_serving as it found it: a fleet crash-looping at such a step must
-// read as no broker serving, or the leases that run out meanwhile are swept. The wait is the point
-// of the lock: it gives a serving clock started before the failing step time to beat ten times
-// (BROKER_SWEEP_SECONDS=1, one unit), so a clock started too early fails this test on every run
-// rather than on a race between its first beat and the exit. (The issuers' discovery, which once
-// made this failure, runs before the bind since the identity registry opens with the other boot
-// reads.)
 func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -51,7 +38,7 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 		t.Fatalf("begin the transaction that holds the OAuth secret: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 		defer cancel()
 		_ = holder.Rollback(cleanup)
 	})
@@ -82,11 +69,6 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 	}
 }
 
-// TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind runs the REAL broker binary with
-// a GitHub exchange issuer whose discovery answers 404: the identity registry reads every issuer
-// it trusts before the bind, so the broker exits non-zero naming the issuer, and never logs
-// "broker listening". It is as fatal as it was when that read ran after the bind; only where it
-// fails moved.
 func TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind(t *testing.T) {
 	t.Parallel()
 	issuer := httptest.NewServer(http.NotFoundHandler())

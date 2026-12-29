@@ -5,24 +5,8 @@ import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * The application shell's rows that need the real stack, each with the reason it is not a
- * stubbed row above it. Everything else this file held - most of the chunk recovery, the
- * sidebar's own scroll and the gutter a route with no margin takes - is in
- * `shell.stub.e2e.ts`.
- *
- * Three of the reasons recur. A row whose failing asset must be answered 404 stays: the stubbed
- * layer's file server answers an unknown path with `index.html` (e2e/stub/static-server.ts,
- * the SPA fallback), so a script of a build the server never had loads as HTML there instead of
- * failing, and the recovery the row is about never starts. A row that fulfils `whoami` itself
- * and then wants the real answer stays: the recording holds the refusals the row made as well
- * as the answer, and `routeFromHAR` serves the first entry that matches a URL, so the refusal is
- * what every later ask is given. And a row whose claim is the server's own stays, as it always
- * did.
- */
 
 interface NavigationEventTrace {
   download?: unknown;
@@ -31,8 +15,6 @@ interface NavigationEventTrace {
   url?: unknown;
 }
 
-// It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
-// a replay is given the first of them for every ask, so the page never opens.
 test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page", async ({
   browser,
 }) => {
@@ -61,24 +43,11 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   await context.close();
 });
 
-// After a restart, whoami answers 503 EVENT_HEAD_UNAVAILABLE ("ask again") for as long as an event
-// write of Dispatch's database open since before the server's boot holds the head back: two
-// seconds a request, then the refusal. Under load such a write can stay open past the three tries
-// a read gets, and a page that stops on "Couldn't reach Dispatch." then stays there until the
-// person clicks Retry, though Dispatch answers again a moment later (driven against a real server:
-// a write held 15 s across a restart left the page on that message 10 s after it committed). The
-// page asks again while whoami answers that code, and opens once it answers.
-//
-// It is no stubbed row: the refusals end in `route.continue()`, which is a request to a server.
 test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and opens once it answers", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The page asks again on a timer of its own - 500 ms doubling to the ceiling
-  // (`web/src/api/query-client.ts`) - so the refusals are counted rather than timed out, and
-  // each wait between two of them is spent on the page's clock. Five of them is past the two
-  // retries any other failed read gets.
   const refusals = 5;
   let refused = 0;
   await page.route("**/auth/whoami", (route) => {
@@ -109,8 +78,6 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   await context.close();
 });
 
-// It is no stubbed row: the claim is the server's, that logout advanced alice's session
-// generation there.
 test("signing out revokes the session on the server and returns to the sign-in page", async ({
   browser,
 }) => {
@@ -126,26 +93,15 @@ test("signing out revokes the session on the server and returns to the sign-in p
     fetch(new URL("/auth/whoami", baseUrl), {
       headers: { Cookie: `${sessionCookieName}=${session.value}` },
     });
-  // The copy authenticates on its own before Sign out, so its refusal afterwards is the logout's.
   expect((await whoami()).status).toBe(200);
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
-  // /auth/logout clears the browser's cookie, which alone would make the next whoami 401. The
-  // check that cannot pass for that reason: a copy of the cookie the browser held, replayed after
-  // Sign out, is refused because logout advanced alice's session generation on the server.
   expect((await whoami()).status).toBe(401);
   await context.close();
 });
 
-// A Download link (`<a download>`) starts a navigation the browser answers with a download, so the
-// page stays the reader's. The Navigation API's `navigate` event fires for it with `downloadRequest`
-// set and `destination.sameDocument` false, and a chunk that fails after it must still reload the
-// page, as on any page nobody is leaving.
-//
-// It is no stubbed row: the `firefox-download-navigation` project selects it by this file's name
-// (e2e/playwright.config.ts), and the engine it covers is the point of the row.
 test("a chunk that fails after a Download link was followed reloads the page", async ({
   browser,
 }, testInfo) => {
@@ -153,8 +109,6 @@ test("a chunk that fails after a Download link was followed reloads the page", a
   const issue = await createIssue({ project: "CORE", spec: "Downloadable spec.", title: "Files" });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The spec's document transport is still downloading when the reader opens the Artifacts tab
-  // and follows a Download link; the chunk fails only after that.
   const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
   await page.addInitScript(() => {
     const seen: Array<{
@@ -199,8 +153,6 @@ test("a chunk that fails after a Download link was followed reloads the page", a
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download version 1" }).click();
     await download;
-    // On Firefox a navigation to another document with no download follows the download
-    // navigation, and the page can record it after the download reaches this process.
     if (testInfo.project.name === "firefox-download-navigation") {
       await expect
         .poll(() =>
@@ -225,10 +177,6 @@ test("a chunk that fails after a Download link was followed reloads the page", a
         )
         .toBe(true);
     }
-    // The browser announced the download as a navigation to another document: the case the
-    // guard has to tell apart from a page being left. The page records that navigation when it
-    // starts, before the download reaches this process, and on Firefox the poll above waited for
-    // the follow-on navigation too, so the one read holds both.
     const events = await page.evaluate<NavigationEventTrace[] | undefined>(() => {
       const eventWindow = window as Window & { seenNavigations?: NavigationEventTrace[] };
       return eventWindow.seenNavigations;
@@ -271,12 +219,6 @@ test("a chunk that fails after a Download link was followed reloads the page", a
   }
 });
 
-// The budget renews: a reload counts against the tab for five minutes, so a tab that spent all
-// three long ago recovers from the next deployment. This tab also holds the once-only key an
-// earlier build's page spends in the same tab, which this build neither reads nor writes.
-//
-// It is no stubbed row: the new failure is a script of this build the server never had, which
-// the stubbed layer's file server answers with `index.html` rather than a 404.
 test("a tab whose three reloads are older than five minutes reloads for a new failure", async ({
   browser,
 }) => {
@@ -293,7 +235,6 @@ test("a tab whose three reloads are older than five minutes reloads for a new fa
     await failBuildScript(page);
     await expect.poll(() => counts.documents).toBe(2);
     await expect(page.getByText("Signed in as alice")).toBeVisible();
-    // The three old reloads have left the window; the new one is all the tab now holds.
     const reloads = await tabReloads(page);
     expect(reloads).toHaveLength(1);
     expect(reloads?.[0]).toBeGreaterThan(Math.max(...spent));
@@ -302,11 +243,6 @@ test("a tab whose three reloads are older than five minutes reloads for a new fa
   }
 });
 
-// Three reloads in the last five minutes spend the tab's budget, whatever the failure: a page
-// whose assets keep failing stops reloading rather than reloading for ever.
-//
-// It is no stubbed row, for the reason above: the failure the budget is held against must be a
-// real 404.
 test("a tab that reloaded three times in the last five minutes does not reload for a new failure", async ({
   browser,
 }) => {
@@ -323,12 +259,7 @@ test("a tab that reloaded three times in the last five minutes does not reload f
       response.url().endsWith("/assets/index-missing.js")
     );
     await failBuildScript(page);
-    // The handler runs on the failure itself, so a reload it decided to make would already have
-    // asked for the page; four frames of margin for the request to reach the counter.
     await failed;
-    // The margin that paragraph names: a reload the handler decided on asked for the page in the
-    // task of the failure awaited above, so this window is four frames for that request to reach
-    // the counter; a reload that never happens marks nothing else to wait on.
     await sleep(250);
     expect(counts).toEqual({ documents: 1, entryRequests: 1 });
     expect(await tabReloads(page)).toEqual(spent);
@@ -337,13 +268,60 @@ test("a tab that reloaded three times in the last five minutes does not reload f
   }
 });
 
-// WebKit and Firefox cancel the downloads still in flight when the reader navigates away, and a
-// cancelled entry chunk fails like a missing one; a reload then would replace the reader's
-// navigation. The page counts as left from `beforeunload`, or from `pagehide` in a browser that
-// fires no `beforeunload` (iOS Safari), until it is shown again.
-//
-// They are no stubbed rows: each ends on a script of this build the server never had, which the
-// stubbed layer's file server answers with `index.html` rather than a 404.
+async function failBuildScriptOnEveryLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener("load", () => {
+      const script = document.createElement("script");
+      script.src = "/assets/index-missing.js";
+      document.head.append(script);
+    });
+  });
+}
+
+// SLOW(>=2s): the row watches the page for 8 s, long enough for an unbounded recovery to reload
+test("a tab whose sessionStorage refuses writes does not reload for an asset that keeps failing", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === window.sessionStorage) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await sleep(8_000);
+    expect(counts.documents, "the page loaded once and reloaded never").toBe(1);
+    await expect(page.getByText("Signed in as alice")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page reloads three times, then is watched for 3 s more.
+test("a tab whose assets keep failing reloads three times and then stops", async ({ browser }) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await expect.poll(() => counts.documents, { timeout: 30_000 }).toBe(4);
+    await sleep(3_000);
+    expect(counts.documents, "no fourth reload").toBe(4);
+    expect(await tabReloads(page)).toHaveLength(3);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const leaving of ["beforeunload", "pagehide"]) {
   test(`a page whose entry chunk fails after ${leaving} stays until it is shown again`, async ({
     browser,
@@ -369,17 +347,12 @@ for (const leaving of ["beforeunload", "pagehide"]) {
       await page.goto("/", { waitUntil: "commit" });
       await requested.promise;
       await page.evaluate((type) => window.dispatchEvent(new Event(type)), leaving);
-      // The 404 the release lets through is what the page's handler sees; waiting for it puts
-      // the margin after the failure rather than around it.
       const missed = page.waitForResponse((response) => response.status() === 404);
       released.resolve();
       await missed;
-      // Four frames of margin for a reload the miss could have started.
       await sleep(250);
       expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 
-      // Shown again (a back/forward-cache restore fires `pageshow`), the page's next failed build
-      // script reloads it.
       await page.evaluate(() => {
         window.dispatchEvent(new Event("pageshow"));
         const script = document.createElement("script");
@@ -394,7 +367,6 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
-// It is no stubbed row: the editor draws from the Yjs socket, which no recording answers.
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {

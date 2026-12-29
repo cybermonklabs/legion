@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// GolangciVersion is the golangci-lint release the report installs and runs on both sides. The
-// module golangciModuleDir builds it from requires this release, and an install refuses that
-// module where it requires another.
 const GolangciVersion = "v2.15.0"
 
 const golangciModule = "github.com/golangci/golangci-lint/v2"
@@ -39,18 +36,12 @@ const golangciConfig = ".golangci.yml"
 
 type golangciTool struct{}
 
-// NewGolangci returns the golangci-lint adapter.
 func NewGolangci() run.Tool { return golangciTool{} }
 
 func (golangciTool) Name() string       { return census.Golangci }
 func (golangciTool) Triggers() []string { return nil }
 func (golangciTool) Configs() []string  { return []string{golangciConfig} }
 
-// Plan maps each changed file of either side to what golangci-lint reads, as a repository path:
-// a Go file to its package directory, a go.mod or go.sum to its whole module (the module's
-// directory and "/..."), and a go.work or go.work.sum to every module that go.work uses. A
-// side's modules are that side's go.mod files whose class is go-module; a file in none of them
-// is a file the tool cannot read.
 func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, _ bool) (run.Plan, error) {
 	units := map[string]bool{}
 	for _, side := range []struct {
@@ -172,7 +163,7 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	uses, err := golangciWorkUses(ctx, copied.Name())
+	uses, err := golangciWorkUses(ctx, run.Work{Step: "go-work"}, copied.Name())
 	if err != nil {
 		return nil, fmt.Errorf("%s at %s: %w", work, rev, err)
 	}
@@ -182,8 +173,8 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 	return uses, nil
 }
 
-func golangciWorkUses(ctx context.Context, work string) ([]string, error) {
-	out, err := command(ctx, filepath.Dir(work), nil, "go", "work", "edit", "-json", work)
+func golangciWorkUses(ctx context.Context, w run.Work, work string) ([]string, error) {
+	out, err := command(ctx, w, filepath.Dir(work), nil, "go", "work", "edit", "-json", work)
 	if err != nil {
 		return nil, err
 	}
@@ -205,10 +196,20 @@ type golangciCall struct {
 	Module   string
 	Patterns []string
 	GoWork   string
+	Tags     string
 }
 
-func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
-	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+var golangciTags = map[string]string{"packages/envoy": "testhooks"}
+
+func (call golangciCall) run(ctx context.Context, step, root, name string, args ...string) (output, error) {
+	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+}
+
+func (call golangciCall) tagArgs(flag string) []string {
+	if call.Tags == "" {
+		return nil
+	}
+	return []string{flag, call.Tags}
 }
 
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
@@ -258,7 +259,7 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		if err != nil {
 			return nil, err
 		}
-		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork})
+		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork, Tags: golangciTags[module]})
 	}
 	return calls, nil
 }
@@ -294,7 +295,7 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	for dir := module; ; dir = path.Dir(dir) {
 		work := filepath.Join(root, filepath.FromSlash(dir), "go.work")
 		if info, err := os.Stat(work); err == nil && info.Mode().IsRegular() {
-			uses, err := golangciWorkUses(ctx, work)
+			uses, err := golangciWorkUses(ctx, run.Work{Step: "go-work", Module: module}, work)
 			if err != nil {
 				return "", err
 			}
@@ -315,12 +316,6 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	}
 }
 
-// Run asks golangciInventory which package patterns of the plan's units on side the default
-// build tags load, installs golangci-lint once into env.Cache and runs it over those patterns,
-// for each module that holds one, with the base's configuration. Inputs is the count of package
-// patterns it passed, a whole module counting one. A side left with no pattern installs and runs
-// nothing and reads no input, at the plan's pin; the executor fails it when it holds changed
-// files.
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	calls, err := golangciCalls(ctx, env, side, plan.Units)
 	if err != nil {
@@ -395,8 +390,8 @@ func golangciInventory(ctx context.Context, root string, files []string, calls [
 	probes := golangciProbes(files, calls)
 	lists := make([][]byte, len(calls))
 	for i, call := range calls {
-		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.Patterns, probes[call.Module])
-		out, err := call.run(ctx, real, "go", args...)
+		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.tagArgs("-tags"), call.Patterns, probes[call.Module])
+		out, err := call.run(ctx, "go-list", real, "go", args...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -522,8 +517,8 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
-	out, err := call.run(ctx, root, bin, args...)
+	args := slices.Concat([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.tagArgs("--build-tags"), call.Patterns)
+	out, err := call.run(ctx, "lint", root, bin, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +597,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		}
 	}()
 	goEnv := []string{"GOWORK=off", "GOFLAGS="}
-	out, err := command(ctx, module, goEnv, "go", "env", "GOVERSION")
+	out, err := command(ctx, run.Work{Step: "go-env"}, module, goEnv, "go", "env", "GOVERSION")
 	if err != nil {
 		return "", err
 	}
@@ -617,7 +612,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		log.Printf("quality: golangci-lint %s built with %s found at %s; installed none", GolangciVersion, goVersion, bin)
 		return bin, nil
 	}
-	out, err = command(ctx, module, goEnv, "go", "list", "-m", "-f", "{{.Version}}", golangciModule)
+	out, err = command(ctx, run.Work{Step: "go-list"}, module, goEnv, "go", "list", "-m", "-f", "{{.Version}}", golangciModule)
 	if err != nil {
 		return "", err
 	}
@@ -627,7 +622,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	if pinned := strings.TrimSpace(string(out.Stdout)); pinned != GolangciVersion {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("%s builds golangci-lint %s, and GolangciVersion is %s: move the two together", golangciModuleDir, pinned, GolangciVersion)}
 	}
-	out, err = command(ctx, module, goEnv, "go", "build", "-o", filepath.Join(staging, "golangci-lint"), golangciPackage)
+	out, err = command(ctx, run.Work{Step: "go-build"}, module, goEnv, "go", "build", "-o", filepath.Join(staging, "golangci-lint"), golangciPackage)
 	if err != nil {
 		return "", err
 	}
@@ -654,7 +649,7 @@ func golangciIsFile(p string) bool {
 }
 
 func golangciVersionOf(ctx context.Context, bin string) (string, error) {
-	out, err := command(ctx, filepath.Dir(bin), nil, bin, "version", "--short")
+	out, err := command(ctx, run.Work{Step: "version"}, filepath.Dir(bin), nil, bin, "version", "--short")
 	if err != nil {
 		return "", err
 	}

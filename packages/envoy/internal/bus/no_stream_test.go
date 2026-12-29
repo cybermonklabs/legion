@@ -821,8 +821,8 @@ func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
 			client.js = wrongNotificationAck{js, row.ack}
 			client.mu.Unlock()
 			reported := false
-			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, time.Hour,
-				func(string, bool, bool) { reported = true })
+			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, Stream, "test-key",
+				func(string, bool, bool, int) { reported = true })
 			if row.name == "positive sequence" {
 				if err != nil || sequence != 3 || !reported {
 					t.Fatalf("valid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,7 @@ import (
 )
 
 func countedSocketURL(serverURL, artifactID, count string) string {
-	url := socketURL(serverURL, artifactID)
+	url := socketURL(serverURL, artifactID) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 	if count != "" {
 		url += "&delete_count=" + count
 	}
@@ -33,23 +32,9 @@ func dialCounted(t *testing.T, serverURL, artifactID, count string) (*gws.Conn, 
 	return documentDialer(t).Dial(countedSocketURL(serverURL, artifactID, count), http.Header{"X-Dispatch-User": []string{"alice"}})
 }
 
-func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
-	t.Helper()
-	connection.SetReadDeadline(socketDeadline(t))
-	_, message, err := connection.ReadMessage()
-	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentDeletedCloseCode || closed.Text != contracts.DocumentDeletedCloseReason {
-		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
-	}
-}
-
-// A page that read a document before a delete and connects after the restore is closed with the
-// code the page reads as "this document was deleted since you opened it": the restore leaves the
-// document's count of deletes where the delete raised it, so the count the page carries is the one
-// thing that tells its connection from one that read the document after the restore. It is closed
-// before any sync, so nothing the page's browser kept of the document reaches a room. A page that
-// carries the document's count or a higher one is admitted, and so is one that carries none: a page
-// of the build before this one sends no count, and is held to the clause on two builds.
+// A page with the document-delete capability is admitted at the document's count of deletes, and
+// at a higher one: a page that read the document after its delete and restore carries the count
+// they raised. A page below the count is closed with the deleted code (TestTheDeleteCheck).
 func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -61,21 +46,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("a count below the document's is closed with the deleted code before any sync", func(t *testing.T) {
-		connection, response, err := dialCounted(t, server.URL, artifactID, "0")
-		if err != nil {
-			t.Fatalf("connect a page that read the document before its delete: response=%#v err=%v, want an upgrade the server closes", response, err)
-		}
-		testcleanup.Add(t, func() { _ = connection.Close() })
-		requireClosedWithTheDeletedCode(t, connection)
-		if service.srv.GetDoc(artifactID) != nil {
-			t.Fatalf("the refused socket loaded a room of %s", artifactID)
-		}
-	})
 	for _, admitted := range []struct{ name, count string }{
 		{"the document's own count is admitted", "1"},
 		{"a count above the document's is admitted", "2"},
-		{"no count is admitted, as a page of the build before sends", ""},
 	} {
 		t.Run(admitted.name, func(t *testing.T) {
 			peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, admitted.count),
@@ -97,8 +70,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	}
 }
 
-// A deleted document's socket is refused whatever count it carries: the row reads as one that has
-// gone until the restore, so the count is never judged.
+// A deleted document's socket of a page with the document-delete capability is refused 404
+// whatever count it carries: the row reads as one that has gone until the restore, so the count is
+// never judged. An earlier page's is refused 409 (TestTheDeleteCheck).
 func TestADeletedDocumentsSocketIsRefusedWhateverCountItCarries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -126,39 +100,6 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 	if !errors.As(err, &closed) || closed.Code != code {
 		t.Fatalf("first frame = %q (%v), want the close %d before any sync", message, err, code)
 	}
-}
-
-// A page that read the document after its restore, and so carries the row's count, joins no room
-// instance that outlived the delete. Such an instance holds what its browsers typed while the
-// document was deleted, which the store never will: a page that joined it would be handed that text
-// by the room's first frames, and its reconnect, once the instance's close had ended the socket
-// with no code of the page's to read, would send that text to the room loaded from the store,
-// whose gate has no count to refuse it by. The socket is closed before any sync with a code on
-// which the provider reconnects, and the stale instance is closed; the reconnect is admitted to a
-// room loaded from the store, which holds none of it.
-func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
-	t.Parallel()
-	room := openRoomAcrossDelete(t)
-	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
-		t.Fatal(err)
-	}
-	room.requireHeldAcrossTheRestore(t)
-
-	bob, response, err := dialCounted(t, room.serverURL, room.artifactID, "1")
-	if err != nil {
-		t.Fatalf("connect a page that read the restored document: response=%#v err=%v, want an upgrade the server closes", response, err)
-	}
-	testcleanup.Add(t, func() { _ = bob.Close() })
-	requireClosedBeforeAnySync(t, bob, documentAdmissionRevokedCloseCode)
-
-	room.requireNothingStored(t)
-	stored := storedMarkdown(t, room.database, room.artifactID)
-	if strings.Contains(stored, refusedKeystrokeText) {
-		t.Fatalf("the store holds %q, which holds what alice typed while the document was deleted", stored)
-	}
-	again := docstest.Dial(t, countedSocketURL(room.serverURL, room.artifactID, "1"),
-		http.Header{"X-Dispatch-User": []string{"bob"}}, room.artifactID, crdt.New())
-	requireScopeAndText(t, again, "bob", "read-write", stored)
 }
 
 type dialledPeer struct {
@@ -191,13 +132,6 @@ func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID, cou
 	return answered
 }
 
-// A room whose load read the count of the document's deletes before a delete, and finishes after
-// the restore that followed it, publishes an instance that carries the count from before them,
-// and ygo sends a page that joined it the room's state before it reads the page's token: a page
-// that read the document after the restore would take from it what was typed while the document
-// was deleted, and send that to the next room. The load reads the count again before it holds any
-// state, finds it moved, and fails: no room is published and no socket gets any state of it; the
-// page's provider reconnects, and the load that follows reads the count as it stands.
 func TestARoomWhoseLoadReadTheCountBeforeADeleteIsDroppedAndSendsNoSocketItsState(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { issueRing } from "./issue-ring";
 import type { StatusDomain, StatusValue } from "./types";
 
 export const STATUS_DOMAINS = [
@@ -16,88 +17,25 @@ interface StatusMark {
   readonly shape: ReactNode;
 }
 
-const RING = <circle cx="8" cy="8" r="6.25" />;
-const DASHED_RING = <circle cx="8" cy="8" r="6.25" strokeDasharray="2.45 1.83" />;
-
-// The issue rings advance by one quarter at each stage, then use a check on a filled disc.
 const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>> = {
   issue: {
-    triage: {
-      word: "Triage",
-      tone: "text-issue-ring-idle",
-      shape: (
-        <>
-          {DASHED_RING}
-          <circle cx="8" cy="8" r="1.75" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    icebox: {
-      word: "Icebox",
-      tone: "text-issue-ring-idle",
-      shape: (
-        <>
-          {DASHED_RING}
-          <path d="M5 8h6" />
-        </>
-      ),
-    },
-    backlog: { word: "Backlog", tone: "text-issue-ring-idle", shape: DASHED_RING },
-    todo: { word: "Todo", tone: "text-issue-ring-idle", shape: RING },
+    triage: { word: "Triage", tone: "text-issue-ring-idle", shape: issueRing("triage") },
+    icebox: { word: "Icebox", tone: "text-issue-ring-idle", shape: issueRing("icebox") },
+    backlog: { word: "Backlog", tone: "text-issue-ring-idle", shape: issueRing("backlog") },
+    todo: { word: "Todo", tone: "text-issue-ring-idle", shape: issueRing("todo") },
     in_progress: {
       word: "In progress",
       tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 0 1 11.75 8Z" fill="currentColor" stroke="none" />
-        </>
-      ),
+      shape: issueRing("in_progress"),
     },
-    testing: {
-      word: "Testing",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
+    testing: { word: "Testing", tone: "text-issue-ring-active", shape: issueRing("testing") },
     needs_review: {
       word: "Needs review",
       tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 1 1 4.25 8Z" fill="currentColor" stroke="none" />
-        </>
-      ),
+      shape: issueRing("needs_review"),
     },
-    retro: {
-      word: "Retro",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <circle cx="8" cy="8" r="3.75" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    done: {
-      word: "Done",
-      tone: "text-issue-ring-done",
-      shape: (
-        <>
-          <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
-          <path
-            className="stroke-issue-ring-check"
-            d="M4.9 8.2l2.1 2.1 4.1-4.6"
-            strokeWidth="1.6"
-          />
-        </>
-      ),
-    },
+    retro: { word: "Retro", tone: "text-issue-ring-active", shape: issueRing("retro") },
+    done: { word: "Done", tone: "text-issue-ring-done", shape: issueRing("done") },
   },
   check: {
     passed: { word: "Passed", tone: "text-success", shape: <path d="m3 8 3.5 3.5L13 4" /> },
@@ -298,7 +236,6 @@ export interface StatusProps {
   readonly className?: string;
 }
 
-/** The status is a named 16 px mark, with no visible word beside it. */
 export function Status({ value, className }: StatusProps) {
   const states = MARKS[value.domain];
   const mark = Object.hasOwn(states, value.state) ? states[value.state] : undefined;
@@ -316,7 +253,7 @@ export function Status({ value, className }: StatusProps) {
       strokeWidth="1.5"
       viewBox="0 0 16 16"
     >
-      {mark?.shape ?? (value.domain === "issue" ? RING : UNKNOWN_MARK)}
+      {mark?.shape ?? (value.domain === "issue" ? issueRing(value.state) : UNKNOWN_MARK)}
     </svg>
   );
 }

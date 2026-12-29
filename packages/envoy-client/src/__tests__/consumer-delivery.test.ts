@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
@@ -9,11 +10,11 @@ import {
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
   deliverSubject,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -34,6 +35,8 @@ interface RelayInput {
   readonly streamID?: string;
   readonly eventID?: string;
   readonly reply?: string;
+  readonly firstHandlingEpoch?: string;
+  readonly firstHandlingReply?: string | undefined;
   readonly payload?: string;
 }
 
@@ -45,6 +48,12 @@ function relay(input: RelayInput): RelayMessage {
     "Envoy-Delivered": String(input.delivered ?? 1),
     "Envoy-Stored-At": new Date(input.storedAt ?? T0 + MINUTE).toISOString(),
     ...(input.gap === true ? { "Envoy-Gap": "true" } : {}),
+    ...(input.firstHandlingEpoch === undefined
+      ? {}
+      : { "Envoy-First-Handling": input.firstHandlingEpoch }),
+    ...(input.firstHandlingReply === undefined
+      ? {}
+      : { "Envoy-First-Handling-Reply": input.firstHandlingReply }),
   };
   return {
     data: new TextEncoder().encode(
@@ -121,6 +130,7 @@ function setup(
   const persisted: ConsumerDeliverySnapshot[] = [];
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
+    gap: (_notice: ConsumerGapNotice): "stored" | undefined => undefined,
   };
   const config: ConsumerDeliveryOptions = {
     sessionID: SESSION,
@@ -131,7 +141,10 @@ function setup(
         if (result instanceof Promise) running.push(result);
         return result;
       },
-      gap: (notice) => gaps.push(notice),
+      gap: (notice) => {
+        gaps.push(notice);
+        return state.gap(notice);
+      },
       log: (message) => {
         if (options.refuseLog?.(message) === true) throw new Error("the host's log refused it");
         logs.push(message);
@@ -167,7 +180,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       await Promise.resolve();
     } while (running.length + notices.length !== seen);
   };
@@ -190,6 +206,144 @@ function setup(
 const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.streamSeq);
 const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
+
+const CLAIM_PREFIX = `_INBOX.relay.${SESSION}`;
+const CLAIM_TOKEN = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
+const CLAIM_SUBJECT = `${CLAIM_PREFIX}.first.${CLAIM_TOKEN}`;
+
+test("first handling is claimed on the publication subject, not the frame acknowledgement", () => {
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  let token: string | undefined;
+  let key: string | undefined;
+  let claimedTwice = false;
+  state.deliver = (frame) => {
+    ({ token, key } = frame.claimFirstHandling?.() ?? {});
+    claimedTwice = frame.claimFirstHandling?.() !== undefined;
+    frame.done();
+  };
+  delivery.receive(
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: delivery.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
+  );
+  expect(token).toBe(CLAIM_TOKEN);
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(claimedTwice).toBe(false);
+  expect(replies).toEqual([
+    [CLAIM_SUBJECT, `first:v1:${key}`],
+    [reply, "received"],
+    [reply, "done"],
+  ]);
+});
+
+test.each([
+  undefined,
+  "_INBOX.relay.ses_other.first.BCDEFGHIJKLMNOPQRSTUVWXYZA",
+  `${CLAIM_PREFIX}.first.ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+])("does not claim first handling with proof subject %s", (firstHandlingReply) => {
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  let offered = false;
+  state.deliver = (frame) => {
+    offered = frame.claimFirstHandling !== undefined;
+    frame.done();
+  };
+  delivery.receive(
+    relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply })
+  );
+  expect(offered).toBe(false);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+});
+
+test("a queued frame keeps one proof when its acknowledgement is replaced", async () => {
+  const { delivery, handed, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const firstReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const nextReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  const proof = {
+    firstHandlingEpoch: delivery.epoch().id,
+    firstHandlingReply: CLAIM_SUBJECT,
+  };
+  state.deliver = (frame) => {
+    if (frame.streamSeq === 1) return promise;
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  delivery.receive(relay({ seq: 2, reply: nextReply, ...proof, delivered: 2 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  const mismatchedReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.DEFGHIJKLMNOPQRSTUVWXYZABC`;
+  delivery.receive(relay({ seq: 2, reply: mismatchedReply, ...proof, storedAt: T0 + 2 * MINUTE }));
+  expect(seqs(handed)).toEqual([1]);
+  resolve();
+  await settled();
+  expect(seqs(handed)).toEqual([1, 2]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, nextReply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, firstReply)).toEqual(["done"]);
+  expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
+});
+
+test("a live host can claim its unhandled Send after reconnecting", () => {
+  const { delivery, replies, state } = setup();
+  const firstHandlingEpoch = delivery.epoch().id;
+  expect(delivery.beginEpoch().id).not.toBe(firstHandlingEpoch);
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const proof = { firstHandlingEpoch, firstHandlingReply: CLAIM_SUBJECT };
+  state.deliver = (frame) => {
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1, reply, ...proof, delivered: 2 }));
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  delivery.beginEpoch();
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  delivery.receive(relay({ seq: 1, reply: replay, ...proof, delivered: 3 }));
+  expect(repliesTo(replies, replay)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toHaveLength(1);
+});
+
+test("a legacy frame and the replay of its card cannot claim first handling", () => {
+  const { delivery, replies, state } = setup();
+  const legacy = `${CLAIM_PREFIX}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  state.deliver = (frame) => {
+    frame.done();
+  };
+  const epoch = delivery.epoch().id;
+  delivery.receive(relay({ seq: 1, reply: legacy }));
+  delivery.receive(
+    relay({ seq: 1, reply: replay, firstHandlingEpoch: epoch, firstHandlingReply: CLAIM_SUBJECT })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(replies.map(([, body]) => body)).toEqual(["received", "done", "received", "done"]);
+});
+
+test("a new host for the same session cannot claim the old host's enrolled Send", () => {
+  const old = setup().delivery;
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  state.deliver = (frame) => {
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: old.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+});
 
 describe("relay frames", () => {
   test("the relay subject is the session's deliver subject", () => {
@@ -226,6 +380,46 @@ describe("relay frames", () => {
         reply: "_INBOX.x",
       },
     });
+  });
+
+  test("a damaged identity of a loss leaves the message and a loss without a key", () => {
+    const decode = (extra: Record<string, string>) => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": ISSUE,
+        "Envoy-Stream-Seq": "42",
+        "Envoy-Stream-Id": STREAM,
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-10-27T05:00:01Z",
+        ...extra,
+      };
+      return decodeRelayFrame({
+        data: "{}",
+        headers: { get: (name) => headers[name] ?? "" },
+        reply: "_INBOX.gap-key",
+      });
+    };
+    const keyed = {
+      "Envoy-Gap": "true",
+      "Envoy-Gap-Stream-Id": "lost-stream",
+      "Envoy-Gap-Stream-Seq": "12",
+    };
+    expect(decode(keyed)).toMatchObject({
+      frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
+    });
+    for (const damaged of [
+      { ...keyed, "Envoy-Gap-Stream-Id": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "-1" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "1.5" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
+      { ...keyed, "Envoy-Gap": "false" },
+    ]) {
+      const decoded = decode(damaged);
+      expect(decoded).toMatchObject({ frame: { gap: true, data: "{}" } });
+      expect(decoded).not.toHaveProperty("frame.gapKey");
+    }
+    expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
   });
 
   test("a frame that cannot decode is answered done and never handed over", () => {
@@ -1056,8 +1250,8 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);
@@ -1462,6 +1656,72 @@ describe("follow filter", () => {
     }
   });
 
+  test("each per-session form naming the session is taken with no follow, and none naming another session", () => {
+    for (const subject of [
+      "notifications.dispatch.agent.PRIV.ses_a",
+      "notifications.dispatch.agent._.ses_a",
+      "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "notifications.envoy.brokerwake.ses_a",
+      "notifications.envoy.notice.PRIV.ses_a",
+      "notifications.envoy.notice._.ses_a",
+    ]) {
+      const { delivery, handed } = setup();
+      delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
+
+      expect(seqs(handed), subject).toEqual([1]);
+    }
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.PRIV.ses_other",
+        "notifications.dispatch.agent._.ses_other",
+        "notifications.github._._.merge_state.ses_other.acme.widgets.7",
+        "notifications.envoy.brokerwake.ses_other",
+        "notifications.envoy.notice.PRIV.ses_other",
+        "notifications.envoy.notice._.ses_other",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
+  test("a malformed per-session form that names the session's own id is no session's, whatever the follows cover", () => {
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.priv.ses_a",
+        "notifications.dispatch.agent.PRIV.ses_a.x",
+        "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+        "notifications.envoy.brokerwake.ses_a.x",
+        "notifications.envoy.notice.priv.ses_a",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
   test("a topic's follow time survives a restart, and an unfollow forgets it", () => {
     const { delivery, clock } = setup();
     delivery.setFollowed([ISSUE_TOPIC]);
@@ -1780,6 +2040,108 @@ describe("gaps", () => {
     delivery.answered({ ...answer, gap: true });
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
+  });
+
+  const answerOn = (stream: string): DeliveryAnswer => ({
+    mode: "consumer",
+    subject: deliverSubject(SESSION),
+    stream_id: stream,
+    gap: false,
+  });
+  const savedSnapshot = (persisted: readonly ConsumerDeliverySnapshot[]) => {
+    const saved = persisted.at(-1);
+    if (saved === undefined) throw new Error("the delivery persisted no snapshot");
+    return saved;
+  };
+
+  test("a replacement whose notice the host stored is saved with a frame already written, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, state, clock } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-1" },
+    });
+    state.gap = () => "stored";
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", reply: "_INBOX.1" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(handed).toEqual([]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 1 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([2]);
+  });
+
+  test("a replacement whose notice the host stored is saved below a frame still held, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, persisted, state, clock } = setup();
+    state.gap = () => "stored";
+    state.deliver = () => new Promise<void>(() => undefined);
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", reply: "_INBOX.3" }));
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2, reply: "_INBOX.3b" }));
+    delivery.receive(relay({ seq: 4, streamID: "stream-new", reply: "_INBOX.4" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(seqs(handed)).toEqual([3]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 2 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 2 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2 }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([3]);
+  });
+
+  test("a gap on the same stream whose notice the host stored is saved with its frame", () => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = () => "stored";
+    delivery.receive(relay({ seq: 1 }));
+    expect(persisted).toEqual([]);
+
+    delivery.receive(relay({ seq: 9, gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted).toEqual([{ resume: { stream_id: STREAM, seq: 9 }, follows: {} }]);
+  });
+
+  test.each([
+    ["does not say that it stored the notice", () => undefined],
+    [
+      "stored only the first of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "retention_gap" ? "stored" : undefined),
+    ],
+    [
+      "stored only the second of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "stream_recreated" ? "stored" : undefined),
+    ],
+    [
+      "threw",
+      () => {
+        throw new Error("the host refused the notice");
+      },
+    ],
+  ] as const)("a host that %s keeps the old place, so a restart tells the loss again", (_, gap) => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = gap;
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(persisted).toEqual([]);
   });
 });
 

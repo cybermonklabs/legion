@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync/atomic"
@@ -24,31 +25,76 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
-// BrowserUpdate is one update an append stores (appendWrites): its bytes, whether it changes the
-// document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
-// when the room's observer took it, which gateAppend judges against the document's issue close in
-// a browser's append (appendBrowser, observedBeforeClose). Observed is zero for an update that
-// carries no observed time, such as the parked bytes AppendParkedUpdate stores; once the issue has
-// closed, gateAppend does not admit such an update to a browser's append. Its fields are exported
-// so a test store in another package can hand a batch on.
+const roomCommitTimeout = 5 * time.Second
+
 type BrowserUpdate struct {
 	Update         []byte
 	ContentChanged bool
 	Credit         *UpdateCredit
 	Observed       time.Time
+	admission      *schemaAdmission
+	instance       *roomInstance
 	guarded        []guardedRange
 	landed         []guardedRange
+	refusedCut     *[][2]uint64
 }
 
-// AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
-// lock, that stores the run of flush's room instance through `through` read off the room's queue
-// (Service.flushRun), or the prefix of it the gate admits (gateAppend). The update bytes are not
-// passed: the queue holds them. It returns the last version the transaction appended, and zero
-// when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
-// credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
-// StoreUpdateStored lands it as it returns. A refusal of the run for the delete or the closed
-// issue, or a cut of the calling update from it, marks flush's instance under the lock
-// (roomCursor.refusalDropped).
+var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
+
+type parkedWriteAdmissionKey struct{}
+
+func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
+	var scratch [4]*schemaAdmission
+	checked := scratch[:0]
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	check := func(admission *schemaAdmission) error {
+		if admission == nil || admission.canWrite == nil || slices.Contains(checked, admission) {
+			return nil
+		}
+		allowed, err := admission.canWrite(ctx, q, room)
+		if err != nil || !allowed {
+			cursor.dropRefused()
+			if err != nil {
+				return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
+			}
+			return errSocketProjectAccess
+		}
+		checked = append(checked, admission)
+		return nil
+	}
+	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
+		return check(parked)
+	}
+	var instance *roomInstance
+	for _, update := range updates {
+		if err := check(update.admission); err != nil {
+			return err
+		}
+		if instance == nil {
+			instance = update.instance
+		}
+	}
+	if instance != nil {
+		instance.unstoredMu.Lock()
+		var pending []*schemaAdmission
+		for _, admission := range instance.delivery.parkedChecks {
+			if !slices.Contains(checked, admission) && !slices.Contains(pending, admission) {
+				pending = append(pending, admission)
+			}
+		}
+		instance.unstoredMu.Unlock()
+		for _, admission := range pending {
+			if err := check(admission); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -57,11 +103,6 @@ func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *R
 	return flush.versions[len(flush.versions)-1], nil
 }
 
-// AppendUpdatesWithCredit validates each of updates on its own (validateUpdate), stores them, or
-// the prefix the gate admits (gateAppend), in one appendRoomTx transaction gated on the room
-// cursor ctx carries, if any, and returns the version the first was stored at. It returns an
-// error before any transaction when updates is empty or one does not validate.
-// StoreUpdateStored calls it for an update no class holds.
 func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, updates, true)
 }
@@ -79,6 +120,10 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 }
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	if flush != nil {
+		flush.service.awaitStoreDelay(ctx)
+	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -128,22 +173,20 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
-			_ = send(rollbackCtx, rollback)
+			err := send(rollbackCtx, rollback)
 			cancel()
+			if err != nil {
+				closeRoomConnection(p.logger, conn, room, err)
+			}
 		}
-		if p.beforeAppendUnlock != nil {
-			p.beforeAppendUnlock(room, conn)
-		}
-		trips++
-		freeRoomLock(p.logger, conn, room)
 		if flush != nil {
 			flush.service.appendFigures.roundTrips.Add(uint64(trips))
 		}
 	}
 
 	opening := &pgx.Batch{}
-	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
 	opening.Queue(`begin`)
+	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
 	gate := queueAppendGate(opening, room, nil)
 	open = true
 	if err := send(ctx, opening); err != nil {
@@ -153,6 +196,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -169,7 +213,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			return 0, err
 		}
 	}
-	cursor := appendingCursor(ctx, room, flush)
+	gating, err := resolvedAppendingCursor(ctx, room, flush)
+	if err != nil {
+		return 0, err
+	}
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
@@ -181,9 +228,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, nil
 	}
 	head, admitted := read.latest, len(updates)
-	if cursor != nil {
+	if gating != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, cursor, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
@@ -198,6 +245,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+		return 0, err
+	}
 	updates, err = cutRefusedGuards(ctx, conn, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
@@ -207,51 +257,103 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
-	second := &pgx.Batch{}
+	writes := &pgx.Batch{}
 	if pruneCeiling != nil {
-		store.QueueExec(second, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
-		store.QueueExec(second, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)
+		store.QueueExec(writes, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
+		store.QueueExec(writes, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)
 	}
 	for _, statement := range plan.statements {
-		statement.queue(second)
+		statement.queue(writes)
 	}
-	second.Queue(`commit`)
-	if err := send(ctx, second); err != nil {
-		return 0, fmt.Errorf("commit document update: %w", err)
+	if err := send(ctx, writes); err != nil {
+		return 0, fmt.Errorf("write document update: %w", err)
+	}
+	var state *roomState
+	if flush != nil {
+		state = flush.state
+		state.mu.Lock()
+	}
+	run := make([]persistence.Version, 0, int64(plan.last)-head)
+	for version := head + 1; version <= int64(plan.last); version++ {
+		run = append(run, persistence.Version(version))
+	}
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	recordInFlight(cursor, run)
+	landed := false
+	defer func() {
+		if !landed {
+			dropInFlight(cursor, run)
+		}
+		if state != nil {
+			flush.service.unlockState(room, state)
+		}
+	}()
+	trips++
+	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
+	tag, err := conn.Exec(committing, `commit`)
+	cancel()
+	if err == nil && tag.String() == "ROLLBACK" {
+		err = pgx.ErrTxCommitRollback
+	}
+	if err != nil {
+		err = fmt.Errorf("commit document update: %w", err)
+		if p.afterAppendCommitFailed != nil {
+			p.afterAppendCommitFailed(room, err)
+		}
+		if flush != nil {
+			flush.service.failRoomLocked(room, state, err)
+		}
+		return 0, err
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
+	if plan.announces {
+		p.countDocumentChange()
+	}
 	if p.afterAppendCommit != nil {
-		for version := head + 1; version <= int64(last); version++ {
-			p.afterAppendCommit(room, persistence.Version(version))
+		for _, version := range run {
+			p.afterAppendCommit(room, version)
 		}
 	}
+	if flush != nil && slices.Contains(taking[admitted:], flush.caller) {
+		flush.cursor.dropRefused()
+	}
+	landInFlight(cursor, run)
+	landed = true
 	if flush == nil {
 		for index, update := range updates {
 			update.Credit.held(first + persistence.Version(index))
-		}
-		cursor := roomCursorFrom(ctx)
-		for version := head + 1; version <= int64(last); version++ {
-			advanceRoomCursor(cursor, persistence.Version(version))
 		}
 		return first, nil
 	}
 	flush.appendedRun(taking[:admitted], updates, persistence.Version(head+1))
 	flush.cut = taking[admitted:]
-	if slices.Contains(flush.cut, flush.caller) {
-		flush.cursor.dropRefused()
-	}
-	advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
-	for _, unlanded := range flush.markStored(nil) {
-		unlanded.landed()
-	}
-	state := flush.state
-	state.mu.Lock()
+	unlanded := flush.markStored(func(held *roomState) bool { return held == flush.state })
 	dropped := state.dropDrainedShadowLocked()
 	flush.service.unlockState(room, state)
+	state = nil
 	dropped.release()
+	for _, credit := range unlanded {
+		credit.landed()
+	}
 	flush.service.appendFigures.committed(len(updates))
 	return first, nil
+}
+
+func closeRoomConnection(logger *slog.Logger, conn *pgxpool.Conn, room string, cause error) {
+	dead := conn.Hijack()
+	closeCtx, cancel := duty.LeaseCall()
+	defer cancel()
+	if err := dead.Close(closeCtx); err != nil {
+		logTo(logger).Error("dispatch: close the room append's connection",
+			"room", room, "rollback", cause, "error", err)
+	}
 }
 
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {
@@ -347,4 +449,17 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
+}
+
+func (s *Service) awaitStoreDelay(ctx context.Context) {
+	delay := s.safeDeleteHooks.StoreDelay()
+	if delay <= 0 {
+		return
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

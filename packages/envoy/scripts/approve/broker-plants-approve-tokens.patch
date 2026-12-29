@@ -1,19 +1,18 @@
 --- a/packages/envoy/internal/cipher/oauth/minted.go
 +++ b/packages/envoy/internal/cipher/oauth/minted.go
-@@ -4,9 +4,12 @@
+@@ -4,8 +4,11 @@
  	"context"
  	"crypto/sha256"
  	"encoding/hex"
 +	"encoding/json"
  	"errors"
  	"log/slog"
- 	"maps"
 +	"os"
 +	"path/filepath"
  	"time"
  
  	"authelia.com/provider/oauth2"
-@@ -59,5 +62,20 @@
+@@ -64,5 +67,20 @@
  	sum := sha256.Sum256([]byte(token))
  	slog.Info("broker: minted a grant's token", "grant", grant.ID, "session", grant.Session,
  		"token_sha256", hex.EncodeToString(sum[:]), "jkt", jkt, "expires_at", grant.ExpiresAt.UTC().Format(time.RFC3339))

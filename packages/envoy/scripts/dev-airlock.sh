@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/rig-banner.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
+await_as dev-airlock ' (see %s)'
 
 usage() {
   cat <<'EOF'
@@ -69,11 +72,11 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-airlock.XXXXXX")"
 STANDS_DIR="$WORK_DIR/stands"
 STANDS_JSON="$WORK_DIR/stands.json"
 STANDS_LOG="$WORK_DIR/stands.log"
+DEV_BROKER_OUT="$WORK_DIR/dev-broker.out"
 DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
-JUDGE_DISPATCH_TOKEN_FILE="$WORK_DIR/judge-dispatch-token"
 KEY_DIR="$WORK_DIR/session-key"
 ENROLL_JSON="$WORK_DIR/enrollment.json"
 RENEW_LOG="$WORK_DIR/renew.log"
@@ -90,16 +93,11 @@ CA_POOL="projects/example-project/locations/us-west1/caPools/proxy"
 SECRETS_PREFIX="example/agent-secrets/"
 SERVICE="legion-daemon"
 S_HOST="s.airlock.test"
-S_ADDRESS="127.0.0.2:443"
 T_HOST="t.airlock.test"
-T_ADDRESS="127.0.0.3:443"
 MICROSOFT_HOST="microsoft.airlock.test"
 AZURE_RESOURCE_HOST="azure-resource.airlock.test"
-MICROSOFT_ADDRESS="127.0.0.4:443"
 AWS_HOST="aws.airlock.test"
-AWS_ADDRESS="127.0.0.5:443"
 ANTHROPIC_HOST="api.anthropic.com"
-ANTHROPIC_ADDRESS="127.0.0.6:443"
 GITHUB_OWNER="acme-org"
 GITHUB_INSTALLATION=7
 DEMO_SECRET="AIRLOCK_DEMO_TOKEN"
@@ -115,7 +113,6 @@ POD_GITHUB_OWNER="acme"
 POD_GITHUB_INSTALLATION=8
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
-GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
 ROUTED_GITHUB_PROFILE="GITHUB_ROUTED_TEST"
 ROUTED_GITHUB_SOURCE="AIRLOCK_ROUTED_GITHUB_APP"
 SECOND_GITHUB_OWNER="beta-org"
@@ -152,7 +149,6 @@ SECOND_JUDGE_GUIDANCE="grant for the stack release job"
 JUDGE_MODEL="the-stand-in-judge-model"
 JUDGE_MODEL_PROTOCOL="anthropic-messages"
 JUDGE_MODEL_AUDIENCE="https://model.airlock.test"
-JUDGE_DISPATCH_TOKEN="the-stand-in-dispatch-service-account-token"
 DEMO_VALUE="the-real-airlock-demo-token-9f3a7c"
 SCOPED_VALUE="the-real-airlock-scoped-token-4b1e"
 JUDGED_VALUE="the-real-airlock-judged-token-7c2d"
@@ -193,21 +189,26 @@ else
 fi
 
 DEV_BROKER_PID=""
+DEV_BROKER_COPIER=""
 RENEW_PID=""
 STANDS_PID=""
 API_FRONT_PID=""
 PROXY_FRONT_PID=""
+FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
 
 cleanup() {
   local pid
-  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
+  await_stop_line
+  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
+  [ -z "$DEV_BROKER_COPIER" ] || wait "$DEV_BROKER_COPIER" 2>/dev/null || true
+  finish_log_mirrors
   if [ "$CREATED_DB" = true ]; then
     if admin_psql -c "drop database if exists ${DB_NAME};" 2>/dev/null; then
       echo "dev-airlock: dropped this instance's database $DB_NAME in $POSTGRES_WHERE" >&2
@@ -222,31 +223,19 @@ trap cleanup EXIT
 echo "dev-airlock: workdir $WORK_DIR" >&2
 
 echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker)..." >&2
+: >"$DEV_BROKER_OUT"
 : >"$DEV_BROKER_LOG"
-bash "$SCRIPT_DIR/dev-broker.sh" > >(trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) 2>&1 &
+bash "$SCRIPT_DIR/dev-broker.sh" >>"$DEV_BROKER_OUT" 2>&1 &
 DEV_BROKER_PID=$!
+follow_log "$DEV_BROKER_PID" <"$DEV_BROKER_OUT" |
+  (trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) &
+DEV_BROKER_COPIER=$!
 
-await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
-  while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
-      return 0
-    fi
-    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
-      echo "dev-airlock: $what exited during startup (see $file)" >&2
-      exit 1
-    fi
-    sleep 0.5
-    waited=$((waited + 1))
-  done
-  echo "dev-airlock: $what did not happen within ${seconds}s (see $file)" >&2
-  exit 1
-}
-
-await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
+await_until "dev-broker.sh" "dev-broker.sh" "$DEV_BROKER_PID" "$DEV_BROKER_LOG" \
+  "the copier of dev-broker.sh's output" "$DEV_BROKER_COPIER" "$DEV_BROKER_OUT" \
+  -- grep -qsE "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_LOG"
 
 first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
-logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
 
 BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then
@@ -261,9 +250,10 @@ ACCOUNT_TOKEN_FILE="$BASE_DIR/account-token"
 LISTENER_TOKEN_FILE="$BASE_DIR/listener-token"
 REGISTRAR_TOKEN_FILE="$BASE_DIR/registrar-token"
 POD_TOKEN_FILE="$BASE_DIR/pod-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$BASE_DIR/judge-exchange-token"
 SIGNIN_SECRET_FILE="$BASE_DIR/signin-client-secret"
 for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_FILE" \
-  "$LISTENER_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
+  "$LISTENER_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$JUDGE_EXCHANGE_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
   if [ ! -s "$needed" ]; then
     echo "dev-airlock: dev-broker.sh left no $needed; this script reads its work directory" >&2
     exit 1
@@ -271,7 +261,7 @@ for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_F
 done
 
 APPROVER_LOGIN="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" AGENT_SECRETS_APPROVER)"
-ISSUER_URL="$(first_match 'issuer listening url=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
+ISSUER_URL="$(first_match 'issuer listening url=[^[:space:]]+' "$BASE_DIR/issuer.log" | cut -d= -f2-)"
 if [ -z "$APPROVER_LOGIN" ] || [ -z "$ISSUER_URL" ]; then
   echo "dev-airlock: dev-broker.sh printed no approver or no issuer URL" >&2
   exit 1
@@ -281,7 +271,7 @@ SIGNIN_DOMAIN="${APPROVER_LOGIN#*@}"
 
 issuer_field() {
   local line
-  line="$(grep -m1 -F "dev-oidc-issuer: $1 holds " "$DEV_BROKER_LOG" || true)"
+  line="$(grep -m1 -F "dev-oidc-issuer: $1 holds " "$BASE_DIR/issuer.log" || true)"
   if [ -z "$line" ]; then
     echo "dev-airlock: dev-oidc-issuer wrote no line for $1" >&2
     exit 1
@@ -298,6 +288,8 @@ REGISTRAR_ACCOUNT="$(issuer_field "$REGISTRAR_TOKEN_FILE" account)"
 POD_ACCOUNT="$(issuer_field "$POD_TOKEN_FILE" account)"
 BROKER_AUDIENCE="$(issuer_field "$POD_TOKEN_FILE" audience)"
 POD_UID="$(issuer_field "$POD_TOKEN_FILE" uid)"
+JUDGE_EXCHANGE_ACCOUNT="$(issuer_field "$JUDGE_EXCHANGE_TOKEN_FILE" account)"
+JUDGE_EXCHANGE_AUDIENCE="$(issuer_field "$JUDGE_EXCHANGE_TOKEN_FILE" audience)"
 
 admin_psql -c "create database ${DB_NAME};"
 CREATED_DB=true
@@ -309,12 +301,12 @@ echo "dev-airlock: starting dev-airlock-stands..." >&2
 printf '0s\n' >"$CLOCK_OFFSET_FILE"
 POD_GITHUB_HELD="$(jq -r 'to_entries | map(.key + ":" + .value) | join(",")' <<<"$POD_GITHUB_PERMISSIONS")"
 STANDS_ARGS=(--dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE"
-  --address "s=$S_ADDRESS" --host "s=$S_HOST"
-  --address "t=$T_ADDRESS" --host "t=$T_HOST"
-  --address "microsoft=$MICROSOFT_ADDRESS"
+  --address s=loopback:443 --host "s=$S_HOST"
+  --address t=loopback:443 --host "t=$T_HOST"
+  --address microsoft=loopback:443
   --host "microsoft=$MICROSOFT_HOST" --host "microsoft=$AZURE_RESOURCE_HOST"
-  --address "aws=$AWS_ADDRESS" --host "aws=$AWS_HOST"
-  --address "anthropic=$ANTHROPIC_ADDRESS" --host "anthropic=$ANTHROPIC_HOST"
+  --address aws=loopback:443 --host "aws=$AWS_HOST"
+  --address anthropic=loopback:443 --host "anthropic=$ANTHROPIC_HOST"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
   --installation "$POD_GITHUB_OWNER=$POD_GITHUB_INSTALLATION"
   --installation-permissions "$POD_GITHUB_OWNER=$POD_GITHUB_HELD"
@@ -327,15 +319,16 @@ STANDS_ARGS=(--dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE"
   --aws-session-token "$AWS_SESSION_TOKEN"
   --ask-answered-by "$APPROVER_LOGIN")
 if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ]; then
-  STANDS_ARGS+=(--address "github-tls=$GITHUB_PROXIED_ADDRESS")
+  STANDS_ARGS+=(--address github-tls=loopback:443)
   for name in "${GITHUB_NAMES[@]}"; do
     STANDS_ARGS+=(--host "github-tls=$name")
   done
 fi
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
-  >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
+  >"$STANDS_JSON" 2>"$STANDS_LOG" &
 STANDS_PID=$!
-await "dev-airlock-stands" 60 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+mirror_log "$STANDS_PID" "$STANDS_LOG"
+await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 
 stand() { jq -r "$1" "$STANDS_JSON"; }
 CA_CERT_FILE="$(stand .ca_cert_file)"
@@ -371,6 +364,11 @@ METADATA_ADDRESS="$(stand '.stands.metadata.address')"
 DISPATCH_OPEN_ISSUE="$(stand .dispatch_open_issue)"
 DISPATCH_DONE_ISSUE="$(stand .dispatch_done_issue)"
 DISPATCH_ANSWERED_ASK="$(stand .dispatch_answered_ask)"
+S_ADDRESS="$(stand .stands.s.address)"
+T_ADDRESS="$(stand .stands.t.address)"
+MICROSOFT_ADDRESS="$(stand .stands.microsoft.address)"
+AWS_ADDRESS="$(stand .stands.aws.address)"
+ANTHROPIC_ADDRESS="$(stand .stands.anthropic.address)"
 S_URL="https://${S_HOST}"
 T_URL="https://${T_HOST}"
 MICROSOFT_URL="https://${MICROSOFT_HOST}"
@@ -381,6 +379,7 @@ DIAL_ALLOW="${S_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_H
 RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
 GITHUB_PROXIED=""
 if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ]; then
+  GITHUB_PROXIED_ADDRESS="$(stand '.stands["github-tls"].address')"
   GITHUB_PROXIED="${GITHUB_PROXIED_ADDRESS%:*}"
   for name in "${GITHUB_NAMES[@]}"; do
     RESOLVE+=" ${name}=${GITHUB_PROXIED}"
@@ -499,18 +498,16 @@ jq -n \
 chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
-printf '%s' "$JUDGE_DISPATCH_TOKEN" >"$JUDGE_DISPATCH_TOKEN_FILE"
-chmod 600 "$JUDGE_DISPATCH_TOKEN_FILE"
 
-FRONT_PID=""
 start_front() {
   local name="$1" listen_json="$2" log="$3" backends="$4"
   : >"$log"
   : >"$backends"
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$backends" \
-    >"$listen_json" 2> >(trap '' TERM INT; exec tee -a "$log" >&2) &
+    >"$listen_json" 2>"$log" &
   FRONT_PID=$!
-  await "the $name front" 30 "$log" 'front listening addr=' "$FRONT_PID"
+  mirror_log "$FRONT_PID" "$log"
+  await "the $name front" "$log" 'front listening addr=' "$FRONT_PID"
 }
 echo "dev-airlock: starting the API and proxy fronts..." >&2
 start_front "API" "$API_FRONT_JSON" "$API_FRONT_LOG" "$API_BACKENDS"
@@ -534,6 +531,8 @@ start_broker() {
   BROKER_DRAIN_SECONDS=0 \
   BROKER_K8S_OIDC_ISSUER="$ISSUER_URL" \
   BROKER_K8S_OIDC_AUDIENCE="$BROKER_AUDIENCE" \
+  BROKER_EXCHANGE_K8S_AUDIENCE="$JUDGE_EXCHANGE_AUDIENCE" \
+  BROKER_EXCHANGE_READ_ACCOUNTS="$JUDGE_EXCHANGE_ACCOUNT=dispatch-judge=dispatch-judge" \
   BROKER_API_ACCOUNTS="dispatch=$API_ACCOUNT listener=$LISTENER_ACCOUNT" \
   BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
   BROKER_SERVICES="$SERVICE=$POD_ACCOUNT" \
@@ -566,12 +565,13 @@ start_broker() {
   BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
   BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
   BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
-  BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
+  BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE="$JUDGE_EXCHANGE_TOKEN_FILE" \
   BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
   GCE_METADATA_HOST="$METADATA_ADDRESS" \
   KUBERNETES_SERVICE_HOST='' \
-  "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$log" >&2) 2>&1 &
+  "$BROKER_BIN" >"$log" 2>&1 &
   BROKER_PIDS[n]=$!
+  mirror_log "${BROKER_PIDS[n]}" "$log"
 }
 
 BROKER_LOGS=()
@@ -584,8 +584,11 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   start_broker "$n" "$log"
 done
 for n in $(seq 1 "$BROKER_COUNT"); do
-  await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
-  await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
+  await_message "broker $n" "${BROKER_LOGS[n]}" 'airlock proxy listening' "${BROKER_PIDS[n]}"
+  await_until "broker $n's intermediate from dev-airlock-stands' CA stand" \
+    "broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}" \
+    dev-airlock-stands "$STANDS_PID" "$STANDS_LOG" \
+    -- log_record "${BROKER_LOGS[n]}" message 'proxy intermediate'
   BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
   BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
   if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
@@ -597,18 +600,11 @@ done
 printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
 printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
 
-ready=false
-for _ in $(seq 1 60); do
-  if curl -sf "${API_FRONT_URL}/healthz" >/dev/null 2>&1; then
-    ready=true
-    break
-  fi
-  sleep 0.5
+HEALTHZ_WATCHED=("the API front" "$API_FRONT_PID" "$API_FRONT_LOG")
+for n in "${!BROKER_PIDS[@]}"; do
+  HEALTHZ_WATCHED+=("broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}")
 done
-if [ "$ready" != true ]; then
-  echo "dev-airlock: the API front never answered /healthz within 30s" >&2
-  exit 1
-fi
+await_until "the API front to answer /healthz" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$API_FRONT_URL"
 
 echo "dev-airlock: enrolling a pod session..." >&2
 mkdir -p "$KEY_DIR"
@@ -642,8 +638,9 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
+BROKER_BANNER+=$'\n'"  dev-airlock-stands:  pid $STANDS_PID, log $STANDS_LOG"
 
-cat <<EOF
+copy_lines <<EOF
 
 dev-airlock: ready.
 
@@ -663,6 +660,7 @@ dev-airlock: ready.
   export AIRLOCK_MEMORY_SECRETS_FILE=$(printf %q "$MEMORY_SECRETS_FILE")
   export AIRLOCK_RECORDS_URL=$RECORDS_URL
   export AIRLOCK_S_URL=$S_URL
+  export AIRLOCK_S_ADDRESS=${S_ADDRESS%:*}
   export AIRLOCK_S_RECORDS=$RECORDS_URL/records/s
   export AIRLOCK_T_URL=$T_URL
   export AIRLOCK_T_RECORDS=$RECORDS_URL/records/t
@@ -682,7 +680,7 @@ dev-airlock: ready.
   export AIRLOCK_MODEL_ANSWER_URL=$MODEL_ANSWER_URL
   export AIRLOCK_DISPATCH_URL=$DISPATCH_URL
   export AIRLOCK_DISPATCH_RECORDS=$RECORDS_URL/records/dispatch
-  export AIRLOCK_DISPATCH_TOKEN_FILE=$(printf %q "$JUDGE_DISPATCH_TOKEN_FILE")
+  export AIRLOCK_JUDGE_EXCHANGE_TOKEN_FILE=$(printf %q "$JUDGE_EXCHANGE_TOKEN_FILE")
   export AIRLOCK_DISPATCH_OPEN_ISSUE=$DISPATCH_OPEN_ISSUE
   export AIRLOCK_DISPATCH_DONE_ISSUE=$DISPATCH_DONE_ISSUE
   export AIRLOCK_DISPATCH_ANSWERED_ASK=$DISPATCH_ANSWERED_ASK

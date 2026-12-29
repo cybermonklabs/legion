@@ -23,14 +23,41 @@ import (
 // tested against.
 const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 
-// referencePattern is a reference span. The one bracket a span may hold is a bracketed IPv6 host
-// right after `http(s)://`, so a server at an IPv6 literal keeps its dashboard URLs as references.
 var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
 
-// ReferenceSpans is the byte span, [start, end), of each reference candidate in body, in order:
-// referencePattern's matches. A package outside text reads the pattern through it, so it cannot
-// reassign the pattern.
-func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
+// ReferenceSpans returns the byte spans [start, end) of reference candidates in body, in order.
+func ReferenceSpans(body string) [][]int {
+	var spans [][]int
+	for from := 0; from < len(body); {
+		scheme := strings.Index(body[from:], "://")
+		if scheme < 0 {
+			break
+		}
+		scheme += from
+		before := body[from:scheme]
+		start := scheme
+		from = scheme + len("://")
+		switch {
+		case strings.HasSuffix(before, "dispatch"):
+			start -= len("dispatch")
+		case strings.HasSuffix(before, "https"):
+			start -= len("https")
+		case strings.HasSuffix(before, "http"):
+			start -= len("http")
+		default:
+			continue
+		}
+		span := referencePattern.FindStringIndex(body[start:])
+		if span == nil {
+			break
+		}
+		span[0] += start
+		span[1] += start
+		spans = append(spans, span)
+		from = span[1]
+	}
+	return spans
+}
 
 // IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
 // its issues.
@@ -143,16 +170,20 @@ type Ref struct {
 }
 
 // Located is a parsed reference, the byte offset of its first character in the body it
-// was extracted from, and whether that body writes it in a code context.
+// was extracted from, whether that body writes it in a code context, and whether it writes it as
+// an address.
 type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
 	// block or a code span, the three codeRanges reads - where it names nobody: a party
-	// reference there is delivered to no one and joins no party set
-	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
-	// one is.
+	// reference there is delivered to no one and joins no party set (api.commentPartiesOf), and
+	// a reference the text writes bare there is held by no index, since the text shows the key
+	// rather than writing the reference (Address, Indexed, which every indexer reads its scan
+	// through).
 	InCode bool
+	// Address distinguishes an explicit address from a bare key or short block ID.
+	Address bool
 	// PersonMention marks a person's picker link outside code and inline image alt text.
 	// ExtractAtWithReferenceImages also excludes links drawn inside reference images.
 	PersonMention bool
@@ -177,6 +208,45 @@ func Refs(located []Located) []Ref {
 	return refs
 }
 
+// Indexed is the references of located an index holds: every one but a reference a code context
+// holds that the text writes bare (Located.InCode and not Located.Address), in the order and
+// with the offsets the scan gave them. A bare key or a `#id` in a code span, a fenced block or
+// an indented block is shown rather than written, so it makes no edge, no backlink and no block
+// mention; an address written there is a reference as one written in prose is, since an address
+// names its target wherever it stands. Server indexers read their scans through
+// refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
+// What still reads the whole scan is delivery, which tells a party in code from one in prose by
+// the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
+// Extract, ExtractAt and mentions.Mentions answer every reference,
+// marked.
+//
+// It answers located itself where the body writes none it drops, which is the common text, so no
+// write copies a scan it keeps whole.
+func Indexed(located []Located) []Located {
+	kept := 0
+	for _, mention := range located {
+		if mention.indexed() {
+			kept++
+		}
+	}
+	if kept == len(located) {
+		return located
+	}
+	indexed := make([]Located, 0, kept)
+	for _, mention := range located {
+		if mention.indexed() {
+			indexed = append(indexed, mention)
+		}
+	}
+	return indexed
+}
+
+// indexed reports whether an index holds the reference: every one the text writes outside code,
+// and inside code the ones it writes as an address (Indexed).
+func (l Located) indexed() bool {
+	return !l.InCode || l.Address
+}
+
 // ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
 // block a mention sits in. Trailing punctuation the grammar trims never moves the start.
 func ExtractAt(body string, origins Origins) []Located {
@@ -186,7 +256,7 @@ func ExtractAt(body string, origins Origins) []Located {
 // ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
 // drawn reference images supplied by the renderer when a picker link might be in image alt text.
 func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
-	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	located, _ := extractSpans(body, origins, ReferenceSpans(body), true, drawnImages)
 	return located
 }
 
@@ -210,7 +280,7 @@ func ParseRef(value string, origins Origins) (Ref, bool) {
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
 // bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {
-	located, _ := ExtractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), bounded)
+	located, _ := ExtractSpans(body, origins, ReferenceSpans(body), bounded)
 	return located
 }
 
@@ -218,7 +288,10 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 // so a reader that walks the gaps between them as well - mentions.Mentions, reading what a text writes
 // bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
-// it finds in the gaps: no consumer reads them a second time.
+// it finds in the gaps: no consumer reads them a second time. Every reference it builds is one
+// the text writes as an address (Located.Address), a span of referencePattern being a
+// `dispatch://` address or a URL, which is what keeps an address written in code a reference
+// (Indexed).
 func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]Located, []CodeRange) {
 	return extractSpans(body, origins, spans, bounded, nil)
 }
@@ -248,7 +321,7 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool, dra
 		if firstPicker < 0 && ref.Kind == "person" && hasPersonPickerTail(body, start, raw) {
 			firstPicker = len(refs)
 		}
-		refs = append(refs, Located{Ref: ref, Offset: start})
+		refs = append(refs, Located{Ref: ref, Offset: start, Address: true})
 	}
 	var code []CodeRange
 	if firstPicker < 0 {
@@ -593,7 +666,7 @@ func DispatchSpans(value string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	for _, span := range referencePattern.FindAllStringIndex(value, -1) {
+	for _, span := range ReferenceSpans(value) {
 		if strings.HasPrefix(value[span[0]:span[1]], "dispatch://") {
 			spans = append(spans, [2]int{span[0], span[0] + len(SpanReference(value, span[0], span[1]))})
 		}

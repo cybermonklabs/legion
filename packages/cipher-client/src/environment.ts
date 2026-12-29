@@ -1,11 +1,11 @@
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
-import { readErrorCode } from "./error-text";
+import { readErrorCode, SettingError } from "./error-text";
 import {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
   ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
@@ -13,6 +13,7 @@ import {
 } from "./github-actions-identity";
 import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
+import { paneIdentity } from "./pane-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
@@ -23,6 +24,7 @@ import {
   NoSignInClientError,
   PERSON_TRADE_VAR,
   PERSON_VAR,
+  personNamed,
   personTradeOff,
   SIGNIN_CLIENT_ID_VAR,
   SIGNIN_CLIENT_SECRET_FILE_VAR,
@@ -57,6 +59,8 @@ export const IDENTITY_METADATA = "metadata";
 export const IDENTITY_POOL = "pool";
 export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
+export const IDENTITY_PANE = "pane";
+export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
 
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
@@ -64,6 +68,7 @@ export const BROKER_VARIABLES = [
   TOKEN_FILE_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
+  PANE_REGISTRAR_VAR,
   ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   METADATA_HOST_VAR,
@@ -96,7 +101,7 @@ function value(env: BrokerEnvironment, name: keyof BrokerVariables): string {
 
 function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: string): string {
   const named = value(env, name);
-  if (named === "") throw new Error(`${name} is required by ${IDENTITY_VAR}=${kind}`);
+  if (named === "") throw new SettingError(`${name} is required by ${IDENTITY_VAR}=${kind}`);
   return named;
 }
 
@@ -131,9 +136,11 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       const brokerUrl = required(env, BROKER_URL_VAR, kind);
       return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
     }
+    case IDENTITY_PANE:
+      return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
-      throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
+      throw new SettingError(
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
@@ -148,20 +155,23 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
     .split(/\s+/)
     .filter((key) => key !== "");
   if (keys.length > MAX_PROJECTS) {
-    throw new Error(
+    throw new SettingError(
       `${PROJECTS_VAR}: ${keys.length} projects are named, and a token names at most ${MAX_PROJECTS}`
     );
   }
   for (const key of keys) {
     if (!PROJECT_KEY_PATTERN.test(key)) {
+      // Quoted, so a plain `Error`, which a line naming a failed trade withholds (`SettingError`):
+      // the key failed the check, and may be a secret pasted into the wrong variable.
       throw new Error(`${PROJECTS_VAR}: "${key}" is not a project key: ${PROJECT_KEY_RULE}`);
     }
   }
   const sorted = keys.sort();
   for (let at = 1; at < sorted.length; at += 1) {
     if (sorted[at] === sorted[at - 1]) {
-      throw new Error(
-        `${PROJECTS_VAR}: ${sorted[at]} is named twice, and a list names each project once`
+      // The key is not named: a key of the project shape may still be a secret pasted here.
+      throw new SettingError(
+        `${PROJECTS_VAR} names a project twice, and a list names each project once`
       );
     }
   }
@@ -185,21 +195,33 @@ export async function tokenFileClient(
     throw new Error(`token file ${TOKEN_FILE_VAR} cannot serve a different session`);
   }
   const dir = required(env, KEY_DIR_VAR, IDENTITY_TOKEN_FILE);
-  const pem = await readRequiredRoleKeyPem(dir);
-  return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
+  const key = await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+  return new TokenFileClient(path, key, session, read);
 }
 
-async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
+async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
+  if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
-  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
-    return await newDpopKey();
+  if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
+    return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
   }
-  const pem =
-    identity === IDENTITY_METADATA
-      ? await launcherKey(dir, enrollWaitMs(env))
-      : await readRequiredRoleKeyPem(dir);
-  return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
+  return await newDpopKey();
+}
+
+async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefined> {
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
+  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
+  const key =
+    pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
+  const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
+  if (unfinished !== "") {
+    throw new SettingError(
+      `${ROLE_KEY_NAMED} is not enrolled: the directory holds ${unfinished}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`
+    );
+  }
+  return key;
 }
 
 function enrollWaitMs(env: BrokerEnvironment): number {
@@ -207,7 +229,7 @@ function enrollWaitMs(env: BrokerEnvironment): number {
   if (raw === "") return ENROLL_WAIT_MS;
   const ms = goDurationMs(raw);
   if (ms === undefined || ms < 0) {
-    throw new Error(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
+    throw new SettingError(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
   }
   return ms;
 }
@@ -240,17 +262,25 @@ function goDurationMs(text: string): number | undefined {
 
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
+const KEY_WAIT_FILE = "enrollment.wait";
 const PENDING_MARKER_LIFE_MS = 160_000;
 const ENROLL_WAIT_MS = 20_000;
 const ENROLL_POLL_MS = 100;
 
-async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
+async function launcherKey(
+  dir: string,
+  waitMs: number
+): Promise<{ pem: string | undefined; sawMarker: boolean }> {
   const deadline = Date.now() + waitMs;
+  let sawMarker = false;
   for (;;) {
-    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
-    if (missing === "") return await readKeyFile(dir);
+    const fresh = await freshMarker(dir);
+    sawMarker ||= fresh;
+    const missing = fresh ? await missingSessionFiles(dir) : "";
+    if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new SettingError(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
     }
@@ -270,6 +300,52 @@ async function missingSessionFiles(dir: string): Promise<string> {
   return missing.join(" and ");
 }
 
+async function unfinishedEnrollment(
+  dir: string,
+  key: boolean,
+  sawMarker: boolean
+): Promise<string> {
+  const marker = sawMarker || (await holds(dir, PENDING_MARKER));
+  const failed = await holds(dir, ENROLLMENT_ERROR_FILE);
+  const enrollment = await readEnrollmentFile(dir);
+  if (key && enrollment !== undefined && enrollment.trim() !== "") return "";
+  const launcherWasHere =
+    marker ||
+    failed ||
+    key ||
+    enrollment !== undefined ||
+    (await holds(dir, ROLE_KEY_FILE)) ||
+    (await holds(dir, ENROLLMENT_FILE)) ||
+    (await holds(dir, KEY_WAIT_FILE));
+  if (!launcherWasHere) return "";
+  const lacks: string[] = [];
+  if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
+  if (enrollment === undefined) lacks.push(`no ${ENROLLMENT_FILE}`);
+  else if (enrollment.trim() === "") lacks.push(`an empty ${ENROLLMENT_FILE}`);
+  return lacks.join(" and ");
+}
+
+async function holds(dir: string, name: string): Promise<boolean> {
+  try {
+    await lstat(join(dir, name));
+    return true;
+  } catch (error) {
+    return readErrorCode(error) !== "ENOENT";
+  }
+}
+
+async function readEnrollmentFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ENROLLMENT_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new SettingError(
+      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`
+    );
+  }
+}
+
 async function freshMarker(dir: string): Promise<boolean> {
   try {
     return Date.now() - (await stat(join(dir, PENDING_MARKER))).mtimeMs < PENDING_MARKER_LIFE_MS;
@@ -284,7 +360,7 @@ async function readKeyFile(dir: string): Promise<string | undefined> {
   } catch (error) {
     const code = readErrorCode(error);
     if (code === "ENOENT") return undefined;
-    throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
+    throw new SettingError(`read ${ROLE_KEY_NAMED}: ${code}`);
   }
 }
 
@@ -293,7 +369,7 @@ function readRequiredRoleKeyPem(dir: string): Promise<string> {
 }
 
 function missingKey(): never {
-  throw new Error(`read ${ROLE_KEY_NAMED}: ENOENT`);
+  throw new SettingError(`read ${ROLE_KEY_NAMED}: ENOENT`);
 }
 
 export interface MadeBrokerClient {
@@ -313,13 +389,15 @@ export async function brokerTokenClient(
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
   if (brokerUrl === "" || machine === undefined) return undefined;
-  if (!isHttpUrl(brokerUrl)) throw new Error(`${BROKER_URL_VAR} is not an http or https URL`);
+  if (!isHttpUrl(brokerUrl)) {
+    throw new SettingError(`${BROKER_URL_VAR} is not an http or https URL`);
+  }
   const narrowed = read === undefined ? {} : { scope: SCOPE_READ, asOf: read.asOf };
   const heldApart = async () =>
     read === undefined ? {} : { ...narrowed, holderKey: await newDpopKey() };
   if (machine instanceof DeviceLoginIdentity) {
     if (personTradeOff(env)) {
-      throw new Error(
+      throw new SettingError(
         `${PERSON_TRADE_VAR}=off turns off every trade made as a person, and ${IDENTITY_VAR}=${IDENTITY_DEVICE_LOGIN} trades this machine's device login as the person who approved it; unset one of them`
       );
     }
@@ -333,11 +411,12 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   }
+  const boxKey = await enrolledBoxKey(env);
   const record = await chooseSignIn(env);
   const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
-      key: await machineKey(env),
+      key: await machineKey(env, boxKey),
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
@@ -353,7 +432,11 @@ export async function brokerTokenClient(
   if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");
   const client = new BrokerTokenClient({
     brokerUrl,
-    key: await importDpopKey(record.box_key, `${record.person}'s box key`),
+    key: await importDpopKey(
+      record.box_key,
+      `${personNamed(record.person)}'s box key`,
+      SettingError
+    ),
     subject: personIdentity(record, flow),
     actor: machine,
     session: own.trim() || signInSessionName(record),

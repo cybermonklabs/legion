@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatchEntry } from "../../test/dispatch-entry";
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const entry = dispatchEntry();
 const makeDirectory = temporaryDirectories("dispatch-config-cli");
 const session = "config-cli-session";
 let home: string;
@@ -294,9 +295,9 @@ describe("dispatch config through the CLI", () => {
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(result.stderr).toContain("--project KEY");
-    expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
-      { method: "GET", path: "/api/v1/settings/new-issue" },
-      { method: "GET", path: "/api/v1/settings/delivery" },
+    expect(requests.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
+      "GET /api/v1/settings/delivery",
+      "GET /api/v1/settings/new-issue",
     ]);
   });
 

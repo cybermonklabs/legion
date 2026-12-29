@@ -11,20 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The retry of row (2) of TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce meets the
-// withdrawn frame as a duplicate, a frame the stream stored late, and the listener cannot settle
-// whether its withdrawal mark stands: the takeover copy that asks the stream is not answered
-// (lateCopyPublish), or the read of the message the copy's duplicate verdict names fails
-// (lateMarkRead). The route cannot tell whether any session will read the frame, so it answers
-// 503 with code maybe_stored and Retry-After 1 under lateFrameUnsettledPrefix, recorded
-// forward_unsettled, never 200, and forwards nothing past the frame, so A receives nothing. The
-// control is the same retry once both answer: it is answered 200 naming A, and A receives the
-// message once. A route that answered 200 when either failed fails its case.
 func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -87,13 +79,6 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	}
 }
 
-// The role moves between the retry's read of a withdrawn frame's mark and its forward past it: the
-// frame was withdrawn while C held the role, and C received it past the withdrawal; A comes back
-// and takes the role, the retry meets A's withdrawn frame, and while its read of the message the
-// frame's takeover copy met waits (lateMarkRead), B, which never had the message, takes the role.
-// The next pass resolves B and forwards the frame to B under B's own forward id, with the frame's
-// event id, which the 200 names; A, which no longer holds the role, and C receive nothing more. A
-// forward past the frame on A's subject, or a forward of the retry's own envelope to B, fails it.
 func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -137,15 +122,6 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	}
 }
 
-// A retry inside its frame's withdrawal: the frame's own send has read the role's claim and found
-// it moved, and has not yet stored its withdrawal mark (withdrawPublish waits), when the sender's
-// retry resolves A again and meets the frame as a duplicate. The stream stored the frame late, so
-// the retry publishes the frame's takeover copy to the kept lane, which the stream stores, since
-// no mark is there yet: the copy stands, the lane's handover hands it to A, and the retry is
-// answered 200 for the frame. The mark then meets the copy as a duplicate, so the first publish is
-// answered 200 for a forward that stands. B takes the role again, A's relay meets the frame while
-// B holds the role and copies it, which meets the copy, and B, the role's last holder, receives
-// the message once. No answer is 200 while no session receives the message.
 func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -206,8 +182,6 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	}
 }
 
-// firstFrameOf is the first frame of message the stream holds on a's own subject: the forward of
-// the row's first publish, which is the first send stored there.
 func firstFrameOf(t *testing.T, rig *crashRig, a, message string) storedEnvelope {
 	t.Helper()
 	for _, held := range rig.stored(contracts.LegacyAgentSubject(a)) {
@@ -217,4 +191,86 @@ func firstFrameOf(t *testing.T, rig *crashRig, a, message string) storedEnvelope
 	}
 	t.Fatalf("the stream holds no frame of %q on %s's subject", message, a)
 	return storedEnvelope{}
+}
+
+func TestASendWhoseWithdrawalMeetsAnUnreadCopyStoresNoSecondForward(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tag string
+		forwards  int
+		hold      func(t *testing.T, rig *crashRig, role, a string, seq uint64)
+	}{
+		{"a takeover's copy", "copied", 1, func(_ *testing.T, rig *crashRig, role, _ string, _ uint64) {
+			rig.sweep(rig.cfg(), role)
+		}},
+		{"an earlier withdrawal", "marked", 2, func(t *testing.T, rig *crashRig, role, a string, seq uint64) {
+			for _, frame := range rig.stored(contracts.LegacyAgentSubject(a)) {
+				if frame.seq != seq {
+					continue
+				}
+				if withdrawn, err := withdrawLateForward(rig.ctx, rig.cfg(), role, a, frame.item, seq, bus.Keep{}); err != nil || !withdrawn {
+					t.Errorf("the earlier withdrawal = %t, %v; want its mark stored", withdrawn, err)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newLateForwardRig(t)
+			a, b, role := "ses_unread_"+row.tag+"_a", "ses_unread_"+row.tag+"_b", "unread-"+row.tag
+			const message = "a late forward whose withdrawal's id cannot be read"
+			toB := rig.relayed(b, answerDone)
+			rig.gone(a)
+			rig.claim(rig.away, a, role)
+			body := keyedRoleMessage(t, role, crashSender, message)
+			var holding atomic.Bool
+			var unread atomic.Int32
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+				beforeWithdraw: func(r string, seq uint64) {
+					if r == role && holding.CompareAndSwap(false, true) {
+						row.hold(t, rig, role, a, seq)
+					}
+				},
+				lateMarkRead: func(r string, _ uint64) error {
+					if r != role {
+						return nil
+					}
+					unread.Add(1)
+					return errors.New("the stream did not answer the read")
+				},
+			})
+			held, release := rig.holdForward(message)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.send(rig.mux, http.MethodPost, publishRoute, body) }()
+			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
+			rig.claim(rig.mux, b, role)
+			rig.idle(rig.cfg(), role)
+			rig.clock.advance(56 * time.Minute)
+			release()
+			refused := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil || refused.Code != http.StatusServiceUnavailable ||
+				refusal.Code != listenerwire.CodeMaybeStored || refused.Header().Get("Retry-After") != "1" {
+				t.Fatalf("the send answered %d %s (Retry-After %q), want 503 %s with Retry-After 1", refused.Code, refused.Body.String(), refused.Header().Get("Retry-After"), listenerwire.CodeMaybeStored)
+			}
+			if unread.Load() == 0 {
+				t.Fatal("the send never read what holds its withdrawal's id: the row forces nothing")
+			}
+			agent := contracts.LegacyAgentSubject(a)
+			first := rig.stored(agent)
+			if len(first) != 1 || len(rig.stored(contracts.LegacyAgentSubject(b))) != row.forwards%2 {
+				t.Fatalf("after the 503 %s holds %d forwards and %s %d, want the late one alone, and the takeover's copy where there is one", a, len(first), b, len(rig.stored(contracts.LegacyAgentSubject(b))))
+			}
+			if row.forwards == 1 {
+				heardOnce(t, toB, b+", from the takeover's copy", message, first[0].item.EventID)
+			}
+
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+			comeBack(t, rig, a, role, message, first[0].seq, true)
+			again := requireAnswered(t, "the send again, once the read answers", rig.send(rig.mux, http.MethodPost, publishRoute, body), a)
+			if got := copiesOf(rig.stored(agent), first[0].item.EventID); again.EventID != first[0].item.EventID || got != row.forwards {
+				t.Errorf("the send again names event %s, and %s holds %d forwards of %s; want that event and %d", again.EventID, a, got, first[0].item.EventID, row.forwards)
+			}
+		})
+	}
 }

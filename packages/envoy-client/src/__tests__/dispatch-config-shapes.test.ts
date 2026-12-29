@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatchEntry } from "../../test/dispatch-entry";
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const entry = dispatchEntry();
 const makeDirectory = temporaryDirectories("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
@@ -319,8 +320,6 @@ describe("config setting shapes through the CLI", () => {
     }
   });
 
-  // Each project setting's set sends the one route Dispatch writes it on, with this session as
-  // the writer in the body and, where Dispatch records the caller there, in the query.
   test.each([
     [
       ["default-assignee", "new@example.com"],
@@ -446,9 +445,6 @@ describe("config setting shapes through the CLI", () => {
     }
   );
 
-  // encoding/json matches a field name whatever its case and keeps the last duplicate, so a key
-  // spelled Actor after actor would name the writer the server records. A key on Object's
-  // prototype and the read's own write_recipients are no field either.
   test.each([
     "actor",
     "Actor",

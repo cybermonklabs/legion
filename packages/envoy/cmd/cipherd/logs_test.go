@@ -22,14 +22,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// captureLog takes the default logger for the rest of t and answers the buffer its lines are
-// written to, for a row that reads what the broker logged.
 func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logged logtest.Buffer
@@ -37,9 +34,6 @@ func captureLog(t *testing.T) *logtest.Buffer {
 	return &logged
 }
 
-// isolateAWS points the AWS SDK at no file and no instance of AWS's own for the rest of t, and
-// empties every other AWS_ variable of the environment, each of which the SDK reads as unset when
-// it is empty, so the configuration it loads reads nothing of the machine's.
 func isolateAWS(t *testing.T) {
 	t.Helper()
 	for _, variable := range os.Environ() {
@@ -211,13 +205,11 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 }
 
-// stringOf is v when it is a string, and "" otherwise.
 func stringOf(v any) string {
 	text, _ := v.(string)
 	return text
 }
 
-// redirectedStderr writes to os.Stderr, or to the writer a check points it at for a moment.
 type redirectedStderr struct {
 	mu sync.Mutex
 	to io.Writer
@@ -232,25 +224,12 @@ func (r *redirectedStderr) Write(p []byte) (int, error) {
 	return os.Stderr.Write(p)
 }
 
-// point sends what r is written to w, or to os.Stderr again when w is nil.
 func (r *redirectedStderr) point(w io.Writer) {
 	r.mu.Lock()
 	r.to = w
 	r.mu.Unlock()
 }
 
-// TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger: the AWS configuration openStore loads
-// to sign in to an IAM database (databaseSignIn) is the one whose logger is the broker's own
-// (awssdk.Log), whose lines are the broker's rather than the SDK's own log.Logger on stderr. The
-// minter it answers signs a token with the instance role's credentials, which a stand-in for the
-// instance metadata service serves with IMDSv1 alone, refusing IMDSv2's token: the SDK logs that
-// it falls back, through that configuration's logger, so a line of the SDK's (awssdk.Message,
-// whatever its words) is in the broker's log. A database that signs in as its URL says gets no
-// minter. The AWS store's own configuration is the AWS store package's
-// (TestOpenStoreLogsThroughTheBrokersLogger there).
-//
-// The named revert: load the IAM database's configuration with the SDK's own LoadDefaultConfig,
-// and the SDK's line goes to stderr, not the broker's log.
 func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv).
 	isolateAWS(t)
@@ -271,7 +250,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
 	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
 	logged := captureLog(t)
-	mint, err := databaseSignIn(t.Context(), config.Config{DatabaseIAM: true})
+	mint, err := databaseSignIn(t.Context(), true)
 	if err != nil || mint == nil {
 		t.Fatalf("databaseSignIn(an IAM database) = minter %t, %v; want the RDS IAM token minter", mint != nil, err)
 	}
@@ -282,7 +261,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	if got := logged.String(); !strings.Contains(got, `msg="`+awssdk.Message+`"`) {
 		t.Fatalf("the broker's log after the IAM database's credentials were read:\n%s\nwant a line of the SDK's, %q", got, awssdk.Message)
 	}
-	if mint, err := databaseSignIn(t.Context(), config.Config{}); err != nil || mint != nil {
+	if mint, err := databaseSignIn(t.Context(), false); err != nil || mint != nil {
 		t.Fatalf("databaseSignIn(a password database) = minter %t, %v; want none", mint != nil, err)
 	}
 }

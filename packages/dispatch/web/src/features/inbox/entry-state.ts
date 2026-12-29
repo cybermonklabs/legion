@@ -1,30 +1,58 @@
-/**
- * The Inbox's marks on the history entry of an Inbox address.
- *
- * WHY A MODULE OF ITS OWN. The shell reads them to size the Inbox page
- * (`useInboxFillsViewport`), and the Inbox's selection writes them (`usePaneSelection`). A read
- * from `pane-selection.ts` would bring the whole selection hook and what it imports with it, so
- * the marks are here, and a reader of them imports them alone. This module imports nothing.
- */
+import { addressPath } from "../../lib/page-address";
+import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
 
-/** What an Inbox address's history entry says about how its `?item=` got there. Kept in the
- *  entry itself, so Back, a reload and a remount read it exactly as the entry was written, and
- *  a `replace` that does not carry a mark drops it. */
-export interface InboxEntryState {
-  /** The column chose the row by itself - the first one the reader could see - rather than the
-   *  reader picking it. Below the column's width such a row is not open: the list shows. */
-  inboxDefaultPick?: true;
-  /** The entry was pushed over the list's own by a row the reader opened below the column's
-   *  width, so the way back to the list goes back through it. */
-  inboxOverList?: true;
+const VIEW_FIELDS = ["assignee", "group", "sort", ...INBOX_FILTER_FIELDS];
+type ViewField = (typeof VIEW_FIELDS)[number];
+
+export function changedInboxViewFields(before: string, after: string): readonly ViewField[] {
+  const previous = new URLSearchParams(before);
+  const next = new URLSearchParams(after);
+  return VIEW_FIELDS.filter(
+    (field) => JSON.stringify(previous.getAll(field)) !== JSON.stringify(next.getAll(field))
+  );
 }
 
-/** The Inbox's marks on a history entry's state, whatever else the entry holds. */
+export interface InboxEntryState {
+  inboxDefaultPick?: true;
+  inboxDefaultPickFor?: string;
+  inboxOverList?: true;
+  inboxRememberedFor?: string;
+  inboxRememberedFields?: readonly ViewField[];
+}
+
 export function inboxEntryState(state: unknown): InboxEntryState {
   if (typeof state !== "object" || state === null) return {};
-  const { inboxDefaultPick, inboxOverList } = state as Record<string, unknown>;
+  const {
+    inboxDefaultPick,
+    inboxDefaultPickFor,
+    inboxOverList,
+    inboxRememberedFor,
+    inboxRememberedFields: remembered,
+  } = state as Record<string, unknown>;
+  const fields = Array.isArray(remembered)
+    ? VIEW_FIELDS.filter((field) => remembered.includes(field))
+    : [];
   return {
     ...(inboxDefaultPick === true ? { inboxDefaultPick: true } : {}),
+    ...(inboxDefaultPick === true && typeof inboxDefaultPickFor === "string"
+      ? { inboxDefaultPickFor }
+      : {}),
     ...(inboxOverList === true ? { inboxOverList: true } : {}),
+    ...(typeof inboxRememberedFor === "string" ? { inboxRememberedFor } : {}),
+    ...(fields.length === 0 ? {} : { inboxRememberedFields: fields }),
   };
+}
+
+export function inboxSignInAddress(pathname: string, search: string, state: unknown): string {
+  if (pathname !== "/") return pathname + search;
+  const entry = inboxEntryState(state);
+  if (entry.inboxRememberedFor === undefined && entry.inboxDefaultPick !== true) {
+    return pathname + search;
+  }
+  const params = new URLSearchParams(search);
+  if (entry.inboxRememberedFor !== undefined) {
+    for (const field of entry.inboxRememberedFields ?? []) params.delete(field);
+  }
+  if (entry.inboxDefaultPick === true) params.delete("item");
+  return addressPath(pathname, params);
 }

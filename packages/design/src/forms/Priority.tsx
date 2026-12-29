@@ -14,7 +14,6 @@ export interface UrgencyProps {
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>> | undefined;
 }
 
-/** Urgency is a word, not an issue priority. Only Blocking uses red. */
 export function Urgency({ value, className, dataAttributes }: UrgencyProps) {
   const { word, tone } = URGENCY[value];
   return (
@@ -61,12 +60,10 @@ export function PriorityBars({ level }: { readonly level: PriorityLevel }) {
 
 export interface PriorityProps {
   readonly value: PriorityValue;
-  /** The fixed Row column shows bars and level; its sibling place draws urgency. */
   readonly compact?: boolean;
   readonly className?: string;
 }
 
-/** Priority stays grey at every level. A host can draw urgency here or in its own place. */
 export function Priority({ value, compact = false, className }: PriorityProps) {
   const word = value.level === null ? "No priority" : `P${value.level}`;
   const from = value.inheritedFrom;

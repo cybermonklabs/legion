@@ -1,15 +1,10 @@
-// The helpers the listener's tests of the holder epoch share (role_epoch_answers_test.go,
-// role_epoch_routes_test.go, role_epoch_raise_test.go): a read of a role's claim from the role
-// bucket stream's leader, a grant made through a store as a claim or another listener makes one,
-// a claim as the build before the holder epoch writes it, and the topics of a session's interest
-// record as the bucket holds it.
-
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,13 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// epochLeaderClaim is role's claim as the role bucket stream's leader holds it
-// (store.Registry.RoleClaimFromLeader), at the revision it is stored at, and the zero claim where
-// the key holds no claim, a delete marker included. A row reads it before and after an effect:
-// the same claim at the same revision is an effect that wrote nothing, no claim, no marker and no
-// mark.
 func epochLeaderClaim(t *testing.T, registry *store.Registry, role string) store.RoleClaim {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -36,10 +27,6 @@ func epochLeaderClaim(t *testing.T, registry *store.Registry, role string) store
 	return claim
 }
 
-// grantEpochRole has registry grant role to sessionID's process instance, as the hard claim of
-// POST /v1/roles/set does (store.Registry.SetRoleWithPrevious), within ctx. It is the grant a row
-// lands from a goroutine that is not its test's, such as a hook inside another call's read, so it
-// answers its error rather than failing the test.
 func grantEpochRole(ctx context.Context, registry *store.Registry, sessionID, instance, role string) error {
 	_, _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 		SessionID:        sessionID,
@@ -50,8 +37,6 @@ func grantEpochRole(ctx context.Context, registry *store.Registry, sessionID, in
 	return err
 }
 
-// mustGrantEpochRole is grantEpochRole on the test's goroutine: it fails the test on an error and
-// answers the claim the role bucket stream's leader holds once the grant has landed.
 func mustGrantEpochRole(t *testing.T, registry *store.Registry, sessionID, instance, role string) store.RoleClaim {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -62,11 +47,39 @@ func mustGrantEpochRole(t *testing.T, registry *store.Registry, sessionID, insta
 	return epochLeaderClaim(t, registry, role)
 }
 
-// openEpochListenerStore opens the store of another listener on client's account, the role bucket
-// the test's own listener serves among its buckets, with options after its replica count (a clock
-// of its own, say), and waits for its caches as a listener's start waits for them. A row grants
-// through it what another listener grants: a claim landing beside the test's listener, or one
-// stamped by a clock that is not the test listener's.
+func mustGrantLaterEpochProcess(t *testing.T, registry *store.Registry, earlier store.RoleClaim, role string) store.RoleClaim {
+	t.Helper()
+	later := mustGrantEpochRole(t, registry, earlier.HolderSessionID, secondProcess, role)
+	if later.HolderSessionID != earlier.HolderSessionID || later.ClientInstanceID != secondProcess || later.HolderEpoch() <= earlier.HolderEpoch() {
+		t.Fatalf("UNKNOWN: the later process's grant of %s left %+v, not a claim of %s's process %s above epoch %d, so the row tests nothing", role, later, earlier.HolderSessionID, secondProcess, earlier.HolderEpoch())
+	}
+	return later
+}
+
+func mustStoreUnlanedEpochClaim(t *testing.T, registry *store.Registry, standIn, sessionID, instance, role string) store.RoleClaim {
+	t.Helper()
+	granted := mustGrantEpochRole(t, registry, standIn, instance, role)
+	granted.HolderSessionID = sessionID
+	record, err := json.Marshal(granted)
+	if err != nil {
+		t.Fatalf("encode %s's claim: %v", role, err)
+	}
+	if _, err := registryRoleKV(t, registry).Put(role, record); err != nil {
+		t.Fatalf("store %s's claim for %s: %v", role, sessionID, err)
+	}
+	testwait.Eventually(t, "the role claim copy to name "+sessionID+"'s claim of "+role, func() bool {
+		held, err := registry.RolesHeldBy(sessionID)
+		return err == nil && slices.Contains(held, role)
+	})
+	stored, topics := epochLeaderClaim(t, registry, role), epochRecordTopics(t, registry, sessionID)
+	if stored.HolderSessionID != sessionID || stored.ClientInstanceID != instance || stored.HolderEpoch() != granted.HolderEpoch() || stored.HolderEpoch() <= 1 ||
+		slices.Contains(topics, epochLane(role)) {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s's process %q at epoch %d that no row names, so the row tests nothing",
+			stored, role, sessionID, topics, sessionID, instance, granted.HolderEpoch())
+	}
+	return stored
+}
+
 func openEpochListenerStore(t *testing.T, client *bus.Client, options ...store.OpenOption) *store.Registry {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
@@ -78,9 +91,6 @@ func openEpochListenerStore(t *testing.T, client *bus.Client, options ...store.O
 	return registry
 }
 
-// previousBuildRoleClaim is a role claim record as the build before the holder epoch
-// writes it: the stored fields of store.RoleClaim at that build, so a grant id of the 32
-// hexadecimal characters id.New gives and no holder_epoch.
 type previousBuildRoleClaim struct {
 	HolderSessionID       string `json:"holder_session_id"`
 	ClaimedAt             int64  `json:"claimed_at"`
@@ -92,10 +102,6 @@ type previousBuildRoleClaim struct {
 	HandedBack            bool   `json:"handed_back,omitempty"`
 }
 
-// grantAsThePreviousBuild writes role's claim as the previous build's grant writes one where no
-// claim stands: a fresh record naming sessionID and its process instance, under a grant id of its
-// own, created with the bucket's own handle, conditional on the key holding no record. No renewal
-// of this build has bound an epoch to it.
 func grantAsThePreviousBuild(t *testing.T, client *bus.Client, role, sessionID, instance string) {
 	t.Helper()
 	roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
@@ -118,8 +124,6 @@ func grantAsThePreviousBuild(t *testing.T, client *bus.Client, role, sessionID, 
 	}
 }
 
-// epochRecordTopics is the topics of sessionID's interest record as the bucket holds it
-// (store.Registry.RefreshAt), and none for a session the bucket holds no record for.
 func epochRecordTopics(t *testing.T, registry *store.Registry, sessionID string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

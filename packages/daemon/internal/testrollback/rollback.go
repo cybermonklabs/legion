@@ -1,4 +1,3 @@
-// Package testrollback runs migration ways back through a test's own SQL executor.
 package testrollback
 
 import (
@@ -8,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Run executes the ways back above below and at or below through, newest first.
-// A zero through includes every migration above below. Global blocks run once;
-// a block naming <PROJECT> runs once for each project, with its key substituted.
-// The caller supplies the executor so its connection and transaction handling stay local.
 func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {
 	t.Helper()
 	chain, err := migrations.WaysBackAbove(below)
@@ -46,4 +41,21 @@ func Run(t testing.TB, below, through int, projects []string, exec func(string) 
 	if after == "" {
 		t.Fatalf("no migration above %d and at or below %d carries a way back: the chain ran nothing", below, through)
 	}
+}
+
+// Grouped is the one transaction of a grouped rollback: the ways back Run would run, in its order
+// and for each project where a block names <PROJECT>, with each block's own begin and commit lines
+// taken off, between one begin and one commit.
+func Grouped(t testing.TB, below, through int, projects []string) string {
+	t.Helper()
+	group := []string{"begin;"}
+	Run(t, below, through, projects, func(block string) error {
+		for line := range strings.SplitSeq(block, "\n") {
+			if line != "begin;" && line != "commit;" {
+				group = append(group, line)
+			}
+		}
+		return nil
+	})
+	return strings.Join(append(group, "commit;"), "\n")
 }

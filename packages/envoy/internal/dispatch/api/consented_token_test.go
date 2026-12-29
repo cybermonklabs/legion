@@ -1,6 +1,3 @@
-// consented_token_test.go drives a Dispatch sign-in's token, a broker-issued token of the project
-// scope consented, through the server's real broker-token verifier (internal/ciphertoken) against
-// the stub broker, on a server whose person signs in with a session cookie, as a browser does.
 package api
 
 import (
@@ -22,16 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// consentedTokenRig is a broker-token rig whose person, brokerTestPerson, signs in with a session
-// cookie, and that cookie.
 type consentedTokenRig struct {
 	*brokerTokenRig
 	cookie *http.Cookie
 }
 
-// newConsentedTokenRig is newBrokerTokenRigOn on a server whose identity is the session cookie
-// (identity.CookieIdentity), with a live session for brokerTestPerson and the cookie that carries
-// it.
 func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -50,8 +42,6 @@ func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	return consentedTokenRig{brokerTokenRig: rig, cookie: cookie}
 }
 
-// asBrowser carries one request through the server as the person's browser: the session cookie
-// and no other credential.
 func (r consentedTokenRig) asBrowser(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerRequest(t, method, path, body, "", "")
@@ -59,7 +49,6 @@ func (r consentedTokenRig) asBrowser(t *testing.T, method, path string, body any
 	return r.serve(request)
 }
 
-// storedAuthor is the author the comments table holds for the comment id names.
 func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 	t.Helper()
 	var raw []byte
@@ -73,20 +62,6 @@ func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 	return author
 }
 
-// TestAConsentedTokenActsWithTheScopesItsPersonApproved: a Dispatch sign-in's token reaches
-// Dispatch through the real verifier as the session it proves, acting for its person with the
-// consented scopes alone. For [person], [p0 person], [issue-create], [issue-create person],
-// [issue-create p0] and [], whoami names the person, the session and exactly the consented scopes,
-// as the broker sorts them. Each writes a comment stored as that session, owned by the person and
-// proven, since the comment route needs no scope. The inbox answers only when person is included;
-// otherwise it refuses 403 OAUTH_SCOPE_REQUIRED. Each is refused 403 OAUTH_SCOPE_REQUIRED by the
-// version review route, which needs approve. A consented answer whose scope is
-// "person legion-status" holds a word no
-// sign-in may hold and is no session's token: whoami, the comment, the inbox and the review are
-// each 401 BROKER_TOKEN_NOT_A_SESSION, and the comment is not written. legion-status and not
-// approve, since the verifier refuses any answer holding approve before it reads the consented
-// shape, so a row holding approve reaches none of that shape's code. Controls: a person-scoped
-// token reaches the inbox, and the person's browser cookie reviews the same version.
 func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	t.Parallel()
 	rig := newConsentedTokenRig(t)
@@ -201,19 +176,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt: p0 is a scope a person may tick for a
-// Dispatch sign-in (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa), and the
-// token traded from it carries the scopes ticked (brokerTokenActor reads caller.Consented), which
 // the p0 rule reads (refuseP0WithoutScope). So a consented token holding p0 and person makes an
-// issue's own priority 0, on a create and on a PATCH of an issue whose own priority is none or 2,
-// and one holding person alone, its person having left p0 unticked, is refused each write 403
-// OAUTH_SCOPE_REQUIRED naming p0, under the challenge for p0, and writes nothing: no issue for a
-// create, and no priority, field or event for a PATCH (p0IssueWrites, the writes
-// TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero sends).
-//
-// The named reverts: give a consented caller brokerPersonScopes in brokerTokenActor, and the
-// token holding p0 is refused; read the asked scopes in place of the approved ones, and the token
-// holding person alone writes.
 func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

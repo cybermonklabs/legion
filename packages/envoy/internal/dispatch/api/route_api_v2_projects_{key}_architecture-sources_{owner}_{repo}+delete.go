@@ -8,8 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: callerRule{Kind: callerSettingsOrController}, Versions: onlyV2,
+		Sight: sightProjectSettings,
 		Description: "Remove one architecture source of a project and the components it projected, a bearer naming " +
 			"its session in actor; the other sources' components stay. Appends settings.architecture_source.updated " +
 			"with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no " +
@@ -19,8 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "architecture-sources", Kind: kindItem, Key: "{owner}/{repo}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},
-		Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: settingsScope,
-		OAuthAlternative: controllerRule,
-		Refusals:         []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, architectureSourceMissingRefusal},
+		Scope: scopeProject, ProjectOf: projectPathProject,
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, architectureSourceMissingRefusal},
 	}
 })

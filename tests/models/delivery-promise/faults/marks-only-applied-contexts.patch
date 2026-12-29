@@ -1,8 +1,8 @@
-# marks-only-applied-contexts: after a restore of ENVOY_NOTIFICATIONS, fan-out stores stream_replaced markers only for the contexts it had applied, so a context whose registration committed before the restore and that fan-out applies after it gets no marker, and a lost topic message only that context accepts gets no gap, which violates deliveredOrGap.
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -467,7 +467,7 @@
-   // duplicate window holds, and a refused write stops the process.
+@@ -300,7 +300,7 @@
+ 
    action copyStep(t: int): bool =
      val p = proc(t)
 -    val ws = writesFor(t, p.cur).select(w => not(heldInWindow(w))).concat(lateReplacedMarker(t, p.cur))

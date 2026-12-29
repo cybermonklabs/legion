@@ -1,7 +1,6 @@
 package prompts
 
 import (
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A role file's front matter says how it applies: no front matter, or none that names a mode, is
-// overlay, as is `mode: overlay`, and `mode: replace` is replace. The front matter is no part of
-// the text a launch composes, nor are the blank lines after it, and a file kept with Windows line
-// ends reads the same. A mode of any other value, front matter no line closes and front matter
-// that is no mapping are refused, naming what is wrong.
 func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,15 +53,6 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	}
 }
 
-// A role file for a name none of Legion's defines that role, as a plan_role block does: its front
-// matter names the role's type, a word of the role grammar, and may name its model, and the text
-// after the front matter, with the blank lines it opens with dropped, is the role's prompt. A type
-// is a label, so any word of that grammar is taken, as for a block. A file of MostRoleFileBytes is
-// taken. Each file that defines no role is refused, naming what is wrong: a file of more than
-// MostRoleFileBytes, text that is not UTF-8 or holds a NUL byte, no front matter, front matter no
-// line closes or that is no mapping, a mode, which says how a file applies to one of Legion's
-// roles, a type that is missing, empty, outside the role grammar or no string, a model that is no
-// string, and no prompt.
 func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,75 +110,23 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	}
 }
 
-// Under a role file's `mode: replace`, a launch keeps of Legion's text its composition's
-// `Working with Legion` section, which tells the role its task, its handoff and its `legion`
-// operations, whole and under the composition's own title, and none of its other sections: for
-// each worker, both architects and both controller launches. The legacy profile reads no role
-// file and has no such text.
-func TestWorkingWithLegionKeepsOnlyThatSectionOfEachComposition(t *testing.T) {
+func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	t.Parallel()
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	type pair struct {
-		name       string
-		whole, cut func() ([]string, error)
-	}
-	var pairs []pair
+	composer, source := syntheticComposer(t)
 	for _, role := range ComposedRoles() {
-		roots := []bool{false}
-		if role == claim.RoleArchitect {
-			roots = []bool{false, true}
-		}
-		for _, isRoot := range roots {
-			pairs = append(pairs, pair{
-				name: string(role),
-				whole: func() ([]string, error) {
-					parts, err := composer.Compose(role, isRoot)
-					return parts.RolePromptPaths, err
-				},
-				cut: func() ([]string, error) {
-					parts, err := composer.WorkingWithLegion(role, isRoot)
-					return parts.RolePromptPaths, err
-				},
-			})
-		}
-	}
-	for _, headless := range []bool{false, true} {
-		pairs = append(pairs, pair{
-			name:  "controller",
-			whole: func() ([]string, error) { return composer.ControllerPromptPaths(headless) },
-			cut:   func() ([]string, error) { return composer.ControllerWorkingWithLegion(headless) },
+		t.Run(string(role), func(t *testing.T) {
+			parts, err := composer.ComposeReplaced(role)
+			want := []string{podPart, commonPart}
+			if role == claim.RoleArchitect {
+				want = []string{"architect-operations.md", "pod.md", "common.md"}
+			}
+			checkJoins(t, source, parts.RolePromptPaths, err, want)
 		})
 	}
-	read := func(t *testing.T, paths func() ([]string, error)) string {
-		t.Helper()
-		files, err := paths()
-		if err != nil || len(files) != 1 {
-			t.Fatalf("compose = %q, %v; want one file", files, err)
-		}
-		text, err := os.ReadFile(files[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
-	}
-	section := "\n## " + roleSections[workingWithLegion] + "\n"
-	for _, p := range pairs {
-		whole, cut := read(t, p.whole), read(t, p.cut)
-		title, _, _ := strings.Cut(whole, "\n")
-		at := strings.Index(whole, section)
-		if at < 0 || len(whole) == at+len(section) {
-			t.Fatalf("the %s's whole text has no %q section to keep", p.name, strings.TrimSpace(section))
-		}
-		if want := title + "\n" + whole[at:]; cut != want {
-			t.Errorf("the %s keeps %q under replace, want its title and its whole %q section, %q", p.name, cut, strings.TrimSpace(section), want)
-		}
-		for _, other := range roleSections[:workingWithLegion] {
-			if strings.Contains(cut, "\n## "+other+"\n") {
-				t.Errorf("the %s keeps its %q section under replace, want it left out", p.name, other)
-			}
-		}
+	for _, row := range controllerRows {
+		t.Run("controller "+row.name, func(t *testing.T) {
+			paths, err := composer.ControllerReplacedPromptPaths(row.headless)
+			checkJoins(t, source, paths, err, row.parts[1:])
+		})
 	}
 }

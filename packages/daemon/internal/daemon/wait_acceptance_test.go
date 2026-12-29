@@ -1,427 +1,365 @@
-// What a declared wait's time and its id answer for (v-wait-acceptance of Verification v102),
-// through the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go), the fake runtime and a test clock (hourClock), with the production
-// handlers, the wait reconciler among them, and the outbox's own lanes. Every walk of this file
-// stands its issue in merging: the merger works its merge step, and the implementer the retro beside
-// the merge, a run of its own. Each declaration is made through POST /legion/v1/claims/wait and
-// each report of news through POST /legion/v1/claims/wait-news, with the secret the agent's
-// registration issued.
-//
-// The outbox lists a row due on the wall clock and the workflow judges a wait's time on the test
-// clock, so a walk parks a wait's timer by SQL once it has read when the route made it due, moves
-// the test clock, and brings the timer due by SQL to run it at the moment it names
-// (waitAcceptWalk.runTimer), as retroWaitWalk.timeComes and doneByChecksRig.wakeComesDue do.
 package daemon
 
 import (
-	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// waitAcceptWalk is one walk of this file: the walk of the retro beside the merge
-// (retroWaitWalk), its issue in merging, the retro's agent idle in the retro beside the merge, and
-// the merger idle in its merge step once it has worked the task it was given.
-type waitAcceptWalk struct {
-	*retroWaitWalk
-	merger *stepClaimant
+type acceptedTaskWaits struct {
+	t       *testing.T
+	d       *daemon
+	client  *dispatch.HTTPClient
+	pool    *store.Pool
+	issue   string
+	held    outboxHold
+	sent    chan acceptedWaitDelivery
+	workers map[string]waitWorker
 }
 
-// newWaitAcceptWalk is newRetroWaitWalk (its rig, test clock, outbox sweep, record of every outbox
-// row written, and walk to the retro's agent taking the retro beside the merge), with the retro's
-// agent's turn ended and the merger's task taken in a turn it ends.
-func newWaitAcceptWalk(t *testing.T) *waitAcceptWalk {
+type acceptedWaitDelivery struct {
+	request listenerwire.SendRequest
+	at      time.Time
+}
+
+type waitWorker struct {
+	request api.WaitRequest
+	launch  store.SavedTaskLaunch
+}
+
+func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	t.Helper()
-	w := newRetroWaitWalk(t)
-	w.agent.endTurn()
-	merger := w.r.worker(claim.RoleMerger)
-	if task := merger.take().Message; !strings.Contains(task, "Phase: merging.") {
-		t.Fatalf("the merger's task = %q, want its task of the merging phase", task)
-	}
-	merger.endTurn()
-	return &waitAcceptWalk{retroWaitWalk: w, merger: merger}
-}
-
-// declares is c's declaration of a wait on waitingOn until wakeAt through POST
-// /legion/v1/claims/wait, which must answer 200 with the wait it recorded.
-func (w *waitAcceptWalk) declares(c *stepClaimant, waitingOn string, wakeAt time.Time) api.WaitView {
-	t := w.r.t
-	t.Helper()
-	status, body := w.r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: c.token, SessionID: c.session,
-		Secret: c.secret, WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339Nano)}, false)
-	if status != http.StatusOK {
-		t.Fatalf("%s's declaration of a wait until %s = %d %s, want 200", c.token, wakeAt, status, body)
-	}
-	var answer api.WaitResponse
-	if err := json.Unmarshal(body, &answer); err != nil || answer.Wait == nil || answer.Wait.ID == "" {
-		t.Fatalf("decode %s's declaration from %s: %v", c.token, body, err)
-	}
-	return *answer.Wait
-}
-
-// news is c's report through POST /legion/v1/claims/wait-news that news reached its session about
-// its wait id, which must answer 200.
-func (w *waitAcceptWalk) news(c *stepClaimant, id string) api.WaitNewsResponse {
-	t := w.r.t
-	t.Helper()
-	status, body := w.r.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{ClaimToken: c.token, SessionID: c.session,
-		Secret: c.secret, WaitID: id}, false)
-	if status != http.StatusOK {
-		t.Fatalf("%s's news of the wait %q = %d %s, want 200", c.token, id, status, body)
-	}
-	var answer api.WaitNewsResponse
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode %s's news of the wait %q from %s: %v", c.token, id, body, err)
-	}
-	return answer
-}
-
-// owedWait is the standing wait c's owed answer names (POST /legion/v1/claims/owed), nil for none.
-func (w *waitAcceptWalk) owedWait(c *stepClaimant) *api.WaitView {
-	t := w.r.t
-	t.Helper()
-	status, body := w.r.d.request(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: c.token, SessionID: c.session,
-		Secret: c.secret}, false)
-	if status != http.StatusOK {
-		t.Fatalf("%s's owed answer = %d %s, want 200", c.token, status, body)
-	}
-	var told api.OwedResponse
-	if err := json.Unmarshal(body, &told); err != nil {
-		t.Fatalf("decode %s's owed answer from %s: %v", c.token, body, err)
-	}
-	return told.Wait
-}
-
-// storedAcceptWait is the run of the walk's issue that holds a declared wait, as step_starts holds
-// it, and the wait's own fields.
-type storedAcceptWait struct {
-	kind, claim, mark  string
-	wakeAt, declaredAt time.Time
-	ended              bool
-	endedAt            *time.Time
-	cause, by          string
-}
-
-// stored is the run of the walk's issue whose declared wait is id.
-func (w *waitAcceptWalk) stored(id string) storedAcceptWait {
-	t := w.r.t
-	t.Helper()
-	var s storedAcceptWait
-	if err := w.r.st.Pool().QueryRow(context.Background(), `select kind, claim, run, (declared_wait->>'wakeAt')::timestamptz,
-		(declared_wait->>'declaredAt')::timestamptz, declared_wait ? 'endedAt', (declared_wait->>'endedAt')::timestamptz,
-		coalesce(declared_wait->>'endCause', ''), coalesce(declared_wait->>'endedBy', '')
-		from step_starts where issue = $1 and declared_wait->>'id' = $2`, w.r.key, id).
-		Scan(&s.kind, &s.claim, &s.mark, &s.wakeAt, &s.declaredAt, &s.ended, &s.endedAt, &s.cause, &s.by); err != nil {
-		t.Fatalf("read the run of wait %s of %s: %v", id, w.r.key, err)
-	}
-	return s
-}
-
-// seed writes the wait id on c's open run as the declaration writes it (workflow's waitDeclared):
-// declared now on the test clock in c's session, taking the entry its run took, and its timer
-// (wait_due) due at wakeAt.
-func (w *waitAcceptWalk) seed(c *stepClaimant, id string, wakeAt time.Time) {
-	t := w.r.t
-	t.Helper()
-	at := w.clock.Now().UTC().Truncate(time.Microsecond)
-	if err := store.Transact(context.Background(), w.r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := w.r.records.RunOfClaim(ctx, tx, w.r.key, 1, c.token)
-		if err != nil {
-			return err
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	walk := &acceptedTaskWaits{t: t, sent: make(chan acceptedWaitDelivery, 8), workers: make(map[string]waitWorker)}
+	listener := newNoticeListener()
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			listener.ServeHTTP(w, r)
+			return
 		}
-		if !found || run.Mark != record.RunOpen {
-			t.Fatalf("%s works %+v (found %t), want an open run of its own to seed %q on", c.token, run, found, id)
+		var message listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
-		if err := w.r.records.PutRunWait(ctx, tx, run.Ref, c.token, record.RunWait{ID: id, WaitingOn: "the check " + id + " names",
-			WakeAt: wakeAt, DeclaredAt: at, Session: c.session, TakenEntry: run.Entry.Entry}); err != nil {
-			return err
+		if strings.HasPrefix(message.Message, "The time of your wait ") {
+			walk.sent <- acceptedWaitDelivery{request: message, at: time.Now()}
 		}
-		row, err := record.NewOutboxRow(w.r.key, record.WaitDue{ID: id}, wakeAt)
-		if err != nil {
-			return err
-		}
-		return w.r.records.Enqueue(ctx, tx, row)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(envoy.Close)
+	cfg.EnvoyURL = envoy.URL
+	scratchProject(t, board.base, cfg.Project, "acme/widgets")
+	var issue scratchIssue
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
+	walk.issue = issue.Key
+	walk.held.hold(walk.issue, record.OutboxKindWaitDue)
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(key string) string {
+		value, _ := envValue(identity, key)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	walk.client = daemonDispatchClient(cfg, transport, "", quietLogger())
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []dispatch.WorkflowTask
+	for _, id := range ids {
+		tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: []string{}, Merges: new(false)})
+	}
+	if _, err := walk.client.PutTaskPlan(ctx, walk.issue, workflow.PlanID(walk.issue, 1), dispatch.TaskPlanWrite{
+		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
 	}); err != nil {
-		t.Fatalf("seed the wait %q on %s's run: %v", id, c.token, err)
+		t.Fatalf("select the typed plan for %s: %v", walk.issue, err)
 	}
+	rt, mounted := fake.NewRuntime(), &built{}
+	rt.InPod = true
+	o := fakeRuntime(rt, mounted)
+	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
+	o.holdOutbox = walk.held.holds
+	o.outboxSweep = 100 * time.Millisecond
+	walk.d = startDaemon(t, cfg, o)
+	// The daemon's own pool is gated: it sends a statement only inside a transaction. The fixture's
+	// trigger, timer schedule and reads are raw statements, so they take a pool of their own.
+	walk.pool = openGuardedPool(t, cfg.PostgresDSN)
+	recordOutboxWrites(t, walk.pool)
+	setDispatchStatus(t, board.base, walk.issue, "todo")
+	for _, id := range ids {
+		var saved store.SavedTaskLaunch
+		testwait.Eventually(t, "confirmed Dispatch custody and a live process for task "+id, func() bool {
+			snapshot, err := walk.client.WorkflowSnapshot(ctx, walk.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, slot := range snapshot.Tasks {
+				if slot.ID != id || slot.Attempt == "" {
+					continue
+				}
+				launch, found, err := mounted.store.LatestTaskLaunch(ctx, walk.issue, slot.Key, slot.Attempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found && launch.ProcessGeneration != 0 && slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim }) {
+					saved = launch
+					return true
+				}
+			}
+			return false
+		})
+		launch := lastLaunch(t, rt, saved.Claim)
+		sh := dialShim(t, mounted.address, launch.BootToken)
+		session, secret := registerLaunch(t, walk.d, launch)
+		status, body := walk.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+			ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
+		}, false)
+		if status != http.StatusNoContent {
+			t.Fatalf("ready %s = %d %s", saved.Claim, status, body)
+		}
+		prompt := sh.prompt()
+		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+		sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+		testwait.Eventually(t, "the working claim of task "+id, func() bool {
+			worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return found && worker.State == supervise.StateWorking
+		})
+		saved.Session = session
+		walk.workers[id] = waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}
+	}
+	return walk
 }
 
-// timerWrittenDue is when the route or the seed wrote wait id's one timer due.
-func (w *waitAcceptWalk) timerWrittenDue(id string) time.Time {
-	t := w.r.t
+func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) report.TaskWait {
+	t := w.t
 	t.Helper()
+	holder := w.workers[worker]
+	req := holder.request
+	req.WaitingOn, req.WakeAt = reason, deadline.Format(time.RFC3339Nano)
+	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait", req, false)
+	var response api.WaitResponse
+	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Wait == nil {
+		t.Fatalf("declare %s's wait = %d %s (%v)", worker, status, body, err)
+	}
+	wait := response.Wait
+	if _, err := uuid.Parse(wait.ID); err != nil || wait.Kind != "task" || wait.Issue != w.issue || wait.Claim != holder.launch.Claim ||
+		wait.Task != holder.launch.Task || wait.TaskAttempt != holder.launch.Attempt || wait.TaskLaunch != holder.launch.Launch ||
+		wait.WaitingOn != reason || !wait.WakeAt.Equal(deadline) {
+		t.Fatalf("wait declaration = %+v, want %s's exact launch and deadline %s", wait, worker, deadline)
+	}
+	standing := w.read(wait.ID)
+	if !standing.Current || standing.EndedAt != nil || standing.Session != req.SessionID || standing.Task != wait.Task ||
+		standing.Attempt != wait.TaskAttempt || standing.Launch != wait.TaskLaunch || standing.WaitingOn != reason ||
+		!standing.WakeAt.Equal(deadline) || !standing.DeclaredAt.Equal(wait.DeclaredAt) {
+		t.Fatalf("Dispatch's wait = %+v, want its current declaration %+v for %s", standing, wait, req.SessionID)
+	}
 	var timers int
 	var due *time.Time
-	if err := w.r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at) from outbox_written where issue = $1 and kind = $2 and payload->>'id' = $3`,
-		w.r.key, string(record.OutboxKindWaitDue), id).
-		Scan(&timers, &due); err != nil {
-		t.Fatalf("read the timers written of wait %s: %v", id, err)
+	testwait.Eventually(t, "the original deadline to be written", func() bool {
+		if err := w.pool.QueryRow(t.Context(), `select count(*), min(next_at) from outbox_written
+			where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, wait.ID).Scan(&timers, &due); err != nil {
+			t.Fatal(err)
+		}
+		return timers > 0
+	})
+	if timers != 1 || due == nil || !due.Equal(deadline) {
+		t.Fatalf("wait %s has %d deadline rows due at %v, want one at %s", wait.ID, timers, due, deadline)
 	}
-	if timers != 1 || due == nil {
-		t.Fatalf("the wait %s was written %d timers, want one", id, timers)
-	}
-	return *due
+	return standing
 }
 
-// parkTimer moves wait id's queued timer a day on, so the outbox, which lists rows by the wall
-// clock, runs it only when the walk brings it due (runTimer). It must still be queued.
-func (w *waitAcceptWalk) parkTimer(id string) {
-	t := w.r.t
+func (w *acceptedTaskWaits) news(worker, id string, want bool) {
+	t := w.t
 	t.Helper()
-	tag, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = next_at + interval '1 day'
-		where issue = $1 and kind = $2 and payload->>'id' = $3`, w.r.key, string(record.OutboxKindWaitDue), id)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("park the timer of wait %s: %d rows, %v", id, tag.RowsAffected(), err)
+	req := w.workers[worker].request
+	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{
+		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: id,
+	}, false)
+	var response api.WaitNewsResponse
+	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Ended != want {
+		t.Fatalf("news from %s for wait %q = %d %s (%v), want ended %t", worker, id, status, body, err, want)
 	}
 }
 
-// runTimer sets the test clock to at and brings wait id's queued timer due on the wall clock, so
-// the outbox runs it at its next sweep with the workflow reading at (the clock moves on with the
-// wall clock from there, within the sweep).
-func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
-	t := w.r.t
+func (w *acceptedTaskWaits) read(id string) report.TaskWait {
+	t := w.t
 	t.Helper()
-	w.clock.pass(at.Sub(w.clock.Now()))
-	tag, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and payload->>'id' = $3`,
-		w.r.key, string(record.OutboxKindWaitDue), id)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("bring the timer of wait %s due: %d rows, %v", id, tag.RowsAffected(), err)
+	snapshot, err := w.client.WorkflowSnapshot(t.Context(), w.issue)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// waitTimeText is the line the task of the time of wait id opens with (workflow's waitDue).
-func waitTimeText(id string) string { return "The time of your wait " + id + " came." }
-
-// sentTimeTask drains the prompts c's pane holds and answers whether one of them is the task of
-// the time of wait id.
-func sentTimeTask(c *stepClaimant, id string) bool {
-	sent := false
-	for {
-		select {
-		case prompt := <-c.prompts:
-			sent = sent || strings.Contains(prompt.Message, waitTimeText(id))
-		default:
-			return sent
+	for _, wait := range snapshot.TaskWaits() {
+		if wait.ID == id {
+			return wait
 		}
 	}
+	t.Fatalf("Dispatch workflow of %s has no wait %q", w.issue, id)
+	return report.TaskWait{}
 }
 
-// requireStands fails the test unless c's wait id stands after what happened: on c's run with no
-// end, in c's owed answer, and with no start of its time written and no task of it sent.
-func (w *waitAcceptWalk) requireStands(c *stepClaimant, id, after string) {
-	t := w.r.t
+func (w *acceptedTaskWaits) standing(wait report.TaskWait) {
+	w.t.Helper()
+	if got := w.read(wait.ID); got != wait {
+		w.t.Fatalf("wait changed from %+v to %+v", wait, got)
+	}
+}
+
+func (w *acceptedTaskWaits) ended(wait report.TaskWait) {
+	w.t.Helper()
+	testwait.Eventually(w.t, "Dispatch to end exact wait "+wait.ID, func() bool {
+		got := w.read(wait.ID)
+		return !got.Current && got.EndedAt != nil && got.Task == wait.Task && got.Attempt == wait.Attempt &&
+			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt)
+	})
+}
+
+func (w *acceptedTaskWaits) noDelivery() {
+	w.t.Helper()
+	select {
+	case got := <-w.sent:
+		w.t.Fatalf("unexpected deadline delivery %+v", got)
+	default:
+	}
+}
+
+func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
+	t := w.t
 	t.Helper()
-	if s := w.stored(id); s.claim != string(c.token) || s.mark != string(record.RunOpen) || s.ended {
-		t.Fatalf("after %s, the run of wait %s is %+v, want %s's open run with the wait standing", after, id, s, c.token)
+	w.held.release(w.issue)
+	deadline := testwait.ReceiveWithin(t, max(0, time.Until(wait.WakeAt))+taskCutoverObservation,
+		"the deadline for wait "+wait.ID, "Dispatch recorded the original deadline", w.sent)
+	message := deadline.request
+	if deadline.at.Before(wait.WakeAt) || message.TargetSession != wait.Session || !strings.Contains(message.Message, "The time of your wait "+wait.ID+" came.") ||
+		!strings.Contains(message.Message, wait.WaitingOn) || message.IdempotencyKey == "" || message.Handoff == nil || *message.Handoff {
+		t.Fatalf("deadline delivery = %+v at %v, want wait %s directly to %s at or after %v", message, deadline.at, wait.ID, wait.Session, wait.WakeAt)
 	}
-	if told := w.owedWait(c); told == nil || told.ID != id {
-		t.Fatalf("after %s, %s's owed answer names the wait %+v, want %s", after, c.token, told, id)
-	}
-	if starts := w.writtenStarts(id); len(starts) != 0 {
-		t.Fatalf("after %s, the daemon wrote the starts %v of the time of wait %s, want none", after, starts, id)
-	}
-	if sentTimeTask(c, id) {
-		t.Fatalf("after %s, %s was sent the task of the time of wait %s, want nothing", after, c.token, id)
-	}
+	w.ended(wait)
+	w.timerFinished(wait)
 }
 
-// timeComes waits for wait id to end because its time came, by its timer, and for its time's one
-// start, which reaches c's claim with the wait's next check, and brings that start due on the wall
-// clock: the workflow wrote it due on the test clock (retroWaitWalk.startComesDue). c's pane must
-// then be sent the task of that next check, and c's owed answer names no wait.
-func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
-	t := w.r.t
-	t.Helper()
-	var s storedAcceptWait
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		s = w.stored(id)
-		return s.ended
-	}) || s.cause != "its time came" || s.by != "wait-due:"+id || s.claim != string(c.token) {
-		t.Fatalf("the wait %s at its time = %+v, want %s's wait ended by its timer, its time came", id, s, c.token)
-	}
-	starts := w.writtenStarts(id)
-	if len(starts) != 1 {
-		t.Fatalf("the starts written for the time of wait %s = %v, want one", id, starts)
-	}
-	var start record.SuperviseRequest
-	if err := json.Unmarshal([]byte(starts[0]), &start); err != nil {
-		t.Fatalf("decode the start of the time of wait %s: %v", id, err)
-	}
-	if target, err := start.ClaimOf(w.r.project, w.r.key); err != nil || start.Op != "start" || target != c.token || !strings.Contains(start.Task, waitTimeText(id)) {
-		t.Fatalf("the time of wait %s wrote the start %+v for %s (%v), want the start of its next check for %s", id, start, target, err, c.token)
-	}
-	if _, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = least(next_at, now()) where issue = $1 and kind = $2 and payload->>'waitId' = $3`,
-		w.r.key, string(record.OutboxKindSupervise), id); err != nil {
-		t.Fatalf("bring the start of wait %s due: %v", id, err)
-	}
-	var told []string
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		select {
-		case prompt := <-c.prompts:
-			told = append(told, prompt.Message)
-			return strings.Contains(prompt.Message, waitTimeText(id))
-		default:
-			return false
-		}
-	}) {
-		t.Fatalf("%s was sent %q within %s of the time of wait %s, want its next check", c.token, told, stepRecordsWait, id)
-	}
-	if owed := w.owedWait(c); owed != nil {
-		t.Fatalf("%s's owed answer names the wait %+v once the time of %s came, want none", c.token, owed, id)
-	}
-}
-
-// The merger, in its merge step, declares through the daemon's own route a wait due 30 seconds
-// after its declaration, under the minute an earlier release asked for. The route takes it for the
-// merger's own run: 200, the wait stored on the merge run with the wake time it was given, and its
-// timer written due at that time. Run 20 seconds after the declaration on the test clock, the timer
-// finds the wait not yet due and the wait stands: no start of its time is written and nothing
-// reaches the merger. (The test clock moves on with the wall clock, by a sweep at most, between the
-// moment it is set and the timer's run, so the walk runs it ten seconds early rather than one.) At
-// 31 seconds its timer ends the wait because its time came, and the start that time queues gives
-// the merger the task of its next check.
 func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *testing.T) {
 	t.Parallel()
-	w := newWaitAcceptWalk(t)
+	w := newAcceptedTaskWaits(t, "ci")
 	wakeAt := time.Now().UTC().Add(30 * time.Second).Truncate(time.Microsecond)
-
-	wait := w.declares(w.merger, "the CI run of the merge's head", wakeAt)
-
-	if wait.Kind != record.PlaceMerge || wait.Claim != w.merger.token || !wait.WakeAt.Equal(wakeAt) || wait.WakeAt.Sub(wait.DeclaredAt) >= time.Minute {
-		t.Fatalf("the merger's declaration answered %+v, want a wait on its merge run until %s, under a minute after its declaration", wait, wakeAt)
+	wait := w.declare("ci", "the continuous integration run of the checked revision", wakeAt)
+	if span := wait.WakeAt.Sub(wait.DeclaredAt); span <= 0 || span >= time.Minute {
+		t.Fatalf("wait span = %s, want a future deadline under a minute", span)
 	}
-	if s := w.stored(wait.ID); s.kind != record.PlaceMerge || s.claim != string(w.merger.token) || s.mark != string(record.RunOpen) || s.ended ||
-		!s.wakeAt.Equal(wakeAt) {
-		t.Fatalf("the run of wait %s = %+v, want the merger's open merge run with the wait until %s standing", wait.ID, s, wakeAt)
+	w.noDelivery()
+	if tag, err := w.pool.Exec(t.Context(), `update outbox set next_at = $3
+		where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, wait.ID, wait.DeclaredAt.Add(20*time.Second)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("schedule wait %s's early timer: %d rows, %v", wait.ID, tag.RowsAffected(), err)
 	}
-	if due := w.timerWrittenDue(wait.ID); !due.Equal(wakeAt) {
-		t.Fatalf("the timer of wait %s was written due at %s, want its wake time %s", wait.ID, due, wakeAt)
-	}
-	w.parkTimer(wait.ID)
-	w.requireStands(w.merger, wait.ID, "the declaration")
-
-	w.runTimer(wait.ID, wait.DeclaredAt.Add(20*time.Second))
-	pool := w.r.st.Pool()
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the early run of the timer of wait "+wait.ID, func() bool {
-		var attempts int
-		if err := pool.QueryRow(context.Background(), `select coalesce(max(attempts), 0) from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
-			w.r.key, string(record.OutboxKindWaitDue), wait.ID).Scan(&attempts); err != nil {
-			t.Fatalf("read the timer of wait %s: %v", wait.ID, err)
+	w.held.release(w.issue)
+	testwait.Eventually(t, "the early timer to return to its original deadline", func() bool {
+		var retried bool
+		if err := w.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = 'wait_due'
+			and payload->>'id' = $2 and attempts > 0 and next_at = $3 and last_error like '%task wait deadline has not arrived%')`, w.issue, wait.ID, wakeAt).Scan(&retried); err != nil {
+			t.Fatal(err)
 		}
-		return attempts > 0
+		return retried
 	})
-	w.parkTimer(wait.ID)
-	w.requireStands(w.merger, wait.ID, "its timer's run 20 seconds after the declaration")
-
-	w.runTimer(wait.ID, wait.DeclaredAt.Add(31*time.Second))
-	w.timeCame(w.merger, wait.ID)
+	w.standing(wait)
+	w.noDelivery()
+	w.applyTimer(wait)
+	w.noDelivery()
 }
 
-// The merger declares a wait whose wake time had passed a minute before the declaration. The route
-// takes it for the merger's own run: 200, the wait stored with the wake time the merger named, and
-// its timer written due at the declaration. With the test clock unmoved, the outbox runs the timer
-// at once: the wait ends because its time came, and the start it queues gives the merger the task
-// of its next check.
 func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	wakeAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-
-	wait := w.declares(w.merger, "the review that was due a minute ago", wakeAt)
-
-	if wait.Kind != record.PlaceMerge || wait.Claim != w.merger.token || !wait.WakeAt.Equal(wakeAt) || !wait.WakeAt.Before(wait.DeclaredAt) {
-		t.Fatalf("the merger's declaration answered %+v, want a wait on its merge run until %s, before its declaration", wait, wakeAt)
+	w := newAcceptedTaskWaits(t, "ci")
+	deadline := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	wait := w.declare("ci", "the review that was due a minute ago", deadline)
+	if !wait.WakeAt.Before(wait.DeclaredAt) {
+		t.Fatalf("wait %+v did not keep its past deadline", wait)
 	}
-	if due := w.timerWrittenDue(wait.ID); !due.Equal(wait.DeclaredAt) {
-		t.Fatalf("the timer of wait %s was written due at %s, want the declaration %s: its wake time %s had passed", wait.ID, due, wait.DeclaredAt, wakeAt)
-	}
-	w.timeCame(w.merger, wait.ID)
-	if s := w.stored(wait.ID); !s.wakeAt.Equal(wakeAt) || s.kind != record.PlaceMerge {
-		t.Fatalf("the run of wait %s = %+v, want the merge run keeping the wake time %s the merger named", wait.ID, s, wakeAt)
-	}
+	w.applyTimer(wait)
+	w.noDelivery()
 }
 
-// A wait whose id holds a slash is matched by its whole id. The merger's current wait is
-// news/for-a and the retro's agent's is due/for-b, each seeded on its own open run as the
-// declaration writes it, timer and all. The merger's news of news, the part before the slash, and
-// of news/for-a/x, the id and more, end nothing; its news of news/for-a ends exactly that wait. At
-// the time of due/for-b its timer ends that wait because its time came, and the start it queues
-// gives the retro's agent the task of its next check.
 func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {
 	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	seeded := w.clock.Now().UTC().Truncate(time.Second)
-	w.seed(w.merger, "news/for-a", seeded.Add(time.Hour))
-	w.seed(w.agent, "due/for-b", seeded.Add(10*time.Minute))
-
-	for _, id := range []string{"news", "news/for-a/x"} {
-		if answer := w.news(w.merger, id); answer.Ended {
-			t.Fatalf("the merger's news of %q = %+v, want no wait ended: no wait's whole id is %q", id, answer, id)
-		}
-		w.requireStands(w.merger, "news/for-a", "the merger's news of "+id)
+	w := newAcceptedTaskWaits(t, "news", "timer")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	news := w.declare("news", "the result that will be brought to the session", now.Add(12*time.Second))
+	timer := w.declare("timer", "the result due earlier", now.Add(5*time.Second))
+	for _, id := range []string{news.ID[:8], news.ID + "/other", "news/for-a"} {
+		w.news("news", id, false)
+		w.standing(news)
+		w.standing(timer)
 	}
-	if answer := w.news(w.merger, "news/for-a"); !answer.Ended {
-		t.Fatalf("the merger's news of news/for-a = %+v, want its wait ended", answer)
-	}
-	if s := w.stored("news/for-a"); !s.ended || s.cause != "news reached the session" || s.by != "news:news/for-a" {
-		t.Fatalf("the merger's wait after its news = %+v, want news/for-a ended by that news", s)
-	}
-	w.requireStands(w.agent, "due/for-b", "the merger's news of news/for-a")
-
-	w.runTimer("due/for-b", seeded.Add(10*time.Minute+time.Second))
-	w.timeCame(w.agent, "due/for-b")
-	if starts := w.writtenStarts("news/for-a"); len(starts) != 0 {
-		t.Fatalf("the daemon wrote the starts %v of the time of the merger's ended wait, want none", starts)
-	}
+	w.news("news", news.ID, true)
+	w.ended(news)
+	w.standing(timer)
+	w.noDelivery()
+	w.applyTimer(timer)
+	w.timerFinished(news)
+	w.noDelivery()
 }
 
-// Two claims of one issue, the merger and the retro's agent, each with a current wait: the
-// merger's 2-ci and the retro's agent's ci, a key that a read splitting at the last slash would
-// take from 2/ci. The merger's news of 2/ci and of ci, the retro's agent's whole id, end nothing of
-// the retro's agent's. The time of the merger's wait ends the merger's wait alone and queues and
-// sends its task to the merger alone, and the merger's late news of its own 2-ci ends nothing.
-// Through all of it the retro's agent's wait stands, with no start of its time written and nothing
-// of it sent; then the retro's agent's own news of ci ends it: no report of the merger's spent the
-// fact id of the retro's agent's report (waitNewsFactID's own test holds the fact id's shape).
 func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith(t *testing.T) {
 	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	seeded := w.clock.Now().UTC().Truncate(time.Second)
-	w.seed(w.merger, "2-ci", seeded.Add(10*time.Minute))
-	w.seed(w.agent, "ci", seeded.Add(time.Hour))
+	w := newAcceptedTaskWaits(t, "ci", "other")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first := w.declare("ci", "the first continuous integration run", now.Add(5*time.Second))
+	second := w.declare("other", "the other check's continuous integration run", now.Add(12*time.Second))
+	for _, id := range []string{"2/ci", second.ID} {
+		w.news("ci", id, false)
+		w.standing(first)
+		w.standing(second)
+	}
+	w.noDelivery()
+	w.applyTimer(first)
+	w.standing(second)
+	w.news("ci", first.ID, false)
+	w.standing(second)
+	w.news("other", second.ID, true)
+	w.ended(second)
+	w.timerFinished(second)
+	w.noDelivery()
+}
 
-	for _, id := range []string{"2/ci", "ci"} {
-		if answer := w.news(w.merger, id); answer.Ended {
-			t.Fatalf("the merger's news of %q = %+v, want no wait ended: the merger holds no wait %q", id, answer, id)
+func (w *acceptedTaskWaits) timerFinished(wait report.TaskWait) {
+	w.t.Helper()
+	testwait.Eventually(w.t, "the queued timer for the ended wait to be consumed", func() bool {
+		var queued bool
+		if err := w.pool.QueryRow(w.t.Context(), `select exists (select 1 from outbox
+			where issue = $1 and kind = 'wait_due' and payload->>'id' = $2)`, w.issue, wait.ID).Scan(&queued); err != nil {
+			w.t.Fatal(err)
 		}
-		w.requireStands(w.agent, "ci", "the merger's news of "+id)
-		w.requireStands(w.merger, "2-ci", "the merger's news of "+id)
-	}
-
-	w.runTimer("2-ci", seeded.Add(10*time.Minute+time.Second))
-	w.timeCame(w.merger, "2-ci")
-	w.requireStands(w.agent, "ci", "the time of the merger's wait")
-
-	if answer := w.news(w.merger, "2-ci"); answer.Ended {
-		t.Fatalf("the merger's late news of its own 2-ci = %+v, want nothing ended: its time ended it", answer)
-	}
-	w.requireStands(w.agent, "ci", "the merger's late news of 2-ci")
-
-	if answer := w.news(w.agent, "ci"); !answer.Ended {
-		t.Fatalf("the retro's agent's news of its own ci = %+v, want its wait ended", answer)
-	}
-	if s := w.stored("ci"); !s.ended || s.cause != "news reached the session" || s.by != "news:ci" || s.claim != string(w.agent.token) {
-		t.Fatalf("the retro's agent's wait after its news = %+v, want ci ended by that news", s)
-	}
+		return !queued
+	})
 }

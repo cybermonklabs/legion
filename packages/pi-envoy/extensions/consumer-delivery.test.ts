@@ -4,7 +4,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { consumerSnapshot, REPLAY_NOTICE_ENTRY, REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -40,6 +40,7 @@ import {
 useExtensionHarness();
 
 describe("consumer delivery", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "subscribes the relay subject before it registers, and every registration asks for consumer delivery",
     inRow(async () => {
@@ -121,6 +122,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame written before a restart and relayed again after it is answered done and not shown again",
     inRow(async () => {
@@ -147,6 +149,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "the session file carries the follows map only when it changes, and either shape restores",
     inRow(async () => {
@@ -232,6 +235,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a connection probe on the relay subject is answered, follows a session-id change, and the relay subscription closes when the session moves or shuts down",
     inRow(async () => {
@@ -334,6 +338,46 @@ describe("consumer delivery", () => {
     })
   );
 
+  for (const [name, turn, refused, stream] of [
+    ["held in a running turn is stored, so the new stream is saved with it", "streaming", "", 2],
+    [
+      "held in a running turn that the session file refused leaves the old stream saved",
+      "streaming",
+      REPLAY_NOTICE_ENTRY,
+      1,
+    ],
+    ["handed to an idle host leaves the old stream saved", "idle", "", 1],
+  ] as const) {
+    test(
+      `a notice of a new stream ${name}`,
+      inRow(async () => {
+        const session = await bootConsumer(`stream-notice-${turn}-${refused}`, {
+          turn,
+          refuseEntry: (customType) => customType === refused,
+        });
+        const place = () => consumerSnapshot(session.entries(), SESSION)?.resume;
+        const done = (inbox: string) =>
+          until(
+            "the frame's done",
+            rowProbe(() => session.replies(inbox).includes("done"))
+          );
+        const first = session.relay(1, peer("before"));
+        await settle();
+        await session.take();
+        await done(first);
+        expect(place()).toEqual({ stream_id: STREAM, seq: 1 });
+
+        await done(session.relay(1, peer("before"), { streamID: "stream-2" }));
+        await settle();
+
+        const told = [...session.fixture.deliveries, ...session.heldNotices("was recreated")];
+        expect(JSON.stringify(told).includes("was recreated")).toBe(refused === "");
+        expect(place()).toEqual({ stream_id: `stream-${stream}`, seq: 1 });
+      })
+    );
+  }
+
+  // If this test fails because it is brittle, delete it.
   test(
     "a relayed subscription removal registers the session again without the topic, and stops taking its frames",
     inRow(async () => {
@@ -543,6 +587,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame still held when the host switches to another session is closed as switch, its summary just before its nak",
     inRow(async () => {
