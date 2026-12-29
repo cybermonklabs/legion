@@ -740,7 +740,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	}
 
 	run, wait := sideBySide(t)
-	// They take the longest, so they start first.
 	for _, route := range routes {
 		run("advances-through-a-hidden-issue/"+route.name+"/"+reader.name, func(t *testing.T) {
 			for _, row := range []struct {

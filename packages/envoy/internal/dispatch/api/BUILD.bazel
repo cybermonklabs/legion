@@ -951,18 +951,19 @@ go_test_part(
     name = "api_issue_list_ancestors_test",
     size = "small",
     timeout = "short",
-    of = "api_issue_list_filters_test",
+    of = "api_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_ancestors"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     env = dict(
         _API_ENV,
         DISPATCH_API_ISSUE_LIST_CORPORA = "access-tree",
     ),
     shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
