@@ -24,6 +24,8 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/oauth
 	internal/ciphertoken
 	internal/cipherclient
+	internal/login/people
+	internal/login/people/rights
 	natscred
 	internal/bus
 	scripts/testdata/revocation-probe
@@ -67,7 +69,7 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/sessionlist, internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/ciphertoken, internal/cipherclient, natscred, internal/bus,
+internal/ciphertoken, internal/cipherclient, internal/login/people, internal/login/people/rights, natscred, internal/bus,
 scripts/testdata/revocation-probe, infra/core, infra/gcp or infra/barrierread.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),

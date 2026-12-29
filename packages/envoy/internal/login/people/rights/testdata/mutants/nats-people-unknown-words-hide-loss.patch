@@ -1,0 +1,14 @@
+# nats-people-unknown-words-hide-loss: admission-shape refusal suppresses loss of already-admitted authority.
+# package: ./internal/login/people/rights/
+# must fail: TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords
+--- a/packages/envoy/internal/login/people/rights/view.go
++++ b/packages/envoy/internal/login/people/rights/view.go
+@@ -165,7 +165,7 @@
+ // Losses compares the same admitted authority under two applied lists. A missing before view
+ // reconciles that authority against the first list. A missing after view proves no new loss.
+ func (v View) Losses(after View, s Subject) Loss {
+-	if after.projects == nil {
++	if !s.session() || after.projects == nil {
+ 		return Loss{}
+ 	}
+ 	if after.held(s) && !v.held(s) {
