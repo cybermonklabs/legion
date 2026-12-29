@@ -457,6 +457,17 @@ func lateControlBoot(token claim.Token) string {
 	return "the-release-before-left-no-import-for-" + string(token)
 }
 
+func (r *lateCompletionLive) launchesOfClaim(token claim.Token) int {
+	r.t.Helper()
+	var served int
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select count(*) from task_agent_launches where issue = $1 and claim_token = $2`, r.key, string(token)).
+		Scan(&served); err != nil {
+		r.t.Fatalf("count the launches of %s that %s serves: %v", r.key, token, err)
+	}
+	return served
+}
+
 func (r *lateCompletionLive) seedEndedRunOfClaim(token claim.Token, place int) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `insert into step_starts
@@ -471,13 +482,14 @@ func (r *lateCompletionLive) seedEndedRunOfClaim(token claim.Token, place int) {
 func (r *lateCompletionLive) recordMapsTheClaim(token claim.Token) phase.Phase {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record?claim="+string(token), nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record?claim="+string(token), nil, true)
 	var read struct {
 		Key             string      `json:"key"`
 		CompletionPhase phase.Phase `json:"completionPhase"`
 	}
-	if err := json.Unmarshal(body, &read); err != nil || status != http.StatusOK || read.Key != r.key || read.CompletionPhase == "" {
-		t.Fatalf("the record route answered %d %s (%v) for %s; want 200 and the completionPhase its ended run maps to", status, body, err, token)
+	if err := json.Unmarshal(body, &read); err != nil || status != http.StatusOK || read.Key != r.key || read.CompletionPhase != phase.Testing {
+		t.Fatalf("the record route answered %d %s (%v) for %s; want 200 and completionPhase %s, the phase of the ended run it last ran",
+			status, body, err, token, phase.Testing)
 	}
 	r.note("read back: the shipped record route maps %s to completionPhase %s, so the plugin would send its completion", token, read.CompletionPhase)
 	return read.CompletionPhase
@@ -509,8 +521,8 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	}
 	r.seedEndedRunOfClaim(token, 2)
 	mapped := r.recordMapsTheClaim(token)
-	if stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key); err != nil || strings.Contains(string(stage.Legacy), string(token)) {
-		t.Fatalf("what the upgrade captured of %s holds %s (%v); want the control claim outside the import", r.key, token, err)
+	if served := r.launchesOfClaim(token); served != 0 {
+		t.Fatalf("the import gave %s %d launches of %s, want none: the control claim serves no imported launch", token, served, r.key)
 	}
 	held := r.reportInventory()
 	mark := time.Now()
