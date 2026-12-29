@@ -448,6 +448,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	t.Run("notifications.github.acme.widgets.> gets one envelope for the deliveries, that of the completed run on main", func(t *testing.T) {
 		push := attemptsWorkflowRun(folding, 4, attemptsMainFlow, "push", 1, attemptsAt("09:50:00"))
 		post(t, "workflow_run", rulesWorkflowRunWebhook(rulesRepo, foldHead, 0, "completed", push))
+		post(t, "workflow_run", rulesWorkflowRunWebhook(rulesRepo, foldHead, 0, "completed", attemptsWorkflowRun(folding, 5, attemptsMainFlow, "push", 1, attemptsAt("09:55:00"))))
 		published := attemptsPublished(t, server.natsURL)
 		t.Logf("for %d deliveries the listener published %+v", posted, published)
 		payload, err := json.Marshal(map[string]string{
