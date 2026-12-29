@@ -1226,9 +1226,16 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", stopSource(in),
 		"cause", string(in.Cause), "stopped", len(marked))
 	return fenced, nil
+}
+
+func stopSource(in record.StopInput) string {
+	if in.Alone {
+		return intake.StopReached{Issue: in.Issue, By: in.By}.Source()
+	}
+	return in.By
 }
 
 func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) ([]string, map[string]bool, error) {
@@ -1281,7 +1288,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		}
 	}
 	if in.LeaveStatus == "" && stopNeedsRelease(ctx, issue) {
-		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.By, status)}
+		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(stopSource(in), status)}
 		if err := e.superviseIssueClaims(ctx, tx, issue, request, true); err != nil {
 			return nil, nil, err
 		}
@@ -1363,7 +1370,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	}
 	if issue == nil {
 		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
-			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+			"issue", fact.Issue, "by", fact.Source(), "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	if parkedHere(*issue) {
@@ -1385,7 +1392,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	}
 	if held {
 		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop",
-			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
+			"issue", fact.Issue, "by", fact.Source(), "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
@@ -1393,7 +1400,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.Source(), in)
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {
@@ -1402,7 +1409,7 @@ func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReach
 		return claimed, err
 	}
 	e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
-		"issue", key, "named", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
+		"issue", key, "named", fact.Issue, "by", fact.Source(), "bySeq", fact.BySeq, "cause", string(fact.Cause))
 	return false, nil
 }
 

@@ -158,6 +158,12 @@ func TestLabelRemovalAndCrossProjectStopsEndTheIssuesTask(t *testing.T) {
 			stoppedBy: ancestor,
 			reason:    "backlog",
 		},
+		{
+			name:      "an ancestor that Dispatch does not show stops",
+			fact:      intake.StopReached{Issue: child, By: child, Cause: record.StopBacklog, BySeq: 2, Seq: 2},
+			stoppedBy: child,
+			reason:    "backlog",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -193,6 +199,47 @@ func TestLabelRemovalAndCrossProjectStopsEndTheIssuesTask(t *testing.T) {
 			}
 			if task := taskOf(t, pool, engine, root); task.State != record.TaskRunning {
 				t.Errorf("%s has task %s in %s after the stop of %s, want running", root, task.Task, task.State, child)
+			}
+		})
+	}
+}
+
+func TestAStopThatReachesAnIssueAtDoneNamesItsSourceInTheSessionsEnd(t *testing.T) {
+	t.Parallel()
+	const root, child, ancestor = "LEGION-208", "LEGION-209", "OTHER-7"
+	for _, tc := range []struct {
+		name string
+		by   string
+	}{
+		{name: "a source that Dispatch shows", by: ancestor},
+		{name: "a source that Dispatch does not show", by: child},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			liveRootOf(t, pool, root, 0)
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: record.ParentOf(root), Project: "LEGION", Title: child, Phase: phase.Done, Generation: 1,
+				Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}, phase.Done)
+			seedWorkingClaim(t, pool, child, root)
+
+			applyFacts(t, pool, readsAfter(3*time.Minute))("stop-child",
+				intake.StopReached{Issue: child, By: tc.by, Cause: record.StopBacklog, BySeq: 2, Seq: 2})
+
+			if got := issueRecord(t, pool, child).StoppedBy; got != tc.by {
+				t.Fatalf("%s after the stop is stopped by %q, want %s", child, got, tc.by)
+			}
+			rows := superviseRowsOf(t, pool, child, "end_session")
+			if len(rows) == 0 {
+				t.Fatalf("the stop of %s queued no end of its working session", child)
+			}
+			for _, row := range rows {
+				if row.Reason == "" || tc.by == ancestor && !strings.Contains(row.Reason, ancestor) {
+					t.Errorf("the %s's end lost the named stop source: %q", row.Role, row.Reason)
+				}
+				if tc.by == child && (strings.Contains(row.Reason, child) || strings.Contains(row.Reason, root)) {
+					t.Errorf("the %s's end attributes the unseen source to a recorded issue: %q", row.Role, row.Reason)
+				}
 			}
 		})
 	}

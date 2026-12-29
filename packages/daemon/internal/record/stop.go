@@ -53,16 +53,17 @@ const (
 	StopCancelled StopCause = "cancelled"
 )
 
-// StopInput names one issue a stop reaches, the issue whose stop it is, and what caused it. By may
-// name an issue of another project, which is why it is a key rather than a record.
+// StopInput names one issue a stop reaches, the source key that orders it, and what caused it.
+// By names the stopped issue, possibly in another project, or Issue for a notice whose source is
+// hidden. A hidden-source notice's BySeq is its own sequence in Issue's event log.
 type StopInput struct {
 	Issue string
 	By    string
 	Cause StopCause
 
-	// BySeq is the Dispatch sequence of By's own event that made the stop, in By's own project: the
-	// by_seq Dispatch's notice of the stop carries to each open descendant of By. A stop that knows
-	// it claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
+	// BySeq is the sequence in By's event log: the stopping event when the source is visible, or
+	// the notice itself when the source is hidden and By equals Issue. A stop that knows it
+	// claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
 	// issue again by another route applies nothing there. Zero where the entry does not know it.
 	BySeq int64
 

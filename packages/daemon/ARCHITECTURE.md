@@ -139,6 +139,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
+- Dispatch's `issue.stopped` notice stops its recipient even when the ancestor's project is hidden and the notice names neither the ancestor nor its stopping sequence.
+  Such a stop is recorded under the recipient's own key at the notice's own sequence, distinct from each of the recipient's status moves in the same event log.
+  The record's own-key stop can therefore mean its own stop or an unseen ancestor's stop; text derived from that record must allow both.
+
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 

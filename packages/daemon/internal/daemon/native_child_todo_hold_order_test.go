@@ -259,6 +259,9 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	notice := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"})
 	}
+	hidden := func(seq int64) json.RawMessage {
+		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
+	}
 	heldBy := func(by string) func(context.Context, pgx.Tx, *record.Postgres) error {
 		return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 			if _, err := records.MarkStopped(ctx, tx, []string{writeChild}, by); err != nil {
@@ -290,6 +293,12 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			applied: 6, todo: 7, listing: true},
 		{name: "its own backlog below the todo", by: writeChild,
 			log: []json.RawMessage{nativeStatusMove(writeChild, 3, person, "backlog", fields()), todo(4)}, applied: 3, todo: 4, resumes: true},
+		{name: "a notice with no source below the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7, resumes: true},
+		{name: "a notice with no source above the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{todo(5), hidden(6)}, applied: 4, todo: 5},
+		{name: "a notice with no source below the todo, held by an issue of its own project", by: writeRoot,
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
