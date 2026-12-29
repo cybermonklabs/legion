@@ -212,6 +212,33 @@ With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
 
+### Keyword reads on several connections
+
+`DISPATCH_KEYWORD_HELPER_CONNECTIONS` is the most helper connections that the keyword reads of a process hold together, `0` by default.
+Above `0`, a search of the present that ranks over the `bm25` index of every kind runs its scans as three statements at one time: issues and documents, comments and messages, and asks.
+One statement runs on the search's own connection and two on helpers, which read at the search's snapshot.
+A search takes both helpers or none, so half of the setting is how many searches can do so at one time.
+A search that does not get both at once runs its scans in one statement on its own connection, as every search does at `0`.
+
+Either way a search finds the same items, in the same order within each kind, with the same `total` and `total_capped`.
+One thing can differ: `pg_textsearch` takes an index's word statistics when a statement starts and not from the snapshot, so where something is written between the starts of two of the statements, items of different kinds that score alike can stand in another order.
+
+The three statements take as much of the database's CPU time as the one when a search runs alone, and 20 to 25% more under load.
+Turn the setting on where the database has free cores.
+With eight searches at once on 24 CPUs and 1.39 million items, the 95th percentile of the keyword read was 261 ms on three connections against 557 ms on one for every project, and 726 ms against 1,393 ms for one project.
+On 12 CPUs it was 493 ms against 681 ms for every project.
+
+A process with the `api` role refuses to start where the setting, five connections for each [meaning slot](#meaning-slots) and the connections that stay free for its other work are together more than `DISPATCH_POOL_SIZE_SHARED`:
+
+| Roles of the process | Connections that stay free |
+| --- | --- |
+| Without `worker` | 4 |
+| With `worker`, and `DISPATCH_MIGRATE_STEP=on` | 7, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1 |
+| With `worker`, and `DISPATCH_MIGRATE_STEP` unset or `off` | 9, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1 |
+
+So with every other setting unset, the most is 22.
+Unlike the slots alone, the four slots of an unset `DISPATCH_MEANING_SLOTS` count too.
+
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.

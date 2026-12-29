@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `DISPATCH_KEYWORD_HELPER_CONNECTIONS` (default `0`), read at boot, is the most helper connections
+  of the shared pool that the keyword reads of a process hold together. Above `0`, a search of the
+  present that ranks over the `bm25` index of every kind runs its scans as three statements at one
+  time, one on its own connection and two on helpers that read at its snapshot; a search that does
+  not get both helpers at once runs the one statement that it runs at `0`. The items, their order
+  within a kind, `total` and `total_capped` stay the same; items of different kinds that score alike
+  can stand in another order where something is written between the starts of two of the statements.
+  Under load such a search takes 20 to 25 percent more of the database's CPU time.
+  The setting is `0` or an even whole number. A process whose roles include `api` refuses to start
+  where it, five connections for each meaning slot and the connections that stay free for the
+  process's other work are together more than `DISPATCH_POOL_SIZE_SHARED`: with every other setting
+  unset, the most is 22. At `0` nothing changes and no process is refused.
+  `envoy-infra:gcp:Dispatch` renders the setting from its new optional input
+  `keywordHelperConnections`, and refuses a number that Dispatch would refuse.
+time: 2026-12-29T21:15:00Z
+custom:
+  Issue: INFRA-7302

@@ -67,6 +67,26 @@ func TestTheMeaningSearchInputsRenderTheirSettings(t *testing.T) {
 	}
 }
 
+func TestTheKeywordHelperConnectionsRenderTheirSetting(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_KEYWORD_HELPER_CONNECTIONS"
+	for _, mode := range dispatchSwitchModes {
+		t.Run(mode.name, func(t *testing.T) {
+			unset, err := runDispatch(t, mode.args(), true)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), variable)
+			for count, want := range map[int]string{0: "0", 16: "16"} {
+				args := mode.args()
+				args.KeywordHelperConnections = pulumi.IntRef(count)
+				m, err := runDispatch(t, args, true)
+				require.NoError(t, err)
+				require.Equal(t, want, appEnv(t, m)[variable])
+				requireOnlyTheAppEnvDiffers(t, unset, m, variable)
+			}
+		})
+	}
+}
+
 func TestAFalseMeaningVectorArmsRendersOff(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -104,6 +124,29 @@ func TestTheMeaningInputsTakeWhatDispatchTakesAtBoot(t *testing.T) {
 			*a = *dispatchRoleArgs()
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(4)}
 			a.MeaningSlots = pulumi.IntRef(10)
+		}},
+		{"no keyword helper connection in the smallest pool", func(a *gcp.DispatchArgs) {
+			*a = *dispatchRoleArgs()
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(4)}
+			a.KeywordHelperConnections = pulumi.IntRef(0)
+		}},
+		{"the most keyword helper connections beside the worker", func(a *gcp.DispatchArgs) { a.KeywordHelperConnections = pulumi.IntRef(22) }},
+		{"the most keyword helper connections with the migrate step", func(a *gcp.DispatchArgs) {
+			a.MigrateStep = true
+			a.KeywordHelperConnections = pulumi.IntRef(24)
+		}},
+		{"the most keyword helper connections with two build CPUs", func(a *gcp.DispatchArgs) {
+			a.MeaningGraphBuildCpus = pulumi.IntRef(2)
+			a.KeywordHelperConnections = pulumi.IntRef(18)
+		}},
+		{"the most keyword helper connections where the worker is an entry of its own", func(a *gcp.DispatchArgs) {
+			*a = *dispatchRoleArgs()
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(50)}
+			a.KeywordHelperConnections = pulumi.IntRef(26)
+		}},
+		{"the most keyword helper connections beside 8 meaning slots", func(a *gcp.DispatchArgs) {
+			a.MeaningSlots = pulumi.IntRef(8)
+			a.KeywordHelperConnections = pulumi.IntRef(2)
 		}},
 		{"values with whitespace at either end", func(a *gcp.DispatchArgs) {
 			a.MeaningGraphBuildMemory = pulumi.StringRef(" 44GB\n")
@@ -172,6 +215,33 @@ func TestTheMeaningInputsRefuseWhatDispatchRefusesAtBoot(t *testing.T) {
 				*a = *dispatchRoleArgs()
 				a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(19)}
 				a.MeaningSlots = pulumi.IntRef(4)
+			}},
+		{"an odd number of keyword helper connections", "keywordHelperConnections", "keywordHelperConnections 3 must be 0 or an even positive integer",
+			func(a *gcp.DispatchArgs) { a.KeywordHelperConnections = pulumi.IntRef(3) }},
+		{"a negative number of keyword helper connections", "keywordHelperConnections", "keywordHelperConnections -2 must be 0 or an even positive integer",
+			func(a *gcp.DispatchArgs) { a.KeywordHelperConnections = pulumi.IntRef(-2) }},
+		{"more keyword helper connections than are left beside the worker", "keywordHelperConnections", "keywordHelperConnections 24 is too many for the 51 connections of pool shared (DISPATCH_POOL_SIZE_SHARED) where api runs: 4 meaning slots can hold 20 and 9 stay free",
+			func(a *gcp.DispatchArgs) { a.KeywordHelperConnections = pulumi.IntRef(24) }},
+		{"more keyword helper connections than are left with the migrate step", "keywordHelperConnections", "4 meaning slots can hold 20 and 7 stay free",
+			func(a *gcp.DispatchArgs) {
+				a.MigrateStep = true
+				a.KeywordHelperConnections = pulumi.IntRef(26)
+			}},
+		{"more keyword helper connections than are left with two build CPUs", "keywordHelperConnections", "4 meaning slots can hold 20 and 13 stay free",
+			func(a *gcp.DispatchArgs) {
+				a.MeaningGraphBuildCpus = pulumi.IntRef(2)
+				a.KeywordHelperConnections = pulumi.IntRef(20)
+			}},
+		{"more keyword helper connections than are left where the worker is an entry of its own", "keywordHelperConnections", "keywordHelperConnections 26 is too many for the 49 connections of pool shared (DISPATCH_POOL_SIZE_SHARED) where api runs: 4 meaning slots can hold 20 and 4 stay free",
+			func(a *gcp.DispatchArgs) {
+				*a = *dispatchRoleArgs()
+				a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(49)}
+				a.KeywordHelperConnections = pulumi.IntRef(26)
+			}},
+		{"more keyword helper connections than 8 meaning slots leave", "keywordHelperConnections", "8 meaning slots can hold 40 and 9 stay free",
+			func(a *gcp.DispatchArgs) {
+				a.MeaningSlots = pulumi.IntRef(8)
+				a.KeywordHelperConnections = pulumi.IntRef(4)
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
