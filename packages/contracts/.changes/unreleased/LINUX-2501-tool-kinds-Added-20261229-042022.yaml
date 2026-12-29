@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `@legion/contracts/agent-stream-tools` defines the tool kinds, the tool statuses, and the views of a
+  live view's tool calls and tool results, with their limits. The tool-call part gains the optional
+  fields `kind`, `status`, `startedAt` and `view`, and the tool result gains the optional fields
+  `status`, `endedAt` and `view`. A fetch view holds an address, a search query, or both. The readers
+  keep only the fields the contract names, at every depth. They drop a broken optional field and keep
+  the rest, also inside a subagent task, a question, a to-do entry and a started child. A diff is
+  refused whole when it has more than 400 lines or 16,000 characters, or a line longer than its cap of
+  2,000 characters and the truncation mark. The protocol stays at version 1.
+time: 2026-12-29T04:20:22Z
+custom:
+  Issue: LINUX-2501
