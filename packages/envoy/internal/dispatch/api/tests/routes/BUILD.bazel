@@ -53,6 +53,7 @@ go_test(
         "person_nodes_replaced_test.go",
         "private_project_document_owner_kind_test.go",
         "read_class_drive_hooks_test.go",
+        "read_class_drive_rig_test.go",
         "read_class_drive_seed_test.go",
         "read_class_drive_test.go",
         "read_only_token_mounted_test.go",
@@ -186,9 +187,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",

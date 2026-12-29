@@ -125,7 +125,7 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		var ownerRefusal *core.ApiError
 		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.StatusFor(r) < http.StatusInternalServerError {
-			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, core.RequestKeyLogin(actor, human), requestKey)
 			if failed {
 				return
 			}

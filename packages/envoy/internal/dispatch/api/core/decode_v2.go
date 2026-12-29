@@ -9,7 +9,7 @@ import (
 	"mime"
 
 	"net/http"
-
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -85,6 +85,14 @@ func V2Query[T any](r *http.Request) T {
 		panic(fmt.Sprintf("v2Query[%T]: the row of %s %s declares its query as %T", *new(T), r.Method, r.Pattern, decoded.Query))
 	}
 	return query
+}
+
+func v2QueryValues(r *http.Request) url.Values {
+	decoded, ok := DecodedV2(r)
+	if !ok {
+		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
+	}
+	return decoded.Values
 }
 
 func V2Body[T any](r *http.Request) T {

@@ -819,7 +819,7 @@ func NewSuggestionSourceForTest(f SuggestionSourceFieldsForTest) *suggestionSour
 }
 
 func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueListTextKey {
-	return &v2IssueListTextKey{examined: f.Examined, filters: f.Filters}
+	return &v2IssueListTextKey{examined: f.Examined, filters: f.Filters, routes: f.Routes}
 }
 
 func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
@@ -924,6 +924,8 @@ func PremortemRiskPreventionForTest(v *PremortemRisk) string { return v.Preventi
 func PremortemRisksForTest(v *Premortem) []PremortemRisk { return v.Risks }
 
 const PrioritySideDropForTest = prioritySideDrop
+
+type PrioritySideForTest = PrioritySide
 
 const PrioritySideKeepForTest = prioritySideKeep
 
@@ -1076,6 +1078,8 @@ var ReplyBlockOwnerForTest = ReplyBlockOwner
 const ReplyChainQueryForTest = ReplyChainQuery
 
 type RequestBodyForTest = RequestBodyForAPI
+
+const RequestKeyAgentTokenForTest = requestKeyAgentToken
 
 func RequestKeyClaimCreatedAtForTest(v *RequestKeyClaim) *time.Time { return &v.CreatedAt }
 
@@ -1334,6 +1338,8 @@ type ServerFieldsForTest struct {
 
 var ServiceAccountCredentialForTest = serviceAccountCredential
 
+const ServiceLoginPrefixForTest = ServiceLoginPrefix
+
 type ShapedCommentForTest = ShapedComment
 
 var ShapedCommentsForTest = ShapedComments
@@ -1459,10 +1465,15 @@ var V1LegacyRegistryForTest = v1LegacyRegistry
 
 type V2IssueFilterSetForTest = v2IssueFilterSet
 
+var V2IssueListBuiltByKeyForTest = V2IssueListBuiltByKey
+
 type V2IssueListTextKeyFieldsForTest struct {
 	Examined bool
 	Filters  v2IssueFilterSet
+	Routes   bool
 }
+
+func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 var V2ReaderCutsForTest = v2ReaderCuts
 

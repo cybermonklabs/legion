@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -62,13 +62,13 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	return deliveries
 }
 
-type AcceptingPublisher struct{}
+type AcceptingPublisher struct{ envoybustest.NoBatches }
 
 func (AcceptingPublisher) Connected() bool { return true }
 
 func (AcceptingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p AcceptingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p AcceptingPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (AcceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	accepted := make(chan error, 1)
@@ -76,7 +76,7 @@ func (AcceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return accepted
 }
 
-func (AcceptingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (AcceptingPublisher) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted
