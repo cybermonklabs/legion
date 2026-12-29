@@ -43,7 +43,11 @@ type Revisions interface {
 type Activation interface {
 	// Announce records candidacy as this process's: everything of its start that can fail has
 	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
-	// write of this process's record never lands after a later one. Its error refuses the start.
+	// write of this process's record never lands after a later one. For a staged process that answers
+	// the NATS hub's sign-ins it first waits until the hub accepts it, or has said nothing for as long
+	// as a new process waits for the hub, and records nothing once ctx, which ends when the load is too
+	// old to offer, has ended. It answers ErrPrepareAgain in place of that wait while an earlier offer
+	// stands. Any other error refuses the start.
 	Announce(ctx context.Context, candidacy Candidacy) error
 	// Withdraw takes back the snapshot this process offers: once it returns nil, no commit counts
 	// the offer any more, and a commit that counted it has landed. A staged process runs it before
@@ -52,7 +56,8 @@ type Activation interface {
 	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
 	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
 	// waits at offer another snapshot of the candidacy's generation, profile file and
-	// configuration; and ctx's error once ctx ends. Any other error refuses the start.
+	// configuration, or once the NATS hub refuses the process; and ctx's error once
+	// ctx ends. Any other error refuses the start.
 	Wait(ctx context.Context, candidacy Candidacy) error
 }
 
