@@ -145,24 +145,24 @@ export class UnwrittenFrames {
 		);
 	}
 
-	sendNotice(content: string): void {
-		const notice: HeldNotice = {
-			id: crypto.randomUUID(),
-			sessionID: this.#host.sessionID(),
-			content,
-			recorded: false,
-			pending: false,
-		};
-		this.#notices.push(notice);
-		this.handNotices();
-		if (!this.#notices.includes(notice)) return;
-		try {
-			this.#host.recordNotice(notice.id, content);
-			notice.recorded = true;
-		} catch (error) {
-			this.#host.recordNoticeFailed(error);
-		}
-	}
+  sendNotice(content: string): "stored" | undefined {
+    const notice: HeldNotice = {
+      id: crypto.randomUUID(),
+      sessionID: this.#host.sessionID(),
+      content,
+      recorded: false,
+    };
+    this.#notices.push(notice);
+    this.handNotices();
+    if (!this.#notices.includes(notice)) return;
+    try {
+      this.#host.recordNotice(notice.id, content);
+      notice.recorded = true;
+      return "stored";
+    } catch (error) {
+      this.#host.recordNoticeFailed(error);
+    }
+  }
 
 	requeueNotices(notices: readonly HeldReplayNotice[]): void {
 		const sessionID = this.#host.sessionID();

@@ -650,6 +650,7 @@ def main():
     parser.add_argument('--stopped-at', type=int, metavar='BYTES',
                         help='size of the event file when the command was stopped; without it no event of a stopped command counts')
     parser.add_argument('--earlier', type=Path, help='record of the build before these tests, whose other failures this record also names')
+    parser.add_argument('--later', type=Path, help='record of a test command after these tests, whose failures this record also names')
     parser.add_argument('--head-sha', required=True, type=revision)
     parser.add_argument('--base-sha', type=revision)
     parser.add_argument('--producer', required=True)
@@ -685,6 +686,10 @@ def main():
         named = {(row['label'], row['kind']) for row in failed}
         failed[:0] = [row for row in earlier['failed_targets'] if (row['label'], row['kind']) not in named]
         first_error = earlier['first_error'] or first_error
+    if args.later:
+        later = json.loads(args.later.read_text(encoding='utf-8'))
+        failed += later['failed_targets']
+        first_error = first_error or later['first_error']
     record = {
         'version': 1,
         'producer': args.producer,
@@ -696,6 +701,9 @@ def main():
         'exit_code': args.exit_code,
         'event_file': evidence.state,
         'events_read': evidence.read,
+        # The length the stream had when the workflow took its snapshot, before its cleanup, and the
+        # bound this record counts to. A reader of the uploaded stream needs it to read the same events.
+        'stopped_at': args.stopped_at,
         'tests_judged': tests,
         'test_summaries': [dict(label=label, configuration=config or None, status=status)
                            for (label, config), status in sorted(evidence.tests.items())],

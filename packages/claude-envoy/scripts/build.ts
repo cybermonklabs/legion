@@ -42,6 +42,7 @@ async function pluginManifest(): Promise<PluginManifest> {
 
 export const BUNDLE_ENTRYPOINTS = {
   "envoy-channel": "bin/envoy-channel.ts",
+  "fallback-server": "bin/fallback-server.ts",
   "session-hook": "hooks/session-hook.ts",
   "prompt-notice-hook": "hooks/prompt-notice-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",

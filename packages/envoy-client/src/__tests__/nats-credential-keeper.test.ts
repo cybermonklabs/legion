@@ -1,18 +1,11 @@
-import {
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	jest,
-	spyOn,
-	test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
+import { newDpopKey } from "@legion/cipher-client/dpop";
+import { projectedToken } from "@legion/cipher-client/projected-token";
+import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { BrokerRefusedError } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { Status } from "@nats-io/nats-core";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
-import { brokerCredential } from "../broker-credential";
-import { LoggableError } from "../errors";
 import {
 	type BrokerNatsCredential,
 	brokerNatsCredential,
@@ -20,44 +13,18 @@ import {
 	keepNatsCredential,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-import { fakeConnection, quiet, standIn } from "./keeper-stand-ins";
+import { quiet, fakeConnection } from "./keeper-stand-ins";
+import {
+	askedOf,
+	fakeConnection as fakeConnectionNew,
+	standIn,
+	tokenFunctionsOf,
+	VIOLATION,
+} from "./nats-keeper-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns(
 	"nats-credential-keeper",
 );
-
-const VIOLATION = "Authorization Violation";
-const EXPIRED = "User Authentication Expired";
-function readerAtRest(fake: {
-	readonly drained: () => boolean;
-}): Promise<void> {
-	return turnsUntil("the keeper's reader at rest", fake.drained);
-}
-
-function askedOf(credential: BrokerNatsCredential): {
-	readonly credential: BrokerNatsCredential;
-	readonly asked: number[];
-	readonly dropped: number[];
-} {
-	const asked: number[] = [];
-	const dropped: number[] = [];
-	return {
-		asked,
-		dropped,
-		credential: {
-			...credential,
-			renew: (signal, waitForReady) => {
-				asked.push(Date.now());
-				return credential.renew(signal, waitForReady);
-			},
-			refused: (error) => {
-				const refusal = credential.refused(error);
-				if (refusal?.dropped === true) dropped.push(Date.now());
-				return refusal;
-			},
-		},
-	};
-}
 
 describe("keepNatsCredential", () => {
 	beforeEach(() => {
@@ -1342,4 +1309,42 @@ describe("a broker credential's own count of refusals", () => {
 		expect(refused()).toEqual({ droppedBefore: false, dropped: false });
 		expect(refused()).toEqual({ droppedBefore: false, dropped: true });
 	});
+});
+
+describe("a broker credential on a token client of the host's own", () => {
+  test("trades, reads the held token and drops one with that client alone", async () => {
+    const broker = stubBroker(600);
+    const { AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile = "" } = podEnvironment(broker.url);
+    const client = new BrokerTokenClient({
+      brokerUrl: broker.url,
+      key: await newDpopKey(),
+      subject: projectedToken(identityFile, "identityFile"),
+      session: "ses_own",
+    });
+    const tokens = tokenFunctionsOf(client, "ses_own");
+    const dropped: string[] = [];
+    const credential = brokerNatsCredential({}, "ses_own", undefined, undefined, {
+      ...tokens,
+      drop: (traded) => {
+        dropped.push(traded.token.accessToken);
+        tokens.drop(traded);
+      },
+    });
+    try {
+      const first = await client.token();
+      expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: first.accessToken });
+      expect(credential.renewsAt?.()).toEqual(new Date(client.renewalOf(first) ?? 0));
+      credential.refused(ProtocolHandler.toError(VIOLATION));
+      credential.refused(ProtocolHandler.toError(VIOLATION));
+      expect(dropped).toEqual([first.accessToken]);
+      expect(client.inHand()).toBeUndefined();
+      await credential.ready();
+      expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_own", "ses_own"]);
+      expect(credential.authenticator("nonce-2")).toMatchObject({
+        auth_token: broker.state.minted[1]?.value,
+      });
+    } finally {
+      client.close();
+    }
+  });
 });

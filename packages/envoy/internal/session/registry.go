@@ -74,6 +74,7 @@ type SessionEntry struct {
 	CredentialAt     int64            `json:"credential_at,omitempty"`
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -1328,8 +1329,9 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	now := r.now()
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
+	held := ok && !cs.expired(now)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) {
+	if !held {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1351,8 +1353,9 @@ func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, e
 	}
 	cs, ok := r.cache.Get(sessionID)
 	revision := r.cache.FenceFor(epoch, sessionID)
+	held := ok && !cs.expired(now)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) {
+	if !held {
 		return SessionEntry{}, revision, nats.ErrKeyNotFound
 	}
 	return cs.entry, revision, nil

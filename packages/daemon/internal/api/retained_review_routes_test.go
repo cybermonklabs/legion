@@ -25,9 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+func reviewFooter(session, head string, entry int64) string {
+	return fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`, session, head, entry)
+}
+
 func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	const issue, repo = "LEGION-208", "acme/widgets"
 	const ownHead, assignedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	wantBody := "Reviewed the assigned pull.\n\n" + reviewFooter("ses_reviewer_"+issue, assignedHead, 1)
 	var posted atomic.Int64
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -41,8 +46,8 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 				Event string `json:"event"`
 				Body  string `json:"body"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != assignedHead || body.Event != "COMMENT" || body.Body != "Reviewed the assigned pull." {
-				t.Errorf("GitHub review request = %+v, %v", body, err)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != assignedHead || body.Event != "COMMENT" || body.Body != wantBody {
+				t.Errorf("GitHub review request = %+v, %v, want a comment at the assigned head %s with body %q", body, err, assignedHead, wantBody)
 			}
 			posted.Add(1)
 			fmt.Fprintf(w, `{"id":4201,"user":{"login":"legion-reviewer[bot]"},"body":%q,"state":"COMMENTED","commit_id":%q,"submitted_at":"2026-12-25T00:00:00Z"}`, body.Body, body.Head)
@@ -202,6 +207,7 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t *testing.T) {
 	const issue, repo = "LEGION-208", "acme/widgets"
 	const assignedHead, mergedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	wantBody := "Ship it.\n\n" + reviewFooter("ses_reviewer_"+issue, mergedHead, 1)
 	for _, tc := range []struct {
 		name         string
 		state        record.PullRequestState
@@ -235,8 +241,8 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 						Event string `json:"event"`
 						Body  string `json:"body"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != mergedHead || body.Event != "APPROVE" || body.Body != "Ship it." {
-						t.Errorf("GitHub review request = %+v, %v; want an approval at the merged head %s", body, err, mergedHead)
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != mergedHead || body.Event != "APPROVE" || body.Body != wantBody {
+						t.Errorf("GitHub review request = %+v, %v, want an approval at the merged head %s with body %q", body, err, mergedHead, wantBody)
 					}
 					posted.Add(1)
 					fmt.Fprintf(w, `{"id":4202,"user":{"login":"legion-reviewer[bot]"},"body":%q,"state":"APPROVED","commit_id":%q,"submitted_at":"2026-12-26T00:00:00Z"}`, body.Body, body.Head)

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import traceback
 import unittest
 from unittest.mock import patch
 
@@ -84,14 +83,13 @@ class TestTargetSharedCache(unittest.TestCase):
                 returncode = TEST_TARGET.main()
             except SystemExit as error:
                 returncode = error.code if isinstance(error.code, int) else 0 if error.code is None else 1
-            except Exception:
-                traceback.print_exc()
-                returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True, bazel_step_outcome="success"):
+    def command_line(self, *args, succeeds=True, bazel_step_outcome="success", in_process=False):
         if args[0] == "collect" and bazel_step_outcome is not None:
             args = (*args, f"--bazel-step-outcome={bazel_step_outcome}")
+        if in_process:
+            return self.command(*args, succeeds=succeeds)
         result = subprocess.run(
             [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
         )
@@ -124,7 +122,7 @@ class TestTargetSharedCache(unittest.TestCase):
             "--output", self.output, succeeds=succeeds,
         )
 
-    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+    def test_repository_and_fork_commits_use_local_execution(self):
         self.prepare()
         path = self.fake_tool(
             "gh",
@@ -172,13 +170,16 @@ class TestTargetSharedCache(unittest.TestCase):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    self.command_line("cache", "--output", self.output, succeeds=given is not None)
+                    self.command_line("cache", "--output", self.output, succeeds=given is not None,
+                                      in_process=given is None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
                 else:
-                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
-                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
+                    self.assertEqual(answer.read_text(), "use=false\n")
+                    self.assertEqual(json.loads(decision.read_text()), {
+                        "tested_sha": self.tested_sha, "shared_cache": False, "repository_commit": given,
+                    })
 
     def test_moving_and_malformed_commit_inputs_are_refused(self):
         for sha in ("main", "HEAD", "a" * 39, "A" * 40):
@@ -358,7 +359,8 @@ esac
                 self.prepare()
                 self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success")
+                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success",
+                                           in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof.get("execution_status"), execution)
                 self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
@@ -470,7 +472,7 @@ esac
                     }))
                 bep.write_text("\n".join(events) + "\n")
                 command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
-                result = self.command_line(*command, succeeds=accepted)
+                result = self.command_line(*command, succeeds=accepted, in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["base_sha"], requested)
                 self.assertEqual(proof["cases"], {LABEL: 1} if accepted else {})
@@ -479,14 +481,14 @@ esac
                     self.assertEqual(proof["certification_status"], "refused")
                     self.assertNotIn("status=PASSED", result.stdout)
                     continue
-                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
                 proof_path = self.output / "proof.json"
                 del proof["base_sha"]
                 proof_path.write_text(json.dumps(proof))
-                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
                 proof["base_sha"] = second if requested == first else first
                 proof_path.write_text(json.dumps(proof))
-                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
                 self.assertIn("archived proof belongs to a different request", result.stderr)
 
     def test_collect_refuses_bad_start_identity_and_incomplete_console(self):
@@ -525,7 +527,7 @@ esac
                     else:
                         error = "console log size differs"
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=problem != "log pipe")
                 self.assertIn(error, result.stderr)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["execution_status"], "unverified")
@@ -559,7 +561,7 @@ esac
         replay_path = self.output / "replay-proof.json"
         for outcome in ("failure", "cancelled", "skipped", "", "Success", None):
             with self.subTest(outcome=outcome):
-                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
+                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False, in_process=True)
                 original = proof_path.read_bytes()
                 proof = json.loads(original)
                 self.assertEqual(proof["exit_code"], 0)
@@ -570,7 +572,7 @@ esac
                 self.assertNotIn("status=PASSED", result.stdout)
                 row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
                 self.assertEqual((self.output / row["report"]).read_text(), xml)
-                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
                 self.assertNotIn("status=PASSED", result.stdout)
                 saved = json.loads(replay_path.read_text())
                 self.assertEqual(saved["certification_status"], "refused")
@@ -708,7 +710,7 @@ esac
                         attempt["executionInfo"]["strategy"] = "unknown-runner"
                 bep.write_text("".join(json.dumps(event) + "\n" for event in events))
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertIn(error, result.stderr)
                 self.assertEqual(proof["execution_status"], "unverified")

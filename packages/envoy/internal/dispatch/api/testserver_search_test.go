@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -9,15 +10,18 @@ import (
 type searchTestOptions struct {
 	searchItemsWorkerRuns bool
 	embedder              embed.Embedder
+	hedgeEmbedder         embed.Embedder
 	searchHedgeAfter      time.Duration
 	searchAddedIssues     bool
 	slotWait              time.Duration
+	embedBudget           time.Duration
+	writeSearchBudget     time.Duration
 	cutStatementBound     time.Duration
 	relatedBound          time.Duration
 }
 
 func searchTestInput(options searchTestOptions) SearchDepsInput {
-	return SearchDepsInput{Embedder: options.embedder, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
+	return SearchDepsInput{Embedder: options.embedder, HedgeEmbedder: options.hedgeEmbedder, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
 }
 
 func searchTestDeps(options searchTestOptions, deps *Deps) {
@@ -27,6 +31,8 @@ func searchTestDeps(options searchTestOptions, deps *Deps) {
 func searchTestServed(options searchTestOptions, served *server) {
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.embedBudget = cmp.Or(options.embedBudget, pastTheRun)
+	served.writeSearchBudget = cmp.Or(options.writeSearchBudget, pastTheRun)
 }
 
 func searchTestRelatedBound(options searchTestOptions, served *server) {

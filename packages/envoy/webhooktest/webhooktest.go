@@ -27,10 +27,11 @@ type CIRecorder = webhook.CIRecorder
 type GitHubOption = webhook.GitHubOption
 
 // WithCICopies forwards to internal/webhook.WithCICopies: on turns on the dedicated CI copy and
-// receipt streams, epoch reads their cached stream identity and refresh runs when a copy's publish
-// fails.
-func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
-	return webhook.WithCICopies(on, epoch, refresh)
+// receipt streams, epoch reads their cached stream identity, and read asks the copy stream's
+// leader for its identity (0 when there is no stream), after each copy's acknowledgement and
+// after a failed copy publish.
+func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
+	return webhook.WithCICopies(on, epoch, read)
 }
 
 // WithStatusApp forwards to internal/webhook.WithStatusApp: the App whose commit statuses the

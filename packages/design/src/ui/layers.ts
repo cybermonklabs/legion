@@ -1,4 +1,11 @@
-import { createContext, type KeyboardEvent, type RefObject, useContext, useRef } from "react";
+import {
+  createContext,
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+  useContext,
+  useRef,
+} from "react";
 
 export type PortalContainer = HTMLElement | ShadowRoot | RefObject<HTMLElement | ShadowRoot | null>;
 
@@ -11,6 +18,7 @@ export function usePopupLayer(container?: PortalContainer | null) {
   return {
     container: container === undefined ? modal?.container : container,
     layer: modal ? "z-(--layer-popup-in-modal)" : "z-(--layer-popup)",
+    zIndex: modal ? "var(--layer-popup-in-modal)" : "var(--layer-popup)",
   };
 }
 
@@ -27,6 +35,23 @@ const PANEL = "[data-anchored-panel]";
 function focused() {
   const active = document.activeElement;
   return active instanceof HTMLElement ? active : null;
+}
+
+export function panelWithin(positioner: Element) {
+  return positioner.querySelector<HTMLElement>(PANEL);
+}
+
+export function isOwnFocusGuard({ currentTarget, target }: FocusEvent<HTMLElement>) {
+  return target.parentElement === currentTarget && target.hasAttribute("data-base-ui-focus-guard");
+}
+
+export function goOnPastStuckGuard(event: FocusEvent<HTMLElement>) {
+  const { currentTarget, target } = event;
+  if (!isOwnFocusGuard(event) || document.activeElement !== target) return;
+  const portal = currentTarget.parentElement?.id;
+  const place = portal && document.querySelector(`[aria-owns="${CSS.escape(portal)}"]`);
+  const next = place ? place.nextElementSibling : null;
+  if (next instanceof HTMLElement && next.hasAttribute("data-base-ui-focus-guard")) next.focus();
 }
 
 function openPanels() {

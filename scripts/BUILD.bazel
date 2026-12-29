@@ -677,6 +677,7 @@ bun_test(
     bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
     data = [
         ":e2e_files",
+        "//packages/dispatch:fake_github_ids",
         "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
@@ -835,6 +836,11 @@ exports_files(
         "e2e/issue-create-receiver.ts",
     ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["e2e/session-path-host.ts"],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 agentsession_controls()  # keep

@@ -34,6 +34,8 @@ function renewing(renewed: () => void): BrokerNatsCredential {
       renewed();
     },
     needsReconnect: () => generation > 1 && !reconnected,
+    asksAgain: () => false,
+    awaitsAdmission: () => generation > 1 && !reconnected,
     tokenGeneration: () => generation,
     tokenSession: () => "ses_a",
     refused: () => undefined,

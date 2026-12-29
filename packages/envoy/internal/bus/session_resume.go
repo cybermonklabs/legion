@@ -77,15 +77,13 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	subject := SessionResumeSubject(sessionID)
-	info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
-	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
-	}
-	if *info.Total == 0 {
-		return 0, false, nil
-	}
-	stored, err := s.client.LastStoredMessage(ctx, subject)
+	return s.resumeFloorBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+}
+
+type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
+
+func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (uint64, bool, error) {
+	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}

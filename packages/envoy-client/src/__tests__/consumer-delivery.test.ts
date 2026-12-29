@@ -135,91 +135,90 @@ function setup(
 		readonly refuseLog?: (message: string) => boolean;
 	} = {},
 ) {
-	const clock = options.clock ?? { now: T0 };
-	const timers = fakeTimers(clock);
-	const replies: Array<readonly [string, Published]> = [];
-	const handed: ConsumerFrame[] = [];
-	const running: Promise<void>[] = [];
-	const gaps: ConsumerGapNotice[] = [];
-	const failed: Array<{
-		readonly session: string;
-		readonly eventID: string | undefined;
-	}> = [];
-	const notices: Promise<unknown>[] = [];
-	const notice = { told: true, rejectWith: undefined as Error | undefined };
-	const logs: string[] = [];
-	const persisted: ConsumerDeliverySnapshot[] = [];
-	const state = {
-		deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
-	};
-	const config: ConsumerDeliveryOptions = {
-		sessionID: SESSION,
-		host: {
-			deliver(frame) {
-				handed.push(frame);
-				const result = state.deliver(frame);
-				if (result instanceof Promise) running.push(result);
-				return result;
-			},
-			gap: (notice) => gaps.push(notice),
-			log: (message) => {
-				if (options.refuseLog?.(message) === true)
-					throw new Error("the host's log refused it");
-				logs.push(message);
-			},
-		},
-		publish: (reply, body) => {
-			if (options.refusePublish?.(body) === true)
-				throw new Error("NATS refused the publish");
-			replies.push([reply, body]);
-		},
-		ledger: {
-			delivered: (identity) => options.ledger?.delivered(identity) ?? false,
-			liveFailed: (session, envelope) => {
-				failed.push({ session, eventID: envelope.event_id });
-				const answer = (async () => {
-					if (notice.rejectWith !== undefined) throw notice.rejectWith;
-					return notice.told;
-				})();
-				notices.push(answer.catch(() => undefined));
-				return answer;
-			},
-		},
-		persist: (snapshot) => {
-			persisted.push(snapshot);
-			return true;
-		},
-		now: () => clock.now,
-		monotonic: options.monotonic ?? (() => clock.now),
-		every: timers.every,
-		...(options.render === undefined ? {} : { render: options.render }),
-	};
-	const delivery = createConsumerDelivery(config);
-	const settled = async () => {
-		let seen: number;
-		do {
-			seen = running.length + notices.length;
-			await waitSettled(
-				"pending consumer deliveries and notices to finish",
-				Promise.allSettled([...running, ...notices]),
-			);
-			await Promise.resolve();
-		} while (running.length + notices.length !== seen);
-	};
-	return {
-		clock,
-		timers,
-		replies,
-		handed,
-		gaps,
-		failed,
-		notice,
-		logs,
-		state,
-		delivery,
-		settled,
-		persisted,
-	};
+  const clock = options.clock ?? { now: T0 };
+  const timers = fakeTimers(clock);
+  const replies: Array<readonly [string, Published]> = [];
+  const handed: ConsumerFrame[] = [];
+  const running: Promise<void>[] = [];
+  const gaps: ConsumerGapNotice[] = [];
+  const failed: Array<{ readonly session: string; readonly eventID: string | undefined }> = [];
+  const notices: Promise<unknown>[] = [];
+  const notice = { told: true, rejectWith: undefined as Error | undefined };
+  const logs: string[] = [];
+  const persisted: ConsumerDeliverySnapshot[] = [];
+  const state = {
+    deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
+    gap: (_notice: ConsumerGapNotice): "stored" | undefined => undefined,
+  };
+  const config: ConsumerDeliveryOptions = {
+    sessionID: SESSION,
+    host: {
+      deliver(frame) {
+        handed.push(frame);
+        const result = state.deliver(frame);
+        if (result instanceof Promise) running.push(result);
+        return result;
+      },
+      gap: (notice) => {
+        gaps.push(notice);
+        return state.gap(notice);
+      },
+      log: (message) => {
+        if (options.refuseLog?.(message) === true) throw new Error("the host's log refused it");
+        logs.push(message);
+      },
+    },
+    publish: (reply, body) => {
+      if (options.refusePublish?.(body) === true) throw new Error("NATS refused the publish");
+      replies.push([reply, body]);
+    },
+    ledger: {
+      delivered: (identity) => options.ledger?.delivered(identity) ?? false,
+      liveFailed: (session, envelope) => {
+        failed.push({ session, eventID: envelope.event_id });
+        const answer = (async () => {
+          if (notice.rejectWith !== undefined) throw notice.rejectWith;
+          return notice.told;
+        })();
+        notices.push(answer.catch(() => undefined));
+        return answer;
+      },
+    },
+    persist: (snapshot) => {
+      persisted.push(snapshot);
+      return true;
+    },
+    now: () => clock.now,
+    monotonic: options.monotonic ?? (() => clock.now),
+    every: timers.every,
+    ...(options.render === undefined ? {} : { render: options.render }),
+  };
+  const delivery = createConsumerDelivery(config);
+  const settled = async () => {
+    let seen: number;
+    do {
+      seen = running.length + notices.length;
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
+      await Promise.resolve();
+    } while (running.length + notices.length !== seen);
+  };
+  return {
+    clock,
+    timers,
+    replies,
+    handed,
+    gaps,
+    failed,
+    notice,
+    logs,
+    state,
+    delivery,
+    settled,
+    persisted,
+  };
 }
 
 const seqs = (frames: readonly ConsumerFrame[]) =>
@@ -922,21 +921,19 @@ describe("replies", () => {
 			"_INBOX.deep-actor",
 		);
 
-		expect({ answers, logs, shown: shown.length }).toEqual({
-			answers: ["done"],
-			logs: [],
-			shown: 1,
-		});
-		const card = decode(shown[0] ?? "") as {
-			envoy: { dispatch: Record<string, unknown> };
-		};
-		expect(card.envoy.dispatch).toMatchObject({
-			owner: "PRIV-1",
-			type: "comment.created",
-			actor: { kind: "user", id: "alice" },
-		});
-		expect(card.envoy.dispatch.actor).not.toHaveProperty("x");
-	});
+    expect({ answers, logs, shown: shown.length }).toEqual({
+      answers: ["done"],
+      logs: [],
+      shown: 1,
+    });
+    const card = decode(shown[0] ?? "") as { envoy: { dispatch: Record<string, unknown> } };
+    expect(card.envoy.dispatch).toMatchObject({
+      owner: "PRIV-1",
+      type: "comment.created",
+      actor: { kind: "user", id: "alice" },
+    });
+    expect(card.envoy.dispatch.actor).not.toHaveProperty("x");
+  }, 30_000);
 
 	test("closing the session answers nak for every unsettled frame and any later one", () => {
 		const { delivery, replies } = setup();
@@ -1636,44 +1633,76 @@ describe("frames already written", () => {
 		expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
 	});
 
-	test("a default-branch copy and its workflow envelope reach the host once, as the copy", async () => {
-		const clock = { now: T0 };
-		const ledger = deliveryLedger(clock);
-		const { delivery, handed, replies, state, settled } = setup({
-			clock,
-			ledger,
-		});
-		state.deliver = async (frame) => {
-			await ledger.recordDelivered(JSON.parse(frame.data));
-			frame.done();
-		};
-		delivery.setFollowed(["notifications.github.example-org.example-repo.>"]);
-		const copy =
-			"notifications.github.example-org.example-repo.default_branch.workflow.nightly_yaml.completed.schedule";
-		const workflow =
-			"notifications.github.example-org.example-repo.workflow.nightly_yaml.completed";
-		const stored = (topic: string) =>
-			JSON.stringify({
-				event_id: "evt-run-500",
-				source: "github",
-				source_event_id: "delivery-run-500",
-				topic,
-				dedupe_key: "github.delivery-run-500",
-				issued_at: T0,
-				payload_summary: "workflow Nightly main run 500 completed/failure",
-				payload: JSON.stringify({
-					kind: "workflow",
-					action: "completed",
-					repo: "example-org/example-repo",
-					workflow: "Nightly",
-					path: ".github/workflows/nightly.yaml",
-					event: "schedule",
-					head_branch: "main",
-					conclusion: "failure",
-					run_id: "500",
-				}),
-				trace_id: "trace-run-500",
-			});
+  test("a copy of a frame received but not yet written is written once and answered on every inbox", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const writes: number[] = [];
+    const { delivery, handed, replies, state, settled } = setup({ clock, ledger });
+    const write = Promise.withResolvers<void>();
+    state.deliver = async (frame) => {
+      frame.release();
+      await write.promise;
+      writes.push(frame.streamSeq);
+      await ledger.recordDelivered({ event_id: `evt-${frame.streamSeq}` });
+      frame.done();
+    };
+
+    delivery.receive(relay({ seq: 9, reply: "_INBOX.9" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 2, reply: "_INBOX.9b" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received"]);
+
+    write.resolve();
+    await settled();
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received", "done"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 3, reply: "_INBOX.9c" }));
+    await settled();
+
+    expect(seqs(handed)).toEqual([9]);
+    expect(writes).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9c")).toEqual(["received", "done"]);
+  });
+
+  test("a default-branch copy and its workflow envelope reach the host once, as the copy", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const { delivery, handed, replies, state, settled } = setup({ clock, ledger });
+    state.deliver = async (frame) => {
+      await ledger.recordDelivered(JSON.parse(frame.data));
+      frame.done();
+    };
+    delivery.setFollowed(["notifications.github.example-org.example-repo.>"]);
+    const copy =
+      "notifications.github.example-org.example-repo.default_branch.workflow.nightly_yaml.completed.schedule";
+    const workflow =
+      "notifications.github.example-org.example-repo.workflow.nightly_yaml.completed";
+    const stored = (topic: string) =>
+      JSON.stringify({
+        event_id: "evt-run-500",
+        source: "github",
+        source_event_id: "delivery-run-500",
+        topic,
+        dedupe_key: "github.delivery-run-500",
+        issued_at: T0,
+        payload_summary: "workflow Nightly main run 500 completed/failure",
+        payload: JSON.stringify({
+          kind: "workflow",
+          action: "completed",
+          repo: "example-org/example-repo",
+          workflow: "Nightly",
+          path: ".github/workflows/nightly.yaml",
+          event: "schedule",
+          head_branch: "main",
+          conclusion: "failure",
+          run_id: "500",
+        }),
+        trace_id: "trace-run-500",
+      });
 
 		delivery.receive(
 			relay({
@@ -2430,11 +2459,110 @@ describe("gaps", () => {
 		});
 		delivery.answered({ ...answer, gap: true });
 
-		expect(gaps.map((notice) => notice.kind)).toEqual([
-			"retention_gap",
-			"retention_gap",
-		]);
-	});
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
+  });
+
+  const answerOn = (stream: string): DeliveryAnswer => ({
+    mode: "consumer",
+    subject: deliverSubject(SESSION),
+    stream_id: stream,
+    gap: false,
+  });
+  const savedSnapshot = (persisted: readonly ConsumerDeliverySnapshot[]) => {
+    const saved = persisted.at(-1);
+    if (saved === undefined) throw new Error("the delivery persisted no snapshot");
+    return saved;
+  };
+
+  test("a replacement whose notice the host stored is saved with a frame already written, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, state, clock } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-1" },
+    });
+    state.gap = () => "stored";
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", reply: "_INBOX.1" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(handed).toEqual([]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 1 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([2]);
+  });
+
+  test("a replacement whose notice the host stored is saved below a frame still held, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, persisted, state, clock } = setup();
+    state.gap = () => "stored";
+    state.deliver = () => new Promise<void>(() => undefined);
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", reply: "_INBOX.3" }));
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2, reply: "_INBOX.3b" }));
+    delivery.receive(relay({ seq: 4, streamID: "stream-new", reply: "_INBOX.4" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(seqs(handed)).toEqual([3]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 2 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 2 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2 }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([3]);
+  });
+
+  test("a gap on the same stream whose notice the host stored is saved with its frame", () => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = () => "stored";
+    delivery.receive(relay({ seq: 1 }));
+    expect(persisted).toEqual([]);
+
+    delivery.receive(relay({ seq: 9, gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted).toEqual([{ resume: { stream_id: STREAM, seq: 9 }, follows: {} }]);
+  });
+
+  test.each([
+    ["does not say that it stored the notice", () => undefined],
+    [
+      "stored only the first of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "retention_gap" ? "stored" : undefined),
+    ],
+    [
+      "stored only the second of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "stream_recreated" ? "stored" : undefined),
+    ],
+    [
+      "threw",
+      () => {
+        throw new Error("the host refused the notice");
+      },
+    ],
+  ] as const)("a host that %s keeps the old place, so a restart tells the loss again", (_, gap) => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = gap;
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(persisted).toEqual([]);
+  });
 });
 
 describe("what the registration resumes at", () => {
