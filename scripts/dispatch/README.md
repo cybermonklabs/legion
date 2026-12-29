@@ -104,6 +104,8 @@ reads or writes no table.
   `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
   required, and `--sessions-now` from the time of the count, without which no session counts as
   live. Each repeats, one file for each hub.
+- For direct posts, `--sessions-saved`: the same list, saved at any other time, such as once a day.
+  It repeats too. The more often a list is saved, the fewer posts have a plugin that is not known.
 
 ```bash
 # One working day before the release.
@@ -112,5 +114,6 @@ bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --d
 # After the release, beside the last working day before it.
 bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
   --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
-  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json \
+  --sessions-saved 2026-12-28-hub-a.json --sessions-saved 2026-12-29-hub-a.json
 ```

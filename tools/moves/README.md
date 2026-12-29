@@ -121,17 +121,8 @@ A verification run must supply all of them and have no FAIL or SKIP.
 
 ### Native clock proof
 
-The action, `//tools/moves/cmd/legion-carry:native_clock_carried` (`NativeClockCarry`), runs `TestNativeClockCarry` with the tree's own Bazel.
-
-The small test `:native_clock_test` reads what the action wrote.
-
-When the carry's output changes, pin again:
-
-```bash
-tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n>
-```
-
-It builds the action, pushes the two commits under the tag, and writes their pins into `native_clock_carried.bzl` and the derived targets and the parts the build test leaves out into `native_clock_targets.bzl`.
+The native clock proof carries a whole tree of this repository with `bazel_format` and compiles the result in main's graph.
+[The sealed Bazel of CI's map proofs](sealed-bazel.md#native-clock-proof) says how it works, which edits its compatibility patch may hold and how to pin its tree again.
 
 ## Make a move
 

@@ -1,0 +1,15 @@
+# nats-session-path-mover-granted-at-the-hub: a session-move entry gets the capture reader's grant, so the hub admits a kind that has no rights there.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionMoveEntryIsRefusedAtTheHub
+# must fail: TestTheMoveToolCannotConnectToTheHub
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -170,7 +170,7 @@
+ 		return natsgrant.ConsumerAge()
+ 	case config.NATSConsumerDrill:
+ 		return natsgrant.ConsumerDrill()
+-	case config.NATSCaptureRead:
++	case config.NATSCaptureRead, config.NATSSessionMove:
+ 		return natsgrant.CaptureRead()
+ 	case config.NATSProbe:
+ 		return natsgrant.HoldProbe()

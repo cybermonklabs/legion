@@ -1,0 +1,13 @@
+# nats-session-path-client-admission-untold: the token client does not learn of an admission.
+# package: ./natscred/
+# must fail: TestAnAdmissionEndsTheNamingOfReplacedSessions
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -129,7 +129,6 @@
+ 	c.mu.Lock()
+ 	c.refusals = sessionRefusals{}
+ 	c.mu.Unlock()
+-	c.admitted()
+ }
+ 
+ func (c *sessionCredential) Failed(err error) {
