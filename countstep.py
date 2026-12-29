@@ -1,8 +1,9 @@
-"""countstep.py <dsn> <port> <zzcount> <targets.json or own> <number of requests> <capture file>: the task counts that a generated database lacks, written by the server's own code, with every request answered as before.
+"""countstep.py <dsn> <port> <zzcount> <targets.json or own> <number of requests> <capture file> <reader>: the task counts that a generated database lacks, written by the server's own code, with every request answered as before.
 It fails closed: before it writes, the requests are the number wanted, all different and each a 200, and a dry run of the same transaction has passed. After the commit, any error, timeout, signal or other answer takes the counts back,
 from the capture of every count and stamp, which was in the file and in this output before anything was written. The step then ends as failed, whatever the way back gives."""
+# <reader> is the second counter, zz-task-counts: it only reads, and where it does not agree the counts are taken back too.
 import base64, datetime, gzip, hashlib, json, os, signal, subprocess, sys, urllib.parse as u, urllib.request as r
-dsn, port, tool, source, wanted, file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
+dsn, port, tool, source, wanted, file, reader = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6], sys.argv[7]
 def fail(why): print('STEP FAIL:', why, flush=True); sys.exit(1)
 def psql(*a):
     d = subprocess.run(['psql', dsn, '-XAtq', '-F', '|', '-v', 'ON_ERROR_STOP=1', *a], capture_output=True, text=True)
@@ -20,6 +21,9 @@ def own():
     cuts = [(new - (new - old) * f).strftime('%Y-%m-%dT%H:%M:%S.%fZ') for f in (0.001, 0.03, 0.4, 0.75)]
     asks = [f'/api/v1/issues?{k}&as_of={u.quote(c)}' for c in cuts for k in ('limit=50', 'limit=250', f'project={project}&limit=250', f'project={project}&open=true&limit=250', 'priority=none&limit=250', f'project={project}&status=in_progress')]
     return asks + [f'/api/v1/issues/{k}?as_of={u.quote(c)}' for c in cuts for k in psql('-c', f"select key from public.issues where created_at <= '{c}' order by md5(key) limit 12").splitlines()]
+def agrees():
+    d = subprocess.run([reader, '-dsn', dsn, '-stored'], capture_output=True, text=True); print('\n'.join('STEP ' + l for l in (d.stdout + d.stderr).strip().splitlines()), flush=True)
+    return d.returncode == 0
 def bad(held): return [(a[:100], v[0]) for a, v in held.items() if v[0] != 200 or not v[1]]
 def stop(n, _): raise RuntimeError(f'signal {n}')
 for n in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(n, stop)
@@ -44,6 +48,7 @@ try:
         if bad(now): why = f'{len(bad(now))} requests give no 200 after it: {bad(now)[:3]}'
         elif unlike: why = f'{len(unlike)} of {wanted} answers differ: {unlike[:3]}'
         elif not count('check'): why = 'the check after the commit failed'
+        elif not agrees(): why = 'the second reader does not agree'
 except BaseException as e: why = f'{type(e).__name__}: {e}'
 if not why: print(f'STEP PASS: {wanted} of {wanted} answers the same bytes, each a 200 before and after', flush=True); sys.exit(0)
 for n in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(n, signal.SIG_IGN)
