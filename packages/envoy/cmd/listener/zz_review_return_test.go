@@ -43,3 +43,21 @@ func TestZZReviewAReturnOnACopyFromBeforeTheSessionFollowedATopic(t *testing.T) 
 		})
 	}
 }
+
+func TestZZReviewAControllerBackWithNoPlaceIsShownItsNotice(t *testing.T) {
+	t.Parallel()
+	const sessionID, role, lane = "ses_zz_controller", "legion-ACME-controller", "notifications.legion.ACME.controller"
+	rig := newSessionConsumerRig(t)
+	claimRoles(t, rig.harness.registry, sessionID, role)
+	fields := map[string]any{"topics": []string{lane}}
+	rig.register(t, sessionID, fields)
+	removeConsumerAsTheServerDoes(t, rig, sessionID)
+	notice := rig.store(t, lane)
+	own := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	rig.register(t, sessionID, fields)
+	start := rig.startSeq(t, sessionID)
+	t.Logf("notice at %d, own message at %d, consumer starts at %d with the filter %v", notice, own, start, rig.filters(t, sessionID))
+	if start > notice {
+		t.Fatalf("the consumer starts at %d, past the unread notice at %d on the lane that the session holds", start, notice)
+	}
+}
