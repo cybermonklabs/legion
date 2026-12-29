@@ -317,6 +317,7 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         beside: None,
         time_ms: None,
         carry_runs: 0,
+        writes: Vec::new(),
     }
 }
 

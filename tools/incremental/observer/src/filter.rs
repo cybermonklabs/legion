@@ -10,7 +10,7 @@ pub const RET_TRACE: u32 = 0x7ff0_0000;
 pub const RET_ALLOW: u32 = 0x7fff_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
 pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
-const ARCH_X86_64: u32 = 0xc000_003e;
+pub const ARCH_X86_64: u32 = 0xc000_003e;
 const X32_BIT: u32 = 0x4000_0000;
 
 #[rustfmt::skip]
@@ -163,8 +163,8 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
-    // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet, but none
-    // that a tracer watches. Without a new handler it only asks for the one that is there.
+    // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet
+    // ([`crate::guard`]), but none that a tracer watches. Without a new handler it only asks for the one that is there.
     if stop == RET_USER_NOTIF {
         let mut body = vec![i(LD, 0, 0, 16)];
         let to_go = |at: usize| (OF_A_FAULT.len() - at + 3) as u8;
@@ -207,7 +207,6 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     Filter(p)
 }
 
-#[cfg(test)]
 impl Filter {
     /// What the program answers for one call.
     pub fn answer(&self, nr: u32, arch: u32, args: [u64; 6]) -> u32 {

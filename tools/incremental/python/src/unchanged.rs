@@ -13,7 +13,7 @@ use incremental::engine::Engine;
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Do, Given, Handed, Question};
 use incremental::plugin::{Event, Plugin};
-use incremental::store::{Maker, Store, key_in};
+use incremental::store::{Maker, Store, key_for_look, key_in};
 use incremental::world::World;
 use incremental::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -178,7 +178,8 @@ pub fn unchanged(path: &Path, same: &[String], key: Option<Key>) -> Result<Optio
     if !note.store.is_dir() {
         return Ok(None);
     }
-    let key = key.map_or_else(|| key_in(&note.store), Ok)?;
+    // A look: a store whose key is gone holds nothing that the key of a run could tell, and none is made here.
+    let key = key.map_or_else(|| key_for_look(&note.store), Ok)?;
     if note.same != digest_of(same, &key) {
         return Ok(None);
     }

@@ -46,6 +46,8 @@ Four questions exist for every language:
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
   Use this if running a unit decides which units there are or what they need.
+  A unit that has no result yet can say where its run writes, as its outputs are named: `"writes": ["out/new.txt"]`.
+  A status then says that a unit that read there, and that nothing orders after it, waits for it; without `writes`, nobody waits for a unit that never ran.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
   A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
@@ -70,12 +72,35 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `link`, `dir`, `dir_without`, `others_in`, `tree`, `may`, `variable`, `variables`, `arguments`, `program`, `host` and `output`.
-Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if its owner may execute it.
-It says nothing of the other rights, the owner or the times of the file.
+The engine itself answers these questions.
+Any of them can also be `null`, and every one about a path is `false` where nothing is there, `not readable` where this user may not look, and `no directory` where the path leads through a file.
+
+- `{"file": "data.txt"}`: the SHA-256 of the content in hex, with ` x` after it if its owner may execute the file; for anything but a regular file, what it is, such as `directory`.
+- `{"link": "data.txt"}`: `link` and where the link at this path leads, or what else is there, such as `file`.
+- `{"dir": "lib"}`: a digest of the names in a directory, and of what each is, such as a file.
+- `{"dir_without": ["lib", ["made.txt"]]}`: the same without these names.
+- `{"others_in": ["lib", ["made.txt"]]}`: the same, and where nothing is at the path, the answer for an empty directory.
+- `{"tree": "lib"}`: a digest of all that is below a directory; `null` where a part of it can't be read.
+- `{"may": ["data.txt", "write"]}`: may this user `read`, `write` or `run` it? `yes`, `no`, `nobody may` (it can't be changed) or `nobody may there` (the file system is read-only).
+- `{"variable": "LANG"}`: a digest of the value of an environment variable; `false` where it is not set.
+- `{"variables": null}`: the names of all variables that your program has.
+- `{"arguments": null}`: a digest of the arguments that your program has.
+- `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
+- `{"on_path": "cc"}`: the path of that file alone.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`.
+- `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
+- `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
+- `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
+- `{"made": null}` and `{"load": "project"}`: all that the units of this run made, and all that your load of the project read; name them only among what an answer rests on.
+
+The answer for a file says nothing of the other rights, the owner or the times of the file.
 If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
-The other two words are `read` and `run`; for a directory they mean to list it and to go through it.
+For a directory, `read` means to list it, `write` to change the names in it, and `run` to go through it.
 The kernel answers `may`, so root gets `yes` whatever the mode is.
+A plug-in that asks `may` only after its run gets what is so then.
+So where a right went or came while the unit ran, the engine takes the record as not complete, and the unit runs again.
+A plug-in that gives its own answer has to give the one from the moment of the use.
+A right to a directory that was gone for a while and is back, with a new name in the directory after that, is not seen.
 If a unit depends on the owner or the times, ask a question of your own.
 `dir_without` and `others_in` both give the names in a directory without some that you name.
 They differ where the directory is not there: `dir_without` says so, and `others_in` says that there are no other names.
@@ -193,7 +218,13 @@ Use them only if the new result is the same as one from nothing.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
 
-An output that is a symbolic link is kept as what it points to.
+An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
+A link in a directory that is an output is kept the same way.
+Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
+Not where the link leads into another output of the same unit, which comes back with it.
+A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
+Whoever reads through a link has a question of its own about the path that it read by.
+A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
@@ -423,6 +454,9 @@ The store is a directory.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
+Another mode, owner or access list moves the time.
+One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.

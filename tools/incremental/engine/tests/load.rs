@@ -256,15 +256,17 @@ fn what_the_recorder_cannot_see_at_a_path_that_the_load_leaves_out_does_not_coun
     }
 }
 
-/// `/proc/stat` is another one at each look. A client that accepts that by its name accepts it for the load as well.
+/// The kernel's `random/uuid` is another one at each look. A client that accepts that by its name accepts it for the load as well.
 #[test]
 fn a_change_that_the_client_accepts_is_no_reason_against_the_load() {
     let project = Project::new(&[("a", "one")]);
-    project.scratch.write("gap.txt", "/proc/stat");
-    let space = ["--accept", "host: /proc/stat"];
+    project.scratch.write("gap.txt", "/proc/sys/kernel/random/uuid");
+    let space = ["--accept", "host: /proc/sys/kernel/random/uuid"];
     let not_accepted = project.run_with(&space);
-    assert!(not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/stat"));
-    let accepts = [&space[..], &["--accept", "moved: /proc/stat"]].concat();
+    assert!(
+        not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/sys/kernel/random/uuid")
+    );
+    let accepts = [&space[..], &["--accept", "moved: /proc/sys/kernel/random/uuid"]].concat();
     for _ in 0..2 {
         let said = project.run_with(&accepts);
         assert!(!said.errors.contains("load: "), "{}", said.errors);

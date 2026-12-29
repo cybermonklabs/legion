@@ -30,19 +30,20 @@ struct Info {
     pad2: u32,
 }
 
-/// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second.
-fn stopped_call(tid: i32) -> Option<Call> {
+/// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second. The error is ESRCH where
+/// the thread is no longer stopped, and that only its death does.
+fn stopped_call(tid: i32) -> Result<Call> {
     let mut info = Info::default();
     if unsafe { ptrace(GET_SYSCALL_INFO as _, tid, size_of::<Info>(), &raw mut info) } > 0 {
-        return Some(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
+        return Ok(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
     }
     let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
     if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
-        return None;
+        return Err(Error::last_os_error());
     }
     let arch = if regs.cs == 0x33 { 0xc000_003e } else { 0 };
     let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
-    Some(Call { tid, nr: regs.orig_rax as i32, arch, args })
+    Ok(Call { tid, nr: regs.orig_rax as i32, arch, args })
 }
 
 /// Serves the stops of this process and of all that it starts. The thread gives how the first process ended, and whether
@@ -89,8 +90,10 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
         let (mut how, mut deliver) = (PTRACE_CONT, 0);
         match event {
             EVENT_SECCOMP => match stopped_call(tid) {
-                Some(call) => drop(world.take(&call)),
-                None => world.blind("a stopped call could not be read".to_owned()),
+                Ok(call) => world.take(&call),
+                // The kernel skips the call of a thread that is killed while it is stopped at it.
+                Err(error) if error.raw_os_error() == Some(ESRCH) => {}
+                Err(_) => world.blind("a stopped call could not be read".to_owned()),
             },
             EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
             0 => deliver = signal,

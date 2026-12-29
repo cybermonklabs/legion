@@ -11,6 +11,11 @@ const PRIORITY: &str = "process: it asks for the priority of another process";
 /// The question where it asks for its own.
 const NICE: &str = r#"{"host":"nice"}"#;
 
+/// Reads twice what tells how it is at this moment, with other numbers each time.
+const OF_THE_MOMENT: &str = "for n in 1 2; do for one in meminfo cpuinfo stat uptime loadavg vmstat diskstats interrupts \
+    softirqs pressure/cpu; do cat /proc/$one > /dev/null 2>&1; done; \
+    cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/cpu.stat > /dev/null 2>&1; sleep 0.1; done; true";
+
 /// Another process has a lock on `l`.
 fn held(d: &std::path::Path) {
     let lock = fs::File::create(d.join("l")).unwrap();
@@ -20,11 +25,6 @@ fn held(d: &std::path::Path) {
 
 /// The number of SIGALRM.
 const ALARM: &str = "14";
-
-/// What the record says where a signal ended a call for good.
-fn ended() -> Want {
-    gap("signal: one ended a call")
-}
 
 /// The number of a process that has ended, and that nobody else has.
 fn dead() -> String {
@@ -114,6 +114,10 @@ pub fn cases() -> Vec<Case> {
         )
         .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
         sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
+        sh("what the machine does now", OF_THE_MOMENT, Want::Same),
+        has(sh("the memory in a file", "cat /proc/meminfo", Want::Same), r#"{"host":"memory"}"#),
+        has(sh("the processors in a file", "cat /proc/cpuinfo", Want::Same), r#"{"host":"processors"}"#),
+        has(sh("the work of the processors", "cat /proc/stat", Want::Same), r#"{"host":"processors"}"#),
         // What a path says by its form.
         sh("a link with a slash after it", "stat -c %F l/", changed("file l"))
             .setup(both(file("s/a", "old"), link("l", "s")))
@@ -122,11 +126,10 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0", ALARM], ended()).only_by("notify"),
-        odd("a signal that ended the last call", &["ended", "0", ALARM, "exit_group"], ended()).only_by("notify"),
-        odd("a signal that ended the last call of a thread", &["ended", "0", ALARM, "exit"], ended()).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart", ALARM], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0", ALARM], Want::Same).only_by("trace"),
+        odd("a signal at a call", &["ended", "0", ALARM], Want::Same),
+        odd("a signal at the last call", &["ended", "0", ALARM, "exit_group"], Want::Same),
+        odd("a signal at the last call of a thread", &["ended", "0", ALARM, "exit"], Want::Same),
+        odd("a signal after which the kernel makes the call again", &["ended", "restart", ALARM], Want::Same),
         odd(
             "the same below a program that has a handler and waits",
             &["waits", super::ODD, "ended", "restart", ALARM, "later"],
@@ -169,10 +172,6 @@ pub fn cases() -> Vec<Case> {
     }
     for line in ["cat /proc/self/stat > /dev/null", "cat /proc/self/sched > /dev/null 2>&1; true"] {
         all.push(has(sh("its own priority in /proc", line, Want::Same), NICE));
-    }
-    // SIGHUP, SIGINT, SIGTERM, and one that only programs use.
-    for signal in ["1", "2", "15", "40"] {
-        all.push(odd("another signal that ended a call", &["ended", "0", signal], ended()).only_by("notify"));
     }
     for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
         all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));

@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 /// The files of each form.
-fn fresh(d: &Path) {
+pub(super) fn fresh(d: &Path) {
     empty(d);
     for dir in ["s/empty", "s/full/below", "t"] {
         fs::create_dir_all(d.join(dir)).unwrap();
@@ -23,9 +23,9 @@ fn fresh(d: &Path) {
 
 /// The mode of what has the right, with it and without it. The one without gives it to all others, so the bits alone do not
 /// say who may.
-const WRITE: (u32, u32) = (0o755, 0o577);
-const RUN: (u32, u32) = (0o755, 0o677);
-const READ: (u32, u32) = (0o755, 0o377);
+pub(super) const WRITE: (u32, u32) = (0o755, 0o577);
+pub(super) const RUN: (u32, u32) = (0o755, 0o677);
+pub(super) const READ: (u32, u32) = (0o755, 0o377);
 
 /// One way to use a right: it is taken away, and it was missing and is given.
 fn way(name: &'static str, words: &[&str], at: &'static str, modes: (u32, u32), says: &str) -> [Form; 2] {
@@ -36,7 +36,15 @@ fn way(name: &'static str, words: &[&str], at: &'static str, modes: (u32, u32), 
                 mode(d, at, to);
             }
         };
-        odd(name, words, Must::Run(says.to_owned())).ready(set(before)).change(set(after))
+        odd(name, words, Must::Run(says.to_owned()))
+            .ready(set(before))
+            .change(set(after))
+            // A form that moves it away is another one at its second run.
+            .in_place(move |d| {
+                if d.join(at).exists() {
+                    mode(d, at, after)
+                }
+            })
     })
 }
 

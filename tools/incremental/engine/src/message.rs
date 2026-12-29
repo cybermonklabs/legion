@@ -145,7 +145,7 @@ pub enum Question {
     /// record of each run that it watched, except where the client accepts the word of the plug-in.
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
-    /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
+    /// (the kernel), `cpus` (how many the process may use), `processors` (which the machine has), `memory` (how much it is given), `identity` (its user, its groups
     /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
     /// network). The engine answers it.
     Host(String),
@@ -243,6 +243,12 @@ pub struct Unit {
     /// it rests on what the run of its record asked.
     #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
     pub carry_runs: usize,
+    /// The paths, as an output's are given, at which a run of it writes, where the plug-in knows them before it has a
+    /// result, as for a unit that is new. Once it has one, the outputs of its results say where it writes. A status says
+    /// that a unit that holds and that read at such a path waits for it, as nothing orders the two in the run. Without them
+    /// nobody waits for a unit without a result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.
@@ -803,4 +809,30 @@ fn is_false(value: &bool) -> bool {
 
 fn is_zero(value: &usize) -> bool {
     *value == 0
+}
+
+#[cfg(test)]
+mod tests {
+    /// The author of a plug-in learns the forms of questions from the README alone.
+    #[test]
+    fn the_readme_names_each_form_of_a_question() {
+        let (source, readme) = (include_str!("message.rs"), include_str!("../README.md"));
+        let forms = source.split_once("pub enum Question {").and_then(|(_, rest)| rest.split_once("\n}")).unwrap().0;
+        let names: Vec<String> = forms
+            .lines()
+            .filter_map(|line| {
+                line.trim().split_once('(').filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic()))
+            })
+            .map(|(name, _)| {
+                let words = name.char_indices().map(|(at, letter)| match letter {
+                    'A'..='Z' if at > 0 => format!("_{}", letter.to_ascii_lowercase()),
+                    _ => letter.to_ascii_lowercase().to_string(),
+                });
+                words.collect()
+            })
+            .collect();
+        assert!(names.len() >= 22 && names.contains(&"dir_without".to_owned()), "{names:?}");
+        let lacks: Vec<_> = names.iter().filter(|name| !readme.contains(&format!("`{{\"{name}\": "))).collect();
+        assert!(lacks.is_empty(), "the README does not name {lacks:?}");
+    }
 }

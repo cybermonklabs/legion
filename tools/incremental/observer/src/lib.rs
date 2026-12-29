@@ -15,6 +15,7 @@ pub mod answer;
 mod cache;
 mod child;
 mod filter;
+mod guard;
 mod mem;
 mod net;
 mod notify;
@@ -259,7 +260,9 @@ pub fn start(
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
     let watching = if way == Way::Notify {
-        let keeper = child::Keeper::new(filter::build(filter::RET_USER_NOTIF, &settings.blind))?;
+        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
+        let keeper = child::Keeper::new(filter())?;
+        let _ = world.guard.set(guard::Guard::new(filter()));
         Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
     } else {
         None
