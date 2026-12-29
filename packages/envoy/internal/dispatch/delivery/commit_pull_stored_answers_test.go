@@ -399,6 +399,7 @@ func TestARequestTheTransportSendsAgainTakesAPermitForEachSend(t *testing.T) {
 func TestReadsSharingARefusedCommitReadAreBothPaced(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "GDGT", "Gadgets", gadgetsRepo)
 	const number = 62
 	const before = "5555555555555555555555555555555555555555"
 	fake := newFakeGitHub(t)
