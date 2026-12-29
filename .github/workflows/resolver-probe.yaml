@@ -102,11 +102,13 @@ jobs:
           run_phase "probe-resolver"
           restore
 
-          echo "## Resolver probe" >> "$GITHUB_STEP_SUMMARY"
-          echo "Target: \`$TARGET\`" >> "$GITHUB_STEP_SUMMARY"
-          sed 's/^/- /' /tmp/resolver-probe-summary >> "$GITHUB_STEP_SUMMARY"
-          echo "A pair of passes is evidence for this target and these two resolver files, and for nothing wider." >> "$GITHUB_STEP_SUMMARY"
-          echo "Read the two sandbox-side digests above: where they are equal, the runs did not differ in what this probe varies, and the pair says nothing." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## Resolver probe"
+            echo "Target: \`$TARGET\`"
+            sed 's/^/- /' /tmp/resolver-probe-summary
+            echo "A pair of passes is evidence for this target and these two resolver files, and for nothing wider."
+            echo "Read the two sandbox-side digests above: where they are equal, the runs did not differ in what this probe varies, and the pair says nothing."
+          } >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/resolver-probe-summary
           ! grep -q '=[1-9]' /tmp/resolver-probe-summary
         env:
