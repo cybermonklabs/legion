@@ -65,9 +65,9 @@ if 'checks' not in have:
     done('checks')
 if 'inbox' not in have:
     # production's one read of an Inbox at a past time had 60,588 bytes
-    who = 'fixture-inbox@example.test'; asker = '{"kind":"session","id":"fixture-agent"}'
-    sql("begin", "set local session_replication_role = replica", f"""with least as (select project_key from public.issues where created_at < {old} group by 1 order by count(*), 1 limit 1), place as (select array_agg(key order by created_at) as keys from (select key, created_at from public.issues where project_key = (select project_key from least) and created_at < {old} - interval '3 days' order by created_at limit 40) i),
-        ask as (select gen_random_uuid() as id, gen_random_uuid() as reply, g, place.keys[1 + g % cardinality(place.keys)] as issue, {old} - interval '1 day' + g * interval '1 minute' as at, '{asker}'::jsonb as author, {words("'question' || g", 600)} as question, {words("'reply' || g", 500)} as body from place, generate_series(1, 26) g),
+    who = 'fixture-inbox-2@example.test'; asker = '{"kind":"session","id":"fixture-agent"}'
+    sql("begin", "set local session_replication_role = replica", f"""with stays as (select key, project_key, created_at from public.issues i where closed_at is null and created_at < {old} - interval '3 days' and not exists (select from public.events e where e.issue_key = i.key and e.payload->>'closed_at' is not null)), least as (select project_key from stays group by 1 order by count(*), 1 limit 1), place as (select array_agg(key order by created_at) as keys from (select key, created_at from stays where project_key = (select project_key from least) order by created_at limit 40) i),
+        ask as (select gen_random_uuid() as id, gen_random_uuid() as reply, g, place.keys[1 + g % cardinality(place.keys)] as issue, {old} - interval '1 day' + g * interval '1 minute' as at, '{asker}'::jsonb as author, {words("'question' || g", 600)} as question, {words("'reply' || g", 500)} as body from place, generate_series(1, 21) g),
         opened as (insert into public.asks (id, issue_key, author, question, created_at, state, asked_of) select id, issue, author, question, at, 'open', '{who}' from ask),
         replied as (insert into public.comments (id, issue_key, author, body, created_at, ask_id) select reply, issue, author, body, at + interval '1 second', id from ask)
         insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, published_at)
@@ -79,7 +79,7 @@ if 'inbox' not in have:
     for name, at in times.items():
         answer = fetched('/api/v2/me/inbox', at, who); held = json.loads(answer).get('items', []); seen[name] = (len(answer), len(held), sum(len((i['ask'].get('thread') or {}).get('replies') or []) for i in held))
     print(f'FIXTURE inbox of {who}: bytes, asks, replies {seen}')
-    if any(v[1:] != (26, 26) for v in seen.values()): sys.exit('PROVES NOTHING: the Inbox is not whole')
+    if any(v[1:] != (21, 21) for v in seen.values()): sys.exit('PROVES NOTHING: the Inbox is not whole')
     done('inbox')
 if 'slow ask' in have or int(sql('select count(*) from corpus.thread_was')[0][0]) > 100: print('FIXTURE the slow ask stands already'); sys.exit(0)
 asks = sql(f"""select a.issue_key, a.id::text, a.created_at::text from public.asks a where a.issue_key is not null and a.created_at < to_timestamp({cut})

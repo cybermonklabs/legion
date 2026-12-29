@@ -30,7 +30,7 @@ session = f"select session_id, count(*) from (select session_id from comment_del
 comment = picked(f"select c.id::text, length(c.body) from comments c where c.deleted_at is null and c.created_at <= {OLD}", f"select c.reply_to::text, count(*) from comments c join comments o on o.id = c.reply_to and o.created_at <= {OLD} and o.deleted_at is null group by 1")
 checked = picked(f"select a.issue_key, a.slug, {latest} from artifacts a where a.role = 'verification' and {docs}")
 inbox = picked(f"""select coalesce(a.asked_of, i.assignee, p.default_assignee), count(*) from asks a left join issues i on i.key = a.issue_key left join artifacts d on d.id = a.artifact_id join projects p on p.key = coalesce(i.project_key, d.project_key)
-    where a.state = 'open' and a.created_at <= {OLD} group by 1""", f"select asked_of, count(*) from asks where asked_of like 'fixture-inbox@%' and created_at <= {OLD} group by 1")
+    where a.state = 'open' and a.created_at <= {OLD} group by 1""", f"select asked_of, count(*) from asks where asked_of = 'fixture-inbox-2@example.test' and created_at <= {OLD} group by 1")
 ROUTES = [
     ('/api/v1/issues/{key}/events', 'as_of=set', issues, lambda k: f'/api/v1/issues/{q(k)}/events'),
     ('/api/v1/issues/{key}', 'as_of=set;referenced_by_count=none', issues, lambda k: f'/api/v1/issues/{q(k)}?referenced_by_count=none'),
