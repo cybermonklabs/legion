@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `consumernames.SessionBucketConfig`, and so `CreateSessionBucket`, now gives the session
+  consumers' bucket `envoy_session_consumers` a byte limit: the one that the topology table records
+  for it (`topology.SessionConsumersInput`), 64 MiB while that input's count is owed. The bucket
+  had none. A create needs that much room in the server's file store for each copy. Over a
+  bucket that already exists without a limit, the create answers `jetstream.ErrBucketExists`.
+time: 2026-12-29T01:30:00Z
+custom:
+  Issue: INFRA-7052
