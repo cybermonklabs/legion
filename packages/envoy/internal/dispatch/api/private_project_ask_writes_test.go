@@ -90,6 +90,8 @@ func askWrites() []askWrite {
 		{route: "POST /api/v1/issues/{key}/comments", path: "/api/v1/issues/{key}/comments", body: comment},
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: reply},
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: comment},
+		{route: "POST /api/v2/issues/{key}/notice-comments", path: "/api/v2/issues/{key}/notice-comments",
+			body: `{"body":"A notice on the ask's issue.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
@@ -111,7 +113,10 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 		return func(r *http.Request) { r.Header.Set("X-Dispatch-User", login) }
 	}
 	return []askCaller{
-		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson)},
+		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson),
+			refuses: map[string]apicode.Code{
+				"POST /api/v2/issues/{key}/notice-comments": apicode.NoticeDaemonRequired,
+			}},
 		{name: "by a broker token naming the private project", hidden: rig.presenting(t, rig.namingTokenOf(unlistedPerson)),
 			control: rig.presenting(t, rig.namingTokenOf(listedPerson)), refuses: map[string]apicode.Code{
 				"PATCH /api/v1/asks/{id}":                         apicode.NotAuthor,
@@ -120,6 +125,7 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 				"DELETE /api/v1/asks/{id}/followers/{session_id}": apicode.FollowerForbidden,
 				"PUT /api/v2/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,
 				"DELETE /api/v2/asks/{id}/followers/{session_id}": apicode.FollowerForbidden,
+				"POST /api/v2/issues/{key}/notice-comments":       apicode.NoticeDaemonRequired,
 			}},
 	}
 }
@@ -266,7 +272,7 @@ func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code api
 
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(route.Caller.scopes()) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
+	return len(callerRuleScopes(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {

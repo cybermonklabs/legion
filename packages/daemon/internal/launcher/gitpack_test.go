@@ -1225,6 +1225,9 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	tables := fixturegit.ReftableTables(t)
 	realGit := fixturegit.CompiledGit(t)
+	template := newPackClone(t)
+	template.writeRefs(keepRefs("k", 64)...)
+	template.splitObjects()
 	for _, path := range fixturegit.GitLayout {
 		for _, redirect := range path.Redirects() {
 			refusal := refusalOf(path, redirect)
@@ -1232,9 +1235,7 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 			clocked := refusal != gitRuns || slices.Contains(gitWaits, row) || slices.Contains(versionWaits, row)
 			t.Run(path.Label()+", "+redirect.String(), func(t *testing.T) {
 				t.Parallel()
-				c := newPackClone(t)
-				c.writeRefs(keepRefs("k", 64)...)
-				c.splitObjects()
+				c := template.copyForRow(t)
 				git, started := recordingRealGit(t, realGit)
 				log := &lockedBuffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
@@ -1601,11 +1602,7 @@ type packMarker struct {
 	line string
 }
 
-// markedCopy gives a row its own copy of the clone c, with the packed-refs.new that fails every pack
-// and the markers. Building the clone takes about 18 git and jj commands, which over this test's
-// rows fill its shard's time, so each row copies one clone that the test built once. The copy's
-// pointers name the copy, in the form newLockCloneUnder writes; a relative .jj/repo already does.
-func (c *packClone) markedCopy(t *testing.T) (*packClone, []packMarker) {
+func (c *packClone) copyForRow(t *testing.T) *packClone {
 	t.Helper()
 	root := namespaceScratch(t, "")
 	rebased := func(path string) string {
@@ -1630,10 +1627,15 @@ func (c *packClone) markedCopy(t *testing.T) (*packClone, []packMarker) {
 	}
 	run := c.run
 	run.TB = t
-	p := &packClone{
+	return &packClone{
 		jjClone: &jjClone{lockClone: copied, run: run},
 		commit:  c.commit, cover: coverUnder(t, filepath.Join(root, "cover")), objects: c.objects,
 	}
+}
+
+func (c *packClone) markedCopy(t *testing.T) (*packClone, []packMarker) {
+	t.Helper()
+	p := c.copyForRow(t)
 	p.lock("packed-refs.new", "", 0)
 	return p, writePackMarkers(t, p)
 }

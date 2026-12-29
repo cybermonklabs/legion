@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: model.Comment{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadDeletedComment,
 		Refusals: documentRefusals(

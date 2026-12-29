@@ -1,4 +1,3 @@
-import { StringCodec } from "nats"
 import { dialChannelNats } from "../src/channel-connection"
 
 const { NATS_TEST_URL: url, NATS_TEST_SEED: seed } = process.env
@@ -18,12 +17,12 @@ try {
   const subject = `claude.test.${crypto.randomUUID().replaceAll("-", "")}`
   const subscription = opened.connection.subscribe(subject)
   await opened.connection.flush()
-  opened.connection.publish(subject, StringCodec().encode("delivered"))
+  opened.connection.publish(subject, "delivered")
   const { promise: expired, reject } = Promise.withResolvers<never>()
   const timer = setTimeout(() => reject(new Error("Claude NATS message was not delivered")), 5_000)
   try {
     const received = await Promise.race([subscription[Symbol.asyncIterator]().next(), expired])
-    if (received.done || StringCodec().decode(received.value.data) !== "delivered") {
+    if (received.done || received.value.string() !== "delivered") {
       throw new Error("Claude NATS message was wrong")
     }
   } finally {

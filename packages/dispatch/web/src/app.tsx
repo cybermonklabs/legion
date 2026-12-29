@@ -49,6 +49,7 @@ import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
+import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
@@ -73,6 +74,7 @@ import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
+import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
@@ -113,8 +115,9 @@ import {
 } from "./features/shell/sign-in-channel";
 import {
   COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
   useCloseOnNavigation,
   useDialog,
   useMediaQuery,
@@ -326,9 +329,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   const query = copyAddress();
-  query.set("next", pathname + search);
+  query.set("next", inboxSignInAddress(pathname, search, state));
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
@@ -684,20 +687,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
     return () => setPageNavigation((count) => count - 1);
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
+  const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
+  const pageInset = inboxTightHead ? `${shellMainInset} pt-2` : shellMainInset;
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? shellMainInset
-      : `${shellMainInset} pb-32 xl:pb-6`;
+      ? pageInset
+      : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -717,7 +722,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  const writePin = useAgentPinWrite();
+  const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
@@ -726,8 +731,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (kept === null) return;
     migrated.current = key;
     void (async () => {
-      for (const sessionId of legacyPinnedIds(kept)) {
-        if (!(await writePin(sessionId, true))) return;
+      const old = legacyPinnedIds(kept);
+      for (const [at, sessionId] of old.entries()) {
+        if ((await writePin(sessionId, true)) === "failed") return;
+        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -1182,6 +1189,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             onClose={() => setCreateOpen(false)}
           />
         ) : null}
+        <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>

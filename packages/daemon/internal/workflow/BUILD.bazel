@@ -42,7 +42,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
-        "//packages/envoy/cievidence",
+        "//packages/envoy/cicase",
         "//packages/envoy/commitid",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -61,6 +61,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
     data = [
         "handoff_line_extract.txt",  # keep
+        ":go_files",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
         "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
@@ -77,6 +78,7 @@ go_test(
     tags = ["cpu:4"],  # keep
     tools = ["jj"],  # keep
     deps = [
+        "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
@@ -88,15 +90,12 @@ go_test(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -121,7 +120,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
-        "//packages/envoy/lockwaittest",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

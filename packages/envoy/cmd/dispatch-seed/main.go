@@ -1,7 +1,8 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
-// By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// Command dispatch-seed fills an empty Dispatch database, which it first migrates unless
+// --no-migrate is given, with a deterministic data set.
+// By default it writes the row counts of sizes.go at --scale 1, and most of them times --scale at any
+// other. The expert-press profile uses a recent production census. Each profile scales
+// independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
@@ -29,9 +30,9 @@
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked, rather than ten times them: they are
-// sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
-// least production INFRA's (sizes.admissionPage).
+// figures are production's own, per issue Legion worked: they are sized so that the Legion facts
+// consumer's admission page of the project at --scale 1 is at least production INFRA's
+// (sizes.admissionPage).
 //
 // Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
 // carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
@@ -205,8 +206,39 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
-	return err
+	return withBlockHistory(ctx, database, func() error {
+		_, err := seed(ctx, database, s, out)
+		return err
+	})
+}
+
+// withBlockHistory runs fill on a database that holds document_block_history, which the block index
+// reads and a schema from before 20261228084004 has not. It makes the view from that migration's
+// own file and drops it after fill, whatever fill answers: the migration would refuse a database
+// that holds it already.
+func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
+	if err != nil {
+		return err
+	}
+	if held {
+		return fill()
+	}
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, view); err != nil {
+		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func seedSizes(profile string, scale float64) sizes {

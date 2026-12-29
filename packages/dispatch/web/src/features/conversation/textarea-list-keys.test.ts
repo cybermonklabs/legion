@@ -82,6 +82,21 @@ for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
   }
 }
 
+for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
+  test(`${newlineKey} ends the last list item in a 32,000-character box`, () => {
+    const block = "\n  *\n   > - -\n\ta\n\t1)";
+    const blocks = block.repeat(Math.floor((32_000 - "* ".length) / block.length));
+    const long = `* ${"a".repeat(32_000 - "* ".length - blocks.length)}${blocks}`;
+    const field = markedBox(`${long}|`);
+    field.maxLength = 32_000;
+    withCommands(field, (commands) => {
+      expect(textareaListNewline(newlinePress(newlineKey), field, newlineKey)).toBe(true);
+      expect(commands).toHaveLength(1);
+      expect(marked(field)).toBe(`${long.slice(0, -"\t1)".length)}\n|`);
+    });
+  });
+}
+
 async function withListBox(
   before: string,
   row: (field: HTMLTextAreaElement, user: UserEvent) => Promise<void>
