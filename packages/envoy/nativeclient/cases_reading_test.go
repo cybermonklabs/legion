@@ -2064,3 +2064,38 @@ func TestCase_G1_AGapGoesWithTheRole(t *testing.T) {
 		}
 	})
 }
+
+func TestCase_G1_TheGapOutlivesALossOfTheRole(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]*nativeclient.Answer{"not now": &nativeclient.NotNow, "never": &nativeclient.Never} {
+		for how, ends := range map[string]func(*rig){
+			"another session takes the role": func(r *rig) {
+				r.svc.take(reviewer)
+				r.svc.push(reviewer)
+			},
+			"the host releases it": func(r *rig) { r.Release(reviewer) },
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					answer := first
+					r.host.answers = func(*given) *nativeclient.Answer { return answer }
+					gap := time.Now().Add(-time.Hour)
+					r.svc.with(func() { r.svc.gaps[reviewer] = gap })
+					r.start(t)
+					after(3 * time.Second)
+					ends(r)
+					after(3 * time.Minute)
+					answer = &nativeclient.Handled
+					before := len(r.host.of(reviewer))
+					tenureClaim(t, r, reviewer, true)
+					after(3 * time.Minute)
+					if again := r.host.of(reviewer)[before:]; len(again) != 1 || !again[0].Item.Gap.Equal(gap) {
+						t.Errorf("in the new hold the host gets %+v, want the gap once that it has not saved", again)
+					}
+				})
+			})
+		}
+	}
+}
