@@ -249,6 +249,7 @@ go_test(
         "intake_handback_settle_test.go",
         "intake_handback_unconfirmed_test.go",
         "intake_head_write_test.go",
+        "intake_headers_test.go",
         "intake_hold_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",

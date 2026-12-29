@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "bus",
     srcs = [
+        "addressed.go",
         "adoption.go",
         "async.go",
         "bucket_grant.go",
@@ -117,6 +118,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "add_consumer_line_test.go",
+        "addressed_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",

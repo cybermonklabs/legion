@@ -186,7 +186,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 				run  func() error
 			}{
 				{"Subscribe", func() error {
-					_, err := client.Subscribe("notifications.github.acme.widgets.push.branch.main", func(*nats.Msg) {})
+					_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: "close-after-stop", DeliverSubject: "example.close-after-stop"}, func(*nats.Msg) {})
 					return err
 				}},
 				{"SubscribeCore", func() error {
