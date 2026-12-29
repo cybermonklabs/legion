@@ -150,6 +150,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return fmt.Errorf("ask.opened payload must be model.AskEventPayload")
 		}
 	}
+	refreshed, takesOpenedEventID := refreshNamingNoOpenedEvent(e)
 	event := &e
 	var ownerProject *string
 	if owner, owned := eventOwnerLock(e); locked != nil && owned {
@@ -186,6 +187,13 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		args = append(args, carrier.StopSourceIssue())
 		storedPayload = `jsonb_set(` + storedPayload + `, '{` + contracts.DispatchStopBySeqField +
 			`}', to_jsonb(coalesce((select last_seq from issues where key = $` + strconv.Itoa(len(args)) + `), 0)))`
+	}
+	storedOpenedEventID := `null::bigint`
+	if takesOpenedEventID {
+		args = append(args, refreshed.ID)
+		storedPayload = `jsonb_set(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
+			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)))`
+		storedOpenedEventID = `(payload->>'opened_event_id')::bigint`
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
@@ -240,19 +248,24 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
+				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
 		)`+ownerMetadata+`
-		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
 		var unmet []string
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
+		var openedEventID *int64
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 		if ownerProject != nil {
 			event.Project = *ownerProject
+		}
+		if takesOpenedEventID {
+			refreshed.OpenedEventID = openedEventID
+			event.Payload = refreshed
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
@@ -293,6 +306,14 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	return nil
 }
 
+func refreshNamingNoOpenedEvent(e model.Event) (model.AskEventPayload, bool) {
+	if e.Type != "ask.anchor_refreshed" {
+		return model.AskEventPayload{}, false
+	}
+	payload, ok := e.Payload.(model.AskEventPayload)
+	return payload, ok && payload.OpenedEventID == nil
+}
+
 // OwnerAppender queues events onto one WriteBatch without repeating the advisory
 // and row lock for an owner already locked by an earlier event in this batch.
 // Callers must not insert intervening statements that alter a cached owner's lock
@@ -318,9 +339,10 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 }
 
 // QueueRun appends events in their order, as Queue does one at a time, and writes each run of two
-// or more consecutive events of one owner with one statement. A run holds no ask.opened event and
-// no payload that takes a value from its owner's row, which Queue writes one event at a time. A
-// database error in a run's statement fails the run before any of its callbacks.
+// or more consecutive events of one owner with one statement. A run holds no ask.opened event, no
+// ask.anchor_refreshed whose payload names no opened event and no payload that takes a value from
+// its owner's row, which Queue writes one event at a time. A database error in a run's statement
+// fails the run before any of its callbacks.
 func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
 	if a == nil {
 		return fmt.Errorf("event broker required")
@@ -349,7 +371,7 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 }
 
 func runOwner(e model.Event) (store.Owner, bool) {
-	if e.Type == "ask.opened" {
+	if _, takesOpenedEventID := refreshNamingNoOpenedEvent(e); takesOpenedEventID || e.Type == "ask.opened" {
 		return store.Owner{}, false
 	}
 	switch e.Payload.(type) {

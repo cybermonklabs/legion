@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Creating an ask from a browser mark keeps its pending anchor's write policy before the ask is
-  stored. Ask close and reopen events report the anchor left by the document refresh.
-time: 2026-12-29T08:27:00Z
-custom:
-    Issue: INFRA-7439

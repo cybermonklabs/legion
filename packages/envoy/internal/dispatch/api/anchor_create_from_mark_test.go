@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -69,6 +71,23 @@ func createFromABrowserMark(
 	return rig, peer, held, decodeBody[markWritten](t, answer)
 }
 
+func (r *anchorRig) requireRefreshNamesItsOpenedEvent(t *testing.T, askID string) {
+	t.Helper()
+	opened := kindEventsAfter(t, r.database, "ask.opened", askID, 0)[0].ID
+	for _, refresh := range kindEventsAfter(t, r.database, "ask.anchor_refreshed", askID, 0) {
+		var payload struct {
+			OpenedEventID json.RawMessage `json:"opened_event_id"`
+		}
+		if err := json.Unmarshal(refresh.Payload, &payload); err != nil {
+			t.Fatalf("decode the stored ask.anchor_refreshed %d (%s): %v", refresh.ID, refresh.Payload, err)
+		}
+		if string(payload.OpenedEventID) != strconv.FormatInt(opened, 10) {
+			t.Errorf("the stored ask.anchor_refreshed %d of %s carries opened_event_id %q, want %d, the id of its ask.opened event",
+				refresh.ID, askID, payload.OpenedEventID, opened)
+		}
+	}
+}
+
 func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 	t.Parallel()
 	const moved = "later-half"
@@ -101,6 +120,9 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 				}
 			}
 			requireAppendedBefore(t, rig.database, written.ID, create.event, create.refreshed)
+			if create.kind == docs.MarkAsk {
+				rig.requireRefreshNamesItsOpenedEvent(t, written.ID)
+			}
 		})
 	}
 
@@ -150,6 +172,7 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 		rig.requireCleared(t, "after the create whose refresh cleared the block id", "asks", written.ID, held)
 		requireEventCarriesTheRowsAnchor(t, rig.database, "ask.opened", anchoredEventWrite{table: "asks", id: written.ID})
 		requireAppendedBefore(t, rig.database, written.ID, "ask.opened", "ask.anchor_refreshed")
+		rig.requireRefreshNamesItsOpenedEvent(t, written.ID)
 		if cleared := rig.clearEvents(t, written.ID); !slices.Contains(cleared, held) {
 			t.Errorf("the ask's events record the clears %v, want one of %q", cleared, held)
 		}

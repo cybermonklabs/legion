@@ -1510,7 +1510,7 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			if test.noBlocks {
 				aligned, err = carryBlockIDs(next, live, nil)
 			} else {
-				next, aligned, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget())
+				next, aligned, _, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget())
 			}
 			if err != nil {
 				t.Fatalf("parse the upload: %v", err)

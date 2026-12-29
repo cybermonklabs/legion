@@ -159,6 +159,7 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
+	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 	fake := newFakeGitHub(t)
 	beforeCommit := make(chan time.Time, 1)
 	var noteRead sync.Once

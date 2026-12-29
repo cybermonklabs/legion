@@ -85,7 +85,7 @@ func newRoundTripSeed(t *testing.T, handler http.Handler, served *server, databa
 	t.Helper()
 	s := &roundTripSeed{n: n, prefix: uuid.NewString(), copies: map[string][]roundTripUnit{}}
 	body := s.body
-	s.heavy = createInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.").Key
+	s.heavy = createInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.\n\nUnpinned fixture.\n").Key
 	issue := createInteractionIssue(t, handler, "RINB", "Open asks assigned to the reader", "Scale fixture.").Key
 	assignIssue(t, handler, issue, "alice")
 	artifact := createProjectDocument(t, handler, "RHEAVY", "Document with its own asks", "Separate from the issue.\n")
@@ -178,12 +178,18 @@ func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database 
 		if anchor == nil || anchorNamesNoBlock(anchor) {
 			t.Fatalf("anchor fixture has no block: %+v", anchor)
 		}
+		unpinned := createThreadComment(t, handler, s.heavy, map[string]any{
+			"body": body("unpinned anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture. Unpinned fixture."},
+		}, "bob").Anchor
+		if unpinned == nil || unpinned.Orphaned || !anchorNamesNoBlock(unpinned) {
+			t.Fatalf("cross-block anchor fixture is not live and unpinned: %+v", unpinned)
+		}
 		for _, kind := range []string{"ask reply", "comment reply"} {
 			var replies [3]string
 			for i := range replies {
 				replies[i] = s.copies[kind][i].ids[0]
 			}
-			seedRoundTripOmissionReplies(t, database, replies, anchor)
+			seedRoundTripOmissionReplies(t, database, replies, anchor, unpinned)
 		}
 	}
 }
@@ -401,12 +407,12 @@ func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorde
 	return ask.ID
 }
 
-func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor *model.Anchor) {
+func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor, unpinned *model.Anchor) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
 		with replies as (
 			update comments
-			set anchor = case id when $1 then $4::jsonb when $2 then $4::jsonb - 'block_id' else anchor end,
+			set anchor = case id when $1 then $4::jsonb when $2 then $5::jsonb else anchor end,
 			    body = case id when $3 then '' else body end
 			where id in ($1, $2, $3)
 			returning id, anchor, body
@@ -415,7 +421,7 @@ func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]st
 		set payload = e.payload || jsonb_build_object('anchor', r.anchor, 'body', r.body)
 		from replies r
 		where e.type = 'comment.created' and e.payload->>'id' = r.id::text
-	`, ids[0], ids[1], ids[2], anchor)
+	`, ids[0], ids[1], ids[2], anchor, unpinned)
 	if err != nil {
 		t.Fatalf("seed comment omission inputs: %v", err)
 	}
