@@ -132,6 +132,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         publishedAt: "2026-12-27T00:00:00.000Z",
         version: "2026-12-27T00:00:00.000Z",
         reason: null,
+        refreshReason: null,
       });
       expect(graded).toMatchObject({
         repositories: [
@@ -144,6 +145,14 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         ],
         functionsAdded: 8,
         pointsAdded: 1,
+        measures: [
+          {
+            before: { commit: "before" },
+            runs: [{ commit: "first", functions: 20, points: 6 }],
+            added: { functions: 8, points: 1, coversWindow: true },
+            reason: null,
+          },
+        ],
       });
     } finally {
       model.close();

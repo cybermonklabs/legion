@@ -59,6 +59,8 @@ export const gradeFailureSchema = z.strictObject({
 
 const gradeSourceSchema = versionedSourceSchema.safeExtend({
   failure: gradeFailureSchema.optional(),
+  /** Global grade refresh or publication failure, separately from the individual measure reasons. */
+  refreshReason: z.string().min(1).nullable().optional(),
 });
 
 export type GradeFailure = z.infer<typeof gradeFailureSchema>;
@@ -116,6 +118,74 @@ const gradeSchema = z.strictObject({
   reason: z.string().min(1).nullable(),
 });
 
+const gradeChangeSchema = z.strictObject({
+  functions: z.int().nullable(),
+  points: z.int().nullable(),
+  from: timestampSchema,
+  through: timestampSchema,
+  coversWindow: z.boolean(),
+});
+
+const gradeSummarySchema = z.strictObject({
+  repositories: z.array(
+    z.strictObject({
+      repo: z.string().min(1),
+      /** The latest standing grade in the preceding seven days for this attempt and measure. */
+      before: gradeSchema.nullable(),
+      /** Pushes at the start of the window are included. Pushes at the end are excluded. */
+      grades: z.array(gradeSchema),
+      added: gradeChangeSchema.nullable(),
+    })
+  ),
+  /** The sum across repositories for this measure, or null when a change is unknown. */
+  functionsAdded: z.int().nullable(),
+  pointsAdded: z.int().nullable(),
+  /** True when every repository's change starts before the window. */
+  coversWindow: z.boolean(),
+  /** Why a read or a change is unknown or incomplete. */
+  reason: z.string().min(1).nullable(),
+});
+
+const gradeRunSchema = z.strictObject({
+  ...gradeSchema.shape,
+  repositoryId: z.string().nullable(),
+  repo: z.string().nullable(),
+  branch: z.string().nullable(),
+  commit: z.string().nullable(),
+  releaseSlug: z.string().nullable(),
+  releaseCommit: z.string().nullable(),
+  runId: z.string().nullable(),
+  runAttempt: z.int().nullable(),
+  pushedAt: timestampSchema.nullable(),
+  loadedAt: timestampSchema.nullable(),
+  state: z.string().nullable(),
+  decisionUrl: z.string().nullable(),
+  totals: z.strictObject({
+    functions: count.nullable(),
+    proofs: count.nullable(),
+    links: count.nullable(),
+    points: count.nullable(),
+  }),
+});
+
+const gradeMeasureSchema = z.strictObject({
+  measure: z.string().min(1),
+  coverage: z.array(
+    z.strictObject({
+      coveredFrom: timestampSchema.nullable(),
+      coveredUntil: timestampSchema.nullable(),
+      listedAt: timestampSchema.nullable(),
+      state: z.string().nullable(),
+      reason: z.string().nullable(),
+    })
+  ),
+  before: gradeRunSchema.nullable(),
+  /** Null when the measure's listing is incomplete. An empty array is a known empty window. */
+  runs: z.array(gradeRunSchema).nullable(),
+  added: gradeChangeSchema.nullable(),
+  reason: z.string().min(1).nullable(),
+});
+
 /**
  * The Experiment item read. Each figure with a reason member (`workMsReason`, `usdReason`) has
  * that reason beside it: null when the figure is known. An earlier server's answer has no such
@@ -123,41 +193,15 @@ const gradeSchema = z.strictObject({
  */
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
-  /**
-   * CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`.
-   * The repository list describes one measure with complete listings over the window.
-   * `grades` includes pushes at the start and excludes pushes at the end.
-   * `before` is the repository's latest standing grade in the preceding seven days when that
-   * listing is complete for the same attempt and measure.
-   * `added` compares that grade, or else the first standing grade in the window, to the latest
-   * standing grade in the window. A change needs two grades and covers the window only with `before`.
-   */
-  graded: z.strictObject({
-    /** Present only for a covered listing from the scoped source. */
+  /** CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`. */
+  graded: gradeSummarySchema.safeExtend({
+    /** Present when the scoped source provides a covered listing for at least one measure. */
     scoped: z.literal(true).optional(),
-    repositories: z.array(
-      z.strictObject({
-        repo: z.string().min(1),
-        before: gradeSchema.nullable(),
-        grades: z.array(gradeSchema),
-        added: z
-          .strictObject({
-            functions: z.int().nullable(),
-            points: z.int().nullable(),
-            from: timestampSchema,
-            through: timestampSchema,
-            coversWindow: z.boolean(),
-          })
-          .nullable(),
-      })
-    ),
-    /** The sum across repositories for this measure, or null when a change is unknown. */
-    functionsAdded: z.int().nullable(),
-    pointsAdded: z.int().nullable(),
-    /** True when every repository's change starts before the window. */
-    coversWindow: z.boolean(),
-    /** A reason the listing is unknown or its latest refresh failed. */
-    reason: z.string().min(1).nullable(),
+    /**
+     * Independent listings and changes, in measure order. The outer repository list and
+     * change fields describe a single measure only. Older servers sent only those fields.
+     */
+    measures: z.array(gradeMeasureSchema).optional(),
   }),
   /**
    * The merged pull requests linked to the selected experiments' launches in the window, from the
