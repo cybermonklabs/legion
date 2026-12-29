@@ -14,7 +14,7 @@ func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, engineTimerNoticesDroppedVersion)
+	migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 1, 'todo', 'A', 1)`)
