@@ -331,7 +331,7 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/installation":
 		_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 	case rest == "":
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": installation, "full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
 		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):
@@ -1173,6 +1173,12 @@ func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, ver
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
 	}
+	if id := rulesInstallations[repo]; id != 0 {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
+			values ($1, lower($2), $3) on conflict (project, repo) do nothing`, project, repo, id); err != nil {
+			t.Fatalf("record GitHub's id of %s for %s: %v", repo, project, err)
+		}
+	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
@@ -1211,6 +1217,7 @@ func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, numbe
 	owner, name, _ := strings.Cut(repo, "/")
 	payload := map[string]string{
 		"kind": "pr", "repo": repo,
+		"pull_repository_id": strconv.FormatInt(rulesInstallations[repo], 10), "pull_request_id": strconv.Itoa(number),
 		"number": strconv.Itoa(number), "title": issue + " the results rules e2e run", "body": "",
 		"head_ref": "legion/" + strings.ToLower(issue), "head_repo": repo, "head_sha": head, "base_ref": "main",
 		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": updatedAt.UTC().Format(time.RFC3339),
