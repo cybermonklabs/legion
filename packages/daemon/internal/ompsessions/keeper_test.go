@@ -173,7 +173,7 @@ func TestKeeperBindsSourcesBeforeTheTranscriptInOneTransaction(t *testing.T) {
 	files.Transcript = ""
 	fence := opening(1, "first")
 	acquire(t, conn, fence, files)
-	source := "/claude/projects/p/session.envoy-sources.ndjson"
+	source := KeeperSourcesPath(claudeTranscript)
 	if err := BindKeeperTranscript(ctx, conn, fence, claudeTranscript); err != nil {
 		t.Fatal(err)
 	}
