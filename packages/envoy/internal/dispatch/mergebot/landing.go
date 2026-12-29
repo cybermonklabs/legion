@@ -1153,6 +1153,9 @@ func (b *Bot) sweepHeads(ctx context.Context, store LandStore, reads LandReads, 
 			progress[h.Head] = headClear
 			continue
 		}
+		if err := store.LeaseStands(ctx); err != nil {
+			return false, err
+		}
 		post := notMergedPost(h.Head, "merge-bot-sweep-"+strconv.Itoa(h.Number), "no merge of the merge bot holds this success")
 		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post); err != nil {
 			return false, err

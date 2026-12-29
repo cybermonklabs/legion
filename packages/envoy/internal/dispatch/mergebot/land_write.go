@@ -150,6 +150,7 @@ type LandStore interface {
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	IntentStands(ctx context.Context, id int64) error
+	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error

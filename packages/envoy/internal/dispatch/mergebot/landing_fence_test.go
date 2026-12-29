@@ -161,10 +161,12 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 				t.Fatalf("the process that lost the lease journalled %v, want %d rows", got, rows)
 			}
 			if rows == 1 {
-				next.step(t)
-				if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 ||
-					!strings.Contains(next.logs.String(), "waiting for a success that an earlier pass may have sent") {
-					t.Fatalf("while the former holder's success can still arrive, the lease's holder posted %v and merged %v; logs=%s", posts, merges, next.logs.String())
+				for range 2 {
+					next.step(t)
+					if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 ||
+						!strings.Contains(next.logs.String(), "waiting for a success that an earlier pass may have sent") {
+						t.Fatalf("while the former holder's success can still arrive, the lease's holder posted %v and merged %v; logs=%s", posts, merges, next.logs.String())
+					}
 				}
 				next.b.Now = afterTheLastSend
 			}
@@ -196,6 +198,21 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			}
 		})
 	}
+	t.Run("the lease moves during the start sweep", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		g.checks["head-2"] = "success"
+		take := windowTakesTheLease(t, r)
+		g.onPullRead = func(int) { take() }
+		r.step(t)
+		if posts := g.posts(); len(posts) != 0 {
+			t.Fatalf("the process that lost the lease posted %v on heads the lease's holder may merge", posts)
+		}
+		r.step(t)
+		if posts := g.posts(); len(posts) == 0 || posts[0] != "post #2 head-2 failure" || !landed(t, r) {
+			t.Fatalf("with the lease again: posts=%v staging=%+v, want the sweep's failure on head-2 and then the landing", posts, r.first(t))
+		}
+	})
 	t.Run("the intent ends before the post", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)
@@ -328,6 +345,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 				g.pushMain()
 			}
 			moveLease(t, r, next)
+			next.step(t)
 			arrive()
 			testwait.Receive(t, "the late process to end", ended)
 			if c := g.check("head-2"); c != "success" {

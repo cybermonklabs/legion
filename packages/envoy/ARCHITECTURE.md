@@ -493,7 +493,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
   A generation orders the holders of one lease alone, so a write that a second loop or a request also makes, such as a workflow run's reading or the end of a sign-in, carries a condition of its own.
   The merge bot's landing is fenced under the merge window's lease, but no fence reaches GitHub.
-  So the landing checks its fence right before each `merge-bot` success it posts, and a later landing takes back a success that a former holder still delivers within two minutes of its intent.
+  So the landing checks its fence right before each `merge-bot` success it posts and each failure a sweep posts, and a later landing takes back a success that a former holder still delivers within two minutes of its intent.
   The sweep at the next start of a process takes back one that comes later.
   What GitHub did with a merge is recorded without a fence, since the former holder that made the call may be the only process that knows it.
   A merge on another commit than the one the bot read is recorded in one transaction with the stop of its landing, so no holder reads the merge without the stop.

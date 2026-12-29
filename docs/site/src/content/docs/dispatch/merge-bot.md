@@ -806,9 +806,12 @@ landing merges nothing more, another landing merges no unit that holds a head st
 failure post, and the bot logs the head it waits for. The step that sent the success
 itself does not wait. Two minutes is the bound the bot works with, since a unit sends its calls within
 its 30 seconds. A success can come still later, from a process that was frozen right before it sent
-the call, or over a connection that was cut for longer. It then stands until the sweep at the next
-start of a process takes it back.
+the call, or over a connection that was cut for longer. A success whose post got no answer can also
+come after its failure, since the step that sent it posts that failure at once. Such a success stands
+until the sweep at the next start of a process takes it back.
 The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
+Right before each failure that a sweep posts, it asks the database whether a later pass took the
+merge-window lease, and ends if one did.
 A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
 merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they
 are until a person merges the top layer or pushes to it. The bot logs each step that finds the row

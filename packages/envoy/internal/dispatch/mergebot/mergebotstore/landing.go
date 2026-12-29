@@ -67,6 +67,11 @@ func (s *Store) IntentStands(ctx context.Context, id int64) error {
 	return nil
 }
 
+// LeaseStands refuses where a later pass took the caller's lease.
+func (s *Store) LeaseStands(ctx context.Context) error {
+	return inTx(ctx, s.beginFenced, func(pgx.Tx) error { return nil })
+}
+
 func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
 	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
