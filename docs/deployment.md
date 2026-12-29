@@ -524,15 +524,11 @@ If the selected commit has the loadtest Dockerfile, the publisher requires both 
 If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
-Production releases run only on a push to `main`.
-Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
-A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
-Before it queues for `release-production`, an automatic run ends without planning or reserving anything if a non-completed main-push run of the same workflow is at a strict descendant of its source; inside the queue it checks again before planning.
-An unreadable run list or commit comparison fails that run.
-Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
+Production releases run only on a push to `main`, one whole run after another.
+[How it is built](kubernetes/how-it-is-built--and-the-iteration-rule.md) says which push run waits, which changes it carries and which run to retry.
+Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer.
 A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
-The Legion release is made outside every queue, so it can appear after a newer Legion release; readers find a release by its tag, not by its order.
-Manual chosen-commit builds use neither production planning nor the production lock.
+Manual chosen-commit builds neither wait for a release nor replace one.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
