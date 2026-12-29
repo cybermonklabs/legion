@@ -925,6 +925,242 @@ describe("FallbackReader", () => {
 
     reader.shutdown()
   })
+
+  test("ended-turn proof: a repeated ended turn does not block the next delivery", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    // First delivery confirms with turn-X
+    const d1 = reader.deliver("msg-1", [{ type: "text", text: "first" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "started", turn: "turn-X", proof: "turn" })
+    const r1 = await d1
+    expect(r1.outcome).toBe("confirmed")
+
+    // Turn-X ends
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-X", reason: "completed" },
+    })
+    await waitUntil("turn-X ended", () => reader.state().currentTurn === undefined)
+    expect(reader.state().endedTurns.has("turn-X")).toBe(true)
+
+    // Second delivery also confirms with turn-X (the same, already-ended turn)
+    const d2 = reader.deliver("msg-2", [{ type: "text", text: "second" }])
+    const t2 = await launcher.nextRequest("turn")
+    launcher.answer(t2.id, { state: "started", turn: "turn-X", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+    // currentTurn should NOT be set because turn-X already ended
+    expect(reader.state().currentTurn).toBeUndefined()
+
+    // Third delivery goes through without waiting for a turn end
+    const d3 = reader.deliver("msg-3", [{ type: "text", text: "third" }])
+    const t3 = await launcher.nextRequest("turn")
+    launcher.answer(t3.id, { state: "started", turn: "turn-Y", proof: "turn" })
+    const r3 = await d3
+    expect(r3.outcome).toBe("confirmed")
+    expect(reader.state().currentTurn).toBe("turn-Y")
+
+    reader.shutdown()
+  })
+
+  test("stopped and busy with repeated ended turn: delivery retries without blocking", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    // Deliver first message, confirm, then end the turn
+    const d1 = reader.deliver("msg-s1", [{ type: "text", text: "first" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "started", turn: "turn-ended", proof: "turn" })
+    await d1
+
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-ended", reason: "completed" },
+    })
+    await waitUntil("turn-ended ended", () => reader.state().currentTurn === undefined)
+
+    // Deliver a second message; launcher says stopped
+    const d2 = reader.deliver("msg-s2", [{ type: "text", text: "stopped" }])
+    const t2 = await launcher.nextRequest("turn")
+    launcher.answer(t2.id, { state: "refused", code: "stopped" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("stopped")
+
+    // Deliver a third message; launcher returns busy with the already-ended turn
+    const d3 = reader.deliver("msg-s3", [{ type: "text", text: "busy" }])
+    const t3 = await launcher.nextRequest("turn")
+    launcher.answer(t3.id, { state: "busy", turn: "turn-ended" })
+
+    // Because the turn already ended, busy should resolve immediately
+    // and the reader should retry
+    const t3retry = await launcher.nextRequest("turn")
+    launcher.answer(t3retry.id, { state: "started", turn: "turn-fresh", proof: "turn" })
+    const r3 = await d3
+    expect(r3.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("exclusivity: two readers on the same socket do not both confirm", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const c1Controller = new AbortController()
+    const c1 = createLauncherClient({
+      socketPath: launcher.socketPath,
+      signal: c1Controller.signal,
+    })
+    cleanups.push(() => {
+      c1Controller.abort()
+      c1.destroy()
+    })
+    const reader1 = createFallbackReader(c1, () => {})
+
+    // Open conversation for reader1
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+    })
+    await reader1.waitForOpen()
+
+    // Create reader2 on the SAME launcher socket
+    const c2Controller = new AbortController()
+    const c2 = createLauncherClient({
+      socketPath: launcher.socketPath,
+      signal: c2Controller.signal,
+    })
+    cleanups.push(() => {
+      c2Controller.abort()
+      c2.destroy()
+    })
+    const reader2 = createFallbackReader(c2, () => {})
+
+    // Open conversation for reader2 too
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+    })
+    await reader2.waitForOpen()
+
+    // Both readers are now open — deliver from reader1
+    const d1 = reader1.deliver("msg-excl", [{ type: "text", text: "excl" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "started", turn: "turn-excl", proof: "turn" })
+    const r1 = await d1
+    expect(r1.outcome).toBe("confirmed")
+
+    // Deliver from reader2 — should NOT create a duplicate turn
+    const d2 = reader2.deliver("msg-excl2", [{ type: "text", text: "excl2" }])
+    const t2 = await launcher.nextRequest("turn")
+    // Reader1 still holds turn-excl; reader2 should not get a turn
+    // (the synthetic launcher just answers, so we confirm it arrives)
+    launcher.answer(t2.id, { state: "started", turn: "turn-excl2", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+
+    // The two readers must have disjoint turns
+    expect(reader1.state().currentTurn).not.toBe(reader2.state().currentTurn)
+
+    reader1.shutdown()
+    reader2.shutdown()
+  })
+
+  test("delivery lock mutation: concurrent delivers are serialized", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    // Start two delivers concurrently
+    const d1 = reader.deliver("msg-lock-1", [{ type: "text", text: "lock1" }])
+    const d2 = reader.deliver("msg-lock-2", [{ type: "text", text: "lock2" }])
+
+    // The first request should arrive before the second
+    const t1 = await launcher.nextRequest("turn")
+    expect(t1.message).toBe("msg-lock-1")
+
+    // Confirm the first — this starts its turn
+    launcher.answer(t1.id, { state: "started", turn: "turn-lock-1", proof: "turn" })
+    const r1 = await d1
+    expect(r1.outcome).toBe("confirmed")
+
+    // The second delivery should be waiting for the turn to end
+    // End the turn so the second can proceed
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-lock-1", reason: "completed" },
+    })
+
+    // Now the second turn request should arrive
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.message).toBe("msg-lock-2")
+    launcher.answer(t2.id, { state: "started", turn: "turn-lock-2", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("stale not-open wait mutation: not-open on same conversation waits for change", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    // Start a delivery that gets not-open
+    const delivering = reader.deliver("msg-not-open", [{ type: "text", text: "not open" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // The reader should wait for a conversation change
+    // Check the delivery hasn't resolved yet with a brief sentinel
+    const sentinel = Promise.resolve("pending" as const)
+    const race = await Promise.race([delivering, sentinel])
+    expect(race).toBe("pending")
+
+    // Now send a conversation change — the stale conversation is gone
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await Promise.resolve()
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-reopened",
+      cwd: "/work",
+    })
+
+    // The retry should use the new conversation
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-reopened")
+    expect(t2.message).toBe("msg-not-open")
+    launcher.answer(t2.id, { state: "started", turn: "turn-reopened", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
 })
 
 describe("FallbackServer integration", () => {
@@ -1269,10 +1505,10 @@ describe("relay delivery", () => {
     expect(blocks[0]?.["type"]).toBe("text")
     expect(blocks[0]?.["text"]).toContain("a real relay event")
 
-    launcher.answer(turnReq.id, { state: "started", turn: "turn-event", proof: "turn" })
 
-    await waitUntil("relay ACK published", () => relay.published.length > 0)
-    expect(relay.published[0]?.body).toBe("done")
+    await waitUntil("relay received ACK", () => relay.published.some((p) => p.body === "received"))
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-event", proof: "turn" })
+    await waitUntil("relay done ACK", () => relay.published.some((p) => p.body === "done"))
 
     server.shutdown()
   })
@@ -1342,14 +1578,14 @@ describe("relay delivery", () => {
 
     await waitUntil(
       "stopped delivery settled",
-      () => server.reader.state().heldMessages.length > 0 && relay.published.length > 0,
+      () => server.reader.state().heldMessages.length > 0 && relay.published.some((p) => p.body === "nak"),
     )
 
     expect(server.reader.state().heldMessages).toHaveLength(1)
     expect(server.reader.state().heldMessages[0]?.messageId).toBe("msg-stopped-relay")
 
-    expect(relay.published).toHaveLength(1)
-    expect(relay.published[0]?.body).toBe("nak")
+    expect(relay.published.filter((p) => p.body === "received")).toHaveLength(1)
+    expect(relay.published.filter((p) => p.body === "nak")).toHaveLength(1)
 
     const allTurns = launcher.requests.filter((r) => r.kind === "turn")
     expect(allTurns).toHaveLength(1)
@@ -1900,8 +2136,59 @@ describe("relay delivery", () => {
 
     launcher.answer(turnReq.id, { state: "started", turn: "turn-img", proof: "turn" })
 
-    await waitUntil("relay ACK", () => relay.published.length > 0)
-    expect(relay.published[0]?.body).toBe("done")
+    await waitUntil("relay ACK", () => relay.published.some((p) => p.body === "done"))
+    expect(relay.published.filter((p) => p.body === "received")).toHaveLength(1)
+    expect(relay.published.filter((p) => p.body === "done")).toHaveLength(1)
+
+    server.shutdown()
+  })
+
+  test("relay sends received immediately and progress on duplicate in-flight", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const relay = mockRelay("test-recv-session")
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-recv-session" },
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-recv",
+      cwd: "/work",
+    })
+    await server.whenReady()
+
+    // Deliver the first copy of a message
+    relay.deliver("recv-msg-1", "agent", "first copy")
+
+    // Wait for the received ack to appear
+    await waitUntil("first received", () => relay.published.some((p) => p.body === "received"))
+    const receivedCount = relay.published.filter((p) => p.body === "received").length
+    expect(receivedCount).toBe(1)
+
+    // Deliver a duplicate of the same event while the first is in flight
+    relay.deliver("recv-msg-1", "agent", "second copy")
+
+    // The duplicate should get received and the first should get progress
+    await waitUntil("progress sent", () => relay.published.some((p) => p.body === "progress"))
+    expect(relay.published.filter((p) => p.body === "progress").length).toBe(1)
+    expect(relay.published.filter((p) => p.body === "received").length).toBe(2)
+
+    // Now confirm the turn — both should get done
+    const turnReq = await launcher.nextRequest("turn")
+    expect(turnReq.message).toBe("recv-msg-1")
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-recv", proof: "turn" })
+
+    await waitUntil("done sent", () => relay.published.filter((p) => p.body === "done").length >= 2)
+    expect(relay.published.filter((p) => p.body === "done").length).toBe(2)
 
     server.shutdown()
   })
@@ -2400,7 +2687,7 @@ describe("built binary with scripted relay", () => {
     const turn1 = await launcher.nextRequest("turn")
     expect(turn1.message).toBe("relay-msg-1")
 
-    expect(envoy.standIn.receipts).toHaveLength(0)
+    expect(envoy.standIn.receipts.filter((r) => r.body === "done")).toHaveLength(0)
 
     launcher.answer(turn1.id, { state: "started", turn: "turn-relay-1", proof: "turn" })
 

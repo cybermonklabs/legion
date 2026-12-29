@@ -1,6 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import type { RequestCredential } from "../../envoy-client/src/bearer"
 import { brokerCredential, brokerRouteConfigured } from "../../envoy-client/src/broker-credential"
 import { inboundUnavailable } from "../../envoy-client/src/inbound-outage"
 import { connectListenerRelay, type ListenerRelay } from "../../envoy-client/src/listener-relay"
@@ -41,16 +42,7 @@ const sessionId = process.env[ENVOY_SESSION_VARIABLE]
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
-const envoyClient =
-  envoyUrl && sessionId
-    ? createEnvoyClient({ baseUrl: envoyUrl, fetch: globalThis.fetch })
-    : undefined
-
-const identity: FallbackIdentity | undefined = sessionId
-  ? { id: sessionId, directory: process.cwd() }
-  : undefined
-
-const topicTracker = createTopicTracker()
+let credential: RequestCredential | undefined
 let relay: ListenerRelay | undefined
 if (envoyUrl && sessionId) {
   const route = brokerRouteConfigured(process.env)
@@ -61,7 +53,7 @@ if (envoyUrl && sessionId) {
     )
     process.exit(3)
   }
-  const credential = brokerCredential(process.env, sessionId)
+  credential = brokerCredential(process.env, sessionId)
   try {
     relay = await connectListenerRelay(
       {
@@ -84,6 +76,21 @@ if (envoyUrl && sessionId) {
     process.exit(3)
   }
 }
+
+const envoyClient =
+  envoyUrl && sessionId
+    ? createEnvoyClient({
+        baseUrl: envoyUrl,
+        fetch: globalThis.fetch,
+        ...(credential !== undefined ? { credential } : {}),
+      })
+    : undefined
+
+const identity: FallbackIdentity | undefined = sessionId
+  ? { id: sessionId, directory: process.cwd() }
+  : undefined
+
+const topicTracker = createTopicTracker()
 
 const serverOptions: FallbackServerOptions =
   relay && sessionId
@@ -119,6 +126,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 const stop = (): void => {
   server.shutdown()
   relay?.close().catch(() => {})
+  void mcpServer.close()
 }
 
 process.once("SIGTERM", stop)
@@ -148,7 +156,7 @@ try {
           port: 0,
           title: "envoy-fallback",
           driving: false,
-          delivery: { consumer: true, epoch: crypto.randomUUID() },
+          delivery: { consumer: true, epoch: topicTracker.epoch },
           plugin: { name: "envoy-fallback", version: "1.0.0" },
         })
         registered = true

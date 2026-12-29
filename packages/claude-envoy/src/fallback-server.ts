@@ -52,6 +52,7 @@ export interface FallbackReaderState {
   currentTurn: string | undefined
   conversationOpen: boolean
   heldMessages: readonly HeldMessage[]
+  endedTurns: ReadonlySet<string>
 }
 
 export interface FallbackReader {
@@ -79,12 +80,14 @@ export function createFallbackReader(
   client: LauncherClient,
   warn: (text: string) => void,
 ): FallbackReader {
+  const endedTurns = new Set<string>()
   const reader: FallbackReaderState = {
     conversation: undefined,
     cwd: undefined,
     currentTurn: undefined,
     conversationOpen: false,
     heldMessages: [],
+    endedTurns,
   }
 
   let shuttingDown = false
@@ -146,6 +149,7 @@ export function createFallbackReader(
     }
 
     if (update.ended !== undefined) {
+      endedTurns.add(update.ended.turn)
       fireBusyEnded(update.ended.turn)
       if (reader.currentTurn === update.ended.turn) {
         reader.currentTurn = undefined
@@ -212,7 +216,9 @@ export function createFallbackReader(
           const result = await client.deliver(liveConversation, messageId, blocks)
 
           if (result.outcome === "confirmed") {
-            reader.currentTurn = result.turn
+            if (!endedTurns.has(result.turn)) {
+              reader.currentTurn = result.turn
+            }
             if (reader.heldMessages.length > 0) {
               reader.heldMessages = reader.heldMessages.filter((h) => h.messageId !== messageId)
             }
@@ -229,6 +235,9 @@ export function createFallbackReader(
 
           if (result.outcome === "busy") {
             warn(`message ${messageId} got busy (turn ${result.turn}); waiting for turn to end`)
+            if (endedTurns.has(result.turn)) {
+              continue
+            }
             if (busySignalCounter === signalBefore) {
               await waitForBusyTurnEnd(result.turn)
             }
@@ -332,11 +341,14 @@ export interface TopicTracker {
   add(topics: readonly string[]): string[]
   remove(topics?: readonly string[]): string[]
   topics(): readonly string[]
+  readonly epoch: string
 }
 
 export function createTopicTracker(): TopicTracker {
   const followed = new Set<string>()
+  const epoch = crypto.randomUUID()
   return {
+    epoch,
     add(topics: readonly string[]): string[] {
       const added: string[] = []
       for (const t of topics) {
@@ -428,7 +440,7 @@ export async function executeFallbackTool(
         port: 0,
         title: "envoy-fallback",
         driving: false,
-        delivery: { consumer: true, epoch: crypto.randomUUID() },
+        delivery: { consumer: true, epoch: topicTracker.epoch },
         plugin: { name: "envoy-fallback", version: "1.0.0" },
       })
       return { added, ...result }
@@ -436,7 +448,20 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
       const removed = topicTracker.remove(args.topics)
-      return { removed, kept: [] }
+      const remaining = topicTracker.topics() as string[]
+      if (remaining.length > 0) {
+        await client.subscribe({
+          sessionID: identity.id,
+          topics: remaining,
+          directory: identity.directory,
+          port: 0,
+          title: "envoy-fallback",
+          driving: false,
+          delivery: { consumer: true, epoch: topicTracker.epoch },
+          plugin: { name: "envoy-fallback", version: "1.0.0" },
+        })
+      }
+      return { removed, kept: remaining }
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
@@ -514,6 +539,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
     const { connection, sessionId } = options.relay
     const encoder = new TextEncoder()
     const delivered = new Set<string>()
+    const inFlight = new Map<string, string[]>()
 
     const ack = (reply: string, body: string): void => {
       connection.publish(reply, encoder.encode(body))
@@ -548,9 +574,16 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         ack(reply, "nak")
         return
       }
-
       if (delivered.has(messageId)) {
         ack(reply, "done")
+        return
+      }
+
+      const existing = inFlight.get(messageId)
+      if (existing !== undefined) {
+        for (const r of existing) ack(r, "progress")
+        existing.push(reply)
+        ack(reply, "received")
         return
       }
 
@@ -567,19 +600,25 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         }
       }
 
+      ack(reply, "received")
+      inFlight.set(messageId, [reply])
       try {
         const result = await reader.deliver(messageId, blocks)
+        const replies = inFlight.get(messageId) ?? []
+        inFlight.delete(messageId)
         if (result.outcome === "confirmed") {
           delivered.add(messageId)
           evictDelivered()
-          ack(reply, "done")
+          for (const r of replies) ack(r, "done")
         } else {
-          ack(reply, "nak")
+          for (const r of replies) ack(r, "nak")
         }
       } catch (error) {
+        const errReplies = inFlight.get(messageId) ?? [reply]
+        inFlight.delete(messageId)
         const message = error instanceof Error ? error.message : "unknown"
         options.warn(`relay delivery failed: ${message}`)
-        ack(reply, "nak")
+        for (const r of errReplies) ack(r, "nak")
       }
     }
 
