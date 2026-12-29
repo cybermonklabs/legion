@@ -160,7 +160,7 @@ holders() {
 		[ "${entry#/proc/}" != "$$" ] || continue
 		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
 		[ "$cwd" = "$target" ] || continue
-		ours "${entry#/proc/}" || continue
+		: # LC3 PLANT holders-anyns
 		holder=${entry#/proc/}
 		return 0
 	done
