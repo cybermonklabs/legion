@@ -432,50 +432,42 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		restoringD = time.Since(from)
 		restoredD <- err
 	}()
-	servedA := r3Served(t, a)
-	for _, database := range []*store.Store{a, w.database} {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
-			t.Fatalf("analyze %s: %v", database.Pool.Config().ConnConfig.Database, err)
-		}
-	}
-	if err := <-restoredD; err != nil {
-		t.Fatal(err)
-	}
-	step(fmt.Sprintf("to start A's server and analyze A and C beside D's dump of B and its restore, which took %s", restoringD.Round(time.Millisecond)))
-	built := time.Since(began)
-
 	databases := []r3Database{
-		{"A (filled, no sweep)", servedA},
+		{"A (filled, no sweep)", r3Served(t, a)},
 		{"B (filled and swept)", r3Served(t, b)},
 		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
-		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, r3Open(t, d, "D"))},
+		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", nil},
 	}
-	for _, database := range []r3Database{databases[1], databases[3]} {
+	analyze := func(database r3Database) {
 		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
 	}
+	for _, database := range databases[:3] {
+		analyze(database)
+	}
 	queries := r3ReadQueries(t, w)
+	routeCuts := []int{0, len(cuts) / 2, len(cuts) - 1}
+	reads := newR3Reads(t, len(databases), cuts, queries, routeCuts, storedRank)
+	step("to start A's and B's servers, analyze A, B and C and read the queries")
 	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
 		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
 	t.Logf("the setup's steps: %s", strings.Join(steps, "; "))
+	built := time.Since(began)
 
-	statementsFrom := time.Now()
-	answered := make([][]r3AtCut, len(databases))
-	failures := make([]error, len(databases))
-	var running sync.WaitGroup
-	for index, database := range databases {
-		running.Go(func() {
-			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank)
-		})
+	readsFrom := time.Now()
+	for index, database := range databases[:3] {
+		reads.start(ctx, index, database.world)
 	}
-	running.Wait()
-	for index, err := range failures {
-		if err != nil {
-			t.Fatalf("%s: %v", databases[index].name, err)
-		}
+	if err := <-restoredD; err != nil {
+		t.Fatal(err)
 	}
-	statementsRan := time.Since(statementsFrom)
+	databases[3].world = r3Served(t, r3Open(t, d, "D"))
+	analyze(databases[3])
+	readsOfD := time.Since(readsFrom)
+	reads.start(ctx, 3, databases[3].world)
+	answered := reads.wait(t, databases)
+	readsRan := time.Since(readsFrom)
 
 	mismatches, statements := 0, 0
 	for index, at := range cuts {
@@ -551,9 +543,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	slices.Sort(coverage)
 	t.Logf("each issue version of A and the queries whose answer at a cut holds it: %s", strings.Join(coverage, "; "))
 
-	routeCuts := []int{0, len(cuts) / 2, len(cuts) - 1}
-	routesFrom := time.Now()
-	routeAnswers := r3RouteAnswers(t, databases, cuts, routeCuts)
+	routeAnswers := reads.routeAnswers(t)
 	routed := 0
 	for c, index := range routeCuts {
 		at := cuts[index]
@@ -570,10 +560,10 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for their comparison, %s for the route's requests and their comparison",
+	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, start the servers and read the queries, %s for the statements and the route's requests on the four databases, D's from %s in, once its dump and restore, which took %s, ended, and %s to compare their answers",
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
-		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
-		routesFrom.Sub(statementsFrom.Add(statementsRan)).Round(time.Millisecond), time.Since(routesFrom).Round(time.Millisecond))
+		readsRan.Round(time.Millisecond), readsOfD.Round(time.Millisecond), restoringD.Round(time.Millisecond),
+		time.Since(readsFrom.Add(readsRan)).Round(time.Millisecond))
 }
 
 func r3CountSent(queries []r3Query) int {
@@ -700,33 +690,113 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
-	answered := make([]r3AtCut, len(cuts))
-	for index, at := range cuts {
-		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
-		if err != nil {
-			answered[index].refused = err
-			continue
-		}
-		bound := map[bool]string{}
-		for _, ranksFirst := range []bool{true, false} {
-			statement := searchAsOfQuery(versions, ranksFirst, 0)
-			if storedRank {
-				if statement, err = r3RankOnStored(statement); err != nil {
-					return nil, err
-				}
+const r3Readers = 8
+
+type r3Reads struct {
+	cuts       []r3Cut
+	queries    []r3Query
+	storedRank bool
+	requests   [][]r3RouteRequest
+	responses  [][]*httptest.ResponseRecorder
+	answered   [][]r3AtCut
+	failures   [][]error
+	slots      chan struct{}
+	running    sync.WaitGroup
+}
+
+type r3RouteRequest struct {
+	target  string
+	cut     asof.Cut
+	request *http.Request
+}
+
+func newR3Reads(t *testing.T, databases int, cuts []r3Cut, queries []r3Query, routeCuts []int, storedRank bool) *r3Reads {
+	t.Helper()
+	reads := &r3Reads{cuts: cuts, queries: queries, storedRank: storedRank, requests: make([][]r3RouteRequest, databases),
+		responses: make([][]*httptest.ResponseRecorder, databases), answered: make([][]r3AtCut, databases),
+		failures: make([][]error, databases), slots: make(chan struct{}, r3Readers)}
+	for index := range databases {
+		for _, cutIndex := range routeCuts {
+			for _, query := range r3RouteQueries {
+				cut := cuts[cutIndex].cut
+				target := withAsOf(t, "/api/v1/search/results?"+keywords(query).Encode(), cut)
+				reads.requests[index] = append(reads.requests[index], r3RouteRequest{target, cut, newDispatchRequest(t, http.MethodGet, target, nil, "alice")})
 			}
-			if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
-				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
-			}
 		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
-		if err != nil {
-			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
-		}
-		answered[index].answers = answers
+		reads.responses[index] = make([]*httptest.ResponseRecorder, len(reads.requests[index]))
+		reads.answered[index], reads.failures[index] = make([]r3AtCut, len(cuts)), make([]error, len(cuts))
 	}
-	return answered, nil
+	t.Cleanup(reads.running.Wait)
+	return reads
+}
+
+func (r *r3Reads) start(ctx context.Context, index int, world *searchAtCutWorld) {
+	for first := 0; first < len(r.requests[index]); first += len(r3RouteQueries) {
+		r.running.Go(func() {
+			r.slots <- struct{}{}
+			defer func() { <-r.slots }()
+			for n := first; n < first+len(r3RouteQueries); n++ {
+				response := httptest.NewRecorder()
+				world.handler.ServeHTTP(response, r.requests[index][n].request)
+				r.responses[index][n] = response
+			}
+		})
+	}
+	for cut, at := range r.cuts {
+		r.running.Go(func() {
+			r.slots <- struct{}{}
+			defer func() { <-r.slots }()
+			r.answered[index][cut], r.failures[index][cut] = r3ReadAtCut(ctx, world.database, at, r.queries, r.storedRank)
+		})
+	}
+}
+
+func (r *r3Reads) wait(t *testing.T, databases []r3Database) [][]r3AtCut {
+	t.Helper()
+	r.running.Wait()
+	for index, failures := range r.failures {
+		for _, err := range failures {
+			if err != nil {
+				t.Fatalf("%s: %v", databases[index].name, err)
+			}
+		}
+	}
+	return r.answered
+}
+
+func (r *r3Reads) routeAnswers(t *testing.T) [][]map[string]string {
+	t.Helper()
+	answers := make([][]map[string]string, len(r.requests))
+	for index, requests := range r.requests {
+		for n, request := range requests {
+			answers[index] = append(answers[index], r3RouteMembers(searchAnswerAt(t, request.target, request.cut, r.responses[index][n])))
+		}
+	}
+	return answers
+}
+
+func r3ReadAtCut(ctx context.Context, database *store.Store, at r3Cut, queries []r3Query, storedRank bool) (r3AtCut, error) {
+	versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+	if err != nil {
+		return r3AtCut{refused: err}, nil
+	}
+	bound := map[bool]string{}
+	for _, ranksFirst := range []bool{true, false} {
+		statement := searchAsOfQuery(versions, ranksFirst, 0)
+		if storedRank {
+			if statement, err = r3RankOnStored(statement); err != nil {
+				return r3AtCut{}, err
+			}
+		}
+		if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
+			return r3AtCut{}, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
+		}
+	}
+	answers, err := r3AnswersAt(ctx, database, bound, queries)
+	if err != nil {
+		return r3AtCut{}, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
+	}
+	return r3AtCut{answers: answers}, nil
 }
 
 var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
@@ -835,44 +905,6 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 		t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
 	}
 	return narrowed, latest, version
-}
-
-func r3RouteAnswers(t *testing.T, databases []r3Database, cuts []r3Cut, routeCuts []int) [][]map[string]string {
-	t.Helper()
-	type routeRequest struct {
-		target  string
-		cut     asof.Cut
-		request *http.Request
-	}
-	requests := make([][]routeRequest, len(databases))
-	for index := range databases {
-		for _, cutIndex := range routeCuts {
-			for _, query := range r3RouteQueries {
-				cut := cuts[cutIndex].cut
-				target := withAsOf(t, "/api/v1/search/results?"+keywords(query).Encode(), cut)
-				requests[index] = append(requests[index], routeRequest{target, cut, newDispatchRequest(t, http.MethodGet, target, nil, "alice")})
-			}
-		}
-	}
-	responses := make([][]*httptest.ResponseRecorder, len(databases))
-	var serving sync.WaitGroup
-	for index, database := range databases {
-		serving.Go(func() {
-			for _, request := range requests[index] {
-				response := httptest.NewRecorder()
-				database.world.handler.ServeHTTP(response, request.request)
-				responses[index] = append(responses[index], response)
-			}
-		})
-	}
-	serving.Wait()
-	answers := make([][]map[string]string, len(databases))
-	for index := range databases {
-		for r, request := range requests[index] {
-			answers[index] = append(answers[index], r3RouteMembers(searchAnswerAt(t, request.target, request.cut, responses[index][r])))
-		}
-	}
-	return answers
 }
 
 func r3RouteMembers(answer searchAnswer) map[string]string {
