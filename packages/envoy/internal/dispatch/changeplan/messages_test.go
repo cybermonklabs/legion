@@ -1,10 +1,15 @@
 package changeplan
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 func yesTo(ids ...string) map[string]bool {
@@ -19,8 +24,9 @@ func noted(notes []string, prefix string) bool {
 	return slices.ContainsFunc(notes, func(note string) bool { return strings.HasPrefix(note, prefix) })
 }
 
-// A message goes on the issue that the request names before the page's issue, and the bar asks
-// when the agent works on more than one of the issues named.
+// A message goes on an issue that the request means its agent works on, or asks the message to go
+// on: not on an issue that is only news inside the message, even when the agent works on it too.
+// The bar asks when the request means more than one of them, or when the judgment is unsure.
 func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 	t.Parallel()
 	worker := func(keys ...string) map[string][]Agent {
@@ -30,28 +36,50 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 		}
 		return agents
 	}
-	source := func(agents map[string][]Agent) scripted {
-		return scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil)), agents: agents,
+	on := func(scores ...any) map[string]float64 {
+		scored := map[string]float64{}
+		for at := 0; at < len(scores); at += 2 {
+			scored["on:send:session-impl-01:"+scores[at].(string)] = scores[at+1].(float64)
+		}
+		return scored
+	}
+	source := func(agents map[string][]Agent, scores map[string]float64) scripted {
+		return scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil)), agents: agents, scores: scores,
 			yes: yesTo("op:send", "pick:send:session-impl-01"), choices: map[string]string{"val:send:session-impl-01:delivery": "steer"},
 			bodies: `{"items":[{"id":"send:session-impl-01","body":"Rebase first."}]}`}
 	}
+	sent := func(issue string) string {
+		if issue == "" {
+			return `dispatch_send_to_agent {"body":"Rebase first.","delivery":"steer","session":"session-impl-01"}`
+		}
+		return `dispatch_send_to_agent {"body":"Rebase first.","delivery":"steer","issue":"` + issue + `","session":"session-impl-01"}`
+	}
 	question := "Implementer works on DEMO-2 and DEMO-3. Which issue should the message go on?"
+	news := "tell the implementer of this issue that DEMO-2 landed, so rebase"
 	for name, tc := range map[string]struct {
 		agents  map[string][]Agent
+		scores  map[string]float64
 		request Request
 		want    string
 	}{
-		"the named issue before the page's": {worker("DEMO-1", "DEMO-2"), Request{Words: "tell the agent on DEMO-2 to rebase first", Issue: "DEMO-1", Project: "DEMO"},
-			`dispatch_send_to_agent {"body":"Rebase first.","delivery":"steer","issue":"DEMO-2","session":"session-impl-01"}`},
-		"the page's issue when none is named": {worker("DEMO-1", "DEMO-2"), Request{Words: "tell the implementer to rebase first", Issue: "DEMO-1", Project: "DEMO"},
-			`dispatch_send_to_agent {"body":"Rebase first.","delivery":"steer","issue":"DEMO-1","session":"session-impl-01"}`},
-		"two named issues the agent works on": {worker("DEMO-2", "DEMO-3"), Request{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Issue: "DEMO-1", Project: "DEMO"},
-			question},
-		"the issue the answer names": {worker("DEMO-2", "DEMO-3"), Request{Words: "DEMO-3", Issue: "DEMO-1", Project: "DEMO",
-			Earlier: []Turn{{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Reply: question}}},
-			`dispatch_send_to_agent {"body":"Rebase first.","delivery":"steer","issue":"DEMO-3","session":"session-impl-01"}`},
+		"the named issue before the page's": {worker("DEMO-1", "DEMO-2"), on("DEMO-2", 1.0), Request{Words: "tell the agent on DEMO-2 to rebase first", Issue: "DEMO-1", Project: "DEMO"},
+			sent("DEMO-2")},
+		"the page's issue when none is named": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0), Request{Words: "tell the implementer to rebase first", Issue: "DEMO-1", Project: "DEMO"},
+			sent("DEMO-1")},
+		"the page's issue when the words only name another as news": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0, "DEMO-2", 0.1),
+			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, sent("DEMO-1")},
+		"an issue the judgment is unsure of": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0, "DEMO-2", 0.4),
+			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"},
+		"the issue the answer to that names": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 0.4, "DEMO-2", 0.4), Request{Words: "on DEMO-1", Issue: "DEMO-1", Project: "DEMO",
+			Earlier: []Turn{{Words: news, Reply: "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"}}}, sent("DEMO-1")},
+		"two named issues the agent works on": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0),
+			Request{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Issue: "DEMO-1", Project: "DEMO"}, question},
+		"the issue the answer names": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0), Request{Words: "DEMO-3", Issue: "DEMO-1", Project: "DEMO",
+			Earlier: []Turn{{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Reply: question}}}, sent("DEMO-3")},
+		"no issue the request means": {worker("DEMO-2", "DEMO-3"), nil, Request{Words: "message the implementer: DEMO-2 and DEMO-3 are done, rebase first", Project: "DEMO"},
+			sent("")},
 	} {
-		if got := calls(t, source(tc.agents), tc.request); !slices.Equal(got, []string{tc.want}) {
+		if got := calls(t, source(tc.agents, tc.scores), tc.request); !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("%s: plan = %q, want %q", name, got, tc.want)
 		}
 	}
@@ -75,7 +103,7 @@ func TestNothingAskedIsLeftOutWithoutALine(t *testing.T) {
 		want    string
 		not     string
 	}{
-		"the issues past the agents read": {scripted{issues: board(many...), yes: yesTo("op:send")},
+		"the issues past the agents read": {scripted{issues: board(many...), yes: yesTo("op:send", "unread")},
 			Request{Words: "tell the agents on " + strings.Join(keys, ", ") + " to stop", Project: "DEMO"},
 			"Left out: messages to the agents on DEMO-21 and DEMO-22; I look for agents on at most 20 issues", ""},
 		"no agent to message beside a comment": {scripted{issues: board(demo("DEMO-7", nil)), yes: yesTo("op:comment", "op:send", "only:comment", "pick:comment:DEMO-7")},
@@ -165,6 +193,210 @@ func TestRowsNeedTheReopenAndTheChangesTheirWordsReport(t *testing.T) {
 	} {
 		if got := changes(t, tc.source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: plan = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A message that speaks of a comment of the same plan waits for it, and a comment that says that a
+// message was sent goes after that message; words that speak of neither wait for nothing.
+func TestWordsWaitForTheCommentsAndMessagesTheySpeakOf(t *testing.T) {
+	t.Parallel()
+	impl := Agent{ID: "session-impl-07", Title: "Implementer of DEMO-7", Role: "implementer", Issues: []string{"DEMO-7"}}
+	source := func(scores map[string]float64) scripted {
+		return scripted{issues: board(demo("DEMO-7", nil)), agents: map[string][]Agent{"DEMO-7": {impl}}, scores: scores,
+			yes:     yesTo("op:comment", "only:comment", "op:send", "pick:comment:DEMO-7", "pick:send:session-impl-07", "on:send:session-impl-07:DEMO-7"),
+			choices: map[string]string{"val:send:session-impl-07:delivery": "aside"},
+			bodies:  `{"items":[{"id":"comment:DEMO-7","body":"The handle stays."},{"id":"send:session-impl-07","body":"Please read my comment on DEMO-7."}]}`}
+	}
+	comment := `dispatch_comment {"body":"The handle stays.","issue":"DEMO-7"}`
+	message := `dispatch_send_to_agent {"body":"Please read my comment on DEMO-7.","delivery":"aside","issue":"DEMO-7","session":"session-impl-07"}`
+	reads := "after:send:session-impl-07:comment:DEMO-7"
+	reports := "after:comment:DEMO-7:send:session-impl-07"
+	for name, tc := range map[string]struct {
+		scores map[string]float64
+		want   []string
+	}{
+		"a message that points to the comment":     {map[string]float64{reads: 1}, []string{comment, message + " needs [0]"}},
+		"a message the judgment is unsure of":      {map[string]float64{reads: 0.4}, []string{comment, message + " needs [0]"}},
+		"a message that does not speak of it":      {map[string]float64{reads: 0.1}, []string{comment, message}},
+		"a comment that says the message was sent": {map[string]float64{reports: 1}, []string{message, comment + " needs [0]"}},
+		"two that speak of each other":             {map[string]float64{reads: 1, reports: 1}, []string{comment, message + " needs [0]"}},
+	} {
+		got := changes(t, source(tc.scores), Request{Words: "comment on DEMO-7 that the handle stays and tell its implementer to read my comment", Project: "DEMO"})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// Words that speak of something the plan leaves out are left out too, with a line that says why,
+// and so are the words that speak of those; an unsure judgment holds them back. Words that do not
+// speak of it stay.
+func TestWordsThatSpeakOfWhatIsLeftOutAreLeftOut(t *testing.T) {
+	t.Parallel()
+	closed := func(i *Issue) { i.Status = "done" }
+	impl := Agent{ID: "session-impl-05", Title: "Implementer of DEMO-5", Role: "implementer", Issues: []string{"DEMO-5"}}
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	reviewer := Agent{ID: "session-review-18", Title: "Reviewer of DEMO-18", Role: "reviewer", Issues: []string{"DEMO-18"}}
+	bodies := `{"items":[{"id":"comment:DEMO-5","body":"This is P1 now."},{"id":"comment:DEMO-18","body":"The tests wait."},` +
+		`{"id":"send:session-impl-05","body":"Please read my comment."},{"id":"send:session-triage-01","body":"It is P1 now."},{"id":"send:session-review-18","body":"Please read my comment."}]}`
+	shut := "DEMO-5 is closed, so its priority cannot change"
+	for name, tc := range map[string]struct {
+		source scripted
+		words  string
+		plan   string
+		line   string
+		not    string
+	}{
+		"a comment that reports a change of a closed issue": {scripted{issues: board(demo("DEMO-5", closed)),
+			yes:     yesTo("op:priority", "only:priority", "op:comment", "only:comment", "pick:comment:DEMO-5"),
+			choices: map[string]string{"priority:DEMO-5": "1"}, scores: map[string]float64{"gone:comment:DEMO-5:L1": 1}},
+			"make DEMO-5 P1 and comment that it is P1 now", shut + ". Should I reopen it first?",
+			"Left out: the comment on DEMO-5, since its words speak of what is left out: " + shut, ""},
+		"a comment the judgment is unsure of": {scripted{issues: board(demo("DEMO-5", closed)),
+			yes:     yesTo("op:priority", "only:priority", "op:comment", "only:comment", "pick:comment:DEMO-5"),
+			choices: map[string]string{"priority:DEMO-5": "1"}, scores: map[string]float64{"gone:comment:DEMO-5:L1": 0.4}},
+			"make DEMO-5 P1 and comment that it is P1 now", shut + ". Should I reopen it first?",
+			"Left out: the comment on DEMO-5, since its words speak of what is left out: " + shut, ""},
+		"a comment that does not speak of it": {scripted{issues: board(demo("DEMO-5", closed)),
+			yes:     yesTo("op:priority", "only:priority", "op:comment", "only:comment", "pick:comment:DEMO-5"),
+			choices: map[string]string{"priority:DEMO-5": "1"}, scores: map[string]float64{"gone:comment:DEMO-5:L1": 0.1}},
+			"make DEMO-5 P1 and comment that the fix ships friday", `dispatch_comment {"body":"This is P1 now.","issue":"DEMO-5"}`,
+			"Left out: " + shut + " while closed", "Left out: the comment"},
+		"a message that reports a value the bar was not sure of": {scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": {triage}},
+			yes:     yesTo("op:priority", "only:priority", "op:send", "pick:send:session-triage-01"),
+			choices: map[string]string{"priority:DEMO-6": "1"}, unsure: map[string]bool{"priority:DEMO-6": true},
+			scores: map[string]float64{"gone:send:session-triage-01:L1": 1}},
+			"make DEMO-6 P1 and tell the triage agent that it is P1 now", "I found nothing to change on DEMO-6. What should be different?",
+			"Left out: the message to Triage agent, since its words speak of what is left out: I was not sure of the priority of DEMO-6", ""},
+		"a message that speaks of a comment that is left out": {scripted{issues: board(demo("DEMO-5", closed)), agents: map[string][]Agent{"DEMO-5": {impl}},
+			yes: yesTo("op:priority", "only:priority", "op:comment", "only:comment", "op:send", "pick:comment:DEMO-5", "pick:send:session-impl-05",
+				"on:send:session-impl-05:DEMO-5", "after:send:session-impl-05:comment:DEMO-5"),
+			choices: map[string]string{"priority:DEMO-5": "1"}, scores: map[string]float64{"gone:comment:DEMO-5:L1": 1}},
+			"make DEMO-5 P1, comment that it is P1 now and tell its implementer to read my comment", shut + ". Should I reopen it first?",
+			"Left out: the message to Implementer of DEMO-5, since its words speak of the comment on DEMO-5, which is left out", ""},
+		"a message that speaks of a comment the bar was not sure of": {scripted{issues: board(demo("DEMO-18", nil)), agents: map[string][]Agent{"DEMO-18": {reviewer}},
+			yes:    yesTo("op:comment", "only:comment", "op:send", "pick:send:session-review-18", "on:send:session-review-18:DEMO-18"),
+			scores: map[string]float64{"pick:comment:DEMO-18": 0.4, "gone:send:session-review-18:L1": 1}},
+			"comment on DEMO-18 that the tests wait and tell its reviewer to read my comment", "I found nothing to change on DEMO-18. What should be different?",
+			"Left out: the message to Reviewer of DEMO-18, since its words speak of what is left out: the comment on DEMO-18, since I was not sure that you asked for it", ""},
+		"a message that reports what the bar cannot do": {scripted{issues: board(demo("DEMO-9", nil)), agents: map[string][]Agent{"": {triage}},
+			yes:    yesTo("beyond", "op:send", "pick:send:session-triage-01"),
+			scores: map[string]float64{"gone:send:session-triage-01:L1": 1}},
+			"delete DEMO-9 and tell the triage agent that it is gone", "I found nothing to change on DEMO-9. What should be different?",
+			"Left out: the message to Triage agent, since its words speak of what is left out: the part of the request that asks a person a question, writes a spec or another document, deletes something or runs something, which I cannot do yet", ""},
+	} {
+		var notes []string
+		tc.source.notes, tc.source.bodies = &notes, bodies
+		got := changes(t, tc.source, Request{Words: tc.words, Project: "DEMO"})
+		if len(got) != 1 || got[0] != tc.plan {
+			t.Errorf("%s: plan = %q, want %q", name, got, tc.plan)
+		}
+		if !slices.Contains(notes, tc.line) || tc.not != "" && noted(notes, tc.not) {
+			t.Errorf("%s: notes = %q; want the line %q and no line %q", name, notes, tc.line, tc.not)
+		}
+	}
+}
+
+// The bar reads the agents on at most agentIssuesRead issues, and says so only when the request asks
+// to message the agents on the others.
+func TestNoLineLeavesOutTheAgentsOfIssuesThatAMessageDoesNotGoTo(t *testing.T) {
+	t.Parallel()
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	issues := []Issue{}
+	var keys []string
+	for n := 1; n <= 22; n++ {
+		issues = append(issues, demo(fmt.Sprintf("DEMO-%d", n), nil))
+		keys = append(keys, fmt.Sprintf("DEMO-%d", n))
+	}
+	for name, tc := range map[string]struct {
+		unread float64
+		line   bool
+	}{
+		"a message to an agent named by its role": {0.1, false},
+		"a message to the agents on the issues":   {1, true},
+		"an unsure judgment":                      {0.4, true},
+	} {
+		var notes []string
+		source := scripted{issues: board(issues...), agents: map[string][]Agent{"": {triage}}, notes: &notes,
+			yes: yesTo("op:send", "pick:send:session-triage-01"), scores: map[string]float64{"unread": tc.unread},
+			choices: map[string]string{"val:send:session-triage-01:delivery": "aside"}, bodies: `{"items":[{"id":"send:session-triage-01","body":"They are done."}]}`}
+		got := calls(t, source, Request{Words: "tell the triage agent that " + strings.Join(keys, ", ") + " are done", Project: "DEMO"})
+		if !slices.Equal(got, []string{`dispatch_send_to_agent {"body":"They are done.","delivery":"aside","session":"session-triage-01"}`}) {
+			t.Errorf("%s: plan = %q; want the message to the triage agent", name, got)
+		}
+		if noted(notes, "Left out: messages to the agents on DEMO-21 and DEMO-22") != tc.line {
+			t.Errorf("%s: notes = %q; want the line about DEMO-21 and DEMO-22: %t", name, notes, tc.line)
+		}
+	}
+}
+
+type recording struct {
+	scripted
+	batches *[][]string
+}
+
+func (r recording) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	*r.batches = append(*r.batches, slices.Sorted(maps.Keys(questions)))
+	return r.scripted.Decide(ctx, state, questions)
+}
+
+// With hundreds of agents, the bar weighs those whose title, role or id share the request's rarer
+// words first, a decision batch at a time, and the whole list only when none of those is picked; so
+// the agent the request names is picked among many of similar names, and none is lost.
+func TestManyAgentsAreWeighedABatchAtATimeTheClosestFirst(t *testing.T) {
+	t.Parallel()
+	roster := func(alike int, title string, other ...Agent) []Agent {
+		var agents []Agent
+		for n := 1; n <= alike; n++ {
+			agents = append(agents, Agent{ID: fmt.Sprintf("session-%03d", n), Title: fmt.Sprintf(title, n), Role: "reviewer", State: "live"})
+		}
+		for n := len(agents) + 1; n <= 500-len(other); n++ {
+			agents = append(agents, Agent{ID: fmt.Sprintf("session-%03d", n), Title: fmt.Sprintf("Reviewer of DEMO-%d", n), Role: "reviewer", State: "live"})
+		}
+		return append(agents, other...)
+	}
+	writer := Agent{ID: "session-writer", Title: "Release notes writer", Role: "writer", State: "live"}
+	pager := Agent{ID: "session-pager", Title: "Pager duty", State: "live"}
+	for name, tc := range map[string]struct {
+		agents   []Agent
+		words    string
+		pick     string
+		picks    int
+		weighed  bool
+		allAsked bool
+	}{
+		"a title that shares the request's rarer words": {roster(0, "", writer), "tell the release notes writer that DEMO-3 is out", writer.ID, 1, false, false},
+		"a title that shares none of them":              {roster(0, "", pager), "tell the on-call agent that DEMO-3 is out", pager.ID, 14, false, true},
+		"more close titles than one look holds":         {roster(100, "Export reviewer %d"), "tell the export reviewer of the billing service that DEMO-3 is out", "session-095", 13, false, true},
+		"the one it picks among the closest":            {roster(100, "Export reviewer %d"), "tell the export reviewer 12 that DEMO-3 is out", "session-012", 2, true, false},
+	} {
+		var notes []string
+		var batches [][]string
+		source := recording{scripted{issues: board(demo("DEMO-3", nil)), agents: map[string][]Agent{"": tc.agents}, notes: &notes,
+			yes: yesTo("op:send", "pick:send:"+tc.pick), choices: map[string]string{"val:send:" + tc.pick + ":delivery": "aside"},
+			bodies: `{"items":[{"id":"send:` + tc.pick + `","body":"DEMO-3 is out."}]}`}, &batches}
+		got := calls(t, source, Request{Words: tc.words, Project: "DEMO"})
+		if !slices.Equal(got, []string{`dispatch_send_to_agent {"body":"DEMO-3 is out.","delivery":"aside","session":"` + tc.pick + `"}`}) {
+			t.Errorf("%s: plan = %q; want the message to %s", name, got, tc.pick)
+		}
+		picks, asked := 0, map[string]bool{}
+		for _, batch := range batches {
+			if len(batch) > batchSize+1 {
+				t.Errorf("%s: a decision of %d questions; want at most a batch", name, len(batch))
+			}
+			if slices.ContainsFunc(batch, func(id string) bool { return strings.HasPrefix(id, "pick:send:") }) {
+				picks++
+			}
+			for _, id := range batch {
+				asked[id] = true
+			}
+		}
+		if picks != tc.picks || (len(asked) >= 500) != tc.allAsked {
+			t.Errorf("%s: %d pick decisions over %d questions; want %d, and the whole list weighed: %t", name, picks, len(asked), tc.picks, tc.allAsked)
+		}
+		if noted(notes, "Weighed only the 80 of 500 agents closest to your words") != tc.weighed {
+			t.Errorf("%s: notes = %q; want the line that only the closest were weighed: %t", name, notes, tc.weighed)
 		}
 	}
 }

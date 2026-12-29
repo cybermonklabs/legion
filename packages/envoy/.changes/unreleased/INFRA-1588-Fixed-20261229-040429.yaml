@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar comment or message whose words speak of something the plan leaves out, such as a new priority of a closed issue, is left out too, with a line that says why. A message that speaks of a comment of the same plan waits for that comment."
+time: 2026-12-29T04:04:29Z
+custom:
+  Issue: INFRA-1588

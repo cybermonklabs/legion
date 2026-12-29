@@ -127,6 +127,12 @@ func (r Request) whole() (words, said string, done []string) {
 	return b.String(), strings.Join(own, "\n"), done
 }
 
+// answering says that the latest words answer a question the bar asked about the turns before.
+func (r Request) answering() bool {
+	last := len(r.Earlier) - 1
+	return last >= 0 && r.Earlier[last].Reply != "" && !r.Earlier[last].Done && !r.Earlier[last].Dropped
+}
+
 func (r Request) filed() bool {
 	if fileSaid.MatchString(r.Words) {
 		return true
@@ -209,6 +215,10 @@ type planner struct {
 	agentsUnread   bool
 	describedOnly  bool
 	searched       bool
+	gone           []string
+	agentsLeft     []string
+	agentsLater    []target
+	agentsCapped   int
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -223,6 +233,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
 	}
 	if asked.beyond {
+		p.gone = append(p.gone, "the part of the request that asks a person a question, writes a spec or another document, deletes something or runs something, which I cannot do yet")
 		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions, write specs or documents, or delete anything, yet"); err != nil {
 			return nil, err
 		}
@@ -307,6 +318,13 @@ func (p *planner) load(key string) (bool, error) {
 	}
 	p.issues[key] = &issue
 	return true, p.source.Note(p.ctx, "Read "+key)
+}
+
+// leftOut says that the plan leaves out something that the person asked for, and keeps the line so
+// that a comment or a message whose words speak of it is left out too.
+func (p *planner) leftOut(line string) error {
+	p.gone = append(p.gone, line)
+	return p.source.Note(p.ctx, "Left out: "+line)
 }
 
 func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
