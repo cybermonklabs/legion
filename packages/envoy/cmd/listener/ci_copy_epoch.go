@@ -22,7 +22,7 @@ const (
 	ciCopyStaleEpochMetric = "envoy_listener_ci_copy_stale_epoch_answers_total"
 	// staleAnswerSkew allows for skew between the listener's clock, which times
 	// a read's request, and the clock of the server that created the stream.
-	staleAnswerSkew = 200 * time.Millisecond
+	staleAnswerSkew = 0 * time.Millisecond
 )
 
 type ciCopyEpoch struct {
