@@ -28,6 +28,7 @@
   --color-accent: var(--color-sky-500);
   --color-focus: var(--color-sky-600);
   --color-primary: var(--color-sky-700);
+  --color-primary-hover: var(--color-sky-800);
   --color-on-primary: var(--color-white);
   --color-attention: var(--color-amber-500);
   --color-attention-text: var(--color-amber-800);
