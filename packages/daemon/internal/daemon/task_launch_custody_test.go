@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -249,10 +251,27 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 
 func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		open         bool
+	}{
+		{name: "stopped issue", status: "backlog", open: true},
+		{name: "normally closed issue", status: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkTaskReleaseBeforeIssueSuspension(t, tc.status, tc.open)
+		})
+	}
+}
+
+func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open bool) {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
+	rt := &taskReleaseProbeRuntime{Runtime: r.rt}
+	r.sup.deps.Runtime = rt
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -277,6 +296,47 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 	if err != nil || !found || initial.ProcessGeneration == 0 || initial.ProcessLocator == nil {
 		t.Fatalf("initial exact launch = %+v, found %t, %v", initial, found, err)
 	}
+	machine, unpin, found, err := r.sup.MachineOf(ctx, initial.Claim)
+	if err != nil || !found {
+		t.Fatalf("launched worker claim found %t, %v", found, err)
+	}
+	defer unpin()
+	r.conns.Register(initial.Claim, fake.NewConn())
+	r.sayReady(initial.Claim, machine)
+	if !open {
+		attempt := &snapshot.Attempts[0]
+		attempt.Current, attempt.PassStands = true, true
+		attempt.Report = &report.Receipt{ID: "completed-task-report", Issue: snapshot.Issue, Run: attempt.ID,
+			Launch: initial.Launch, Session: machine.Claim().Session, Status: report.Accepted}
+	}
+	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = $2, linger_until = now() + interval '1 hour'
+		where key = $1`, snapshot.Issue, status); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Status, snapshot.Open = status, open
+	snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
+	closing := store.IssueClose{Issue: snapshot.Issue, Tree: snapshot.Issue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
+	checkSuspension := func(t *testing.T, wantWait string) {
+		t.Helper()
+		act, err := st.IssueSuspension(t.Context(), r.project, closing, record.OutOfWorkflow)
+		if wantWait == "" {
+			if err != nil || !act {
+				t.Fatalf("suspension = %t, %v; want authorization", act, err)
+			}
+		} else if act || !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), wantWait) {
+			t.Fatalf("suspension = %t, %v; want a wait ending with %q", act, err, wantWait)
+		}
+	}
+	const running, unknown = "process recorded as running", "process liveness unknown"
+	var beforeStop runtime.Observation
+	t.Run("running process", func(t *testing.T) {
+		o, err := r.rt.Probe(t.Context(), *initial.ProcessLocator)
+		if err != nil || o.Kind != runtime.Alive {
+			t.Fatalf("live launch probe = %v, %v; want alive", o.Kind, err)
+		}
+		beforeStop = o
+		checkSuspension(t, running)
+	})
 	r.rt.HoldStop(func(loc runtime.Locator) {
 		if client.closed == nil || loc.Claim != initial.Claim || loc.Incarnation != initial.ProcessLocator.Incarnation {
 			t.Errorf("stop = %s at %q, closed %t, want %s at %q after closing custody",
@@ -284,19 +344,74 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		}
 	})
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain})
-	if err := w.releaseSelectedTask(ctx, snapshot, slot); err == nil || client.opened || client.closed == nil {
+	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err == nil || client.opened || client.closed == nil {
 		t.Fatalf("release while the process end is unknown = %v, closed %v, opened %v", err, client.closed != nil, client.opened)
 	}
 	if stopped := r.rt.CallsOf("Stop"); len(stopped) != 1 {
 		t.Fatalf("release made %d stop requests, want one before the uncertain probe", len(stopped))
 	}
+	t.Run("unknown process liveness after stop", func(t *testing.T) {
+		c, found, err := st.ReadClaim(t.Context(), initial.Claim)
+		if err != nil || !found || !c.ProcessEndedAt().IsZero() || c.UncertainStreak != 1 {
+			t.Errorf("claim after one uncertain probe: streak %d, end %v, found %t, error %v; want streak 1 and no recorded end",
+				c.UncertainStreak, c.ProcessEndedAt(), found, err)
+		}
+		checkSuspension(t, unknown)
+	})
+	t.Run("late alive observation cannot clear the unanswered probe", func(t *testing.T) {
+		r.rt.HoldProbe(func(runtime.Locator) { r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain}) })
+		t.Cleanup(func() { r.rt.HoldProbe(nil) })
+		if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: beforeStop}); err != nil {
+			t.Fatal(err)
+		}
+		c, found, err := st.ReadClaim(t.Context(), initial.Claim)
+		if err != nil || !found || c.UncertainStreak != 2 {
+			t.Errorf("claim after a second unanswered probe: streak %d, found %t, error %v; want streak 2", c.UncertainStreak, found, err)
+		}
+		checkSuspension(t, unknown)
+	})
+	t.Run("alive probe for another incarnation leaves uncertainty", func(t *testing.T) {
+		other := *initial.ProcessLocator
+		other.Incarnation += "-old"
+		rt.aliveLocator.Store(&other)
+		r.rt.HoldProbe(func(runtime.Locator) { r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}) })
+		t.Cleanup(func() {
+			rt.aliveLocator.Store(nil)
+			r.rt.HoldProbe(nil)
+		})
+		probes := len(r.rt.CallsOf("Probe"))
+		if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: beforeStop}); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(r.rt.CallsOf("Probe")) - probes; got != 1 {
+			t.Errorf("recheck made %d probes, want one", got)
+		}
+		c, found, err := st.ReadClaim(t.Context(), initial.Claim)
+		if err != nil || !found || c.UncertainStreak != 2 {
+			t.Errorf("claim after another incarnation answered alive: streak %d, found %t, error %v; want streak 2", c.UncertainStreak, found, err)
+		}
+		checkSuspension(t, unknown)
+	})
+	t.Run("fresh alive probe clears uncertainty", func(t *testing.T) {
+		r.rt.HoldProbe(func(runtime.Locator) { r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}) })
+		t.Cleanup(func() { r.rt.HoldProbe(nil) })
+		if err := machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: beforeStop}); err != nil {
+			t.Fatal(err)
+		}
+		c, found, err := st.ReadClaim(t.Context(), initial.Claim)
+		if err != nil || !found || c.UncertainStreak != 0 {
+			t.Errorf("claim after a fresh live check: streak %d, found %t, error %v; want streak 0", c.UncertainStreak, found, err)
+		}
+		checkSuspension(t, running)
+	})
 	slot.ClosedAt, slot.ReleaseID = client.closed, custodyTestRelease
+	snapshot.Tasks[0] = slot
 	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || ended {
 		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil {
+	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 		t.Fatalf("observe the stopped process after restart: %v", err)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
@@ -310,6 +425,42 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 	if client.opened {
 		t.Fatal("ordinary reconciliation opened the task after recording its process end without an authorized Open")
 	}
+	c, found, err := st.ReadClaim(ctx, initial.Claim)
+	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
+		!reflect.DeepEqual(c.Locator, initial.ProcessLocator) {
+		t.Fatalf("claim after release = %+v, found %t, %v; want queued with the exact ended locator", c, found, err)
+	}
+	t.Run("recorded end with retained locator", func(t *testing.T) {
+		checkSuspension(t, "")
+	})
+	for _, tc := range []struct {
+		name, values string
+	}{
+		{name: "queued claim without a recorded end", values: "null, generation, process_ended_incarnation"},
+		{name: "end from a different generation", values: "now(), generation + 1, process_ended_incarnation"},
+		{name: "end from a different incarnation", values: "now(), generation, 'another-process'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := st.Pool().Exec(t.Context(), `update claims set (process_ended_at, process_ended_generation, process_ended_incarnation)
+				= (`+tc.values+`) where token = $1`, initial.Claim); err != nil {
+				t.Fatal(err)
+			}
+			checkSuspension(t, unknown)
+		})
+	}
+}
+
+type taskReleaseProbeRuntime struct {
+	*fake.Runtime
+	aliveLocator atomic.Pointer[runtime.Locator]
+}
+
+func (r *taskReleaseProbeRuntime) Probe(ctx context.Context, locator runtime.Locator) (runtime.Observation, error) {
+	observation, err := r.Runtime.Probe(ctx, locator)
+	if other := r.aliveLocator.Load(); other != nil && observation.Kind == runtime.Alive {
+		observation.Locator = *other
+	}
+	return observation, err
 }
 
 func TestOutsideTaskDoesNotOpenAfterLegacyCloseOmitsARetiredLaunch(t *testing.T) {
