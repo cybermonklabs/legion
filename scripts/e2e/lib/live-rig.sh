@@ -275,7 +275,7 @@ json.dump(grants, sys.stdout, indent=2)
 EOF
     note "the grants of $grants_release in $evidence/grants.json, prebuilt, their revision $grants_revision"
   else
-    cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
+    cp "$root/scripts/e2e/lib/live-rig-grants.go.txt" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
     (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run ./live-rig-grants.go "$rig_machine") \
       >"$work/grants.raw.json" 2>>"$evidence/listener-build.log" ||
