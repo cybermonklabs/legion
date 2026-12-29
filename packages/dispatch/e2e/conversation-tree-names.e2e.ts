@@ -3,7 +3,14 @@
  *  of it is cut, at 800 and at 390 px */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  mintAgentToken,
+  userHeaders,
+} from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -142,4 +149,66 @@ test("the outline names a session by the title its asks carry, and the rejected 
       expect(fit.said, "a screen reader still hears who rejected it").toContain(PERSON);
     });
   }
+});
+
+const SHORT_TITLE = "Architect";
+
+async function deepQuestion(key: string, token: string): Promise<string> {
+  let under = `dispatch://${key}`;
+  for (let step = 0; step < 5; step += 1) {
+    const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+      body: JSON.stringify({ body: `A word of the chain, step ${step + 1}.`, under }),
+      headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+      method: "POST",
+    });
+    expect(response.ok, `a post of the chain: ${await response.clone().text()}`).toBe(true);
+    under = `dispatch://${key}/comment/${((await response.json()) as { id: string }).id}`;
+  }
+  const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
+    body: JSON.stringify({
+      actor: { ...SESSION, origin: { session_title: SHORT_TITLE } },
+      question: "Which reader reads the log first?",
+      under,
+    }),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(asked.status, `the agent's ask: ${await asked.clone().text()}`).toBe(201);
+  return ((await asked.json()) as { readonly id: string }).id;
+}
+
+// SLOW(>=2s): one page load at 800 px over a chain six levels deep written through the API.
+test("a question six levels deep at 800 px keeps the name and unanswered, and drops the person the agent writes for", async ({
+  page,
+}) => {
+  await setLiveSessions([{ session_id: sessionIds.planner, title: SHORT_TITLE }]);
+  await createProject({ key: "DEEPBY", name: "Deep by-lines" });
+  const key = (await createIssue({ project: "DEEPBY", title: "A question deep in the tree" })).key;
+  const token = await mintAgentToken("tree-by-line", PERSON);
+  const id = await deepQuestion(key, token);
+  await page.setViewportSize({ height: 900, width: 800 });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `ask/${id}`);
+  await expect(row).toBeVisible();
+  expect(Number(await row.getAttribute("aria-level")), "the question stands six levels deep").toBe(
+    6
+  );
+  const by = row.locator('[data-tree-field="by"]');
+  await expect(
+    by.locator("[data-agent-name]"),
+    "the name of the writer stands in the line"
+  ).toBeVisible();
+  await expect(by, "the line names the writer and says the question waits").toContainText(
+    SHORT_TITLE
+  );
+  await expect(by).toContainText("unanswered");
+  await expect(
+    by.locator("[data-agent-attribution]"),
+    "the person the agent writes for is the part the narrow line drops"
+  ).toBeHidden();
+  const drawn = await by.evaluate((element) => (element as HTMLElement).innerText);
+  expect(drawn, `no part of (for ${PERSON}) is drawn`).not.toContain(PERSON);
+  await expect(row.locator("[data-tree-margin]"), "the kind stays in the margin").toContainText(
+    "question"
+  );
 });

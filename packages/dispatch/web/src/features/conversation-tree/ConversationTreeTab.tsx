@@ -265,8 +265,8 @@ export default function ConversationTreeTab({
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
-  const anchorState = useRef({ itemOf, list, selected, visible });
-  anchorState.current = { itemOf, list, selected, visible };
+  const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
+  anchorState.current = { itemOf, lineOf, list, selected, visible };
   const keeper = useRef({
     hold: () => {
       const before = anchor.current;
@@ -295,6 +295,7 @@ export default function ConversationTreeTab({
     record: () => {
       const {
         itemOf: items,
+        lineOf: written,
         list: drawn,
         selected: chosen,
         visible: shownNow,
@@ -313,13 +314,18 @@ export default function ConversationTreeTab({
         focus !== null && drawn.contains(focus)
           ? focus.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE)
           : undefined;
-      const id = inView(focusedRow)
-        ? focusedRow
-        : inView(chosen)
-          ? chosen
-          : [...drawn.children]
-              .find((child) => child.getBoundingClientRect().bottom > 0)
-              ?.getAttribute(ROW_ATTRIBUTE);
+      /** An empty row the writer has only opened holds nothing to keep still, so what arrives
+          above it leaves the rows above where they are and moves the empty row down. A row with
+          words in it keeps its place, and the caret with it. */
+      const holds = (id: string): boolean => (written.get(id)?.text ?? "x").trim() !== "";
+      const id =
+        inView(focusedRow) && holds(focusedRow)
+          ? focusedRow
+          : inView(chosen) && holds(chosen)
+            ? chosen
+            : [...drawn.children]
+                .find((child) => child.getBoundingClientRect().bottom > 0)
+                ?.getAttribute(ROW_ATTRIBUTE);
       const top = id == null ? undefined : placeOf(document.getElementById(rowDomId(id)));
       anchor.current = id == null || top === undefined ? undefined : { id, top };
     },
@@ -407,10 +413,14 @@ export default function ConversationTreeTab({
           return after;
         });
       }
-      const key = lines.open({ after: null, parent: at });
+      /** A check stands before the words under its requirement, so a row opened there opens after
+          the checks: it is drawn where the store will keep it, and nothing moves when it saves. */
+      const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
+      const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
+      const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
       setSelected(key);
     },
-    [kindsAt, lines, mayWrite, placeFor]
+    [kindsAt, lines, mayWrite, placeFor, tree.rows]
   );
 
   const enter = useCallback(() => {
@@ -564,8 +574,10 @@ export default function ConversationTreeTab({
       type: (key: string, text: string) => {
         const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
         const tag = readKindTag(text, kinds(items.get(key)?.parent ?? null));
+        // A row's words never start with a space: the tag a writer types takes the row's kind as
+        // soon as it reads, and the space the writer typed after it would stand before the words.
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
-        else held.type(key, text);
+        else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
   }, [focusRow]);

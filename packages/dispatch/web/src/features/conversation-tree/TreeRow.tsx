@@ -101,12 +101,17 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
+/** The indent of a row at this depth: a step a level, never past the cap, and never more than
+    40% of the row, so a deep chain keeps room for its words. */
+const INDENT = (depth: number): string =>
+  `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
+
 export function depthStyle(depth: number): CSSProperties {
   return {
     backgroundImage: depth === 0 ? undefined : GUIDES,
     backgroundRepeat: "no-repeat",
-    backgroundSize: `calc(var(--tree-step) * min(${depth}, var(--tree-cap))) 100%`,
-    paddingLeft: `calc(var(--tree-step) * min(${depth}, var(--tree-cap)) + 4px)`,
+    backgroundSize: `${INDENT(depth)} 100%`,
+    paddingLeft: `calc(${INDENT(depth)} + 4px)`,
   };
 }
 
@@ -182,7 +187,7 @@ function Field({
   );
 }
 
-const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "who"] as const;
+const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "whom", "who"] as const;
 
 /** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
     that does not shrink is as wide as its words, so its scroll width says nothing of a cut: on a
@@ -614,10 +619,16 @@ function Words({
   row,
   issueKey,
   near,
+  beside = false,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
+  /** True where the words wrap beside the options an answer chose. There the line is a narrow
+   *  strip, and a word the strip cannot hold must go below the options whole: both anywhere and
+   *  break-word (the class the drawn markdown carries) draw it in two pieces there, so the words
+   *  beside the options wrap as words, markdown and all. */
+  readonly beside?: boolean;
 }): ReactNode {
   const quiet = isRemoved(row.state);
   const tone = quiet
@@ -631,7 +642,9 @@ function Words({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
-    <div className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
+    <div
+      className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
+    >
       {near ? (
         <MarkdownBody
           markdown={row.text}
@@ -735,11 +748,11 @@ function TreeRowView({
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
-              <span className="float-left mr-2 font-semibold text-page-decision">
+              <span className="float-left mr-2 max-w-full font-semibold text-page-decision">
                 {row.chosen.join(", ")}
               </span>
             ) : null}
-            <Words issueKey={issueKey} near={isNear} row={row} />
+            <Words beside={row.chosen.length > 0} issueKey={issueKey} near={isNear} row={row} />
           </div>
         ) : (
           <Words issueKey={issueKey} near={isNear} row={row} />

@@ -635,3 +635,85 @@ test("tree-origin-title: a session's own title on its write names its row when n
   );
   await expect(by).not.toContainText("An agent");
 });
+
+const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;
+
+/** Every word the line draws, and whether any of them is drawn in two pieces on two lines. */
+async function brokenWords(line: Locator): Promise<readonly string[]> {
+  return line.evaluate((element) => {
+    const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const broken: string[] = [];
+    while (walk.nextNode() !== null) {
+      const node = walk.currentNode;
+      const words = node.textContent ?? "";
+      const owner = node.parentElement;
+      const where =
+        owner === null
+          ? "?"
+          : `${owner.tagName.toLowerCase()}${owner.className === "" ? "" : `.${String(owner.className).split(" ").join(".")}`}`;
+      for (const found of words.matchAll(/\S+/gu)) {
+        const at = found.index;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + found[0].length);
+        const tops = new Set(
+          [...range.getClientRects()]
+            .filter((box) => box.width > 0.5)
+            .map((box) => Math.round(box.top))
+        );
+        if (tops.size > 1) broken.push(`${found[0]} in ${where}`);
+      }
+    }
+    return broken;
+  });
+}
+
+// SLOW(>=2s): two widths, each a page load with an answer that chose three options and wrote a note.
+test("tree-answer-words: no word of an answer that chose three options and wrote a note is drawn in two pieces", async ({
+  page,
+}) => {
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("An answer whose words stay whole");
+  const post = await comment(key, `dispatch://${key}`, "A queue that keeps its order.");
+  const asked = await send(
+    `/api/v2/issues/${key}/asks`,
+    {
+      multiple: true,
+      options: MANY.map((label) => ({ label })),
+      question: "What are we waiting for?",
+      under: `dispatch://${key}/comment/${post}`,
+    },
+    "session"
+  );
+  expect(asked.status, `the ask: ${await asked.clone().text()}`).toBe(201);
+  const id = ((await asked.json()) as { readonly id: string }).id;
+  const answered = await send(
+    `/api/v1/asks/${id}/answer`,
+    {
+      expected_edited_at: null,
+      selected: [...MANY],
+      text: "Waiting on me first, then the reader.",
+    },
+    "alice"
+  );
+  expect(answered.status, `the answer: ${await answered.clone().text()}`).toBe(200);
+  for (const width of [800, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const answer = rowOf(page, `ask/${id}/answer`);
+    await expect(answer).toBeVisible();
+    const line = answer.locator("[data-tree-answer-line]");
+    await expect(line).toContainText("Waiting on me first");
+    expect(await brokenWords(line), `${width} px: words drawn in two pieces`).toEqual([]);
+  }
+  /** The strip beside the chosen options is narrow at some widths and wide at others: no width
+      between a phone's and a wide window's draws a word of the note in two pieces. */
+  const answer = rowOf(page, `ask/${id}/answer`).locator("[data-tree-answer-line]");
+  const broken: string[] = [];
+  for (let width = 380; width <= 1440; width += 6) {
+    await page.setViewportSize({ height: 900, width });
+    const words = await brokenWords(answer);
+    if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
+  }
+  expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
+});

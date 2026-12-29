@@ -31,7 +31,7 @@ export const TREE_WORDS = {
     unknown: "Dispatch did not answer; the tree is read again.",
     unsaved: "Not saved yet; trying again.",
   },
-  failsWhen: "Fails when… (how this check could fail)",
+  failsWhen: "Fails when",
   needsFailsWhen: "needs Fails when",
   noFailsWhen: "not written yet: e adds it",
   here: "you are here",
