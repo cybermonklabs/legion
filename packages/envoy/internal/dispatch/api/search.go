@@ -1936,6 +1936,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
+	parameters.keywordHelpers = s.prepareSearchKindRead(ctx, parameters, parameters.boundClock().Now().Add(bound))
+	defer parameters.keywordHelpers.close()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -1956,6 +1958,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
+		parameters.keywordHelpers.record(ctx, searchEndedAt(err, bound))
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -2017,6 +2020,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	bound, _ := s.searchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
+	parameters.keywordHelpers = s.prepareSearchKindRead(ctx, parameters, deadline)
+	defer parameters.keywordHelpers.close()
 	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
 	fill := s.meaningVectorArmsFill(ctx, fills, parameters.vectorArms)
 	queueArms := meaningQueueArms(parameters, fill != fillNotDone)
@@ -2029,6 +2034,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if parameters.keywordHelpers != nil {
+		parameters.keywordHelpers.snapshot = snapshot
+	}
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2087,6 +2095,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25By(ctx, tx, parameters, deadline)
+		parameters.keywordHelpers.record(ctx, searchEndedAt(err, bound))
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
