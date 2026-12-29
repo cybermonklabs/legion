@@ -130,9 +130,9 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 }
 
 var rareOrders = map[string]uint64{
-	"a pass that reads the leases before the marks":        17947,
-	"a send that judges by the mark from before its store": 7792,
-	"an answer without its revision":                       10772,
+	"a pass that reads the leases before the marks":        32745,
+	"a send that judges by the mark from before its store": 8037,
+	"an answer without its revision":                       21679,
 }
 
 // Each fault is planted between an engine and its stores. A set of seeds that did not find it would
