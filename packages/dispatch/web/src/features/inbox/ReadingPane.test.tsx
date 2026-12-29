@@ -1811,6 +1811,54 @@ test("an approval that falls back to the card draws the question once, as the ca
   }
 });
 
+const APPROVAL_OPTIONS: Partial<InboxRow> = {
+  options: [{ label: "Approve" }, { label: "Request changes" }],
+};
+
+function heldFoot(): HTMLElement {
+  const foot = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-held-foot]");
+  if (foot === null) throw new Error("the card holds no foot");
+  return foot;
+}
+
+for (const state of ["awaiting", "approved"] as const) {
+  test(`an approval whose document is ${state} keeps its note box, Reply and Request changes in the foot, with Approve only while a document awaits review`, async () => {
+    await warmMarkdownRenderer();
+    const { view } = renderPane({
+      ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
+      seed: (client) => seedPhoneSpec(client, state),
+    });
+    try {
+      await screen.findByLabelText("Document version 4");
+      const foot = within(heldFoot());
+      expect(foot.getByRole("textbox", { name: "Note (optional)" })).toBeDefined();
+      expect(foot.getByRole("button", { name: "Reply" })).toBeDefined();
+      expect(foot.getByRole("button", { name: "Request changes" })).toBeDefined();
+      expect(foot.queryAllByRole("button", { name: "Approve" })).toHaveLength(
+        state === "awaiting" ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("an approval whose document could not be read keeps both of its decisions and a send on the card", async () => {
+  const quiet = quietConsoleError();
+  await warmMarkdownRenderer();
+  const { view } = renderPane({ ask: approvalAsk(undefined, APPROVAL_OPTIONS) });
+  try {
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    expect(await pane.findByRole("radio", { name: /Approve/ })).toBeDefined();
+    expect(pane.getByRole("radio", { name: /Request changes/ })).toBeDefined();
+    expect(pane.getByRole("textbox", { name: "Ask a question back" })).toBeDefined();
+    expect(pane.getByRole("button", { name: "Ask back" })).toBeDefined();
+  } finally {
+    view.unmount();
+    quiet.mockRestore();
+  }
+});
+
 const SECOND_REQUEST: Partial<InboxRow> = {
   id: "ask-b",
   question: "Approve spec.md at version 4, after the rewrite?",
