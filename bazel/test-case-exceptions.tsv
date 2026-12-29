@@ -5093,7 +5093,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEachFreshNameIsReachedOnAConnectionOfItsOwn"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEachKeptKindsFactRoundTripsThroughItsKeptRow"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEveryDispatchReadDecodesEachPriorityField"]	300	-
@@ -5128,6 +5127,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestRankCuesAreReadBackBeforeTheyApply"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestRankRevisionIsReadFromAnIssueEvent"]	300	-
+//packages/daemon/internal/intake:intake_test	go	["TestReadsOfTheStreamsInfoAndALagReadDoNotDisturbEachOther"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestStaleEntryRefusalsNameARecordedCountZeroRun"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestStaleEntryRefusalsNameAZeroEntryAsNoRun"]	300	-
