@@ -113,10 +113,10 @@ func (s *server) readRouteRosterState(ctx context.Context) (routeRoster, error) 
 	if err != nil {
 		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 	}
-	return s.finishRouteRoster(ctx, s.storedRouteRosterState, roster, left, now, seen, true)
+	return s.finishRouteRoster(ctx, s.storedRouteRosterState, roster, left, now, seen)
 }
 
-func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster routeRoster, left time.Duration, now, seen time.Time, awaitStorage bool) (routeRoster, error) {
+func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster routeRoster, left time.Duration, now, seen time.Time) (routeRoster, error) {
 	cache := &s.rosters
 	var rechecked time.Time
 	for {
@@ -127,17 +127,12 @@ func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 			return roster, nil
 		}
 		cache.mu.Lock()
-		if !awaitStorage && cache.fetched.sent.After(seen) && cache.expires(cache.fetched).After(now) {
-			roster = cache.fetched
-			cache.mu.Unlock()
-			return roster, nil
-		}
 		fetch := cache.fetch
 		var storage *rosterStorage
 		switch {
 		case fetch != nil:
 			storage = fetch.rosterStorage
-		case awaitStorage && cache.storing != nil:
+		case cache.storing != nil:
 			storage = cmp.Or(cache.pending, cache.storing)
 		case cache.built.sent.After(seen) && cache.built.sent.After(rechecked):
 			rechecked = cache.built.sent
@@ -147,24 +142,49 @@ func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 		}
 		cache.mu.Unlock()
 		if storage != nil {
-			done := storage.stored
-			if !awaitStorage {
-				done = fetch.answered
-			}
-			if err := cache.await(ctx, done); err != nil {
+			if err := cache.await(ctx, storage.stored); err != nil {
 				return routeRoster{reason: model.RouteReasonUnreachable, err: err}, nil
 			}
-			ordinary := fetch != nil && fetch.ahead.IsZero()
-			switch {
-			case !awaitStorage && ordinary:
-				return fetch.answer, nil
-			case awaitStorage && (ordinary || storage.failed):
+			if storage.failed || fetch != nil && fetch.ahead.IsZero() {
 				return storage.roster, nil
 			}
 		}
 		var err error
 		if roster, left, now, seen, err = stored(ctx); err != nil {
 			return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
+		}
+	}
+}
+
+func (s *server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster) routeRoster {
+	cache := &s.rosters
+	since := read.sent
+	if read.known.After(since) {
+		since = read.known
+	}
+	for {
+		cache.mu.Lock()
+		now := read.now.Add(s.clock().Now().Sub(read.asked))
+		var best routeRoster
+		for _, kept := range [...]*routeRoster{&cache.fetched, &cache.built} {
+			if kept.sent.After(since) && kept.sent.After(best.sent) && cache.expires(*kept).After(now) {
+				best = *kept
+			}
+		}
+		if !best.sent.IsZero() {
+			cache.mu.Unlock()
+			return best
+		}
+		fetch := cache.fetch
+		if fetch == nil {
+			fetch = s.startRouteRosterFetch(read.now, time.Time{})
+		}
+		cache.mu.Unlock()
+		if err := cache.await(ctx, fetch.answered); err != nil {
+			return routeRoster{reason: model.RouteReasonUnreachable, err: err}
+		}
+		if fetch.ahead.IsZero() {
+			return fetch.answer
 		}
 	}
 }
@@ -253,6 +273,8 @@ type queuedRouteRoster struct {
 	left     time.Duration
 	now      time.Time
 	sent     time.Time
+	known    time.Time
+	asked    time.Time
 	uncached bool
 	err      error
 	readTime time.Duration
@@ -265,8 +287,8 @@ func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.deps.ListenerRosterUncached {
 		return &queuedRouteRoster{uncached: true}
 	}
-	read := new(queuedRouteRoster)
 	built, known := s.rosters.storedBasis()
+	read := &queuedRouteRoster{known: built.sent, asked: s.clock().Now()}
 	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
 		start := time.Now()
 		read.roster, read.left, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
@@ -292,7 +314,10 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *server, awaitStora
 	if read.uncached {
 		return s.listRouteRoster(ctx), nil
 	}
-	return s.finishRouteRoster(ctx, s.storedRouteRoster, read.roster, read.left, read.now, read.sent, awaitStorage)
+	if awaitStorage || read.left > 0 {
+		return s.finishRouteRoster(ctx, s.storedRouteRoster, read.roster, read.left, read.now, read.sent)
+	}
+	return s.currentRouteRoster(ctx, read), nil
 }
 
 func (c *rosterCache) storedBasis() (routeRoster, *time.Time) {
@@ -429,7 +454,8 @@ func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent 
 		cache.pending = storage
 	}
 	storing, pending := cache.storing == storage, cache.pending == storage
-	if (storing || pending) && answer.sent.After(cache.fetched.sent) {
+	if (storing || pending) && answer.sent.After(cache.fetched.sent) &&
+		(answer.answered || !cache.fetched.answered || !cache.expires(cache.fetched).After(answer.sent)) {
 		cache.fetched = answer
 	}
 	cache.mu.Unlock()

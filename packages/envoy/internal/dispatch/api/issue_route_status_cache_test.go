@@ -1447,3 +1447,229 @@ func TestAFailureTheStoreRefusesLeavesTheValidStoredAnswerAsTheProcessCopy(t *te
 		t.Fatalf("the listener saw %d calls, want 1", got)
 	}
 }
+
+func startStateRead(served *server) <-chan rosterRead {
+	answer := make(chan rosterRead, 1)
+	go func() {
+		roster, err := served.sendRouteRoster(context.Background()).finish(context.Background(), served, false)
+		answer <- rosterRead{roster: roster, err: err}
+	}()
+	return answer
+}
+
+func stateReach(t *testing.T, served *server) string {
+	t.Helper()
+	return sreReach(receiveRoster(t, "a state read to answer", startStateRead(served)))
+}
+
+func awaitRosterStorage(t *testing.T, served *server) {
+	t.Helper()
+	testwait.Returns(t, "the storage of the listener's answers to end", served.readWorkers.Wait)
+}
+
+func refuseRosterStores(t *testing.T, served *server) {
+	t.Helper()
+	execAll(t, served.deps.Store.Pool, "refuse each store of a listener answer", `
+		create function refuse_roster_store() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test refuses to store a listener answer';
+		end $$;
+		create trigger refuse_roster_store before insert on route_roster
+		for each row execute function refuse_roster_store()`)
+}
+
+func rosterStatementsSince(sent *storetest.SentStatements, from int) []string {
+	var statements []string
+	for _, statement := range sent.StatementsSince(from) {
+		if strings.Contains(statement.SQL, "route_roster") {
+			statements = append(statements, statement.SQL)
+		}
+	}
+	return statements
+}
+
+func TestAStateReadThatJoinsAFetchAheadReadsTheStoredAnswerOnce(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls, release := heldRosterListener(t)
+	sent := &storetest.SentStatements{}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: storetest.SentStore(t, storetest.Open(t), sent), envoyURL: listenerURL, clock: clocktest.Held(),
+	})
+	served.rosters.ttl = aheadTTL
+	seedStoredAnswer(t, served, withinTheLead)
+	setLastFetch(served, aheadFetch)
+	if got := stateReach(t, served); got != "live ses-old" {
+		t.Fatalf("the state read within the lead read %s, want the stored answer's live ses-old", got)
+	}
+	awaitCalls(t, calls, 1)
+	if early := rosterFetchInFlight(served); early == nil || early.ahead.IsZero() {
+		t.Fatal("no fetch ahead is in flight while the listener holds a call, want the one the state read within the lead started")
+	}
+	expireStoredRoster(t, served)
+	before := sent.StatementCount()
+	joined := startStateRead(served)
+	awaitRosterWaits(t, served, calls, 1)
+	release()
+	if got := sreReach(receiveRoster(t, "the state read that joined the fetch ahead to answer", joined)); got != "live ses-sre" {
+		t.Fatalf("the state read that joined the fetch ahead read %s, want that fetch's live ses-sre", got)
+	}
+	awaitRosterStorage(t, served)
+	if got, want := rosterStatementsSince(sent, before), []string{routeRosterQuery, storeRouteRosterQuery}; !slices.Equal(got, want) {
+		t.Errorf("the state read and the fetch ahead it joined sent %q, want the read's one query and the fetch's store", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the listener saw %d calls, want the fetch ahead's 1", got)
+	}
+}
+
+func TestAStateReadTakesTheAnswerStoredAfterItsQueryWithNoStatementOrCall(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.set("ses-sre", "sre")
+	sent := &storetest.SentStatements{}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: storetest.SentStore(t, storetest.Open(t), sent), envoyURL: rosterListenerURL(t, roster), clock: clocktest.Held(),
+	})
+	served.rosters.ttl = pastTheRun
+	seedStoredAnswer(t, served, -time.Second)
+	read := served.sendRouteRoster(t.Context())
+	current := readRoster(t, served, t.Context())
+	awaitRosterStorage(t, served)
+	if got := sreReach(current); got != "live ses-sre" {
+		t.Fatalf("the read that asked the listener behind the queued one read %s, want live ses-sre", got)
+	}
+	before := sent.StatementCount()
+	got, err := read.finish(t.Context(), served, false)
+	if err != nil || sreReach(got) != "live ses-sre" || !got.sent.Equal(current.sent) {
+		t.Fatalf("the queued state read answered %s sent at %s (%v), want the live ses-sre stored after its query, sent at %s", sreReach(got), got.sent, err, current.sent)
+	}
+	awaitRosterStorage(t, served)
+	if statements := rosterStatementsSince(sent, before); len(statements) != 0 {
+		t.Errorf("the queued state read sent %q after its query, want no statement: the process holds the answer", statements)
+	}
+	if calls := roster.lookups.Load(); calls != 1 {
+		t.Errorf("the listener saw %d calls, want 1", calls)
+	}
+}
+
+func TestAnUnstoredFailureLeavesStateReadsTheUnstoredAnswerThatHolds(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []struct {
+		name string
+		ttl  time.Duration
+		want string
+	}{
+		{"the answer still holds", pastTheRun, "live ses-sre"},
+		{"the answer has expired", 0, "unknown null"},
+	} {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			roster := &fakeRoster{}
+			roster.set("ses-sre", "sre")
+			_, _, served := cachedRouteStatusServer(t, roster)
+			served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
+			seedStoredAnswer(t, served, -time.Second)
+			refuseRosterStores(t, served)
+			if got := stateReach(t, served); got != "live ses-sre" {
+				t.Fatalf("the first state read answered %s, want the listener's live ses-sre", got)
+			}
+			awaitRosterStorage(t, served)
+			roster.down.Store(true)
+			served.rosters.ttl = kept.ttl
+			if failed := readRoster(t, served, t.Context()); failed.answered || failed.err == nil {
+				t.Fatalf("the agents read with the listener down answered a roster (error %v), want its own call's failure", failed.err)
+			}
+			awaitRosterStorage(t, served)
+			if got := stateReach(t, served); got != kept.want {
+				t.Errorf("a state read after the failure answered %s, want %s", got, kept.want)
+			}
+			awaitRosterStorage(t, served)
+			if calls := roster.lookups.Load(); calls != 2 {
+				t.Errorf("the listener saw %d calls, want 2: the first state read's and the agents read's", calls)
+			}
+		})
+	}
+}
+
+func TestAStateReadTakesNoAnswerThatExpiredAfterItsQuery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		stored, expired bool
+		want            string
+		wantCalls       int32
+	}{
+		{"an unstored answer that still holds", false, false, "live ses-sre", 1},
+		{"an unstored answer that has expired", false, true, "no_holder null", 2},
+		{"a stored answer that still holds", true, false, "live ses-sre", 1},
+		{"a stored answer that has expired", true, true, "no_holder null", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.Held()
+			roster := &fakeRoster{}
+			roster.set("ses-sre", "sre")
+			_, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: rosterListenerURL(t, roster), clock: fake})
+			served.rosters.ttl = pastTheRun
+			seedStoredAnswer(t, served, -time.Second)
+			if !row.stored {
+				refuseRosterStores(t, served)
+			}
+			held := served.sendRouteRoster(t.Context())
+			if got := stateReach(t, served); got != "live ses-sre" {
+				t.Fatalf("the state read behind the held one answered %s, want the listener's live ses-sre", got)
+			}
+			awaitRosterStorage(t, served)
+			roster.end("ses-sre")
+			if row.expired {
+				fake.Advance(2 * served.rosters.ttl)
+				expireStoredRoster(t, served)
+			}
+			got, err := held.finish(t.Context(), served, false)
+			if err != nil || sreReach(got) != row.want {
+				t.Errorf("the held state read answered %s (%v), want %s", sreReach(got), err, row.want)
+			}
+			awaitRosterStorage(t, served)
+			if calls := roster.lookups.Load(); calls != row.wantCalls {
+				t.Errorf("the listener saw %d calls, want %d", calls, row.wantCalls)
+			}
+		})
+	}
+}
+
+func TestAFetchAheadIsStoredAsSentAtTheClockItsReadSaw(t *testing.T) {
+	t.Parallel()
+	for name, awaitStorage := range map[string]bool{"a state read": false, "a read that waits for storage": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			served, calls, release := heldRosterServer(t)
+			served.rosters.ttl = aheadTTL
+			answerSent := databaseNow(t, served.deps.Store.Pool).Add(-time.Hour)
+			served.storeRouteRoster(t.Context(), answerSent, buildRouteRoster([]envoy.Session{
+				{SessionID: "ses-old", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},
+			}))
+			storedRosterExpiresIn(t, served, withinTheLead)
+			setLastFetch(served, aheadFetch)
+			read := served.sendRouteRoster(t.Context())
+			if !read.sent.Equal(answerSent) {
+				t.Fatalf("the read saw an answer sent at %s, want the seeded one sent at %s", read.sent, answerSent)
+			}
+			saw := answerSent.Add(time.Minute)
+			read.now = saw
+			got, err := read.finish(t.Context(), served, awaitStorage)
+			if err != nil || sreReach(got) != "live ses-old" {
+				t.Fatalf("the read within the lead answered %s (%v), want the stored answer's live ses-old", sreReach(got), err)
+			}
+			awaitCalls(t, calls, 1)
+			early := rosterFetchInFlight(served)
+			if early == nil || !early.ahead.Equal(answerSent) {
+				t.Fatal("no fetch ahead of the seeded answer's expiry is in flight while the listener holds a call")
+			}
+			release()
+			testwait.Receive(t, "the fetch ahead to be stored once the listener answered", early.stored)
+			if sent, _ := storedRosterTimes(t, served); !sent.Equal(saw) {
+				t.Fatalf("the fetch ahead is stored as sent at %s, want exactly %s, the database's clock its read saw", sent, saw)
+			}
+		})
+	}
+}
