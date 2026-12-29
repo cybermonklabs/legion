@@ -1053,11 +1053,13 @@
 #       gives one. The driving pod asks for more CPUs than Autopilot's default class takes, so
 #       --runner-compute-class is required beside it. Everything else connects directly: the target
 #       guard, the migrate step, the SQL pod, the seed-finish, pg-statements, the graph waits, the
-#       GitHub fake and server-network. Each target guard also proves, before any load, that the
-#       driver's proxy reaches the server that the direct address does (loadgen copy -proxy-address),
-#       and one that does not stops the run, naming both. shape.json's sql_proxy gives the image, the
-#       connection name and the CPUs and memory of the servers' and the driver's, or null, and run.json,
-#       which ships with the measured step, holds the same.
+#       GitHub fake and server-network, but server-round-trip, which goes through the driver's proxy.
+#       Each target guard also proves, before any load, that the driver's proxy reaches the server that
+#       the direct address does (loadgen copy -proxy-address), and one that does not stops the run,
+#       naming both. shape.json's sql_proxy gives the image, the connection name and the CPUs and memory
+#       of the servers' and the driver's, or null, and run.json, which ships with the measured step,
+#       holds the same. judge-input takes -sql-proxy, by which a proxy at 90% of its CPU limit or more
+#       at p95, or one that no sample was read of, voids the run.
 #       With --print-requests, shape makes nothing, calls no cluster and prints what a run of the same
 #       flags asks at its most of each line of a ResourceQuota, one JSON object, added up from the
 #       manifests that it renders (derive --print-requests, a derive's): the campaign holds each run to
@@ -1094,8 +1096,12 @@
 #       gauge_set and, where no DISPATCH_DATABASE_GAUGE was set, gauge_not_set and why; else
 #       {in_build: false, why}), run.json and related-checks.json to the Job's log; then, taken in the
 #       runner once nothing else runs, the times of one fixed computation (loadgen server-speed) as
-#       server-speed.json and the most bytes the instance sends (loadgen server-network) as
-#       network-limit.json (none after a void or late step; a failure is said, not fatal);
+#       server-speed.json, the median and the p95 of 1,000 round trips of SELECT 1 on one open
+#       connection (loadgen server-round-trip) as round-trip-after.json and the most bytes the
+#       instance sends (loadgen server-network) as network-limit.json (none after a void or late
+#       step; a failure is said, not fatal). The same round trip is read before the measured step's
+#       load, once its graph wait has ended, and ships right after run-measured.json as
+#       round-trip-before.json; both go through the Auth Proxy where the run has one;
 #       down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone
 #       runs down and that delete (or, with --keep-instance, names the clone and its delete
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
@@ -1161,7 +1167,8 @@
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the
 #       servers' stop, and the time from their stop to the next read of the instance. It holds the run
-#       for nothing, and a count that fails is said, not fatal.
+#       for nothing, and a count that fails is said, not fatal. The file also holds the instance's
+#       huge_pages_status, read once after the count, or why it was not read.
 #       With --connection-memory-split (never on a second run or a control), one more replay, the step
 #       memory, runs after the headroom steps and before the prewarm steps, at the measured replay's
 #       multiples for --headroom-duration, which it needs, with no neighbour load. After its drain it
@@ -1345,7 +1352,9 @@
 #       posts swap-index.json: the build's start, end or failure line, main's index's time back and its
 #       psql times, the reads, the end and its cause, and for an end but the end line the build's lower
 #       bound, from its start line to the stop. Each Dispatch pod's log from the servers' start goes to
-#       swap-<pod>.log, and item 4 keeps one more period, swap_index, its killed pod's stop planned.
+#       swap-<pod>.log, but for each request line that carries no near_copy_step, in whose place comes
+#       a line with the count of those left out, at least every ten seconds of them (after-<pod>.log
+#       holds every line); item 4 keeps one more period, swap_index, its killed pod's stop planned.
 #       --swap-index first-commands (the dry run's) runs the same ask, servers' start, main's index back
 #       and reads with no replay. The instance is then deleted as for every run.
 #       The copy's build start, its ready time and its source's kind are the --reuse-copy
@@ -2240,6 +2249,9 @@ CONNECTION_MEMORY_STATES_FILE=connection-memory-states.json
 CONNECTION_MEMORY_COUNT_SECONDS=60
 CONNECTION_MEMORY_STATE_SECONDS=300
 CONNECTION_MEMORY_STEP="" CONNECTION_MEMORY_SPLIT_STEP="" CONNECTION_MEMORY_DRAIN_AT="" CONNECTION_MEMORY_LOST=""
+ROUND_TRIP_BEFORE_FILE=round-trip-before.json
+ROUND_TRIP_AFTER_FILE=round-trip-after.json
+ROUND_TRIP_STEP="" SHAPE_READ_FILES=()
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
 REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
@@ -2330,6 +2342,26 @@ match($0, /^[0-9]+-[0-9]+-[0-9]+T[0-9:.]+Z /) {
   if (second > newest) { newest = second; print newest >newest_file; close(newest_file) }
 }
 { print }'
+# The index swap's log of a pod, without the request lines that carry no near_copy_step: at ten times
+# production's load they alone fill the disk of the Job's pod. loadgen kept-lines reads from the counts in
+# their place how far the log goes and how many requests it holds, so one comes for every ten seconds of
+# them at the latest, at the last one's time.
+# shellcheck disable=SC2016 # awk's variables
+SWAP_LOG_LINES='
+function left_out() {
+  if (n) { printf "time=%s level=INFO msg=\"loadtest: request lines left out\" count=%d\n", at, n; fflush() }
+  n = 0
+}
+(index($0, " msg=\"dispatch: request\"") && !index($0, " near_copy_step=")) || (index($0, "\"message\":\"dispatch: request\"") && !index($0, "\"near_copy_step\":")) {
+  match($0, /[0-9][0-9TZ:.+-]*/)
+  time = substr($0, RSTART, RLENGTH)
+  if (substr(time, 1, 18) != substr(at, 1, 18)) left_out()
+  at = time
+  n++
+  next
+}
+{ left_out(); print; fflush() }
+END { left_out() }'
 REPLAY_STEP_FILES=()
 REPLAY_NEIGHBOUR_PROFILE="" REPLAY_NEIGHBOUR_CONNS=""
 REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
@@ -7264,13 +7296,13 @@ up_session() {
 
 resolve_runner_pod() {
   local out
-  out=$(kube get pod -l "job-name=${P}runner" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+  out=$(kube get pod -l "job-name=${P}runner" --field-selector status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
     die "up: kubectl could not read the runner Job's pod in $NS"
   local -a pods=()
   local p
   while IFS= read -r p; do [ -z "$p" ] || pods+=("$p"); done <<<"$out"
   ((${#pods[@]} == 1)) ||
-    die "up: the runner Job has ${#pods[@]} pod(s) (${pods[*]:-none}), not one: its backoffLimit is 0 and its restartPolicy Never, so exactly one pod runs loadgen"
+    die "up: the runner Job has ${#pods[@]} running pods (${pods[*]:-none}), not the one that runs loadgen"
   RUNNER_POD=${pods[0]}
   # shellcheck disable=SC2016 # $p is a jq variable
   state_set '.runner_pod = $p' --arg p "$RUNNER_POD"
@@ -7664,7 +7696,7 @@ up_run() {
   [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}nats" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "NATS was not ready within $((POD_WAIT_SECONDS / 60)) min"
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}nats-box" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "nats-box was not ready within $((POD_WAIT_SECONDS / 60)) min"
-  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=condition=Ready pod -l "job-name=${P}runner" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the runner Job's pod was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=jsonpath='{.status.ready}'=1 "job/${P}runner" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the runner Job's pod was not ready within $((POD_WAIT_SECONDS / 60)) min"
   resolve_runner_pod
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}oidc-issuer" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
     die "the copy's token issuer (deployment ${P}oidc-issuer) was not ready within $((POD_WAIT_SECONDS / 60)) min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
@@ -8619,6 +8651,7 @@ replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
+  ! state_is '.sql_proxy != null' || args+=(-sql-proxy)
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
   runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${args[@]+"${args[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
@@ -8869,6 +8902,7 @@ replay_mix_run() {
     replay_graphs_warm "$name"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || return 0
   fi
+  [ "$name" != "$ROUND_TRIP_STEP" ] || shape_round_trip "$ROUND_TRIP_BEFORE_FILE" "before the measured load"
 
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"

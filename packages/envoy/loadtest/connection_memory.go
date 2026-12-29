@@ -29,6 +29,7 @@ type connectionMemory struct {
 	Project    string                 `json:"project,omitempty"`
 	Instance   string                 `json:"instance,omitempty"`
 	QuotaBytes float64                `json:"quota_bytes,omitempty"`
+	HugePages  *hugePages             `json:"huge_pages,omitempty"`
 	Hour       *connectionMemoryHour  `json:"hour,omitempty"`
 	Split      *connectionMemorySplit `json:"split,omitempty"`
 }
@@ -289,7 +290,7 @@ func (r memoryReader) read(ctx context.Context, measured, split *connectionMemor
 		if err != nil {
 			return f, err
 		}
-		f.Hour, f.QuotaBytes = h, quota
+		f.HugePages, f.Hour, f.QuotaBytes = measured.HugePages, h, quota
 	}
 	if split != nil {
 		readings, quota, err := r.minutes(ctx, split.States)
@@ -322,6 +323,9 @@ shared pool's sessions that went (shared_mib), the second over the other pools' 
 there by then (other_mib), and both over all sessions (mib), by the whole minutes inside each state. Fresh shared
 sessions (shared_fresh) hide some of the first drop: shared_mib_at_most takes each for one of the others. Where
 more than a quarter of the ended came again, only the mean of all is given.
+
+huge_pages, from `+connectionMemoryStatesFile+` too: the instance's huge_pages_status, or why it was not read (error).
+Without huge pages the page tables of each session are part of what one takes.
 
 A figure that cannot be given has its why beside it.`)
 	step := fs.String("step", "", "the run's directory, with the states of its sessions' memory and meta.json (required)")

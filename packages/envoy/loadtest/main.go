@@ -119,6 +119,7 @@ var loadgenCommands = []struct {
 	{"connection-memory", "Read from Cloud Monitoring what one of Dispatch's database sessions takes of a shape run's instance and what is left for the file cache", runConnectionMemory},
 	{"server-speed", "Time one fixed computation on the server, over no table, to compare two instances' processors or an idle one with a busy one", runServerSpeed},
 	{"server-network", "Take rows that the server makes itself on every connection at once, to measure the most bytes an idle instance sends", runServerNetwork},
+	{"server-round-trip", "Time SELECT 1 on one open connection, by the way that Dispatch's servers connect, for the round trip that each of their statements waits for", runServerRoundTrip},
 	{"link-load", "Send one load at a steady rate to an idle instance, directly or through the Cloud SQL Auth Proxy, for link-cost to read", runLinkLoad},
 	{"link-cost", "Read what the Cloud SQL Auth Proxy costs an instance for a gigabyte, for a call and for a second of work", runLinkCost},
 	{"trigger-sql", "Print the commit-time trigger SQL", runTriggerSQL},

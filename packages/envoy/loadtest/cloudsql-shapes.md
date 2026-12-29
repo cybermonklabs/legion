@@ -27,6 +27,9 @@ Item 4: before down, each run at the head's build keeps from its Dispatch pods' 
 Each run keeps two files of single searches, with no words and no caller: search-records.csv, the window's rows of `search_records`, which pg-statements writes, and search-times.csv, the request lines of the search routes, which the campaign reads from Cloud Logging (`loadgen search-times`).
 pg-statements.json's `writes` holds the rows written in the window and its WAL bytes, of the instance and of the database's own statements.
 Item 3, the index swap under load: `--swap-index swap --swap-index-bytes N` (with `--hub-claim-bytes`), which the campaign gives a first or second run of n4-48-inrow at the head's build while the swap is owed, never a control or `--base-build`, runs after the run's last step. Every step before it leaves N bytes of each hub claim free (the store watch's stop line, and its cut of step 4, that much lower), so step 4 never uses them. It writes `/work/steps/swap-index/asked` and waits up to an hour for the campaign's `/work/steps/swap-index/answer`, go, or skip with why, which runs no swap. The head's servers start again with no load (the stub embedder and a holding Legion stand-in up), and the swap goes on only once each is ready and has logged no build; a server not ready within the start's own bound (900 s), or one that logs a build, ends it with that cause before its bound starts. Main's `gin (search)` goes back as `search_items_search` from one SQL file in the SQL pod behind the copy's guard, timed by psql's `\timing`, its read checked against main's definition, valid; the swap's 2 hours count from that file's start. The replay then runs at the measured step's rates with no schedule, `--duration 100m --kill-at 5m --kill dispatch-pod`, and the killed pod's replacement builds the head's index under load. The swap ends at the build's end line, at its first failure line (the server would try again a minute later and start a second build), at its 2 hours, at its yield or fix-room file, at the store watch's cut or at the replay's end; at any end the replay stops first, then the run reads `pg_get_indexdef` of `search_items_search` and whether `search_items_search_next` or `search_items_search_old` is left, and swap-index.json posts the build's start, end or failure line, when main's index went back with psql's times, the reads, the end and its cause, and, for any end but the end line, the build's lower bound from its start line to the stop. Each Dispatch pod's log from the servers' start goes to `swap-<pod>.log`, and item 4 keeps the step as one more period, `swap_index`, the killed pod's stop planned (`planned_kill`), with the swap's own lines. `--swap-index first-commands`, the dry run's, runs the ask, the servers' start, main's index back and the reads with no replay. The instance is then deleted as for every run.
+The swap's log of a pod, `swap-<pod>.log` here and in the runner, leaves out each request line that carries no `near_copy_step`, in its text and its JSON form, since at ten times production's load those lines alone fill the disk of the Job's pod.
+A line with their count, at the last one's time, stands in for them at least every ten seconds, and `loadgen kept-lines` reads from it how far the log goes and how many requests it holds.
+Item 2's `after-<pod>.log` stays whole.
 `shape` and `prepare` read the instance's `track_io_timing` flag from the tool's answer before up, set it on through the tool where it is off, and refuse a flag still off (`track_io_flag`).
 Each other flag of the instance, given as `--flag NAME=VALUE` to `prepare`, `shape` and `calibrate`, is held to the database's own setting before anything is filled or driven: one that the database does not run with stops the run, and the records list both (`settings.flags`; `flags` in `calibrate.json`).
 A clone keeps its source's flags, so production's `max_wal_size` and `wal_compression` go to `prepare`, and to the calibration's own instance.
@@ -34,6 +37,10 @@ In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runn
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
 Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
 Last, with nothing else running on the instance, it times one fixed computation three times as *server-speed.json* (`loadgen server-speed`), and the campaign's result posts those times.
+It also times 1,000 calls of `SELECT 1`, one after another on one open connection, as *round-trip-after.json* (`loadgen server-round-trip`), as it did before the measured step's load, once the meaning graphs were walkable, as *round-trip-before.json*.
+Both readings leave the opening of the connection out and go the way that the servers' connections go, through the Auth Proxy where the run has one, from the driving pod while it sends no load.
+The campaign's result posts each reading's median, p95 and number of calls, and says of a median above 1 ms that it must be looked at before the run's response times count, since every statement of a server waits for that round trip.
+It voids nothing, and a reading that fails is named and ends nothing.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file the issue pod creates (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
@@ -275,6 +282,9 @@ The measured step only looks: it ends no session and holds no state.
 - The mean for one session is the fall from the first state to the second over the sessions counted.
   The drain lasts 70 s and holds one or two of the metric's samples, so the samples are read as they are, 5 s or more inside each state, and the file says how many there were.
 
+- The file also holds the instance's `huge_pages_status`, read once after that count (`huge_pages`), or why it could not be read.
+  Without huge pages the page tables of each session are part of what one session takes.
+
 - The file cache is the last sample in the window's last 2 minutes.
 
 **One run** tells the shared pool's sessions from the others: the first run of the shape that `loadgen campaign -connection-memory-split SHAPE` names, which gets `shape --connection-memory-split`.
@@ -305,7 +315,8 @@ A session's pool is its `application_name`, and the shared pool's sessions have 
 A server that leaves other pools without a name too gives one group, `unnamed`, for all of them.
 The harness's own sessions, `loadgen-*` and `psql`, are left out.
 
-SHAPES.md posts for each run its sessions by pool, the MiB for one and the file cache, and for the run with the split its two figures.
+SHAPES.md posts for each run its sessions by pool, the MiB for one, whether its instance has huge pages, and the file cache, and for the run with the split its two figures.
+It names each of these that a run lacks, with why.
 Beside each run's own fall it sets what those two figures give for that run's sessions, which is the check on them.
 No verdict reads any of this.
 
@@ -342,7 +353,7 @@ Each pod with a proxy runs it as production's does: a native sidecar on `127.0.0
 
 | Flag | What it gives |
 | --- | --- |
-| `--sql-proxy-image REF:<version>@sha256:<digest>` | The image. Its tag names the version that the campaign's report holds to production's. The sampler reads the proxy's CPU with a shell in its container, which `<version>-alpine` has and the plain `<version>` has not: with the plain image the run goes on and its proxies are unmeasured. |
+| `--sql-proxy-image REF:<version>@sha256:<digest>` | The image. Its tag names the version that the campaign's report holds to production's. The sampler reads the proxy's CPU with a shell in its container, which `<version>-alpine` has and the plain `<version>` has not: with the plain image the run goes on, its proxies are unmeasured and it is void. |
 | `--sql-proxy-service-account SA` | The ServiceAccount of the pods with a proxy. Its Google account needs the right to connect to the scratch instances, and its identity comes from the metadata server, so no token is mounted. |
 | `--sql-proxy-admin-address IP` | Where those pods resolve `sqladmin.googleapis.com`, from which the proxy reads its instance. |
 | `--sql-proxy-cpu N`, `--sql-proxy-memory NGi` | The proxy beside each Dispatch server: 12 CPUs and 4Gi by default. A fleet of several servers gives each one less in the shape table's `args`. |
@@ -353,7 +364,7 @@ The driving pod asks for its own CPUs and its proxy's, more than the 30 that Aut
 The connection name is made of the tool's line of the instance that the run made: the project of its `privateNetwork`, the region of its zone and its name. No flag gives it.
 An instance on another project's network (a Shared VPC) would get that project's name, and the proof below would stop its run.
 
-Dispatch's servers and `neighbour-drive` go through the proxy.
+Dispatch's servers and `neighbour-drive` go through the proxy, and so does `server-round-trip`, which times the way that Dispatch's statements go.
 Every other connection of the run stays direct, since none is part of the load it measures: the target guard, the migrate step, the seeding, the SQL pod, `seed-finish`, the graph waits, `pg-statements`, the GitHub fake, `server-network` and the recall check.
 
 Each target guard of the run also proves that the driver's proxy reaches the server that the direct address does (`loadgen copy -check-target -proxy-address`), first in `up`, before Dispatch starts.
@@ -363,6 +374,9 @@ A difference stops the run and names both, and the run deletes its instance.
 
 The sampler reads both proxies as the roles `dispatch-sql-proxy` and `runner-sql-proxy` of cgroup.jsonl.
 judge-input.json's `sql_proxies` keeps each one's cores and throttled seconds by minute, and the judge posts `sql_proxy.<pod>.cores.mean`, `.cores.p95_1m`, `.cores.max_1m`, `.cores.limit` and `.throttled_s`, none of them gated.
+A run is void (class `sql_proxy`) where the CPU of a proxy, beside a server or beside the driver, is at 90% of its limit or more at p95 over the window's whole minutes, by the rule that holds for the servers' own CPU: `void.sql_proxy.<pod>.cpu_p95`.
+That line is unmeasured, which voids the run too, for a proxy with no whole minute of good samples or no limit, and `judge-input -sql-proxy`, which a run with the proxy gives, names each Dispatch pod's proxy and the driver's that cgroup.jsonl holds no sample of.
+A run without the proxy has no such line.
 shape.json and calibrate.json record the proxy as `sql_proxy`: its image, its connection name and the CPUs and memory of the servers' and the driver's, or null.
 A shape's run.json records the same, since it ships with the measured step: the campaign judges a run from then on, and its shape.json is written at the Job's end.
 
