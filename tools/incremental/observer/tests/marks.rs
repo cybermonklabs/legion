@@ -900,7 +900,8 @@ fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
     std::fs::copy("/bin/cat", at("tool/cat")).unwrap();
     std::fs::copy("/bin/sh", at("mine")).unwrap();
     std::os::unix::fs::symlink("/bin/cat", at("link")).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+    let pipe = std::ffi::CString::new(at("pipe").into_os_string().into_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
     let here = |text: &str| text.replace("{d}", scratch.at.to_str().unwrap());
     let mut worker = start(&settings, &scratch.at);
     assert_eq!(worker.ask("begin one"), "ok");
