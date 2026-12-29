@@ -67,6 +67,14 @@ The command leaves these placeholders for the Job:
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
+For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
+The set's issue must contain the judge prompt document.
+Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
+The judge check reads the pod's projected token from `/var/run/operator/token`.
+
+Each `scripts` entry requires a repository-relative `path`.
+Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
+
 ## A run, end to end
 
 ```bash

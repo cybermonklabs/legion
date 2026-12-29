@@ -48,7 +48,7 @@ It needs git 2.38 or later (`git merge-tree --write-tree`) and a `gh` CLI signed
 - `--fixed '<glob>=<commit>'`
 
   Repeatable.
-  The commit on main that fixed the files the glob (`Bun.Glob` syntax) matches.
+  The commit on main that fixed the files the glob (`Bun.Glob` syntax) matches; see fix states below.
   The text after the last `=` is the commit.
 
 - `--compare-with <file>`
@@ -59,6 +59,13 @@ The report is markdown on stdout.
 A live run writes its raw records to `<workdir>/conflicts-<since>_<until>.json` and names the file on stderr.
 The exit code is 0 for a report, 2 for a usage error (a bad flag or window, `--since` missing from a live run, an unreadable or invalid raw-records file, a `--fixed` commit git cannot resolve or that is not on main) and 1 for a failed run (git, `gh`, a list's cap).
 A bad flag, or a live run's bad window, is refused before any git or `gh` call.
+
+## Fix states
+
+The first matching glob wins.
+A glob also totals zero when an earlier `--fixed` glob takes every path it matches:
+with `packages/*/CHANGELOG.md` given before `packages/envoy/CHANGELOG.md`, the second totals 0, so give narrower globs first.
+Fix states need git, so `--fixed` with `--from-json` uses the bare clone in `--workdir`, fetched unless `--no-fetch`.
 
 ## Examples
 

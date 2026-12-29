@@ -26,6 +26,7 @@ python3 tools/inventory/cli.py build --plan out/plan.json --census out/census.js
 ```
 
 It needs everything `collect.sh` gathers: the lists the test binaries declare, the reports of the run, the constant case names of the sources, the Bun rows, the configured skips the repository already declares and the hand-written list of computed names.
+The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
 
 ### `observe`
 
@@ -45,6 +46,10 @@ The inventory and one or more observation files give the verdict.
 python3 tools/inventory/cli.py compare --inventory out/reference-a/inventory.json --reference out/reference-a/observations.json --reference out/reference-b/observations.json --observed out/observations.json
 ```
 
+`--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
+A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, that carries no id, that did not pass, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+What left tests out by name is read from the options the run's own events record as well as from the configuration it was given, and covers every spelling this repository can produce: `-test.run` and `-test.skip` in either dash form, `--test_filter`, a `--test_env` or an `--action_env` that sets `TESTBRIDGE_TEST_ONLY`, and Bun's `-t` and `--test-name-pattern`.
+
 ## Gathering the evidence of a run
 
 `collect.sh` gathers everything the inventory needs from one uncached run, at the repository root.
@@ -60,6 +65,8 @@ tools/inventory/executables.sh --out out/executables.tsv --unknown out/unknown.t
 ```
 
 It exits 2 where a target is left unanswered, and `collect.sh` gives the plan the answer it does hold.
+
+A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. A `-t` or `--test-name-pattern` leaves Bun tests out by name in the same way. Such a run is no reference.
 
 It exits 0 only where the inventory and the observations were both complete, and 2 where either reported UNKNOWN, where an item is unknown or where the run gathered nothing.
 

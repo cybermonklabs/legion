@@ -15,6 +15,7 @@ To read development-box journals, supply `--local-host <host>` and `--local-root
 Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to read each Legion session's journal from its database. The object maps transcript hosts to libpq service names.
 
 Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --turns <turns.jsonl or turns.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job. Give either file or both.
+The loader checks each file against the adjacent completion receipt and stages the turn rows before it sends anything, then sends the turns before the passages.
 
 To recover hypotheses when actual context is unavailable, run `instruction_analysis.py ledger reconstruct --session-baselines <jsonl> --git-mappings <jsonl> --out-dir <new private directory>`.
 
@@ -37,6 +38,8 @@ Run `clarity fit --input <tuning.jsonl> --terms <terms.json> --out <lock.json>` 
 Use `clarity validate --input <held-out.jsonl> --lock <lock.json> --out <report.json>` on a separate panel.
 
 Run `pairwise prepare --cases <cases.jsonl> --model <id> --seed <integer> --requests <requests.jsonl> --key <key.jsonl>` with independently verified original and repaired answers.
+Submit only the request rows with `ReviewGateway.create_batch(list(read_rows(requests_path)))`. Save the resulting batch ID privately. Do not submit again to check progress. Keep the key out of model input.
+After `gateway.batch_status(batch_id)` returns `ended`, save the bound replies with `write_rows(replies_path, collect(gateway, batch_id, read_rows(requests_path), read_rows(key_path)))`. Import `collect` from `pairwise_measure`, `read_rows` and `write_rows` from `sources`, and construct the gateway with `ReviewGateway.from_environment(trace_path)`.
 Run `pairwise report --requests <requests.jsonl> --key <key.jsonl> --replies <replies.jsonl>` to print the validation in JSON.
 
 ## Check claims against tool results
