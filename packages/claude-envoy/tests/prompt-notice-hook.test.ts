@@ -2,7 +2,14 @@ import { expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { readSessionNoticeSync, sessionNoticeFile, writeSessionNotice } from "../src/session-state"
+import {
+  claimSessionNotice,
+  readSessionNoticeSync,
+  releaseSessionNotice,
+  removeSessionNotice,
+  sessionNoticeFile,
+  writeSessionNotice,
+} from "../src/session-state"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "prompt-notice-hook.ts")
@@ -356,6 +363,148 @@ test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 
     expect(unconfigured.exitCode).toBe(0)
     expect(unconfigured.stdout).toBe("")
     expect(await readdir(scratch)).toEqual([])
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("multiple stdout failures each create distinct retry files and all are delivered on subsequent prompts", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const file = sessionNoticeFile(scratch, SESSION)
+
+    // First episode fails
+    await writeSessionNotice(file, "first failure")
+    const fail1 = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
+    expect(fail1.exitCode).toBe(0)
+    expect(fail1.stderr).toContain("envoy: could not read a pending notice")
+
+    // Second episode fails
+    await writeSessionNotice(file, "second failure")
+    const fail2 = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
+    expect(fail2.exitCode).toBe(0)
+    expect(fail2.stderr).toContain("envoy: could not read a pending notice")
+
+    // Two distinct retry files must exist, neither clobbered the other
+    const retryFiles = (await noticeFiles(scratch)).filter((f) => f.endsWith(".retry"))
+    expect(retryFiles).toHaveLength(2)
+    expect(retryFiles[0]).not.toBe(retryFiles[1])
+
+    // Third episode arrives at the original path
+    await writeSessionNotice(file, "third episode")
+
+    // Three files total: two retries + one original
+    expect(await noticeFiles(scratch)).toHaveLength(3)
+
+    // Three successive prompts deliver all three, one per prompt
+    const delivered: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const result = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
+      expect(result.exitCode).toBe(0)
+      expect(result.stderr).toBe("")
+      delivered.push(parsedOutput(result.stdout).systemMessage as string)
+    }
+    expect(delivered.sort()).toEqual(["first failure", "second failure", "third episode"].sort())
+
+    // All consumed
+    expect(await noticeFiles(scratch)).toEqual([])
+
+    // A fourth prompt delivers nothing
+    const empty = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
+    expect(empty.stdout).toBe("")
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("claimSessionNotice and releaseSessionNotice: interleaved write-claim-write-claim produces distinct claims with different contents, and release creates distinct retry files that are all consumed", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const file = sessionNoticeFile(scratch, SESSION)
+
+    // Write first notice, claim it
+    await writeSessionNotice(file, "notice-A")
+    const claimA = claimSessionNotice(file)
+    expect(claimA).toBeDefined()
+    if (claimA === undefined) throw new Error("claimA must be defined")
+    expect(claimA.text).toBe("notice-A")
+
+    // Write second notice at the same original path, claim it
+    await writeSessionNotice(file, "notice-B")
+    const claimB = claimSessionNotice(file)
+    expect(claimB).toBeDefined()
+    if (claimB === undefined) throw new Error("claimB must be defined")
+    expect(claimB.text).toBe("notice-B")
+
+    // The two claimed paths must be different
+    expect(claimA.claimed).not.toBe(claimB.claimed)
+
+    // Release both — simulating two failed stdout writes
+    releaseSessionNotice(claimA.claimed, claimA.original)
+    releaseSessionNotice(claimB.claimed, claimB.original)
+
+    // Two distinct retry files
+    const retryFiles = (await noticeFiles(scratch)).filter((f) => f.endsWith(".retry"))
+    expect(retryFiles).toHaveLength(2)
+    expect(retryFiles[0]).not.toBe(retryFiles[1])
+
+    // Three successive claims: the two retries then nothing
+    const texts: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const claim = claimSessionNotice(file)
+      if (claim === undefined) break
+      texts.push(claim.text)
+      await removeSessionNotice(claim.claimed)
+    }
+    expect(texts.sort()).toEqual(["notice-A", "notice-B"].sort())
+
+    // Nothing remains
+    expect(await noticeFiles(scratch)).toEqual([])
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("retry files for one session do not interfere with another session", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const session1 = "session-one"
+    const session2 = "session-two"
+    const file1 = sessionNoticeFile(scratch, session1)
+    const file2 = sessionNoticeFile(scratch, session2)
+
+    // Session 1: write and fail
+    await writeSessionNotice(file1, "s1-notice")
+    const fail1 = await runHook(
+      payload(session1),
+      { CLAUDE_PLUGIN_DATA: scratch },
+      { path: "/dev/full" },
+    )
+    expect(fail1.exitCode).toBe(0)
+
+    // Session 2: write and succeed
+    await writeSessionNotice(file2, "s2-notice")
+    const success2 = await runHook(payload(session2), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(success2.exitCode).toBe(0)
+    expect(parsedOutput(success2.stdout).systemMessage).toBe("s2-notice")
+
+    // Session 1's retry is still pending — session 2's delivery did not consume it
+    const files = await noticeFiles(scratch)
+    const s1Files = files.filter((f) => f.includes("session-one"))
+    expect(s1Files).toHaveLength(1)
+    expect(s1Files[0]).toContain(".retry")
+
+    // Session 1 retries and delivers
+    const retry1 = await runHook(payload(session1), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(retry1.exitCode).toBe(0)
+    expect(parsedOutput(retry1.stdout).systemMessage).toBe("s1-notice")
+
+    // All consumed
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

@@ -1,6 +1,6 @@
-import { readFileSync, renameSync } from "node:fs"
+import { readdirSync, readFileSync, renameSync } from "node:fs"
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { configuredValue } from "./claude-session"
 
@@ -129,24 +129,48 @@ export async function removeSessionNotice(file: string): Promise<void> {
   await rm(file, { force: true })
 }
 
-function sessionNoticeRetryFile(file: string): string {
-  return `${file}.retry`
+const RETRY_SUFFIX = ".retry"
+const CLAIMED_SUFFIX = ".claimed"
+
+function uniqueSuffix(): string {
+  return `${process.pid}.${crypto.randomUUID()}`
 }
 
 /**
- * Atomically claim a pending notice file by renaming it. Checks the retry path
- * first (a prior delivery that failed to write to stdout), then the original.
+ * Find retry files for a session's notice file. Retry files are prior deliveries
+ * whose stdout write failed. They live beside the original file with a `.retry`
+ * suffix and a unique discriminator. Returns full paths sorted oldest first
+ * (lexicographic by name, which embeds the UUID, so not strictly temporal — but
+ * ordering only affects which failed delivery is retried first, not correctness).
+ */
+function pendingRetryFiles(file: string): string[] {
+  const dir = dirname(file)
+  const prefix = basename(file)
+  try {
+    return readdirSync(dir)
+      .filter((entry) => entry.startsWith(prefix) && entry.endsWith(RETRY_SUFFIX))
+      .sort()
+      .map((entry) => join(dir, entry))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Atomically claim a pending notice file by renaming it. Checks retry files
+ * first (prior deliveries whose stdout write failed), then the original.
  * Returns the claimed file path, its text, and the original path, or `undefined`
  * when nothing is pending. The caller outputs the text, then removes the claimed
  * file. A new outage episode can safely write to the original path while the
- * claimed file exists at a different path.
+ * claimed file exists at a different path. Each claim path is unique even within
+ * one process and one millisecond.
  */
 export function claimSessionNotice(
   file: string,
 ): { readonly claimed: string; readonly text: string; readonly original: string } | undefined {
-  // Try the retry file first — a prior delivery that failed to write to stdout.
-  for (const source of [sessionNoticeRetryFile(file), file]) {
-    const claimed = `${file}.${process.pid}.${Date.now()}.claimed`
+  const sources = [...pendingRetryFiles(file), file]
+  for (const source of sources) {
+    const claimed = `${file}.${uniqueSuffix()}${CLAIMED_SUFFIX}`
     try {
       renameSync(source, claimed)
     } catch (error) {
@@ -161,11 +185,10 @@ export function claimSessionNotice(
       }
       return { claimed, text: content, original: file }
     } catch {
-      // Read failed after a successful claim — park the file at the retry path
-      // so the next prompt picks it up. Do not rename back to `file` because a
-      // new episode may have been written there.
+      // Read failed after a successful claim — park at a unique retry path so
+      // the next prompt picks it up without clobbering other retry files.
       try {
-        renameSync(claimed, sessionNoticeRetryFile(file))
+        renameSync(claimed, `${file}.${uniqueSuffix()}${RETRY_SUFFIX}`)
       } catch {
         // Both the read and the recovery rename failed. Leave the claimed file
         // for pruneStaleSessionNotices to clean up eventually.
@@ -178,12 +201,12 @@ export function claimSessionNotice(
 
 /**
  * After a successful claim, if the stdout write fails, park the claimed file at
- * the retry path so the next prompt picks it up. Does not rename back to the
- * original path because a new episode may have been written there.
+ * a unique retry path so the next prompt picks it up. Each call creates a
+ * distinct retry file — multiple failed deliveries do not clobber each other.
  */
 export function releaseSessionNotice(claimed: string, original: string): void {
   try {
-    renameSync(claimed, sessionNoticeRetryFile(original))
+    renameSync(claimed, `${original}.${uniqueSuffix()}${RETRY_SUFFIX}`)
   } catch {
     // If the rename fails, leave the claimed file for pruning.
   }
