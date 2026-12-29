@@ -33,6 +33,7 @@ var (
 	serviceMaybeStored = rolestandin.Example("unavailable while the message may be stored")
 	serviceLimited     = rolestandin.Example("unavailable to a sender past its rate")
 	serviceSilent      = rolestandin.Reply{Name: "no answer", Silent: true}
+	serviceGarbled     = rolestandin.Reply{Name: "an answer that cannot be read", Answer: serviceUnavailable.Answer, Unheard: true}
 	leaseUnavailable   = &native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}
 	leaseNotAllowed    = &native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
 )

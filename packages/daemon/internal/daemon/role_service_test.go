@@ -472,7 +472,10 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		r := notice.served(t, rolestandin.Delivers("ses_live", 6))
 		seenEpoch(t, r.runner, r.role, 5)
 		raised := make(chan error, 1)
-		r.runner.queueWorkerEvent = func(ctx context.Context, tx pgx.Tx, _ workerevent.Event) error {
+		var overtaken bool
+		var recorded []string
+		r.runner.queueWorkerEvent = func(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {
+			pg.OnCommit(ctx, func() { recorded = append(recorded, event.Session) })
 			var writing int32
 			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writing); err != nil {
 				return err
@@ -489,7 +492,14 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 				})
 			}()
 			pid := testwait.Receive(t, "the newer holder's transaction to begin", raising)
-			testwait.Eventually(t, "the raise to epoch 7 to wait for the write that was compared with epoch 6", func() bool {
+			testwait.Eventually(t, "the raise to epoch 7 to wait for the write that was compared with epoch 6, or to go past it", func() bool {
+				select {
+				case err := <-raised:
+					overtaken = true
+					raised <- err
+					return true
+				default:
+				}
 				var waits bool
 				if err := r.runner.pool.QueryRow(ctx, `select $2 = any(pg_blocking_pids($1))`, pid, writing).Scan(&waits); err != nil {
 					t.Error(err)
@@ -502,6 +512,10 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		r.run(t, 0)
 		if err := testwait.Receive(t, "the raise to epoch 7 to commit", raised); err != nil {
 			t.Fatal(err)
+		}
+		if overtaken || !slices.Equal(recorded, []string{"ses_live"}) {
+			t.Fatalf("epoch 7 was seen before the write that was compared with epoch 6 ended: %t, and that write recorded the sessions %v; want it to record ses_live before 7 can be seen",
+				overtaken, recorded)
 		}
 		if got := epochOf(t, r.runner, claim.Token(r.role)); got != 7 || r.waits(t) {
 			t.Fatalf("the highest epoch of the role is %d and the row waits: %t; want 7 and the row finished", got, r.waits(t))
@@ -548,6 +562,36 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			t.Fatalf("the record of whom the message reached holds %+v and %+v, want none", seen.events, again.events)
 		}
 	})
+
+	for name, restarts := range map[string]bool{
+		"an earlier holder, after a send that reached the later one":               false,
+		"an earlier holder, after a send that reached the later one and a restart": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := rowNamed(t, "a role message").served(t, rolestandin.Delivers("ses_live", 7))
+			first := watched(r)
+			r.run(t, 0)
+			if r.waits(t) || len(first.events) != 1 || first.events[0].Session != "ses_live" {
+				t.Fatalf("UNKNOWN: the first message waits: %t, with the records %+v; want it finished and recorded for ses_live, or this case tests nothing", r.waits(t), first.events)
+			}
+			enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: r.role, Body: "another message"}, time.Now().Add(-time.Minute)))
+			r.id = noticeRowID(t, r.runner.pool)
+			if restarts {
+				r.runner = restarted(r.runner)
+			}
+			r.service.Answers(rolestandin.Delivers("ses_former", 6))
+			second := watched(r)
+			r.run(t, 0)
+			if sends := len(r.service.Sends()); sends != 2 || r.waits(t) {
+				t.Fatalf("%d sends, and the second message waits: %t; want one for each message and both finished", sends, r.waits(t))
+			}
+			lines := loggedLines(t, second.logs.String(), "superseded")
+			if len(second.events) != 0 || len(lines) != 1 || lines[0]["epoch"] != float64(6) || lines[0]["highestEpoch"] != float64(7) {
+				t.Fatalf("the second message is recorded for %+v with the superseded lines %v; want nobody and one line with the epochs 6 and 7", second.events, lines)
+			}
+		})
+	}
 
 	for _, row := range refusalRows {
 		if !row.heldMessage {
@@ -704,7 +748,7 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	t.Parallel()
 	for _, row := range refusalRows {
 		kept := slices.Contains([]record.OutboxKind{record.OutboxKindHookPrompt, record.OutboxKindPhaseEnded, record.OutboxKindCapPrompt}, row.kind)
-		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceSilent, serviceBroken} {
+		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceSilent, serviceBroken, serviceGarbled} {
 			t.Run(row.name+", "+reply.Name+" for more than an hour", func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
