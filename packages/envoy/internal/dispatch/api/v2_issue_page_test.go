@@ -1139,7 +1139,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		case term == "" && (node.Alias == "c" || strings.HasPrefix(node.Alias, "c_")):
 			add(&children)
 			lookups(node, page)
-		case term == "" && (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")):
+		case term == "page_targets":
 			add(&blockers)
 			lookups(node, s.blockers)
 		case term == "" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):

@@ -114,6 +114,9 @@ func rewriteTopLevelMember(object []byte, name string, rewrite func([]byte) ([]b
 }
 
 func withoutIssueEligibility(stored []byte) ([]byte, error) {
+	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
+		return stored, nil
+	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
 		return stored, nil
 	}
