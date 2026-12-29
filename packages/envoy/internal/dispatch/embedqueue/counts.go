@@ -130,8 +130,10 @@ type countsGroup struct {
 }
 
 // countsGroups is every group the recount counts, in the order it counts them: the issue, whose
-// state rows the recount refreshes first (refreshIssueStates), the window kinds, and each
-// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table.
+// state rows the recount refreshes first (refreshIssueStates), the window kinds, each
+// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table, and
+// last recountedKind. The row of that kind says that a whole recount has ended: no trigger writes
+// it and no answer counts it, while the row of a counted kind can come from a fold alone.
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
@@ -146,8 +148,13 @@ var countsGroups = func() []countsGroup {
 			statement: recountStatement("select '" + kind.kind + "'::text, ''::text, false, false, " + kind.items),
 		})
 	}
-	return groups
+	return append(groups, countsGroup{
+		kinds:     []string{recountedKind},
+		statement: recountStatement("select '" + recountedKind + "'::text, ''::text, false, false, 0::bigint"),
+	})
 }()
+
+const recountedKind = "recounted"
 
 // staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
 // state row is missing or records other inputs than the issue's own now:

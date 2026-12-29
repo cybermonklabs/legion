@@ -314,6 +314,15 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_github_helpers_test",
+    size = "small",
+    srcs = ["e2e/fake-github-helpers.test.ts"],
+    bun_args = ["e2e/fake-github-helpers.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
     name = "run_server_test",
     size = "small",
     srcs = ["e2e/run-server.test.ts"],
