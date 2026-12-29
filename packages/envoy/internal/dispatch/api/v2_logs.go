@@ -199,7 +199,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), caller, prefix+statement, arguments...)
+	events, err := answerEvents(s.readEventRows(r.Context(), caller, prefix+statement, arguments...))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -285,7 +285,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
+	events, err := answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return page[model.Event]{}, err
 	}
