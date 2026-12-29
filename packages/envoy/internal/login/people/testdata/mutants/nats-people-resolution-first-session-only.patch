@@ -1,0 +1,13 @@
+# nats-people-resolution-first-session-only: only one admitted list is resolved.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -72,6 +72,7 @@
+ 	held := make(map[string]Authority, len(authority.Held))
+ 	for _, one := range authority.Held {
+ 		held[label("list", one.ID)] = one
++		break
+ 	}
+ 	legacy := make(map[string]string, len(authority.Legacy))
+ 	for _, path := range authority.Legacy {
