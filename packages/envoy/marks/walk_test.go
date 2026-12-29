@@ -47,14 +47,15 @@ type truth struct {
 type place struct {
 	record marks.Agent
 	truth  truth
+	// sleptOn is the mark on whose answers the record has frozen the agent.
+	sleptOn string
 }
 
 // key tells two states apart. TestTheWalkTellsEveryFieldApart holds it to the fields of the record.
 func (p place) key() string {
 	is, now := p.record, p.truth
-	left := marks.Left{Mail: is.Mail, Roles: is.Roles}
 	key := make([]byte, 0, 64)
-	for _, word := range []string{is.MarkID, is.MarkStore, is.OpenID, is.OpenStore, is.UnmarkedIn, is.MarkEndedAs, is.FoundID, is.ReportID, now.endedAs, left.MarkID()} {
+	for _, word := range []string{is.MarkID, is.MarkStore, is.OpenID, is.OpenStore, is.UnmarkedIn, is.MarkEndedAs, is.FoundID, is.ReportID, now.endedAs, p.sleptOn} {
 		key = append(key, word[:min(len(word), 2)]...)
 		key = append(key, '/')
 	}
@@ -73,10 +74,20 @@ func (p place) key() string {
 	return string(key)
 }
 
+// move is a step that a record allows, whatever the truth is. wrong says what it does that no step may do.
+type move struct {
+	name  string
+	to    marks.Agent
+	needs func(truth) bool
+	does  func(*truth)
+	wrong func(truth) string
+	// named is to with its names given anew.
+	named place
+}
+
 type step struct {
-	name string
-	to   place
-	// wrong says what this step does that no step may do.
+	name  string
+	to    place
 	wrong string
 }
 
@@ -101,6 +112,8 @@ type walk struct {
 	marks, answers []look
 	// none are the answers "nothing waits" to each mark.
 	none map[string]marks.Found
+	// known holds the moves of each record, by its key.
+	known sync.Map
 }
 
 func idOf(n int) string { return strings.Repeat(fmt.Sprint(n), 32) }
@@ -131,8 +144,8 @@ func newWalk(t *testing.T) *walk {
 }
 
 // named gives the names of a state anew.
-func (w *walk) named(p place) place {
-	is, by := &p.record, map[string]string{"": "", native.UndecodableMarkID: native.UndecodableMarkID}
+func (w *walk) named(is marks.Agent) place {
+	by := map[string]string{"": "", native.UndecodableMarkID: native.UndecodableMarkID}
 	name := func(id string) string {
 		if _, isNamed := by[id]; !isNamed {
 			by[id] = idOf(len(by) - 1)
@@ -146,20 +159,21 @@ func (w *walk) named(p place) place {
 	if is.ReportID != "" {
 		is.ReportID = "a question"
 	}
-	if !is.OperatorEndedAt.IsZero() && is.OperatorEndedAt.Equal(p.truth.answered) {
-		is.OperatorEndedAt, p.truth.answered = noon, noon
+	if !is.OperatorEndedAt.IsZero() {
+		is.OperatorEndedAt = noon
 	}
 	left := marks.Left{Mail: is.Mail, Roles: is.Roles}
-	if id := left.MarkID(); id != "" && is.State != marks.AgentSuspending {
-		is.Mail, is.Roles = w.none[name(id)], w.none[name(id)]
-	} else if id != "" {
+	sleptOn := name(left.MarkID())
+	if sleptOn != "" && is.State != marks.AgentSuspending {
+		is.Mail, is.Roles = w.none[sleptOn], w.none[sleptOn]
+	} else if sleptOn != "" {
 		for _, kept := range []*marks.Found{&is.Mail, &is.Roles} {
 			if kept.Data != nil {
-				*kept = w.none[name(id)]
+				*kept = w.none[sleptOn]
 			}
 		}
 	}
-	return p
+	return place{record: is, sleptOn: sleptOn}
 }
 
 // knows reports whether the record names the mark with id, or has frozen the agent on answers to it.
@@ -187,43 +201,82 @@ func another(is marks.Agent) string {
 }
 
 func (w *walk) steps(p place) (steps []step) {
-	is := p.record
-	add := func(name string, record marks.Agent, change func(*truth)) {
-		next := place{record, p.truth}
-		if change != nil {
-			change(&next.truth)
-		}
-		next.truth.isMarkSeen = next.truth.isMarkSeen && record.MarkID == is.MarkID
-		steps = append(steps, step{name: name, to: next, wrong: drops(is, record)})
+	record := place{record: p.record, sleptOn: p.sleptOn}.key()
+	moves, isKnown := w.known.Load(record)
+	if !isKnown {
+		moves, _ = w.known.LoadOrStore(record, w.moves(p.record))
 	}
-	asks := func(name string, record marks.Agent) {
-		add(name, record, nil)
+	for _, m := range moves.([]move) {
+		if m.needs != nil && !m.needs(p.truth) {
+			continue
+		}
+		next := m.named
+		next.truth = p.truth
+		next.truth.isMarkSeen = next.truth.isMarkSeen && m.to.MarkID == p.record.MarkID
+		if m.does != nil {
+			m.does(&next.truth)
+		}
+		wrong := ""
+		if m.wrong != nil {
+			wrong = m.wrong(p.truth)
+		}
+		if !m.to.OperatorEndedAt.Equal(next.truth.answered) {
+			wrong = cmp.Or(wrong, "the record has lost the time of the operator's end")
+		}
+		if !next.truth.answered.IsZero() {
+			next.truth.answered = noon
+		}
+		steps = append(steps, step{m.name, next, cmp.Or(wrong, next.breaks())})
+	}
+	return steps
+}
+
+// isFit reports whether the program lets anybody act by the record: it compares one that says that the agent runs with the
+// runtime first.
+func isFit(is marks.Agent) func(truth) bool {
+	return func(t truth) bool {
+		return !t.isAsleep || is.IsDeleted || is.State != marks.AgentRunning && is.State != marks.AgentSuspending
+	}
+}
+
+func always(wrong string) func(truth) string { return func(truth) string { return wrong } }
+
+func (w *walk) moves(is marks.Agent) (moves []move) {
+	defer func() {
+		for i := range moves {
+			moves[i].named = w.named(moves[i].to)
+		}
+	}()
+	add := func(name string, record marks.Agent, does func(*truth)) *move {
+		moves = append(moves, move{name: name, to: record, does: does, wrong: always(drops(is, record))})
+		return &moves[len(moves)-1]
+	}
+	asks := func(name string, record marks.Agent, does func(*truth)) *move {
+		m := add(name, record, does)
 		if record.State == marks.AgentStarting && record.ReportID == is.ReportID {
-			steps[len(steps)-1].wrong = "a report from before that start counts"
+			m.wrong = always("a report from before that start counts")
 		}
+		return m
 	}
-	isUnfit := p.truth.isAsleep && !is.IsDeleted && (is.State == marks.AgentRunning || is.State == marks.AgentSuspending)
-	if !isUnfit {
+	isAsleep, isAwake := func(t truth) bool { return t.isAsleep }, func(t truth) bool { return !t.isAsleep }
+	{
 		add("the program suspends", is.Suspend(), func(t *truth) {
 			if is.IsAtRest() && !is.IsDeleted {
 				t.endedAs = ""
 			}
-		})
+		}).needs = isFit(is)
 	}
 	if is.State != marks.AgentStarting {
-		asks("the program starts", is.Start())
+		asks("the program starts", is.Start(), nil)
 	}
 	add("the program deletes", is.Delete(), nil)
-	if p.truth.isAsleep && !is.IsDeleted && is.State != marks.AgentSuspended {
-		asks("the runtime shows it suspended", is.FoundSuspended())
-		steps[len(steps)-1].to.truth.canBeAnswered = true
+	if !is.IsDeleted && is.State != marks.AgentSuspended {
+		asks("the runtime shows it suspended", is.FoundSuspended(), func(t *truth) { t.canBeAnswered = true }).needs = isAsleep
 	}
-	if is.State == marks.AgentStarting && p.truth.isAsleep {
-		add("the agent starts", is, func(t *truth) { t.isAsleep = false })
+	if is.State == marks.AgentStarting {
+		add("the agent starts", is, func(t *truth) { t.isAsleep = false }).needs = isAsleep
 	}
-	if !p.truth.isAsleep {
-		add("a report comes", is.ReportBack(is.ReportID), func(t *truth) { t.isUnheard = false })
-	}
+	add("a report comes", is.ReportBack(is.ReportID), func(t *truth) { t.isUnheard = false }).needs = isAwake
 	add("a report to an earlier question comes", is.ReportBack("an earlier question"), nil)
 	lost := is
 	for _, store := range []*string{&lost.MarkStore, &lost.OpenStore, &lost.UnmarkedIn} {
@@ -239,16 +292,13 @@ func (w *walk) steps(p place) (steps []step) {
 				isEndTaken: is.IsMarkOver, isRefused: is.UnmarkedIn == here, endedAs: is.MarkEndedAs, answered: is.OperatorEndedAt}
 		})
 	}
-	if isUnfit {
-		return steps
-	}
 	for _, at := range w.marks {
 		if isAlike(is, at.mark.ID) {
 			continue
 		}
 		first, second := is.JudgeMark(here, at.found, nil), is.JudgeMark(here, at.found, &at.found)
-		if steps = append(steps, w.after(p, at, first)...); second != first {
-			steps = append(steps, w.after(p, at, second)...)
+		if moves = append(moves, w.after(is, at, first)...); second != first {
+			moves = append(moves, w.after(is, at, second)...)
 		}
 	}
 	for _, at := range w.answers {
@@ -263,88 +313,88 @@ func (w *walk) steps(p place) (steps []step) {
 			switch act {
 			case marks.ActKeep:
 				keeps := is.Keep(kind, at.found)
-				add(at.name, keeps, func(t *truth) { t.isAsleep = keeps.State == marks.AgentSuspended })
+				add(at.name, keeps, func(t *truth) { t.isAsleep = keeps.State == marks.AgentSuspended }).needs = isFit(is)
 			case marks.ActStart:
-				asks(at.name, is.Start())
+				asks(at.name, is.Start(), nil).needs = isFit(is)
 			case marks.ActMarked:
-				steps = append(steps, w.marked(p, at.name))
+				moves = append(moves, w.marked(is, at.name))
 			case marks.ActClear:
 				if is.IsAtRest() {
-					steps = append(steps, w.clears(p, look{name: at.name})...)
+					moves = append(moves, w.clears(is, look{name: at.name})...)
 				}
 			}
 		}
 	}
-	return steps
+	return moves
 }
 
-func (w *walk) marked(p place, name string) step {
-	next := place{p.record.Marked(), p.truth}
-	next.truth.isMarkSeen, next.truth.isOpenFirst = p.record.OpenStore == here, false
-	if p.record.State != marks.AgentSuspending {
-		next.record = next.record.Start()
+func (w *walk) marked(is marks.Agent, name string) move {
+	to := is.Marked()
+	if is.State != marks.AgentSuspending {
+		to = to.Start()
 	}
-	return step{name: name, to: next}
+	return move{name: name, to: to, needs: isFit(is), does: func(t *truth) { t.isMarkSeen, t.isOpenFirst = is.OpenStore == here, false }}
 }
 
-func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
-	is, name := p.record, at.name+" ("+act.String()+")"
-	add := func(how string, record marks.Agent, wrong string, change func(*truth)) {
-		next := place{record, p.truth}
-		next.truth.isMarkSeen = next.truth.isMarkSeen && record.MarkID == is.MarkID
-		change(&next.truth)
-		steps = append(steps, step{name + how, next, wrong})
+func (w *walk) after(is marks.Agent, at look, act marks.Act) (moves []move) {
+	name := at.name + " (" + act.String() + ")"
+	add := func(how string, record marks.Agent, wrong func(truth) string, does func(*truth)) {
+		moves = append(moves, move{name: name + how, to: record, needs: isFit(is), does: does, wrong: wrong})
 	}
 	switch act {
 	case marks.ActMark:
-		wrong := ""
-		if p.truth.endedAs != "" {
-			wrong = "a mark goes up although somebody has ended this suspend"
+		goesUp := func(t truth) string {
+			if t.endedAs != "" {
+				return "a mark goes up although somebody has ended this suspend"
+			}
+			return ""
 		}
 		isFirst := is.State == marks.AgentSuspending
 		if isFirst {
 			for _, id := range []string{another(is), ""} {
-				add(": an answer is left", is.Start().Owes(id, false), "", func(t *truth) { t.canBeAnswered = true })
+				add(": an answer is left", is.Start().Owes(id, false), nil, func(t *truth) { t.canBeAnswered = true })
 			}
 		}
 		if is.HasOpenMark(here) {
-			if p.truth.isOpenFirst {
-				wrong = "the only mark of a suspend is sent again"
-			}
-			add(": sent again", is, wrong, func(t *truth) { t.canStand = true })
+			add(": sent again", is, func(t truth) string {
+				if t.isOpenFirst {
+					return "the only mark of a suspend is sent again"
+				}
+				return goesUp(t)
+			}, func(t *truth) { t.canStand = true })
 		} else {
-			add(": sent", is.Opens(another(is), here, noon), wrong, func(t *truth) {
+			add(": sent", is.Opens(another(is), here, noon), goesUp, func(t *truth) {
 				t.canStand, t.canBeAnswered, t.isOpenFirst = true, true, isFirst
 			})
 		}
 	case marks.ActMarked:
-		steps = append(steps, w.marked(p, name))
+		moves = append(moves, w.marked(is, name))
 	case marks.ActEnd:
 		for _, ending := range endings(is, at.found, w.lefts(is)) {
 			if ending.Step == marks.EndOwes {
-				add(": an answer waits for the end that is there", is.Owes(ending.ID, true), "", func(t *truth) { t.canBeAnswered, t.isEndTaken = true, false })
+				add(": an answer waits for the end that is there", is.Owes(ending.ID, true), nil, func(t *truth) { t.canBeAnswered, t.isEndTaken = true, false })
 			}
 			if ending.Step != marks.EndGoes {
 				continue
 			}
-			id, wrong := cmp.Or(ending.ID, another(is)), p.endsTooSoon()
-			add(": taken", is.Over(id), wrong, func(t *truth) { t.canStand, t.isEndTaken = false, true })
-			add(": taken, and not noted", is, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
+			id := cmp.Or(ending.ID, another(is))
+			add(": taken", is.Over(id), endsTooSoon(is), func(t *truth) { t.canStand, t.isEndTaken = false, true })
+			add(": taken, and not noted", is, endsTooSoon(is), func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
 		}
 	case marks.ActAdopt:
 		adopts, wrong := is.Adopts(at.found), ""
 		if adopts.ReportID == is.ReportID {
 			wrong = "a report from before that mark was found counts"
 		}
-		add("", adopts, cmp.Or(wrong, drops(is, adopts)), func(t *truth) { t.canStand, t.canBeAnswered, t.isUnheard = true, true, true })
+		add("", adopts, always(cmp.Or(wrong, drops(is, adopts))), func(t *truth) { t.canStand, t.canBeAnswered, t.isUnheard = true, true, true })
 	case marks.ActStart:
 		if is.State == marks.AgentSuspending {
-			add("", is.Start(), "", func(*truth) {})
+			add("", is.Start(), nil, func(*truth) {})
 		} else {
-			add(": refused two times", is.Unmarked(here).Start(), "", func(t *truth) { t.isRefused = true })
+			add(": refused two times", is.Unmarked(here).Start(), nil, func(t *truth) { t.isRefused = true })
 		}
 	case marks.ActEnded:
-		add("", is.Ended(at.mark, another(is)).Start(), "", func(t *truth) {
+		add("", is.Ended(at.mark, another(is)).Start(), nil, func(t *truth) {
 			t.isEndTaken = false
 			if t.canBeAnswered = true; at.mark.Reason != native.MarkEndResumed {
 				t.endedAs = at.mark.Reason
@@ -355,17 +405,17 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 		})
 	case marks.ActClear:
 		if at.mark.Reason == "" || at.mark.Reason == native.MarkEndResumed {
-			steps = append(steps, w.clears(p, at)...)
+			moves = append(moves, w.clears(is, at)...)
 		}
 	case marks.ActAnswer:
-		add("", is.Ended(at.mark, another(is)), "", func(t *truth) {
+		add("", is.Ended(at.mark, another(is)), nil, func(t *truth) {
 			t.canBeAnswered, t.isEndTaken = true, false
 			if t.endedAs = at.mark.Reason; at.mark.Reason == native.MarkEndOperator {
 				t.answered = at.mark.At
 			}
 		})
 	}
-	return steps
+	return moves
 }
 
 // isAlike reports whether the mark with id is one of those that the record does not know, but for the first of them. They are
@@ -403,23 +453,21 @@ func endings(is marks.Agent, found marks.Found, lefts []marks.Left) []marks.Endi
 	return all
 }
 
-func (w *walk) clears(p place, at look) (steps []step) {
-	is := p.record
+func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 	try := func(left marks.Left, before *marks.Left, isWhole, goesSoon bool) {
 		next, isChanged := is.Clears(at.found, left, before, isWhole, goesSoon)
 		if !isChanged {
 			return
 		}
-		to := place{next, p.truth}
-		to.truth.canBeAnswered, to.truth.isEndTaken = !next.IsAtRest(), p.truth.isEndTaken && next.IsMarkOver
-		to.truth.isMarkSeen = to.truth.isMarkSeen && next.MarkID == is.MarkID
-		if next.MarkID != is.MarkID || next.IsAtRest() {
-			to.truth.endedAs = ""
-		}
-		if next.FoundID != is.FoundID {
-			to.truth.canStand, to.truth.isUnheard = true, true
-		}
-		steps = append(steps, step{at.name + " (clear)", to, drops(is, next)})
+		moves = append(moves, move{name: at.name + " (clear)", to: next, needs: isFit(is), wrong: always(drops(is, next)), does: func(t *truth) {
+			t.canBeAnswered, t.isEndTaken = !next.IsAtRest(), t.isEndTaken && next.IsMarkOver
+			if next.MarkID != is.MarkID || next.IsAtRest() {
+				t.endedAs = ""
+			}
+			if next.FoundID != is.FoundID {
+				t.canStand, t.isUnheard = true, true
+			}
+		}})
 	}
 	for _, left := range w.lefts(is) {
 		try(left, nil, false, false)
@@ -429,21 +477,23 @@ func (w *walk) clears(p place, at look) (steps []step) {
 			try(left, &left, true, true)
 		}
 	}
-	return steps
+	return moves
 }
 
 // endsTooSoon says whether an end goes out for an agent that sleeps, or over a mark that was found beside the record and for
 // whose agent there is no report yet. Such a mark stays one of those until the report, whatever answer has named it since.
-func (p place) endsTooSoon() string {
-	switch {
-	case p.record.IsDeleted:
-		return ""
-	case p.truth.isAsleep:
-		return "an end goes out while its agent sleeps"
-	case p.truth.isUnheard:
-		return "a mark can end that the record did not name, before its agent has reported back"
-	default:
-		return ""
+func endsTooSoon(is marks.Agent) func(truth) string {
+	return func(t truth) string {
+		switch {
+		case is.IsDeleted:
+			return ""
+		case t.isAsleep:
+			return "an end goes out while its agent sleeps"
+		case t.isUnheard:
+			return "a mark can end that the record did not name, before its agent has reported back"
+		default:
+			return ""
+		}
 	}
 }
 
@@ -462,8 +512,6 @@ func (p place) breaks() string {
 		return "the only mark of a suspend is left to be sent again"
 	case is.IsMarkOver && !now.isEndTaken:
 		return "the end of the record's mark counts as taken, and the store has taken none"
-	case !is.OperatorEndedAt.Equal(now.answered):
-		return "the record has lost the time of the operator's end"
 	case isAsleep && now.endedAs != "" && is.MarkEndedAs != now.endedAs:
 		return "the record has lost that somebody has ended this suspend"
 	case isAsleep && is.AllowsComplete(here) && now.endedAs == "" && !now.isRefused && !now.isMarkSeen:
@@ -503,14 +551,12 @@ func recordsOf(t *testing.T) (reached []marks.Agent) {
 				for i := worker; i < len(next); i += workers {
 					seen := map[string]bool{}
 					for _, s := range w.steps(next[i]) {
-						to := w.named(s.to)
-						wrong := cmp.Or(s.wrong, to.breaks())
-						if key := to.key(); wrong == "" && seen[key] {
+						if key := s.to.key(); s.wrong == "" && seen[key] {
 							continue
 						} else {
 							seen[key] = true
 						}
-						all[i] = append(all[i], found{to: to, by: s.name, wrong: wrong})
+						all[i] = append(all[i], found{to: s.to, by: s.name, wrong: s.wrong})
 					}
 				}
 			})
