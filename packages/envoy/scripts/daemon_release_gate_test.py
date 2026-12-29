@@ -553,6 +553,8 @@ cat "$(dirname "$0")/$answer.json"
 class ScopedDaemonProofTest(unittest.TestCase):
     account = "system:serviceaccount:example:example-daemon"
     inbox = "_INBOX.system_3aserviceaccount_3aexample_3aexample-daemon.reply"
+    public = '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}'
+    private = '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}'
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -563,13 +565,18 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
-    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
-        echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*) cat "$0.private" ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*) cat "$0.public" ;;
     *) . "$0.ack" ;;
 esac
 """, encoding="utf-8")
         nats.chmod(0o755)
-        self.acknowledge("""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.1.1.1.0.0"' >&2; exit 1""")
+        self.reader("public", self.public)
+        self.reader("private", self.private)
+        self.acknowledge('echo "nats: Permissions Violation for Publish to \\"${@: -2:1}\\"" >&2; exit 1')
+
+    def reader(self, which, answer):
+        (self.scratch / f"nats.{which}").write_text(answer, encoding="utf-8")
 
     def acknowledge(self, answer):
         (self.scratch / "nats.ack").write_text(answer, encoding="utf-8")
@@ -595,7 +602,7 @@ esac
             "server": "nats://127.0.0.1:4222", "monitor": f"http://127.0.0.1:{server.server_port}",
             "scratch-name": "legion-scoped-proof-example", "project": "EXAMPLE", "peer": "OTHER",
             "revision": RELEASE_REVISION, "account": self.account, "nats-account": "$G",
-            "consumer": "legion-go-EXAMPLE-wake-project", "scratch-admin-seed": str(self.scratch / "seed"),
+            "scratch-admin-seed": str(self.scratch / "seed"),
             "scratch-token-file": str(self.scratch / "token"), "scratch-db-port": "1", "scratch-db-user": "reader",
             **override,
         }
@@ -648,8 +655,27 @@ esac
         self.assertIn("scoped inbox", result.stderr)
 
     def test_an_invalid_input_is_no_failed_check(self):
-        result = self.prove(self.daemon(self.inbox), server="nats://hub.example:4222")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        for override in ({"server": "nats://hub.example:4222"},
+                         {"consumer": "legion-go-EXAMPLE-wake-project"},
+                         {"consumer": "legion-go-EXAMPLE-wake-project~" + "A" * 22}):
+            with self.subTest(override=override):
+                result = self.prove(self.daemon(self.inbox), **override)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_each_project_wake_reader_needs_its_literal_name_and_its_own_filter(self):
+        missing = '{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}'
+        for which, answer, error in (
+            ("private", missing, "legion-go-EXAMPLE-wake-project%2 names no consumer"),
+            ("public", missing, "legion-go-EXAMPLE-wake-project names no consumer"),
+            ("public", self.private, "legion-go-EXAMPLE-wake-project needs its own filter notifications.legion.example.wake"),
+            ("private", self.public, "legion-go-EXAMPLE-wake-project%2 needs its own filter private.EXAMPLE.notifications.legion.example.wake"),
+        ):
+            with self.subTest(reader=which, answer=answer):
+                self.reader(which, answer)
+                result = self.prove(self.daemon(self.inbox))
+                self.reader(which, getattr(self, which))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(error, result.stderr)
 
 
 if __name__ == "__main__":

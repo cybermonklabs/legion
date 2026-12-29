@@ -59,10 +59,6 @@ def wake_reader(project, private):
     return f'legion-go-{project}-wake-project' + ('%2' if private else '')
 
 
-def member(name, stem):
-    return name == stem or re.fullmatch(re.escape(stem) + r'~[A-Za-z0-9]{22}', name) is not None
-
-
 def run(args, env, argv, *, timeout=COMMAND_TIMEOUT):
     cmd = ['nats', '--no-context', '--server', args.server, '--timeout', '2s', *argv]
     try:
@@ -82,7 +78,11 @@ def request(args, env, options, subject, body='', *, timeout=COMMAND_TIMEOUT):
         reply = json.loads(result.stdout)
     except ValueError:
         raise Unreadable(f'invalid JSON reply to {subject}') from None
-    if not isinstance(reply, dict) or reply.get('error'):
+    if not isinstance(reply, dict):
+        raise Unreadable(f'the hub did not return a successful object for {subject}')
+    if (reply.get('error') or {}).get('err_code') == 10014:
+        raise CheckFailed(f'{subject} names no consumer on the scratch hub')
+    if reply.get('error'):
         raise Unreadable(f'the hub did not return a successful object for {subject}')
     return reply
 
@@ -168,23 +168,27 @@ def prove(args):
         raise Unreadable('the scratch service token file is empty')
     daemon_env = {**env, 'NATS_USER': 'service', 'NATS_PASSWORD': token}
     own_inbox = ['--inbox-prefix', prefix]
-    own = wake(args.project, args.private)
     peer = wake(args.peer, args.peer_private)
     info = request(args, env, admin, API + 'STREAM.INFO.' + STREAM)
     if info.get('state', {}).get('messages') != 0:
         raise CheckFailed('use a new scratch notification stream, with no messages from another run')
-    consumer = API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer
-    config = request(args, env, admin, consumer).get('config', {})
-    if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
-        raise CheckFailed('the project wake consumer needs its own filter and explicit acknowledgements')
-    ack = f'$JS.ACK.{STREAM}.{args.consumer}.1.1.1.0.0'
-    refused(args, env, admin, ack, 'Publish', ['request', '--raw', ack, '+ACK'])
-    event = 'scoped-proof-' + uuid.uuid4().hex
-    if applied(args, event):
-        raise CheckFailed('the candidate scratch database already contains the proof event')
+    readers = []
+    for private in (False, True):
+        name, own = wake_reader(args.project, private), wake(args.project, private)
+        consumer = API + 'CONSUMER.INFO.' + STREAM + '.' + name
+        config = request(args, env, admin, consumer).get('config', {})
+        if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
+            raise CheckFailed(f'the project wake consumer {name} needs its own filter {own} and explicit acknowledgements')
+        ack = f'$JS.ACK.{STREAM}.{name}.1.1.1.0.0'
+        refused(args, env, admin, ack, 'Publish', ['request', '--raw', ack, '+ACK'])
+        readers.append({'name': name, 'info': consumer, 'subject': own, 'event': 'scoped-proof-' + uuid.uuid4().hex})
+    for reader in readers:
+        if applied(args, reader['event']):
+            raise CheckFailed('the candidate scratch database already contains the proof event')
     peer_event = 'scoped-proof-' + uuid.uuid4().hex
     peer_seq = publish_wake(args, env, admin, peer, peer_event)
-    seq = publish_wake(args, env, admin, own, event)
+    for reader in readers:
+        reader['seq'] = publish_wake(args, env, admin, reader['subject'], reader['event'])
     stored = API + 'DIRECT.GET.' + STREAM + '.' + peer
     if request(args, env, admin, stored).get('event_id') != peer_event:
         raise CheckFailed('the scratch admin could not read the stored foreign wake through the same API')
@@ -202,56 +206,61 @@ def prove(args):
     refused(args, daemon_env, own_inbox, foreign_reply, 'Subscription',
             ['subscribe', '--count', '1', '--wait', '2s', foreign_reply])
     deadline = time.monotonic() + ACK_TIMEOUT
-    floor, recorded = 0, False
+    for reader in readers:
+        reader['floor'], reader['recorded'] = 0, False
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            floor = request(args, env, admin, consumer, timeout=min(COMMAND_TIMEOUT, remaining)).get(
-                'ack_floor', {}).get('stream_seq', 0)
-            if floor > seq:
-                raise CheckFailed('unexpected traffic moved the scratch consumer past the proof wake')
-            if not recorded and (remaining := deadline - time.monotonic()) > 0:
-                recorded = applied(args, event, timeout=min(COMMAND_TIMEOUT, remaining))
+            for reader in readers:
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                reader['floor'] = request(args, env, admin, reader['info'], timeout=min(COMMAND_TIMEOUT, remaining)).get(
+                    'ack_floor', {}).get('stream_seq', 0)
+                if reader['floor'] > reader['seq']:
+                    raise CheckFailed(f'unexpected traffic moved {reader["name"]} past the proof wake')
+                if not reader['recorded'] and (remaining := deadline - time.monotonic()) > 0:
+                    reader['recorded'] = applied(args, reader['event'], timeout=min(COMMAND_TIMEOUT, remaining))
         except TimeoutError:
             if time.monotonic() < deadline:
                 raise
             break
-        if floor == seq and recorded:
+        if all(reader['floor'] == reader['seq'] and reader['recorded'] for reader in readers):
             break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-    if floor != seq:
-        raise CheckFailed('the broker did not acknowledge the proof wake on the project consumer')
-    if not recorded:
-        raise CheckFailed('the candidate scratch database did not record the proof wake applied by the release')
+    for reader in readers:
+        if reader['floor'] != reader['seq']:
+            raise CheckFailed(f'the broker did not acknowledge the proof wake on the project consumer {reader["name"]}')
+        if not reader['recorded']:
+            raise CheckFailed(f'the candidate scratch database did not record the proof wake {reader["name"]} delivered')
     print(json.dumps({'verdict': 'pass', 'project': args.project, 'revision': args.revision,
-                      'account': args.account, 'wake_acknowledged_through': seq,
-                      'wake_applied_event_id': event,
+                      'account': args.account,
+                      'wake_acknowledged_through': {reader['name']: reader['seq'] for reader in readers},
+                      'wake_applied_event_id': {reader['name']: reader['event'] for reader in readers},
                       'foreign_wake_read': 'refused', 'foreign_reply_subscription': 'refused'}))
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+        epilog='Use a Legion release with the two project wake consumers from #12670 enabled. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens. '
                'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
                '3 UNKNOWN: the candidate or the scratch data could not be read.')
-    for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
+    for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--scratch-admin-seed', required=True, type=Path)
     parser.add_argument('--scratch-token-file', required=True, type=Path)
     parser.add_argument('--scratch-db-port', required=True, type=int, help='PostgreSQL port on 127.0.0.1')
     parser.add_argument('--scratch-db-user', required=True, help='read-only PostgreSQL role in the candidate database')
     parser.add_argument('--scratch-db-passfile', type=Path, help='private PostgreSQL password file, if needed')
-    parser.add_argument('--private', action='store_true')
     parser.add_argument('--peer-private', action='store_true')
     args = parser.parse_args()
     if (not args.nats_account or not re.fullmatch(r'[0-9a-f]{40}', args.revision)
             or any(not re.fullmatch(r'[A-Z][A-Z0-9]{1,9}', key) for key in (args.project, args.peer))
-            or args.project == args.peer or not member(args.consumer, wake_reader(args.project, args.private))
+            or args.project == args.peer
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
-        parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
+        parser.error('invalid full revision, project pair, daemon ServiceAccount, or NATS account')
     if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):
         parser.error('invalid scratch hub name; use legion-scoped-proof-<id> (at most 63 characters)')
     if not 0 < args.scratch_db_port <= 65535 or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', args.scratch_db_user):
