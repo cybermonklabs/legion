@@ -19,6 +19,9 @@ import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
+const buttonPressArea =
+  "any-pointer-coarse:[&>button]:relative any-pointer-coarse:[&>button]:before:absolute any-pointer-coarse:[&>button]:before:top-1/2 any-pointer-coarse:[&>button]:before:left-1/2 any-pointer-coarse:[&>button]:before:size-full any-pointer-coarse:[&>button]:before:min-h-11 any-pointer-coarse:[&>button]:before:min-w-11 any-pointer-coarse:[&>button]:before:-translate-1/2";
+
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
 interface TileEntry {
@@ -180,7 +183,7 @@ function TileList({
         })}
       </ul>
       {left > 0 ? (
-        <div className={`flex ${pressLine}`}>
+        <div className={`flex ${pressLine} ${buttonPressArea}`}>
           <PageButton
             count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
             onClick={() => setPages((count) => count + 1)}

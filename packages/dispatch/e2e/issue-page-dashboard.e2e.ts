@@ -1224,16 +1224,16 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
       await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
       "the window has a coarse pointer, so the press areas stand"
     ).toBe(true);
-    const expectOwnArea = async (control: Locator, name: string, high?: number) => {
+    const expectOwnArea = async (control: Locator, name: string) => {
       const read = await pressedArea(control);
       expect(read.others, `${name}: the page drew controls to read against`).toBeGreaterThan(1);
       expect(
         { over: read.over, past: read.past },
         `${name}: its press area covers a neighbour or leaves its line`
       ).toEqual({ over: [], past: 0 });
-      if (high !== undefined) expect(read.high, `${name}: its press area`).toBe(high);
+      expect(read.high, `${name}: its press area`).toBe(PRESS_SQUARE);
     };
-    await expectOwnArea(nextFive(waitingOf(view)), "Show the next five", PRESS_SQUARE);
+    await expectOwnArea(nextFive(waitingOf(view)), "Show the next five");
     await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
     await expectOwnArea(
       view.getByRole("button", { name: SHOW_NEXT_NAME }),
@@ -1241,9 +1241,9 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     );
 
     await gotoIssue(page, threadsPath(key));
-    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads", PRESS_SQUARE);
+    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
     const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
-    await expectOwnArea(newThread, "New thread", PRESS_SQUARE);
+    await expectOwnArea(newThread, "New thread");
   } finally {
     await alice.close();
   }
