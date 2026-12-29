@@ -1820,7 +1820,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	release := sync.OnceFunc(acquired)
 	defer release()
-	r = r.WithContext(s.deps.Docs.LoadBeforeLock(r.Context(), artifact.ID))
+	loaded, err := s.deps.Docs.LoadBeforeLock(r.Context(), artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	r = r.WithContext(loaded)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

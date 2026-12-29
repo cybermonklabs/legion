@@ -344,19 +344,19 @@ func (e *preloadedEdit) take() LoadedDocument {
 // before the edit opens its transaction and takes the document's lock, and returns ctx carrying it.
 // Under the lock the edit keeps that document where the stored history has not moved, applies the
 // rows stored since, or loads again where the history was replaced past it. It loads nothing where
-// a room of the document is resident here; where the load fails, the edit loads under the lock as it
-// would without it.
-func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) context.Context {
+// a room of the document is resident here. A failed load is no error: the edit then loads under the
+// lock as it would without it.
+func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
 	loader, ok := s.persistence.(editLoader)
 	if !ok || s.srv.GetDoc(artifactID) != nil {
-		return ctx
+		return ctx, nil
 	}
 	loaded, err := loader.loadForEdit(ctx, artifactID, crdt.NewClientID())
 	if err != nil || loaded.Doc == nil {
-		return ctx
+		return ctx, nil
 	}
-	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
+	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded}), nil
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {

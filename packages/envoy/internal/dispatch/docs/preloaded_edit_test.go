@@ -131,7 +131,10 @@ func editUnderTheLock(t *testing.T, service *Service, loads *countedLoads, loade
 func loadBeforeTheLock(t *testing.T, service *Service, loads *countedLoads, artifactID string) context.Context {
 	t.Helper()
 	before := loads.loads.Load()
-	loaded := service.LoadBeforeLock(context.Background(), artifactID)
+	loaded, err := service.LoadBeforeLock(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("the load before the lock: %v", err)
+	}
 	if made := loads.loads.Load() - before; made != 1 {
 		t.Fatalf("the load before the lock loaded the stored document %d times, want once", made)
 	}
@@ -363,7 +366,11 @@ func TestEditsWithoutAPreconditionLoadOneAtATime(t *testing.T) {
 			return
 		}
 		defer release()
-		loaded := service.LoadBeforeLock(context.Background(), artifactID)
+		loaded, err := service.LoadBeforeLock(context.Background(), artifactID)
+		if err != nil {
+			edits <- err
+			return
+		}
 		_, _, err = applyLoadedEdit(service, loaded, artifactID, replaceOp(find, with), nil, func() {})
 		edits <- err
 	}
