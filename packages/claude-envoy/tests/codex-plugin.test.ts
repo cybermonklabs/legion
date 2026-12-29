@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { pluginSkills } from "../../../scripts/plugin-skills"
@@ -214,5 +214,59 @@ describe("the built Codex plugin", () => {
 
   test("hands the Envoy server SLACK_POST_SECRET_NAME, without which slack_post refuses", () => {
     expect(manifest.mcpServers.envoy.env_vars).toContain("SLACK_POST_SECRET_NAME")
+  })
+})
+
+describe("the independent codex-envoy package", () => {
+  const pluginRoot = resolve(packageRoot, "..", "..", "plugins", "codex-envoy")
+  const pluginJson = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"))
+  const hooksJson = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin", "hooks.json"), "utf8"))
+  const pkg = JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))
+
+  test("the build script produces every dist/ file the manifests reference", () => {
+    const distFiles = new Set<string>()
+
+    // MCP server entry
+    for (const server of Object.values(pluginJson.mcpServers) as { args: string[] }[]) {
+      for (const arg of server.args) {
+        if (arg.startsWith("./dist/")) distFiles.add(arg.replace("./", ""))
+      }
+    }
+
+    // hook commands
+    for (const phase of Object.values(hooksJson.hooks) as { hooks: { command: string }[] }[][]) {
+      for (const group of phase) {
+        for (const hook of group.hooks) {
+          const match = hook.command.match(/\$\{PLUGIN_ROOT\}\/(dist\/[^ "]+)/)
+          if (match) distFiles.add(match[1] as string)
+        }
+      }
+    }
+
+    // every referenced dist file has an --outfile in the build script
+    const buildScript: string = pkg.scripts.build
+    for (const dist of distFiles) {
+      expect(buildScript).toContain(`--outfile ${dist}`)
+    }
+  })
+
+  test("the build script names only canonical sources, not local TS shims", () => {
+    const buildScript: string = pkg.scripts.build
+    // each bun build entry references a real source file that exists
+    const entries = [...buildScript.matchAll(/bun build (\S+)/g)].map(([, path]) => path as string)
+    expect(entries.length).toBeGreaterThanOrEqual(4)
+    for (const entry of entries) {
+      expect(existsSync(resolve(pluginRoot, entry))).toBe(true)
+    }
+    // no hooks/ directory ships with the package (no TS shims)
+    expect(pkg.files).not.toContain("hooks/**")
+  })
+
+  test("the fronted skill list covers every linked skill name", () => {
+    const linked = readdirSync(join(packageRoot, "skills"))
+    const fronted = pluginSkills(join(packageRoot, "..", "..", "skills"), "codex-envoy")
+    for (const name of linked) {
+      expect(fronted).toContain(name)
+    }
   })
 })
