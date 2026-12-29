@@ -193,11 +193,7 @@ func rowsAFoldReads(t *testing.T, database *Store, limit int) (read, folded int6
 	if folded, err = foldWriteCounts(ctx, tx, limit); err != nil {
 		t.Fatalf("fold the write counts: %v", err)
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
-		from pg_stat_xact_user_tables where relid = 'public.embeddings_write_counts'::regclass`).Scan(&read); err != nil {
-		t.Fatalf("read the fold's reads: %v", err)
-	}
-	return read, folded
+	return rowsReadOf(t, ctx, tx, "embeddings_write_counts"), folded
 }
 
 // TestAFoldReadsABoundedPrefixOfABacklog stages a backlog of 100,000 rows of one hour five hours

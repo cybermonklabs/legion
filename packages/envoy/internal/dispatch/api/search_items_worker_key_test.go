@@ -93,14 +93,7 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, ctx, database)
 
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the worker's lease: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
-		t.Fatalf("take the worker's lease: took %v, %v", took, err)
-	}
+	holdTheSearchItemsWorkerLease(t, database)
 	key := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "store a comment while the worker's lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment the drain writes.")})
 	if taken, _, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || taken != 0 {
@@ -116,6 +109,20 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	if got, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held || got != want {
 		t.Errorf("the drain left the comment's row %+v (held %v); want %+v", got, held, want)
 	}
+}
+
+func holdTheSearchItemsWorkerLease(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the worker's lease: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
+		t.Fatalf("take the worker's lease: took %v, %v", took, err)
+	}
+	return holder
 }
 
 func holdTheSearchItemsLock(t *testing.T, database *store.Store) pgx.Tx {
