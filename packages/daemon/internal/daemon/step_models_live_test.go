@@ -1872,16 +1872,6 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			for i := range snapshot.Attempts {
-				if snapshot.Attempts[i].ID != stop.attempt {
-					continue
-				}
-				for j := range snapshot.Attempts[i].Launches {
-					if snapshot.Attempts[i].Launches[j].EndedAt != nil {
-						snapshot.Attempts[i].Launches[j].Retired = true
-					}
-				}
-			}
 			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
@@ -2225,13 +2215,6 @@ func (r *stepModelsLive) stopLeftNoLaunch() {
 		for _, stop := range r.stops {
 			var snapshot stepModelsTaskLaunches
 			r.workflowOf(stop.issue, &snapshot)
-			if time.Since(began) > 2*time.Second && stop.issue == r.stops[0].issue {
-				for i := range snapshot.Attempts {
-					if snapshot.Attempts[i].ID == stop.attempt {
-						snapshot.Attempts[i].Launches = nil
-					}
-				}
-			}
 			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
 		}
 		if last {
