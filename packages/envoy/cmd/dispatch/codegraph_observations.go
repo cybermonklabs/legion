@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cloud.google.com/go/storage"
@@ -126,6 +127,8 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 		resultScope = "fetch-probe"
 	}
 	var problems []error
+	var selected, wrongWorker *codegraphsched.Result
+	var pods []string
 	for _, region := range codegraphRegions {
 		read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 		result, err := b.store.ReadRunResult(read, buckets[region], request.Source.Repo, resultScope, request.Name)
@@ -142,13 +145,30 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 			continue
 		}
 		observation := codegraphJobResult(result)
+		for _, pod := range observation.Pods {
+			if !slices.Contains(pods, pod) {
+				pods = append(pods, pod)
+			}
+		}
 		if request.Kind == codegraphsched.KindFetchProbe && request.ExpectedCluster != "" && result.Cluster != request.ExpectedCluster {
 			observation.Outcome = "source"
 			observation.Reason = fmt.Sprintf("probe ran on cluster %q, expected %q", result.Cluster, request.ExpectedCluster)
+			wrongWorker = observation
 		}
-		return observation, nil
+		// A replacement's completed receipt can appear in only one bucket.
+		if selected == nil || (selected.Outcome == "preempted" && observation.Outcome != "preempted") {
+			selected = observation
+		}
 	}
-	return nil, errors.Join(problems...)
+	if wrongWorker != nil {
+		selected = wrongWorker
+	}
+	if selected == nil || (selected.Outcome == "preempted" && len(problems) > 0) {
+		return nil, errors.Join(problems...)
+	}
+	slices.Sort(pods)
+	selected.Pods = pods
+	return selected, nil
 }
 
 func codegraphJobResult(result codegraphbases.RunResult) *codegraphsched.Result {
