@@ -618,7 +618,7 @@ finishes. The reader scans it twice in file order: first for delivery joins and 
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
 if the file changes across those reads. Go `slog` text lines and JSON objects on separate lines
 stream during each scan: a JSON object is a Cloud Logging entry, or a line Dispatch wrote on its
-own stderr, as its access line is now (one JSON object whose message is its `message`). A Cloud
+own stderr, such as its access line (one JSON object whose message is its `message`). A Cloud
 Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.

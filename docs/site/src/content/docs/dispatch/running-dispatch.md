@@ -744,6 +744,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters and gauges in the Prometheus text format.
+[Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
@@ -814,13 +815,6 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
-
-For the cumulative count of charged calls by installation across processes, use
-`sum by (installation) (envoy_dispatch_github_requests_total{status_class!="error"})`.
-For a usage rate, apply `rate` to each process's counter before summing by installation, so
-process restarts are handled before aggregation.
-The [GitHub metric registration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/metrics_github.go)
-defines the labels and the exclusion of calls that cost nothing.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time

@@ -183,6 +183,15 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	if got.err != nil || got.status != http.StatusOK {
 		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
 	}
+	var lines []string
+	for _, line := range accesslogtest.Lines(process.Output.String()) {
+		if accesslogtest.Field(line, "method") == http.MethodPatch && accesslogtest.Field(line, "path") == "/api/v1/issues/"+key {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != "200" {
+		t.Errorf("the title change that Dispatch answered after SIGTERM has the request lines %q, want one with status 200", lines)
+	}
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
 		t.Fatalf("read the issue's title: %v", err)
@@ -276,15 +285,6 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 		(message.Deliveries[0].State != "sent" && message.Deliveries[0].State != "pending") {
 		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent or still pending:\n%s",
 			got.status, got.body, got.err, process.Output.String())
-	}
-	var lines []string
-	for _, line := range accesslogtest.Lines(process.Output.String()) {
-		if accesslogtest.Field(line, "path") == "/api/v1/agents/"+sessionID+"/messages" {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 {
-		t.Errorf("the send that Dispatch answered after SIGTERM has %d request lines, want one: %q", len(lines), lines)
 	}
 	rows, err := database.Pool.Query(context.Background(), `
 		select d.attempt, d.state,

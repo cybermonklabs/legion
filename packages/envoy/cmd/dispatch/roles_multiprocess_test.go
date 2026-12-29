@@ -119,12 +119,12 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
 		})
 		scrape := scrapeMetrics(t, p)
-		for name, want := range map[string]bool{
-			store.DBTableBytesMetric:             setting.set&workerRole != 0,
-			"envoy_dispatch_horizon_lag_seconds": setting.set&(apiRole|workerRole) != 0,
+		for sample, want := range map[string]bool{
+			"# TYPE " + store.DBTableBytesMetric + " ": setting.set&workerRole != 0,
+			"\nenvoy_dispatch_horizon_lag_seconds ":    setting.set&(apiRole|workerRole) != 0,
 		} {
-			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
-				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			if got := strings.Contains(scrape, sample); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %q: %t, want %t", setting.value, strings.TrimSpace(sample), got, want)
 			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)

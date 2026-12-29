@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -153,6 +155,7 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		return metricSample(t, scrapeMetrics(t, process), `envoy_dispatch_room_round_trip_seconds_count{outcome="applied"}`) > 0
 	})
 	awaitDatabaseReads(t, process)
+	awaitOutbox(t, ctx, process, database)
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
 }
 
@@ -174,6 +177,32 @@ func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 			}
 		}
 		return "", true
+	})
+}
+
+func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "the outbox to have tried all it owes and /metrics to count it", func() (string, bool) {
+		var written, published, untried int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*), count(published_at), count(*) filter (where published_at is null and next_attempt_at is null)
+				+ (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
+			from events`).Scan(&written, &published, &untried); err != nil {
+			return err.Error(), false
+		}
+		text := scrapeMetrics(t, process)
+		var committed int
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, events.CommittedMetric+"{") {
+				series, _, _ := strings.Cut(line, " ")
+				committed += int(metricSample(t, text, series))
+			}
+		}
+		sent := int(metricSample(t, text, outbox.EventsPublishedMetric))
+		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ")
+		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, the oldest unsent sampled: %t",
+				written, published, untried, committed, sent, sampled),
+			untried == 0 && committed == written && sent == published && sampled
 	})
 }
 

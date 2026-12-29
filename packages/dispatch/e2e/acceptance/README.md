@@ -378,10 +378,10 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
-It reads each line by its members' names in either form the server writes it: the JSON object it
-writes now (`logging.NewCloudHandler`), which Logging keeps as the entry's `jsonPayload`, or the
-text line of slog's text handler, which a build before it wrote and a rollback writes again, kept
-as the entry's `textPayload`.
+It reads each line by its members' names in either form a build writes: the JSON object of
+`logging.NewCloudHandler`, which Logging keeps as the entry's `jsonPayload`, or the text line of
+slog's text handler, which an older build writes, as after a rollback, kept as the entry's
+`textPayload`.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:

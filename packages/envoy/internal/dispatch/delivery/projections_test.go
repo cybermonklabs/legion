@@ -49,6 +49,8 @@ func projectionSeries(t *testing.T, registry *metrics.Registry) (counts, sums ma
 					sample.event = unquoted
 				case "projection":
 					sample.projection = unquoted
+				default:
+					t.Fatalf("the sample %q carries the label %q, want event and projection alone", line, name)
 				}
 			}
 			parsed, err := strconv.ParseFloat(value, 64)
