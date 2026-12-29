@@ -319,6 +319,7 @@ export interface DataTableProps<Row> {
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
+  readonly unread?: string;
   readonly waits?: string;
 }
 
@@ -474,6 +475,7 @@ export function DataTable<Row>({
   sortOnlyOnPhone,
   stackColumn,
   trailingWidth = 0,
+  unread,
   waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
@@ -619,6 +621,7 @@ export function DataTable<Row>({
           pagerRef={layout.pagerRef}
           size={size}
           table={table}
+          unread={unread}
         />
       )}
     </>

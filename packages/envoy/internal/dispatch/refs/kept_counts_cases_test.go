@@ -982,7 +982,7 @@ func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
 		t.Fatalf("before the login migration, the worker did work = %t, err = %v; want no work", worked, err)
 	}
 	t.Log("before the login migration, the ask was stored with no marks or pending work, and the worker had nothing to do")
-	migration, err := store.MigrationText(20261224182454)
+	migration, err := store.MigrationText(20261229070029)
 	if err != nil {
 		t.Fatal(err)
 	}
