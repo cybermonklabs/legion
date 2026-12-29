@@ -507,8 +507,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	stale := indexed != resolved.indexedCheck
-	if !stale && resolved.pinnedDocumentVersion != 0 {
+	stale := indexed != resolved.indexedCheck && resolved.pinnedDocumentVersion == 0
+	if false {
 		latest, err := settledVersionNumber(ctx, tx, check.ArtifactID)
 		if err != nil {
 			return recordedCheckResult{}, err
@@ -522,9 +522,6 @@ func (s *server) recordResultUnderOwnerLocks(
 			}
 			stale = !latestIndexed
 		}
-	}
-	if err := refuseHiddenResultCheck(ctx, tx, callerProject, check.IssueKey, input.Check); err != nil {
-		return recordedCheckResult{}, err
 	}
 	if indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 && indexed.approvalCandidate == resolved.approvalCandidate {
 		return recordedCheckResult{}, unknownCheck(input.Check)

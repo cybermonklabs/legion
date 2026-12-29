@@ -70,11 +70,15 @@ func (s *server) retractCheckResultAs(
 		return model.CheckResultRetraction{}, false
 	}
 	var result retractedResult
+	var unchangedHolds bool
 	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if result, err = readRetractedResult(ctx, tx, resultID); err != nil {
 			return err
 		}
 		if err := refuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
+			return err
+		}
+		if unchangedHolds, err = resultRetractionRefusal(ctx, tx, resultID, unchanged); err != nil {
 			return err
 		}
 		return store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey))
@@ -85,11 +89,6 @@ func (s *server) retractCheckResultAs(
 	}
 	defer tx.Rollback(r.Context())
 	if err := s.refuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
-	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
