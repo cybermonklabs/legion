@@ -953,11 +953,6 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 		return c.server.deps.Attributor.ReadCommitPulls(
 			ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, repo, sha, now)
 	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
 	return read.pulls, read.err
 }
 
