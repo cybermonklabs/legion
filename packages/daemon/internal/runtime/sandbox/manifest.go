@@ -1215,18 +1215,8 @@ func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
 }
 
-// claudeRuntimeDir is XDG_RUNTIME_DIR for a role the runtime launches on Claude Code: the base its
-// plugin puts the mod socket in, which carries the role's live view and btw (the first base
-// packages/claude-envoy/hooks/mod-protocol.ts looks in). Claude Code 2.1.339 and later refuse a mod
-// socket whose link count is not 1, and gVisor's 9p, the file system of the issue volume under
-// TreeRoot, reports two links for every socket, so the socket may not go under the role's Claude
-// configuration directory. This directory is the role's own state directory under the fixed root,
-// which role-init binds per role from the pod's memory volume: off the issue volume, and no role
-// reaches another's. Its path leaves the plugin's socket well inside the 100 bytes it holds to.
 const claudeRuntimeDir = StateDir + "/claude-run"
 
-// claudeRuntimeVariable names claudeRuntimeDir to Claude Code and to its plugin. The runtime owns
-// the name, so an operator's pod environment cannot move the socket back onto the issue volume.
 const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
 
 const (

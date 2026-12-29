@@ -191,11 +191,6 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	)
 }
 
-// runtimeDirLines make the mod socket's base, which a role's Claude Code and its plugin are told as
-// XDG_RUNTIME_DIR. The plugin refuses a base that is anyone else's or open to anyone else, and a
-// directory a Kubernetes volume with an fsGroup carries is set-group-id, which `chmod 700` keeps
-// and `chmod 00700` takes off, so the mode is set in five digits whether the directory is made
-// here or was already there.
 func runtimeDirLines(dir string) string {
 	return "mkdir -p -m 700 -- " + shellprefix.Literal(dir) + "\n" +
 		"chmod 00700 -- " + shellprefix.Literal(dir) + "\n"

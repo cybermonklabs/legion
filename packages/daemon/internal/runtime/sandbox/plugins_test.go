@@ -1125,8 +1125,13 @@ func TestTheClaudeRuntimeDirectoryIsMadeExactlyPrivate(t *testing.T) {
 		t.Skip("no /bin/sh in this environment")
 	}
 	parent := t.TempDir()
-	if err := os.Chmod(parent, 0o2700); err != nil {
+	if err := os.Chmod(parent, 0o700|os.ModeSetgid); err != nil {
 		t.Fatalf("set the set-group-id bit that a Kubernetes volume with an fsGroup carries: %v", err)
+	}
+	if info, err := os.Stat(parent); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skipf("this filesystem drops the set-group-id bit on %s, so the test cannot pose the question", parent)
 	}
 	dir := filepath.Join(parent, "claude-run")
 	for _, round := range []string{"made by these lines", "already there, group-readable"} {
@@ -1141,7 +1146,7 @@ func TestTheClaudeRuntimeDirectoryIsMadeExactlyPrivate(t *testing.T) {
 		if mode := info.Mode(); mode.Perm() != 0o700 || mode&os.ModeSetgid != 0 {
 			t.Errorf("%s: the mod socket's base %s is mode %v, want exactly 0700: the plugin refuses a base that is anyone else's or open to anyone else", round, dir, mode)
 		}
-		if err := os.Chmod(dir, 0o2750); err != nil {
+		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
 			t.Fatal(err)
 		}
 	}

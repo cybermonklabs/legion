@@ -152,8 +152,6 @@ func TestAClaudeRoleGetsItsOwnRuntimeDirectoryOffTheIssueVolume(t *testing.T) {
 	if want == TreeRoot || strings.HasPrefix(want, TreeRoot+"/") {
 		t.Errorf("XDG_RUNTIME_DIR %s is on the issue volume %s, whose 9p gives every socket two links", want, TreeRoot)
 	}
-	// The longest socket the plugin makes under its base, against the bound its protocol holds
-	// (MOD_SOCKET_PATH_MAX_BYTES in packages/claude-envoy/hooks/mod-protocol.ts).
 	if socket := want + "/claude-envoy/ce-0123456789abcdef.sock"; len(socket) > 100 {
 		t.Errorf("the mod socket %s is %d bytes, over the plugin's bound of 100", socket, len(socket))
 	}
