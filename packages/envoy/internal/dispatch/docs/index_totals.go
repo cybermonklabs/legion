@@ -13,7 +13,7 @@ import (
 
 func documentIndexOwed(ctx context.Context, tx pgx.Tx, id string, rule int) (bool, error) {
 	var owed bool
-	err := tx.QueryRow(ctx, `select `+refs.OwedMarkListed("b", "$2::integer")+` from document_block_versions b where b.artifact_id=$1`, id, rule).Scan(&owed)
+	err := tx.QueryRow(ctx, `select b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+` from document_block_versions b where b.artifact_id=$1`, id, rule).Scan(&owed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -29,7 +29,9 @@ func (s *Service) countOwedIndex(ctx context.Context, id string) {
 			return
 		}
 		write.owedIndex = true
-		write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+		if write.scope != nil {
+			write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+		}
 		return
 	}
 	s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
@@ -46,11 +48,16 @@ func (s *Service) prepareOwedIndex(ctx context.Context, tx pgx.Tx, id string, re
 	if !owed {
 		return rendered, false, nil
 	}
-	s.countOwedIndex(ctx, id)
+	if joinedLiveWrite(ctx, id) != nil {
+		s.countOwedIndex(ctx, id)
+	}
 	if rendered.tree == nil {
 		return rendered, true, nil
 	}
 	schema := pmdoc.ServedSchema()
+	if rendered.layout != nil && rendered.schema == schema && rendered.layout.Schema() == schema {
+		return rendered, true, nil
+	}
 	markdown, offsets, layout, err := documentRenderingWithLayout(rendered.tree)
 	if err != nil {
 		return rendered, true, err

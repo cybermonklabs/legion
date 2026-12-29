@@ -44,6 +44,11 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
+	if rendered.tree != nil {
+		if err := recordVersionRows(ctx, tx, artifactID, version, markdown, pmdoc.WholeDocument(rendered.tree), rendered.layout, rendered.state); err != nil {
+			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+		}
+	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
 }
 
@@ -86,6 +91,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 }
 
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	var err error
+	rendered, _, err = s.prepareOwedIndex(ctx, tx, artifactID, rendered)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err

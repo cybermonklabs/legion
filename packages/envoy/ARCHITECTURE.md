@@ -121,6 +121,8 @@ The three share one module, which pins their dependency versions, and one image;
   The write's spanless verdict and the stored-byte verdict stay separate.
   A contextual parse, a parser refusal, a label change or an incomplete measurement leaves the verdict to the exact whole-document check.
   Each set of measurements names its rendering's schema; an operation overtaken by an install discards its result under the write's schema check.
+  A stored version's state vector and delete set come from the same document read or write transaction as its tree, before another room commit can change that state.
+  Totals are keyed by the text and effective schema that measured them; insertion does not relabel them with the current schema.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.

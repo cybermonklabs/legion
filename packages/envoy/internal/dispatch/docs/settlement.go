@@ -58,6 +58,7 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
+	versionState *versionState
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64
@@ -512,6 +513,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 		st.versioned = versionRead.tree
 	}
+	st.versionState = versionRead.source.withTransformed(versionRead.tree, st.versioned)
 	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
 		return settleDone, st.abandon(err)

@@ -121,7 +121,7 @@ func readLoadTotals(ctx context.Context,q store.Queryer,id,markdown string,schem
 			select totals from document_version_totals where artifact_id=$1 and markdown_sha256=$4 and schema_version=$2 and renderer_version=$3 and schema_digest=$5 and totals->>'stored_version'='1'
 		), latest as materialized (
 			select v.artifact_id,v.number,`+versions.TextSHA256Of("v")+` as markdown_sha256
-			from artifact_versions v where v.artifact_id=$1 and not exists(select from own) order by v.number desc limit 1
+			from artifact_versions v where v.artifact_id=$1 and `+versions.IsDocument("v")+` and not exists(select from own) order by v.number desc limit 1
 		)
 		select own.totals,v.number,s.renderer_version,s.schema_digest,s.state_vector,s.delete_set,s.block_ends,s.spread_blocks,s.transformed_blocks,s.render_flags,t.totals,
 		case when own.totals is null then exists(select from document_block_versions b where b.artifact_id=$1 and b.version is not null) else false end,

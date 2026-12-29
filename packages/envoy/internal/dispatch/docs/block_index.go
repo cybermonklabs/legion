@@ -850,7 +850,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	schema := pmdoc.ServedSchema()
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
+	markdown, blocks, totalsTree, hasState, err := s.indexedRead(ctx, document.id)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -861,6 +861,23 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	case err != nil:
 		return false, false, err
+	}
+	if unreadable != nil || !hasState {
+		totalsTree = nil
+	}
+	if unreadable == nil && hasState {
+		_, stored, err := readStoredTotals(ctx, s.store.Pool, document.id, markdown, schema)
+		if err != nil {
+			return false, false, err
+		}
+		if stored {
+			totalsTree = nil
+		} else if totalsTree == nil {
+			totalsTree, err = s.indexedTree(ctx, document.id)
+			if err != nil {
+				return false, false, err
+			}
+		}
 	}
 
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
@@ -929,7 +946,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil, totalsTree)
 	if err != nil {
 		return false, false, err
 	}
@@ -950,7 +967,33 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, hasState bool, err error) {
+	read, tree, err := s.readDocument(ctx, artifactID)
+	switch {
+	case err != nil:
+		return "", nil, nil, false, err
+	case read != nil:
+		return read.markdown, slices.Clone(read.blocks), tree, true, err
+	case tree == nil:
+		return "", nil, nil, false, nil
+	}
+	var offsets []pmdoc.BlockOffset
+	markdown, offsets, err = documentMarkdownWithOffsets(tree)
+	blocks = offsetBlocks(offsets)
+	return markdown, blocks, tree, err == nil, err
+}
+
+func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	tree, held, err := s.heldTree(ctx, artifactID)
+	if err != nil || held {
+		return tree, err
+	}
+	return s.storedTree(ctx, artifactID)
+}
+
+const versionTotalsWholeSite = "MeasureVersionTotals"
+
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree, totalsTree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
@@ -959,6 +1002,12 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
 	if err != nil {
 		return model.Event{}, err
+	}
+	if totalsTree != nil {
+		s.blockWork().wholeDocument(versionTotalsWholeSite, wholeCauseOwedIndex)
+		if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, pmdoc.WholeDocument(totalsTree), nil); err != nil {
+			return model.Event{}, err
+		}
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if err := ledger.writes.Send(ctx); err != nil {

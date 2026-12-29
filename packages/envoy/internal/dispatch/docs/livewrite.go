@@ -429,11 +429,12 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 	if w.tree == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState}, true
 }
 
 func (w *liveWrite) releaseFork() {
 	w.tree, w.markdown, w.offsets, w.anchorsTree = nil, "", nil, nil
+	w.layout, w.versionState, w.batchLayout, w.totals = nil, nil, nil, nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {
