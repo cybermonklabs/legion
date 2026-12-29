@@ -112,23 +112,7 @@ export function sessionNoticeFile(stateDirectory: string, sessionId: string): st
   return join(stateDirectory, NOTICES_DIRECTORY, `${encodeURIComponent(sessionId)}.txt`)
 }
 
-export async function writeSessionNotice(file: string, text: string): Promise<void> {
-  await writeAtomicStateFile(file, text)
-}
-
-export function readSessionNoticeSync(file: string): string | undefined {
-  try {
-    const content = readFileSync(file, "utf8")
-    return content.length > 0 ? content : undefined
-  } catch {
-    return undefined
-  }
-}
-
-export async function removeSessionNotice(file: string): Promise<void> {
-  await rm(file, { force: true })
-}
-
+const PENDING_SUFFIX = ".pending"
 const RETRY_SUFFIX = ".retry"
 const CLAIMED_SUFFIX = ".claimed"
 
@@ -136,39 +120,74 @@ function uniqueSuffix(): string {
   return `${process.pid}.${crypto.randomUUID()}`
 }
 
-/**
- * Find retry files for a session's notice file. Retry files are prior deliveries
- * whose stdout write failed. They live beside the original file with a `.retry`
- * suffix and a unique discriminator. Returns full paths sorted oldest first
- * (lexicographic by name, which embeds the UUID, so not strictly temporal — but
- * ordering only affects which failed delivery is retried first, not correctness).
- */
-function pendingRetryFiles(file: string): string[] {
+export async function writeSessionNotice(file: string, text: string): Promise<void> {
+  await writeAtomicStateFile(`${file}.${uniqueSuffix()}${PENDING_SUFFIX}`, text)
+}
+
+export function readSessionNoticeSync(file: string): string | undefined {
+  // Check the original path first (backward compat with older single-file writes).
+  try {
+    const content = readFileSync(file, "utf8")
+    if (content.length > 0) return content
+  } catch {
+    // fall through
+  }
+  // Scan for pending or retry files written by the multi-file writer.
   const dir = dirname(file)
   const prefix = basename(file)
   try {
-    return readdirSync(dir)
-      .filter((entry) => entry.startsWith(prefix) && entry.endsWith(RETRY_SUFFIX))
-      .sort()
-      .map((entry) => join(dir, entry))
+    const entries = readdirSync(dir).filter(
+      (entry) =>
+        entry.startsWith(prefix) &&
+        (entry.endsWith(PENDING_SUFFIX) || entry.endsWith(RETRY_SUFFIX)),
+    )
+    for (const entry of entries.sort()) {
+      try {
+        const content = readFileSync(join(dir, entry), "utf8")
+        if (content.length > 0) return content
+      } catch {
+        continue
+      }
+    }
+  } catch {
+    // directory does not exist
+  }
+  return undefined
+}
+
+export async function removeSessionNotice(file: string): Promise<void> {
+  await rm(file, { force: true })
+}
+
+/**
+ * Find unclaimed notice files for a session: retry files (prior failed
+ * deliveries) first, then pending files (episodes not yet attempted), sorted
+ * lexicographically within each group. Returns full paths.
+ */
+function pendingNoticeFiles(file: string): string[] {
+  const dir = dirname(file)
+  const prefix = basename(file)
+  try {
+    const entries = readdirSync(dir).filter((entry) => entry.startsWith(prefix))
+    const retries = entries.filter((e) => e.endsWith(RETRY_SUFFIX)).sort()
+    const pending = entries.filter((e) => e.endsWith(PENDING_SUFFIX)).sort()
+    return [...retries, ...pending].map((entry) => join(dir, entry))
   } catch {
     return []
   }
 }
 
 /**
- * Atomically claim a pending notice file by renaming it. Checks retry files
- * first (prior deliveries whose stdout write failed), then the original.
- * Returns the claimed file path, its text, and the original path, or `undefined`
- * when nothing is pending. The caller outputs the text, then removes the claimed
- * file. A new outage episode can safely write to the original path while the
- * claimed file exists at a different path. Each claim path is unique even within
- * one process and one millisecond.
+ * Atomically claim one pending notice file by renaming it. Checks retry files
+ * first (prior failed deliveries), then pending files (undelivered episodes),
+ * then the original path (backward compatibility with older single-file writes).
+ * Returns the claimed path, its text, and the original path, or `undefined`
+ * when nothing is pending. Each claim path is unique.
  */
 export function claimSessionNotice(
   file: string,
 ): { readonly claimed: string; readonly text: string; readonly original: string } | undefined {
-  const sources = [...pendingRetryFiles(file), file]
+  const sources = [...pendingNoticeFiles(file), file]
   for (const source of sources) {
     const claimed = `${file}.${uniqueSuffix()}${CLAIMED_SUFFIX}`
     try {
@@ -185,13 +204,10 @@ export function claimSessionNotice(
       }
       return { claimed, text: content, original: file }
     } catch {
-      // Read failed after a successful claim — park at a unique retry path so
-      // the next prompt picks it up without clobbering other retry files.
       try {
         renameSync(claimed, `${file}.${uniqueSuffix()}${RETRY_SUFFIX}`)
       } catch {
-        // Both the read and the recovery rename failed. Leave the claimed file
-        // for pruneStaleSessionNotices to clean up eventually.
+        // Leave the claimed file for pruneStaleSessionNotices.
       }
       return undefined
     }

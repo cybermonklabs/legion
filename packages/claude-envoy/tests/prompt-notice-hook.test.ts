@@ -134,11 +134,10 @@ test("when stdout write fails (/dev/full), the hook parks the notice at the retr
     expect(failed.exitCode).toBe(0)
     expect(failed.stderr).toContain("envoy: could not read a pending notice")
 
-    // The original path is gone (claimed away), but the retry path has the data
-    expect(readSessionNoticeSync(file)).toBeUndefined()
     const files = await noticeFiles(scratch)
     expect(files.length).toBe(1)
     expect(files[0]).toContain(".retry")
+    expect(readSessionNoticeSync(file)).toBe(noticeText)
 
     // Second prompt: retry path is claimed first, notice delivered visibly
     const retried = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
@@ -160,36 +159,29 @@ test("when stdout write fails and a second same-text episode arrives before retr
     const noticeText = "repositories_unknown: same text both times"
     const file = sessionNoticeFile(scratch, SESSION)
 
-    // First episode
     await writeSessionNotice(file, noticeText)
 
-    // First prompt: stdout fails
     const failed = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
     expect(failed.exitCode).toBe(0)
     expect(failed.stderr).toContain("envoy: could not read a pending notice")
 
-    // Second episode with identical bytes arrives at the original path
     await writeSessionNotice(file, noticeText)
 
-    // Now there are two files: the .retry (from failed delivery) and the original (new episode)
     const files = await noticeFiles(scratch)
     expect(files.length).toBe(2)
 
-    // Second prompt: delivers the retry (prior failed delivery)
     const firstDelivery = await runHook(payload(), {
       CLAUDE_PLUGIN_DATA: scratch,
     })
     expect(firstDelivery.exitCode).toBe(0)
     expect(parsedOutput(firstDelivery.stdout).systemMessage).toBe(noticeText)
 
-    // Third prompt: delivers the new episode from the original path
     const secondDelivery = await runHook(payload(), {
       CLAUDE_PLUGIN_DATA: scratch,
     })
     expect(secondDelivery.exitCode).toBe(0)
     expect(parsedOutput(secondDelivery.stdout).systemMessage).toBe(noticeText)
 
-    // Both delivered, nothing remaining
     expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -373,30 +365,22 @@ test("multiple stdout failures each create distinct retry files and all are deli
   try {
     const file = sessionNoticeFile(scratch, SESSION)
 
-    // First episode fails
     await writeSessionNotice(file, "first failure")
     const fail1 = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
     expect(fail1.exitCode).toBe(0)
     expect(fail1.stderr).toContain("envoy: could not read a pending notice")
 
-    // Second episode fails
     await writeSessionNotice(file, "second failure")
     const fail2 = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
     expect(fail2.exitCode).toBe(0)
     expect(fail2.stderr).toContain("envoy: could not read a pending notice")
 
-    // Two distinct retry files must exist, neither clobbered the other
-    const retryFiles = (await noticeFiles(scratch)).filter((f) => f.endsWith(".retry"))
-    expect(retryFiles).toHaveLength(2)
-    expect(retryFiles[0]).not.toBe(retryFiles[1])
+    const afterFailures = await noticeFiles(scratch)
+    expect(afterFailures).toHaveLength(2)
 
-    // Third episode arrives at the original path
     await writeSessionNotice(file, "third episode")
-
-    // Three files total: two retries + one original
     expect(await noticeFiles(scratch)).toHaveLength(3)
 
-    // Three successive prompts deliver all three, one per prompt
     const delivered: string[] = []
     for (let i = 0; i < 3; i++) {
       const result = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
@@ -406,10 +390,8 @@ test("multiple stdout failures each create distinct retry files and all are deli
     }
     expect(delivered.sort()).toEqual(["first failure", "second failure", "third episode"].sort())
 
-    // All consumed
     expect(await noticeFiles(scratch)).toEqual([])
 
-    // A fourth prompt delivers nothing
     const empty = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
     expect(empty.stdout).toBe("")
   } finally {

@@ -33,7 +33,12 @@ import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { readSessionNoticeSync, sessionNoticeFile } from "../src/session-state"
+import {
+  claimSessionNotice,
+  readSessionNoticeSync,
+  removeSessionNotice,
+  sessionNoticeFile,
+} from "../src/session-state"
 import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
 import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
@@ -1320,9 +1325,9 @@ test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is s
       )
     }, "the stderr recovery log")
 
-    // Simulate the hook reading and removing the notice file
-    const { rmSync } = await import("node:fs")
-    rmSync(noticeFile, { force: true })
+    // Simulate the hook claiming and removing the notice file
+    const claim = claimSessionNotice(noticeFile)
+    if (claim !== undefined) await removeSessionNotice(claim.claimed)
 
     refusing = true
     refusalCount = 0
