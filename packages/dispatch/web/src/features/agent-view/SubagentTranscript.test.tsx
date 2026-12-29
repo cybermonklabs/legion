@@ -359,7 +359,11 @@ describe("a subagent's transcript", () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout()));
     const child = await openFromPill(/Map the relay/u);
-    expect(await within(child).findByText(/No transcript is recorded yet/u)).toBeVisible();
+    expect(
+      await within(child).findByText(
+        "No transcript is recorded yet. Its turns show here once it has some."
+      )
+    ).toBeVisible();
     view.frame(subagents(2, scout({ state: "completed" })));
     expect(await within(child).findByText("No transcript is recorded.")).toBeVisible();
   });
