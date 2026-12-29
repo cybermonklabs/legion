@@ -133,7 +133,8 @@ fn a_right_counts_where_nothing_else_of_the_file_changed() {
     let table = Table::new(all.iter().filter(|form| form.in_place.is_some()).collect(), &[]);
     table.all(|form| &form.ready);
     let later = || std::thread::sleep(Duration::from_millis(100));
-    // The first run is the units' own change, the second one sees the files as they stay, and the third one knows them.
+    // A form that the second run keeps leaves its files as they were, so its last run does the same as its first one. One that
+    // makes a name or takes it away finds it done, and needs no right for that any more. The third run knows all by stamps.
     let runs = [(); 3].map(|()| {
         later();
         table.run()
@@ -142,11 +143,12 @@ fn a_right_counts_where_nothing_else_of_the_file_changed() {
     table.all(|form| form.in_place.as_ref().expect("only those are in the table"));
     let changed = table.run();
     let is_kept = |how: &String| how.starts_with("kept");
-    let judged: Vec<usize> = (0..table.forms.len()).filter(|number| is_kept(&runs[2][*number])).collect();
+    let judged: Vec<usize> =
+        (0..table.forms.len()).filter(|number| runs[1..].iter().all(|run| is_kept(&run[*number]))).collect();
     let wrong = judged.iter().filter(|number| is_kept(&changed[**number]));
     let wrong: Vec<_> =
         wrong.map(|number| format!("{} {:?}", table.forms[*number].name, table.forms[*number].command)).collect();
-    println!("{} forms, {} of them kept by the third run", table.forms.len(), judged.len());
+    println!("{} forms, {} of them kept by the second run and the third", table.forms.len(), judged.len());
     assert!(judged.len() * 3 > table.forms.len() * 2, "UNKNOWN: only {} of {}", judged.len(), table.forms.len());
     assert!(wrong.is_empty(), "wrong keeps:\n{}", wrong.join("\n"));
 }
