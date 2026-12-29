@@ -9,8 +9,6 @@ const PresenceMaxBytes = 22725
 
 const PositionMaxBytes = 2559
 
-const TransferMaxBytes = TransferActivatedMaxBytes
-
 const presenceRoomFactor = 10
 
 func PresenceBucketBytes(liveSessions, connectionsPerSession uint64) (uint64, error) {
