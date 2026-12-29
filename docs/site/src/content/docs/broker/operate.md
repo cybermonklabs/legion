@@ -3860,9 +3860,10 @@ Each request is bounded to 45 seconds. Seven routes end sooner, below the timeou
 that calls them, so that a store or an upstream that does not answer ends the request as the
 broker's own failure while its caller still waits: the route writes its
 `broker: <operation> failed` line ([Health and logs](#health-and-logs)) and its answer is counted
-`failed` ([Metrics](#metrics)). A caller that gives up first ends the request as its leaving,
-which writes no line and is counted `cancelled`, so without these bounds a store that stalled on
-every request would leave no line at all.
+`failed` ([Metrics](#metrics)). If the caller disconnects first, the broker can count the request as
+`cancelled` without logging an operation failure, so without these bounds a store that stalled on
+every request could leave no failure line at all. GitHub quota warnings can still appear. A failure
+while checking the session proof can still count as `failed`.
 
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
@@ -3874,8 +3875,7 @@ every request would leave no line at all.
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
 API port. The reread a call with no proof is answered `202` for runs after that answer, under its
 own 45 seconds. A caller whose own timeout is shorter than its route's bound still gives up
-first: its request ends as its leaving, and [Metrics](#metrics) says how it is counted and what it
-logs.
+first; [Metrics](#metrics) says how that request is counted and what it logs.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
