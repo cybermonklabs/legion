@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -1006,7 +1005,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		var watermark int64
 		drain := eventuallyContext(t)
 		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
-			rig.checkStatesRig.settler.pass(poolguard.WithTransactionTracking(drain))
+			settleOwed(t, rig.checkStatesRig)
 			var left int
 			if err := rig.database.Pool.QueryRow(drain,
 				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
@@ -1209,7 +1208,7 @@ func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
 	writeHead(t, r.database, ciJobRepository, number, eachHeadH2, "open", "")
 	r.record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
 	reading := eventuallyContext(t)
-	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d, after every write before it", number), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d", number), func() bool {
 		var applied bool
 		if err := r.database.Pool.QueryRow(reading, `select ci_record_expires_at is not null from pull_request_heads
 			where repo = $1 and number = $2`, ciJobRepository, number).Scan(&applied); err != nil {
