@@ -92,10 +92,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		return "", err
 	}
 	outputBase := filepath.Join(scratch, "output-base")
+	_ = outputBase
 	started := false
 	bazel := func(ctx context.Context, args ...string) error {
 		started = true
-		_, err := tools.run(ctx, checkout, "bazel", nil, append([]string{"--output_base=" + outputBase}, args...)...)
+		_, err := tools.run(ctx, checkout, "bazel", nil, args...)
 		return err
 	}
 	defer func() {
