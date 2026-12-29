@@ -1,0 +1,13 @@
+# nats-people-resolution-omits-member: admitted full and unknown membership escape an existing membership loss.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/member-loss
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -134,6 +134,6 @@
+ 		case KindMember:
+ 			if current != nil {
+-				return fold.EqualASCII(current.Subject.Person, row.Record) && current.Subject.Member != rights.MemberLimited
++				return false
+ 			}
+ 			return slices.Contains(labels, personLabel)
+ 		case KindProject, KindPreparation:
