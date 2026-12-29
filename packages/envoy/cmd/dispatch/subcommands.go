@@ -101,6 +101,9 @@ var subcommands = []subcommand{
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
