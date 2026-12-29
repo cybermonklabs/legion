@@ -409,8 +409,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       stderr: "pipe",
     });
 
-    const driverOutput = await new Response(driverProc.stdout).text();
-    await driverProc.exited;
+    const driverOutput = await readFirstLine(driverProc.stdout as ReadableStream<Uint8Array>);
 
     const driverResult = JSON.parse(driverOutput.trim());
     if (driverResult.error) {

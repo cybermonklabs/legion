@@ -3,15 +3,15 @@ import { dirname, join } from "node:path";
 import { HOST_ABI_POINTER_FILENAME } from "./types";
 
 export async function discoverSocketPath(dataDir?: string): Promise<string | undefined> {
-  const envSocket = process.env.HOST_ABI_SOCKET;
+  const envSocket = process.env["HOST_ABI_SOCKET"];
   if (envSocket !== undefined && envSocket !== "") return envSocket;
 
-  const envPointer = process.env.HOST_ABI_POINTER_FILE;
+  const envPointer = process.env["HOST_ABI_POINTER_FILE"];
   if (envPointer !== undefined && envPointer !== "") {
     return readPointer(envPointer);
   }
 
-  const dir = dataDir ?? process.env.CLAUDE_PLUGIN_DATA ?? process.env.PLUGIN_DATA;
+  const dir = dataDir ?? process.env["CLAUDE_PLUGIN_DATA"] ?? process.env["PLUGIN_DATA"];
   if (dir === undefined || dir === "") return undefined;
 
   const sameDir = join(dir, HOST_ABI_POINTER_FILENAME);

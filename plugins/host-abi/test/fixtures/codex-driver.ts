@@ -244,7 +244,7 @@ try {
     rpcError: driverError?.rpcError,
   });
 } finally {
-  proc.kill();
+  proc.kill(9);
   await proc.exited;
   await Promise.allSettled([readLoop, stderrLoop]);
 }
