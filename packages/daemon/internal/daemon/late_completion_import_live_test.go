@@ -115,7 +115,9 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		string(implementer), r.project, key, session, file, string(supervise.StateLaunching), string(held),
 		supervise.HashBootToken(boot), api.DaemonAPIVersion())
 	control := r.token(claim.RoleTester)
-	standing, err := json.Marshal(runtime.Locator{Runtime: locator.Runtime, Claim: control, Incarnation: locator.Incarnation})
+	standingLocator := locator
+	standingLocator.Claim = control
+	standing, err := json.Marshal(standingLocator)
 	if err != nil {
 		t.Fatal(err)
 	}
