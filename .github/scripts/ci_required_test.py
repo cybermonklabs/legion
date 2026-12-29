@@ -188,8 +188,8 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, mode=('required',))
         self.assertEqual(['//:unit', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
                           '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
-                          '//packages/envoy:code_rules_vet', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'], result.stdout.splitlines())
+                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         result.stdout.splitlines())
         expected = [f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
                     for module, version in sorted(modules.items()) for action in ('list', 'vet')]
         self.assertEqual(expected, log.read_text().splitlines())
