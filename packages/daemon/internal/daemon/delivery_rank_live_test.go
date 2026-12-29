@@ -314,7 +314,7 @@ func rankStateText(s api.State) string {
 		return "no rank object"
 	}
 	rank := s.Admission.Rank
-	return fmt.Sprintf("setting %q order %v readAt %v unread %+v", rank.Setting, rank.Order, rank.ReadAt, rank.Unread)
+	return fmt.Sprintf("setting %q revision %d order %v readAt %v unread %+v", rank.Setting, rank.Revision, rank.Order, rank.ReadAt, rank.Unread)
 }
 
 func issueKeys(issues []scratchIssue) []string {
@@ -327,7 +327,8 @@ func issueKeys(issues []scratchIssue) []string {
 
 func rankCurrent(s api.State, order ...string) bool {
 	rank := s.Admission.Rank
-	return rank != nil && rank.Setting == record.BoardRankAlone && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, order)
+	return rank != nil && rank.Setting == record.BoardRankAlone && (rank.ReadAt != nil || rank.Revision > 0) &&
+		rank.Unread == nil && slices.Equal(rank.Order, order)
 }
 
 func (r *rankProject) line(issues ...scratchIssue) api.State {

@@ -88,6 +88,22 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	}
 }
 
+func lineBlockedBy(rows map[string]Row, entry record.LineEntry, facts record.LineFacts) []string {
+	switch entry.Kind {
+	case record.LineQueuedRoot:
+		if Exempt(entry.Issue) {
+			return nil
+		}
+		return startedIssueLinks(rows, entry.Issue.Key, facts)
+	case record.LineFirstPhase:
+		if !Holdable(entry.Issue) {
+			return nil
+		}
+		return startedIssueLinks(rows, entry.Issue.Key, facts)
+	}
+	return LineWaitsOn(rows, entry)
+}
+
 func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
 	more := ChildRows(issues, facts)
 	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
@@ -110,12 +126,15 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 		}
 	}
 	for _, entry := range line {
-		if waits := LineWaitsOn(rows, entry); len(waits) > 0 {
+		if waits := lineBlockedBy(rows, entry, facts); len(waits) > 0 {
 			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: waits})
 		}
 	}
 	for _, issue := range issues {
-		if waits := Holds(rows, issue); len(waits) > 0 {
+		if !Holdable(issue) {
+			continue
+		}
+		if waits := startedIssueLinks(rows, issue.Key, facts); len(waits) > 0 {
 			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 	}

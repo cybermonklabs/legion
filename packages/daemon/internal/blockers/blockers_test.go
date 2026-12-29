@@ -125,6 +125,30 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 	}
 }
 
+func TestBlockedNamesTheWaitsDispatchJudgesWhereTheMirrorHoldsNone(t *testing.T) {
+	parent := "LEGION-208"
+	rows := map[string]Row{
+		"LEGION-211": {Status: "todo"},
+		"LEGION-209": {Status: "todo"},
+	}
+	issues := []record.Issue{
+		{Key: "LEGION-211", Tree: "LEGION-211", Phase: phase.Admitted},
+		{Key: "LEGION-209", Tree: "LEGION-208", Parent: &parent, Phase: phase.Admitted},
+	}
+	line := []record.LineEntry{{Issue: issues[0], Kind: record.LineQueuedRoot}}
+	facts := record.LineFacts{TaskIssueWaits: map[string][]string{
+		"LEGION-211": {"OTHER-3"},
+		"LEGION-209": {"OTHER-4"},
+	}}
+	want := []record.BlockedIssue{
+		{Issue: "LEGION-209", BlockedBy: []string{"OTHER-4"}},
+		{Issue: "LEGION-211", BlockedBy: []string{"OTHER-3"}},
+	}
+	if got := Blocked(rows, issues, line, facts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Blocked = %#v, want %#v: a project whose admission Dispatch judges keeps no mirrored blockers", got, want)
+	}
+}
+
 func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
 	got := Blocked(map[string]Row{}, []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil, record.LineFacts{})
 	if len(got) != 0 || got == nil {
