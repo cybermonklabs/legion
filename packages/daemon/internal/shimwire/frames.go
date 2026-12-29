@@ -133,6 +133,8 @@ type LauncherHello struct {
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool   `json:"pool,omitempty"`
+	// AgentPrograms are the programs that this launcher can run by a start with an Agent.
+	AgentPrograms []string `json:"agentPrograms,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -194,6 +196,9 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
+	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
+	// neither without it, because an unknown frame ends the connection.
+	AgentRuns bool `json:"agentRuns,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -316,6 +321,8 @@ const (
 type LauncherChild struct {
 	Generation uint64 `json:"generation"`
 	PID        int    `json:"pid"`
+	// Agent is nil until the conversation of a run that a start with an Agent began is open.
+	Agent *LauncherAgent `json:"agent,omitempty"`
 }
 
 type LauncherExit struct {
@@ -344,6 +351,7 @@ type LauncherStart struct {
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -1106,7 +1114,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
-	return nil
+	return f.validateAgent()
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no
@@ -1353,6 +1361,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LegionSetModel](trimmed)
 	case TypeTurnEndAck:
 		return decodeInto[TurnEndAck](trimmed)
+	case TypeLauncherStartTask:
+		return decodeInto[LauncherStartTask](trimmed)
+	case TypeLauncherStartTaskAnswer:
+		return decodeInto[LauncherStartTaskAnswer](trimmed)
+	case TypeLauncherTurnEnded:
+		return decodeInto[LauncherTurnEnded](trimmed)
+	case TypeLauncherTurnEndedAnswer:
+		return decodeInto[LauncherTurnEndedAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}
