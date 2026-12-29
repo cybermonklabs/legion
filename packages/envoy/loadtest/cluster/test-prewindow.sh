@@ -162,6 +162,11 @@ done
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the background runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+}
+
+part_background_vectors() {
+local dep want counts
 replay_mix_setup "$tmp/root-background-dump"
 rm -f -- "$fake/copy-vectors-runs"
 FAKE_COPY_VECTORS="models.example.test embed-v-9" run_cluster replay-mix --namespace "$ns" bd --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day \
@@ -179,7 +184,7 @@ replay_mix_setup "$tmp/root-background-elsewhere"
 FAKE_EMBED_RESOLVES=203.0.113.9 run_cluster replay-mix --namespace "$ns" be --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "resolves its embedder's host to '203.0.113.9'" "$tmp/out" && ! grep -q '^replay-mix-be ' "$fake/runner-starts"; } ||
   fail "a server that resolves its embedder's host elsewhere took load (exit $RC): $(cat "$tmp/out")"
-pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+pass "replay-mix answers a copy's embeddings under the host and deployment its vectors were made with, counts those vectors before and after the window, prints no such host, and refuses load where a server resolves that host elsewhere"
 }
 
 prewindow_setup() {

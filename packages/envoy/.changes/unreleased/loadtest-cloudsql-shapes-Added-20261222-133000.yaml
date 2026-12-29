@@ -253,6 +253,9 @@ body: |-
   A long step of `cluster.sh` in a pod runs apart from the `kubectl exec` that starts it and records its own exit status, since
   that exec ends with 0 where its connection drops; a lost connection leads to another look and stops nothing. A log copied into the
   runner is checked by its hash.
+  Each shape run times one fixed computation on its idle instance at its end.
+  The load test reads Dispatch's request lines as text or JSON, fails or reports unmeasured where a window holds none,
+  and counts each search whose line is missing as slower than the limit, so a lost line can void a run and never improve it.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

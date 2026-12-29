@@ -35,14 +35,15 @@ type compactionSweepReading struct {
 	Unmeasured string                `json:"unmeasured,omitempty"`
 }
 
-func readStepPodLogs(step string, window reportWindow) (*requestLines, *compactionSweepReading, []outboxSentBatch, error) {
+func readStepPodLogs(step string, window reportWindow, driverAgent string) (*requestLines, *compactionSweepReading, []outboxSentBatch, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window}
+	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window, agent: driverAgent}
 	if len(logs) == 0 {
-		return rl, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
+		rl.unread = "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
+		return rl, &compactionSweepReading{Unmeasured: rl.unread}, nil, nil
 	}
 	var unread string
 	for _, path := range logs {
@@ -58,6 +59,9 @@ func readStepPodLogs(step string, window reportWindow) (*requestLines, *compacti
 		if unread == "" && rl.sweepUnread != "" {
 			unread = filepath.Base(path) + "'s " + rl.sweepUnread
 		}
+	}
+	if !rl.held {
+		rl.unread = noRequestLine(logs, window)
 	}
 	if unread != "" {
 		return rl, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil

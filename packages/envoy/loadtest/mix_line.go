@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,9 +21,17 @@ type loggingEntry struct {
 	LogName          string           `json:"logName,omitempty"`
 	Resource         *loggingResource `json:"resource,omitempty"`
 	Severity         string           `json:"severity,omitempty"`
-	TextPayload      string           `json:"textPayload"`
+	TextPayload      string           `json:"textPayload,omitempty"`
+	JSONPayload      json.RawMessage  `json:"jsonPayload,omitempty"`
 	Timestamp        time.Time        `json:"timestamp"`
 	ReceiveTimestamp string           `json:"receiveTimestamp,omitempty"`
+}
+
+func (e loggingEntry) line() string {
+	if len(e.JSONPayload) > 0 {
+		return string(e.JSONPayload)
+	}
+	return e.TextPayload
 }
 
 type loggingResource struct {
@@ -35,6 +45,9 @@ type lineField struct {
 }
 
 func parseLineFields(text string) ([]lineField, error) {
+	if isJSONLine(text) {
+		return jsonLineFields(text)
+	}
 	fields := make([]lineField, 0, 24)
 	for i := 0; i < len(text); {
 		if text[i] == ' ' {
@@ -70,6 +83,23 @@ func parseLineFields(text string) ([]lineField, error) {
 			i += end
 		}
 		fields = append(fields, lineField{Key: key, Value: value})
+	}
+	return fields, nil
+}
+
+func jsonLineFields(text string) ([]lineField, error) {
+	members, err := jsonFields(text)
+	if err != nil {
+		return nil, err
+	}
+	delete(members, "message")
+	if severity, ok := members["severity"]; ok {
+		members["level"] = severity
+		delete(members, "severity")
+	}
+	fields := make([]lineField, 0, len(members))
+	for _, key := range slices.Sorted(maps.Keys(members)) {
+		fields = append(fields, lineField{Key: key, Value: members[key]})
 	}
 	return fields, nil
 }

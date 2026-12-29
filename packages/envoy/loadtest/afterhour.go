@@ -374,26 +374,11 @@ func serverLineFields(line string) (map[string]string, bool) {
 	if line == "" {
 		return nil, false
 	}
-	out := map[string]string{}
-	if strings.HasPrefix(line, "{") {
-		var raw map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			return nil, false
-		}
-		for k, v := range raw {
-			var s string
-			if json.Unmarshal(v, &s) == nil {
-				out[k] = s
-			} else {
-				out[k] = string(v)
-			}
-		}
-		return out, true
-	}
 	fields, err := parseLineFields(line)
 	if err != nil {
 		return nil, false
 	}
+	out := make(map[string]string, len(fields))
 	for _, f := range fields {
 		out[f.Key] = f.Value
 	}

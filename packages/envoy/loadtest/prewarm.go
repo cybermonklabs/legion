@@ -333,7 +333,7 @@ JSON fields:
 	}
 	report.RestartToReadyS = report.ReadyAt.Sub(restartAt).Seconds()
 
-	lines, err := readStepFamilyLines(*step, familySearch)
+	lines, err := readStepFamilyLines(*step, familySearch, reportWindow{From: acceptingAt, To: we})
 	if err != nil {
 		return err
 	}
@@ -455,12 +455,20 @@ type prewarmSearchCheck struct {
 
 func prewarmSearchCheckOf(lines []requestLine, acceptingAt, end time.Time, acceptingToWalkableS *float64, baseBuild bool) prewarmSearchCheck {
 	c := prewarmSearchCheck{LimitS: prewarmSearchMaxS}
+	answers := 0
 	for _, line := range lines {
-		if !line.At.Before(acceptingAt) && line.At.Before(end) && line.Status >= 500 {
+		if !inWindow(line.At, acceptingAt, end) {
+			continue
+		}
+		answers++
+		if line.Status >= 500 {
 			c.Count5xx++
 		}
 	}
 	var fails []string
+	if answers == 0 {
+		fails = append(fails, "no search answer after the instance accepted connections")
+	}
 	if c.Count5xx > 0 {
 		fails = append(fails, fmt.Sprintf("%d search answers 5xx after the instance accepted connections", c.Count5xx))
 	}
@@ -507,7 +515,7 @@ func cloudSQLReadyFilter(project, instance string) string {
 		strconv.Quote(project+":"+instance), strconv.Quote("projects/"+project+"/logs/cloudsql.googleapis.com%2Fpostgres.log"), strconv.Quote(readyLogText))
 }
 
-func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error) {
+func readStepFamilyLines(step string, family routeFamily, window reportWindow) ([]requestLine, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
 		return nil, err
@@ -516,6 +524,7 @@ func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error)
 		return nil, fmt.Errorf("the step %s holds no Dispatch pod log, %s<pod>%s", step, finalLogPrefix, finalLogSuffix)
 	}
 	var out []requestLine
+	held := false
 	for _, path := range logs {
 		f, err := openStepLog(path)
 		if err != nil {
@@ -525,7 +534,11 @@ func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error)
 		sc.Buffer(make([]byte, 1<<16), 1<<20)
 		for sc.Scan() {
 			line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
-			if ok && classifyRoute(line.Method, line.Route).Family == family {
+			if !ok {
+				continue
+			}
+			held = held || inWindow(line.At, window.From, window.To)
+			if classifyRoute(line.Method, line.Route).Family == family {
 				out = append(out, line)
 			}
 		}
@@ -534,6 +547,9 @@ func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	if !held {
+		return nil, errors.New(noRequestLine(logs, window))
 	}
 	return out, nil
 }

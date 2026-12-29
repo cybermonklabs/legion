@@ -221,10 +221,10 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 			t.Fatal(err)
 		}
 		writeJudgeStepJSON(t, dir, judgeProcessesFile, judgeProcessRecord{Address: "10.0.0.1:8080", Pod: "dispatch-a", FinalLog: log})
-		requests, sweep, batches, requestsErr := readStepPodLogs(dir, window)
+		requests, sweep, batches, requestsErr := readStepPodLogs(dir, window, "")
 		procs, procsErr := readEnvoyProcesses(dir)
 		connections, sizes, found, bootErr := readRolesBootLine(path)
-		search, searchErr := readStepFamilyLines(dir, familySearch)
+		search, searchErr := readStepFamilyLines(dir, familySearch, window)
 		kept, keptErr := keepLines(dir, []keptPeriod{{Name: "hour", From: window.From, To: window.To, Logs: finalLogPrefix, GapAfterS: 60}}, filepath.Join(dir, keptLinesGzFile))
 		upkeep, upkeepErr := summarizeUpkeep([]string{path})
 		return map[string]reading{

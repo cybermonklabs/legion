@@ -537,6 +537,25 @@ The judge's other lines are reported: the count, p50 and 5xx count of each famil
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
 The report's Disturbed pods section lists each pod of the run the cluster preempted, evicted or failed, and where in the step, and gates nothing (`cluster.sh --help`).
 
+### Missing request lines
+
+A server writes one line for each request it serves, as text or as JSON, and every reader here takes both.
+A line can be lost: a server drops lines while the queue to its log is full, and a follow of its log can miss a rotation.
+The servers' own histogram counts a request whose line was lost, so only a verdict that also reads the lines depends on them: the p95 and p99 of the search routes, which count each answer marked degraded above every limit, and `void.search.cold_graph`.
+
+For each search route of the mix, `loadgen judge-input` sets the requests the driver made in the window beside the lines that the Dispatch pods' logs hold of those requests.
+The driver sends each of them with a `User-Agent` of that run alone, so neither count holds a warm-up request, another caller's or another run's, and both hold a request sent in the window and answered after it.
+The driver's count is of the requests it wrote to a connection, answered or not, which is never under the answered ones: a request that no server logged is missing, whatever became of it.
+More lines than requests, which a request that the transport sent twice can give, count as none missing.
+
+Each missing line counts as a request slower than the limit in the p95 and p99 of its route and its family.
+Where that turns a pass into a miss the measure is unmeasured, and its reason names the route, both counts and the share; a miss stays a miss.
+With a line missing, `void.search.cold_graph` takes the servers' own count of such answers (`envoy_dispatch_search_degraded_total`) where it is higher, and is unmeasured without one.
+`route.<method> <pattern>.lines_missing` reports each search route's count, 0 included.
+`request_lines.dropped`, `.failed` and `.abandoned` report what the servers themselves counted of all their lines, a second reading that decides nothing, unmeasured for a build that counts none.
+
+A reader that finds no request line in its window fails or leaves its reading unmeasured, and names the log.
+
 ## Command help
 
 The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, which Go runs directly, print theirs on stderr.

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,11 +45,6 @@ type fakeLogging struct {
 	timestampOnly int
 }
 
-var (
-	fakeTimeTerm = regexp.MustCompile(`timestamp(>=|<)"([^"]+)"`)
-	fakeTextTerm = regexp.MustCompile(`textPayload:`)
-)
-
 func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/v2/entries:list" {
 		http.Error(w, "no such route", http.StatusNotFound)
@@ -87,35 +81,14 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "backend error", http.StatusInternalServerError)
 		return
 	}
-	var from, to time.Time
-	for _, m := range fakeTimeTerm.FindAllStringSubmatch(req.Filter, -1) {
-		at, err := time.Parse(time.RFC3339, m[2])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if m[1] == ">=" {
-			from = at
-		} else {
-			to = at
-		}
-	}
-	var texts []string
-	for _, loc := range fakeTextTerm.FindAllStringIndex(req.Filter, -1) {
-		quoted, err := strconv.QuotedPrefix(req.Filter[loc[1]:])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		text, _ := strconv.Unquote(quoted)
-		texts = append(texts, text)
-	}
 	var matched []loggingEntry
 	for _, e := range f.entries {
-		if e.Timestamp.Before(from) || !e.Timestamp.Before(to) {
-			continue
+		holds, err := loggingFilterHolds(req.Filter, e)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
-		if !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(e.TextPayload, text) }) {
+		if holds {
 			matched = append(matched, e)
 		}
 	}

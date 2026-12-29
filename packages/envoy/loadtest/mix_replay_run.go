@@ -92,6 +92,7 @@ type mixRun struct {
 	credentials            map[string]*atomic.Int64
 	live                   *liveSockets
 	liveOpened, liveClosed atomic.Int64
+	windowAgent            string
 	deadline               time.Duration
 	winEnd                 int64
 	scheduleOnce           sync.Once
@@ -159,6 +160,7 @@ func (st *step) prepareMix(ctx context.Context) error {
 		}
 	}
 	st.mix = newMixRun(planned, st.lg)
+	st.mix.windowAgent = mixWindowAgent(formatNonce(st.nonce))
 	st.mix.deadline = st.cfg.receiptDeadline
 	of, _, _ := planned.uploadWindow()
 	handoffsOf := "the mix's"
@@ -247,10 +249,18 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	return load, closed
 }
 
+func mixWindowAgent(markerNonce string) string {
+	return "Go-http-client/1.1 loadgen-mix/" + markerNonce
+}
+
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
 	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[req.credentialKey()]}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
+	}
+	if in && req.entry.Family == familySearch {
+		// The judge knows a search of the window by this agent on its request line (requestLines.counts).
+		opts.userAgent = mr.windowAgent
 	}
 	var begin uint64
 	call := func(body any) callResult {

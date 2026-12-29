@@ -16,8 +16,14 @@ var stubRequestLineFields = []string{"time", "msg", "method", "route", "status",
 func stubRequestLines(sample stubSample, also ...string) ([]stubRequestTime, error) {
 	read := append(append([]string{}, stubRequestLineFields...), also...)
 	out := make([]stubRequestTime, 0, len(sample.Lines))
-	for i := range sample.Lines {
-		fields, err := sample.textLine(i, "Dispatch's log", read)
+	for i, raw := range sample.Lines {
+		var fields []lineField
+		var err error
+		if isJSONLine(string(raw)) {
+			fields, err = sample.lineFields(i, string(raw), read)
+		} else {
+			fields, err = sample.textLine(i, "Dispatch's log", read)
+		}
 		if err != nil {
 			return nil, err
 		}

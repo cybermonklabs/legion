@@ -396,7 +396,7 @@ func stubFileStoreArgs(args []string) (stubFileStoreOptions, error) {
 	account := fs.String("account", "", "the client_email of the throwaway service account GOOGLE_APPLICATION_CREDENTIALS names, whose self-signed token every call carries (required, but with -describe)")
 	sizes := fs.String("sizes", "", "file of a JSON array of the sizes of the copy's versions whose rows hold no bytes, which loadgen file-store-rewrite writes; read again whenever it changes")
 	hold := fs.Int64("hold-bytes", 1<<30, "the most bytes of uploads of other bytes than the stream's the stand-in keeps to read back, more than 0; an upload past it is refused")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the file store, answered 2xx, holding only "+strings.Join(stubRequestLineFields, ", "),
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload or jsonPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the file store, answered 2xx, holding only "+strings.Join(stubRequestLineFields, ", "),
 		time.Second, "the default is the one fallback every stand-in states")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
