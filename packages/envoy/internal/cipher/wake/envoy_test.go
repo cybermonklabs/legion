@@ -172,7 +172,7 @@ func TestTheWakeClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T
 	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
 		client := NewHTTPClient()
 		return client, func(ctx context.Context) error {
-			Envoy{URL: baseURL, Account: &accountTokens{tokens: []string{"token"}}, HTTP: client}.Notify(ctx, "ses_waiting", "request", "approved")
+			Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}.Notify(ctx, "ses_waiting", "request", "approved")
 			return nil
 		}
 	})

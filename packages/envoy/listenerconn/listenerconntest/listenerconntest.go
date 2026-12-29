@@ -45,7 +45,7 @@ func RequireUnusedConnectionClosed(t *testing.T, newClient func(baseURL string) 
 		var mu sync.Mutex
 		opened, closed := []net.Conn{}, map[net.Conn]time.Time{}
 		answer := make(chan struct{})
-		server := &http.Server{ReadHeaderTimeout: listenerconn.FirstRequestLimit, IdleTimeout: time.Hour,
+		server := &http.Server{ReadHeaderTimeout: listenerconn.FirstRequestLimit,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				<-answer
 				_, _ = w.Write([]byte(`[]`))
@@ -67,7 +67,9 @@ func RequireUnusedConnectionClosed(t *testing.T, newClient func(baseURL string) 
 		defer client.CloseIdleConnections()
 		dialled := make(chan struct{})
 		var dials atomic.Int32
-		client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
+		transport := client.Transport.(*http.Transport)
+		transport.Proxy = nil
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 			if dials.Add(1) == 2 {
 				<-dialled
 			}
