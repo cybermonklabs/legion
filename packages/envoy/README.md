@@ -244,7 +244,7 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from `docker/merge-window.Dockerfile`.
 To build the worker image without Docker, run `bazel build //packages/envoy:merge_window_image`.
-Bazel builds the executable and adds it to digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
+Bazel builds the executable and adds it to digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/envoy-merge-window.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 
