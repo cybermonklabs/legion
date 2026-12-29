@@ -216,7 +216,7 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 		return agentwire.StateDone, err
 	}
 	if w.run.Line == agentwire.LineAsk {
-		return w.answer(ctx, lease.Login)
+		return w.answerQuestion(ctx, lease.Login)
 	}
 	if w.run.Line == agentwire.LineFile {
 		return agentwire.StateDone, w.reply(ctx, changeOnlyReply)
