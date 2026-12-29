@@ -75,8 +75,26 @@ test.each([
   "the calls refresh keeps the last good write after a $cause row count",
   async ({ summary, expected, received, cause }) => {
     const hour = at("2026-12-27T11:00:00Z");
-    const cost = { host: "box-1", sessionId: "s0", hour, usd: 1.5, unpriced: 0 };
-    const tool = { host: "box-1", sessionId: "s0", hour, class: "shell", ms: 2400, calls: 2 };
+    const cost = {
+      host: "box-1",
+      sessionId: "s0",
+      hour,
+      usd: 1.5,
+      unpriced: 0,
+      points: [[300, 1.5]],
+    };
+    const tool = {
+      host: "box-1",
+      sessionId: "s0",
+      hour,
+      class: "shell",
+      ms: 2400,
+      calls: 2,
+      slices: [
+        [100, 1300, 1],
+        [2000, 3200, 1],
+      ],
+    };
     let refuseCost = false;
     const store = Bun.serve({
       hostname: "127.0.0.1",
@@ -124,12 +142,23 @@ test.each([
       const tools = db.query(
         "SELECT session_id, class, ms, calls FROM experiment_tool_hours ORDER BY session_id"
       );
+      const savedTimes = () => [
+        db.query("SELECT points FROM experiment_cost_points").all(),
+        db.query("SELECT slices FROM experiment_tool_slices").all(),
+        db.query("SELECT generation, through FROM experiment_call_snapshot").all(),
+      ];
 
       await publish("g1", to, null);
       const keptCosts = costs.all();
       const keptTools = tools.all();
       expect(keptCosts).toEqual([{ session_id: "s0", usd: 1.5, unpriced: 0 }]);
       expect(keptTools).toEqual([{ session_id: "s0", class: "shell", ms: 2400, calls: 2 }]);
+      const keptTimes = savedTimes();
+      expect(keptTimes).toEqual([
+        [{ points: "[[300,1.5]]" }],
+        [{ slices: "[[100,1300,1],[2000,3200,1]]" }],
+        [{ generation: "g1", through: to }],
+      ]);
       const goodPreparation = surfacePreparation(db, experimentSurface);
       assert(goodPreparation);
       expect(goodPreparation).toEqual({
@@ -145,6 +174,7 @@ test.each([
       const failure = await publish("g2", failedAt, to);
       expect(costs.all()).toEqual(keptCosts);
       expect(tools.all()).toEqual(keptTools);
+      expect(savedTimes()).toEqual(keptTimes);
       expect(errors.mock.calls).toHaveLength(1);
       const error = errors.mock.calls[0]?.[1];
       expect(error).toBeInstanceOf(StoreIncompleteError);

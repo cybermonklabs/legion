@@ -12,7 +12,6 @@ import {
   readExperiment,
   readExperimentList,
   refuseWindow,
-  wholeHours,
 } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
 
@@ -69,12 +68,10 @@ export function routes({ model }: SurfaceDependencies) {
       schema: experimentSchema,
       experiments: true,
       summary:
-        "Read the selected experiments' delivered proofs and other merges, with the CI grades beside them, beside their agents' time and model cost by role, with each role's sessions of most work and the age of each source. Each bound of the window is a whole UTC hour, and the window is 168 hours or less: a fixed window with another bound or a longer one is refused with 400 INVALID_QUERY, and a rolling window's bounds are set down to their whole hours.",
+        "Read the selected experiments' delivered proofs, other merges, CI grades, agent time and model cost. The window includes its start and excludes its end, and spans at most 168 hours.",
       handle({ selection }) {
         refuseWindow(selection.window);
-        return withSelection(model, selection, (read) =>
-          readExperiment(model.db, wholeHours(read, selection.window), settings)
-        );
+        return withSelection(model, selection, (read) => readExperiment(model.db, read, settings));
       },
     }),
     defineRoute({
@@ -82,7 +79,7 @@ export function routes({ model }: SurfaceDependencies) {
       schema: experimentListSchema,
       experiments: true,
       summary:
-        "Read one page of the experiments with sessions in the selected window, most sessions first, then by ID, with the exact number of such experiments. The window takes the Experiment item's rule: whole UTC hours, 168 hours or less.",
+        "Read one page of the experiments with sessions in the selected window, most sessions first, then by ID, with the exact number of such experiments. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: [
         {
           name: "limit",
@@ -97,7 +94,7 @@ export function routes({ model }: SurfaceDependencies) {
         return withSelection(
           model,
           selection,
-          (read) => readExperimentList(model.db, wholeHours(read, selection.window), page),
+          (read) => readExperimentList(model.db, read, page),
           param(url, "generation", identifier)
         );
       },

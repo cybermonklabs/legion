@@ -68,22 +68,13 @@ describe("the Experiment routes' windows", () => {
   const eightDays = { from: day.to - 192 * hour, to: day.to };
   const routesByName = { item, list } as const;
 
-  test("both routes refuse a fixed bound that is not a whole UTC hour with 400 INVALID_QUERY, naming the bound", async () => {
-    using model = experimentModel(eightDays);
-    for (const [name, route] of Object.entries(routesByName))
-      expect({
-        name,
-        from: refusal(
-          await route(model, { from: "2026-12-26T00:09:00.000Z", to: "2026-12-26T06:00:00.000Z" })
-        ),
-        to: refusal(
-          await route(model, { from: "2026-12-26T00:00:00.000Z", to: "2026-12-26T06:00:30.000Z" })
-        ),
-      }).toEqual({
-        name,
-        from: { status: 400, code: "INVALID_QUERY", field: "from" },
-        to: { status: 400, code: "INVALID_QUERY", field: "to" },
-      });
+  test("both routes return the exact fixed window, including fractional seconds", async () => {
+    const window = { from: "2026-12-26T19:09:00.123Z", to: "2026-12-27T00:09:00.456Z" };
+    using overnight = experimentModel({ ...eightDays, to: Date.parse("2026-12-27T02:00:00Z") });
+    for (const name of ["item", "list"] as const) {
+      const read = await routesByName[name](overnight, window);
+      expect([name, read.status, windowOf(name, read)]).toEqual([name, 200, window]);
+    }
   });
 
   test("both routes refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
@@ -118,31 +109,31 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test("both routes set a rolling window's bounds down to their whole UTC hours, and answer them", async () => {
+  test("both routes measure a rolling window back from the exact data cut", async () => {
     using model = experimentModel({ from: day.from - 7 * 24 * hour, to: day.to + 37 * 60_000 });
     for (const name of ["item", "list"] as const)
       for (const [hours, from] of [
-        ["24", "2026-12-26T00:00:00.000Z"],
-        ["168", "2026-12-20T00:00:00.000Z"],
+        ["24", "2026-12-26T00:37:00.000Z"],
+        ["168", "2026-12-20T00:37:00.000Z"],
       ] as const) {
         const read = await routesByName[name](model, { hours });
         expect({ name, hours, status: read.status, window: windowOf(name, read) }).toEqual({
           name,
           hours,
           status: 200,
-          window: { from, to: "2026-12-27T00:00:00.000Z" },
+          window: { from, to: "2026-12-27T00:37:00.000Z" },
         });
       }
   });
 
-  test("a start the read model's coverage cut is set up to the next whole hour, so no hour before the data counts", async () => {
+  test("the receipt preserves the exact read-model limit when a request crosses it", async () => {
     using model = experimentModel({ from: day.from + 20 * 60_000, to: day.to });
     const read = await item(model, {
       from: "2026-12-25T23:00:00.000Z",
       to: "2026-12-26T06:00:00.000Z",
     });
     expect(read.body.receipt.window).toEqual({
-      from: "2026-12-26T01:00:00.000Z",
+      from: "2026-12-26T00:20:00.000Z",
       to: "2026-12-26T06:00:00.000Z",
     });
   });
@@ -174,31 +165,15 @@ describe("the Experiment routes' windows", () => {
     expect(bound.body.delivered.reason).not.toBe(delivered.reason);
   });
 
-  test("a window that holds no whole UTC hour of the read model is not available", async () => {
-    const held = { from: day.from + 20 * 60_000, to: day.from + 50 * 60_000 };
-    using model = experimentModel(held);
-    using shifted = experimentModel({ from: day.from + 21 * 60_000, to: day.from + 51 * 60_000 });
-    const window = { from: iso(day.from), to: iso(day.from + hour) };
-    for (const route of [item, list]) {
-      const first = await route(model, window);
-      const second = await route(shifted, window);
-      for (const result of [first, second])
-        expect(refusal(result)).toEqual({
-          status: 416,
-          code: "window_unavailable",
-          field: undefined,
-        });
-      const bounds = [
-        "2026-12-26T00:20:00.000Z",
-        "2026-12-26T00:50:00.000Z",
-        "2026-12-26T00:21:00.000Z",
-        "2026-12-26T00:51:00.000Z",
-      ];
-      expect(
-        [first, second].map(({ body }) =>
-          bounds.filter((bound) => body.error?.message.includes(bound))
-        )
-      ).toEqual([bounds.slice(0, 2), bounds.slice(2)]);
+  test("both routes read the available part of an hour", async () => {
+    using model = experimentModel({
+      from: Date.parse("2026-12-26T00:20:00Z"),
+      to: Date.parse("2026-12-26T00:50:00Z"),
+    });
+    const fixed = { from: "2026-12-26T00:22:00.001Z", to: "2026-12-26T00:22:00.003Z" };
+    for (const name of ["item", "list"] as const) {
+      const read = await routesByName[name](model, fixed);
+      expect([name, read.status, windowOf(name, read)]).toEqual([name, 200, fixed]);
     }
   });
 });

@@ -296,58 +296,15 @@ export function perProofOf(
   };
 }
 
-/**
- * Refuses with 400 INVALID_QUERY an Experiment selection whose fixed window has a bound that is
- * not a whole UTC hour, because the model cost is counted in whole UTC hours and the page's
- * figures cover the same hours, or that is longer than 168 hours, the longest window the
- * Experiment routes read. A rolling window passes; `wholeHours` sets its bounds.
- */
+/** The longest fixed window the Experiment routes read is 168 hours. */
 export function refuseWindow(window: Selection["window"]) {
   if ("hours" in window) return;
-  for (const field of ["from", "to"] as const)
-    if (Date.parse(window[field]) % hourMs !== 0)
-      throw new HttpError(
-        400,
-        "INVALID_QUERY",
-        `The Experiment routes read whole UTC hours: each bound a whole UTC hour, which ${field} ${window[field]} is not.`,
-        undefined,
-        field
-      );
   if (Date.parse(window.to) - Date.parse(window.from) > 168 * hourMs)
     throw new HttpError(
       400,
       "INVALID_QUERY",
       `The Experiment routes read at most 168 hours, and ${window.from} to ${window.to} is longer.`
     );
-}
-
-/**
- * The read with each bound of its window set to a whole UTC hour: the end down to its hour, and
- * the start down to its hour, or up to the next one where the read model's coverage cut the
- * start of the selected window. The receipt states the bounds used. A window with no whole hour
- * left is not available.
- */
-export function wholeHours(read: SelectionRead, window: Selection["window"]): SelectionRead {
-  const requestedFrom =
-    "hours" in window
-      ? Date.parse(read.receipt.dataThrough ?? read.receipt.window.to) - window.hours * hourMs
-      : Date.parse(window.from);
-  const cut = read.from > requestedFrom;
-  const from = (cut ? Math.ceil(read.from / hourMs) : Math.floor(read.from / hourMs)) * hourMs;
-  const to = Math.floor(read.to / hourMs) * hourMs;
-  if (from >= to)
-    throw new HttpError(
-      416,
-      "window_unavailable",
-      `The read model holds no whole UTC hour from ${iso(read.from)} to ${iso(read.to)}.`
-    );
-  return {
-    ...read,
-    receipt: { ...read.receipt, window: { from: iso(from), to: iso(to) } },
-    from,
-    to,
-    bindings: { ...read.bindings, from, to },
-  };
 }
 
 /**

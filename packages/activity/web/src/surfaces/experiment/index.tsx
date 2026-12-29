@@ -200,19 +200,6 @@ function timelineHref(issueKey: string, window: Selection["window"]) {
   return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
 }
 
-function wholeHours(selection: Selection): Selection | null {
-  if ("hours" in selection.window) return selection;
-  const floor = (bound: string) => Math.floor(Date.parse(bound) / 3_600_000) * 3_600_000;
-  const from = floor(selection.window.from);
-  const to = floor(selection.window.to);
-  return from < to
-    ? {
-        ...selection,
-        window: { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
-      }
-    : null;
-}
-
 function unmeasuredWorkNote(sessions: number | null): string | null {
   if (sessions === null)
     return "Sessions not measured: unknown for this data set, so some work may not be counted.";
@@ -395,7 +382,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
       <CoverageNotice receipt={receipt} />
       <section className={panel} aria-label="Summary">
         <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-          Window, set down to whole UTC hours: {between(receipt.window.from, receipt.window.to)}
+          Window: {between(receipt.window.from, receipt.window.to)}
         </p>
         <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
           <Stat
@@ -737,11 +724,8 @@ function ExperimentChooser({
       </p>
     );
   const { items, total, limit, offset, window: answered, generation } = query.data;
-  const listed = wholeHours({ scope: { kind: "all" }, window: answered })?.window;
   const lastStart = Math.max(0, Math.floor((total - 1) / limit) * limit);
-  const move = (to: number) => {
-    if (listed) setPage({ offset: to, window: listed, generation });
-  };
+  const move = (to: number) => setPage({ offset: to, window: answered, generation });
   return (
     <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
@@ -789,7 +773,7 @@ function ExperimentChooser({
           <button
             type="button"
             className={secondaryButtonCompact}
-            disabled={offset === 0 || !listed}
+            disabled={offset === 0}
             onClick={() => move(Math.min(lastStart, Math.max(0, offset - limit)))}
           >
             Previous
@@ -803,7 +787,7 @@ function ExperimentChooser({
           <button
             type="button"
             className={secondaryButtonCompact}
-            disabled={offset + limit >= total || !listed}
+            disabled={offset + limit >= total}
             onClick={() => move(offset + limit)}
           >
             Next
@@ -816,33 +800,22 @@ function ExperimentChooser({
 
 function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const chosen = selection.scope.kind === "experiments";
-  const asked = wholeHours(selection);
   const query = useQuery({
-    queryKey: ["experiment", asked],
-    queryFn:
-      chosen && asked !== null
-        ? ({ signal }) => readActivity("/api/experiment", experimentSchema, asked, signal)
-        : skipToken,
+    queryKey: ["experiment", selection],
+    queryFn: chosen
+      ? ({ signal }) => readActivity("/api/experiment", experimentSchema, selection, signal)
+      : skipToken,
     retry: false,
   });
   const windowRead = query.data?.receipt.window;
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  if (asked === null)
-    return (
-      <main>
-        <p className={textSecondaryOnSurface}>
-          This window holds no whole UTC hour. The Experiment page counts model cost in whole UTC
-          hours, so choose a window that holds one.
-        </p>
-      </main>
-    );
   if (!chosen)
     return (
       <ExperimentChooser
-        key={JSON.stringify(asked.window)}
-        listWindow={asked.window}
+        key={JSON.stringify(selection.window)}
+        listWindow={selection.window}
         selection={selection}
         setSelection={setSelection}
       />

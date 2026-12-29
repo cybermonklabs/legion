@@ -775,17 +775,17 @@ function showSurface(
   );
 }
 
-test("the page asks for whole UTC hours: a fixed window 19:09 to 01:37 is asked as 19:00 to 01:00 for the experiment and the list, a rolling window as it is, and the page shows the bounds the receipt read", async () => {
-  const floored = { from: "2026-12-21T19:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
-  const fixed = { from: "2026-12-21T19:09:00.000Z", to: "2026-12-22T01:37:00.000Z" };
+test("the page passes fixed bounds to both routes and uses the bounds from the item receipt", async () => {
+  const fixed = { from: "2026-12-21T19:09:00.123Z", to: "2026-12-22T01:09:00.456Z" };
+  const available = { from: "2026-12-21T19:19:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const answer = fixture();
-  answer.receipt.window = floored;
+  answer.receipt.window = available;
   const list = {
     items: [{ id: "wren-one", sessions: 4, sessionsReason: null }],
     total: 1,
     limit: 50,
     offset: 0,
-    window: floored,
+    window: available,
     generation: "test-generation",
   };
   const asked: URL[] = [];
@@ -827,37 +827,40 @@ test("the page asks for whole UTC hours: a fixed window 19:09 to 01:37 is asked 
         hours: url.searchParams.get("hours"),
       }))
     ).toEqual([
-      { path: "/api/experiment", ...floored, hours: null },
-      { path: "/api/experiment/list", ...floored, hours: null },
+      { path: "/api/experiment", ...fixed, hours: null },
+      { path: "/api/experiment/list", ...fixed, hours: null },
       { path: "/api/experiment", from: null, to: null, hours: "24" },
     ]);
-    expect(summary).toContain("21 Dec, 19:00");
-    expect(summary).toContain("22 Dec, 01:00");
-    expect(summary).not.toContain("19:09");
+    expect(summary).toContain("21 Dec, 19:19");
+    expect(summary).toContain("22 Dec, 01:09");
   } finally {
     fetchSpy.mockRestore();
   }
 });
 
-test("a fixed window that holds no whole UTC hour sends no request and says so", async () => {
+test("the page loads an experiment for a fixed window inside one hour", async () => {
+  const window = { from: "2026-12-21T19:09:00.001Z", to: "2026-12-21T19:09:00.003Z" };
+  const answer = fixture();
+  answer.receipt.window = window;
+  const asked: URL[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json({}), { preconnect: globalThis.fetch.preconnect })
+    Object.assign(
+      async (input: string | URL | Request) => {
+        asked.push(new URL(String(input), location.href));
+        return Response.json(answer);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
   );
-  const scopes: Selection["scope"][] = [
-    { kind: "experiments", ids: ["wren-one"] },
-    { kind: "all" },
-  ];
   try {
-    for (const scope of scopes) {
-      const view = showSurface({
-        scope,
-        window: { from: "2026-12-21T19:09:00.000Z", to: "2026-12-21T19:50:00.000Z" },
-      });
-      await Bun.sleep(50);
-      expect(within(view.container).queryByRole("region", { name: "Summary" })).toBeNull();
-      view.unmount();
-    }
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const view = showSurface({ scope: { kind: "experiments", ids: ["wren-one"] }, window });
+    await waitFor(() =>
+      expect(within(view.container).queryByRole("region", { name: "Summary" })).not.toBeNull()
+    );
+    expect(
+      asked.map(({ searchParams }) => [searchParams.get("from"), searchParams.get("to")])
+    ).toEqual([["2026-12-21T19:09:00.001Z", "2026-12-21T19:09:00.003Z"]]);
+    view.unmount();
   } finally {
     fetchSpy.mockRestore();
   }
@@ -1473,8 +1476,8 @@ test("the chooser reaches every experiment of a list longer than one page, one p
   }
 });
 
-test("pages after a rolling first page keep the window that the first answer gives, back to the first page too, and no request has a bound off the whole UTC hour", async () => {
-  const window = { from: "2026-12-26T09:00:00.000Z", to: "2026-12-27T09:00:00.000Z" };
+test("paging after a rolling first page keeps the exact window that the first answer gives", async () => {
+  const window = { from: "2026-12-26T09:09:00.123Z", to: "2026-12-27T09:09:00.123Z" };
   const items = Array.from({ length: 60 }, (_, index) => ({
     id: `exp-${String(index + 1).padStart(3, "0")}`,
     sessions: 90 - index,
@@ -1490,9 +1493,6 @@ test("pages after a rolling first page keep the window that the first answer giv
     await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
     const text = view.container.textContent ?? "";
     view.unmount();
-    const bounds = asked.flatMap((url) =>
-      ["from", "to"].flatMap((key) => url.searchParams.getAll(key))
-    );
     expect({
       asked: asked.map((url) => ({
         hours: url.searchParams.get("hours"),
@@ -1501,15 +1501,13 @@ test("pages after a rolling first page keep the window that the first answer giv
         generation: url.searchParams.get("generation"),
         offset: url.searchParams.get("offset"),
       })),
-      offHour: bounds.filter((bound) => Date.parse(bound) % hour !== 0),
-      window: [text.includes("26 Dec, 09:00"), text.includes("27 Dec, 09:00")],
+      window: [text.includes("26 Dec, 09:09"), text.includes("27 Dec, 09:09")],
     }).toEqual({
       asked: [
         { hours: "24", from: null, to: null, offset: "0", generation: null },
         { hours: null, ...window, offset: "50", generation: "fixture-7" },
         { hours: null, ...window, offset: "0", generation: "fixture-7" },
       ],
-      offHour: [],
       window: [true, true],
     });
   } finally {
