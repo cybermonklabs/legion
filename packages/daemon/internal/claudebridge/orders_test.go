@@ -234,7 +234,7 @@ func (s *orderState) has(is func(in orderInput) bool) bool {
 	return slices.ContainsFunc(s.inputs[:s.given], is)
 }
 
-func (w *orderWalk) person(m uint8) bool { return w.mail[m] != 'c' }
+func (w *orderWalk) person(m uint8) bool { return w.mail[m] == 'p' || w.mail[m] == 'r' }
 
 func (w *orderWalk) deliver(s *orderState, m uint8) {
 	message := &s.mail[m]
@@ -258,7 +258,7 @@ func (w *orderWalk) line(m, copied uint8) delivery {
 		d.message = "dispatch-" + strconv.Itoa(int(m)-1)
 	}
 	switch {
-	case w.today:
+	case w.today || w.mail[m] == 'n':
 	case copied == 1:
 		d.uuid = ordersFirst[m]
 	case w.unnamed:
@@ -504,7 +504,7 @@ func (w *orderWalk) mailSteps(s *orderState, step func(string, func())) {
 				continue
 			}
 		}
-		name := orderName(m) + map[byte]string{'p': ", a person's,", 'c': ", a card,", 'r': ", a Retry of the one before,"}[w.mail[m]]
+		name := orderName(m) + map[byte]string{'p': ", a person's,", 'c': ", a card,", 'n': ", a notice that names no input,", 'r': ", a Retry of the one before,"}[w.mail[m]]
 		step(name+" comes", func() { w.deliver(s, m) })
 		if !w.today && s.copies < w.copies && s.breaks < w.breaks {
 			step("the plugin's link breaks before the bridge reads "+name+" and its later copy comes first", func() {
@@ -521,6 +521,7 @@ func (w *orderWalk) inputSteps(s *orderState, i uint8, step func(string, func())
 	in, name, uuid := &s.inputs[i], s.name(i), s.uuids[i]
 	if in.queued && in.passed && !in.over && !in.dropped && !in.echoed && !in.shown {
 		step("Claude Code says that "+name+" is completed, and sends no result of its own", func() {
+			in.completed = true
 			s.end(i)
 			s.row(i, "completed")
 		})
@@ -652,17 +653,42 @@ func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func()))
 	if in.ran && in.echoed && !in.completed && !w.usual {
 		step("Claude Code says that "+name+" is completed, after its result", func() { w.complete(s, i) })
 	}
-	if !in.unsaid || in.shown {
+	if in.shown {
 		return
 	}
-	step(name+" goes into the conversation late, and Claude Code echoes it", func() {
-		in.unsaid = false
-		w.show(s, i)
-		s.echo(i)
-	})
+	hasBegun := in.started || in.completed
+	if !in.echoed && !hasBegun {
+		step("Claude Code echoes "+name+" after its step, and has not started it", func() { s.echo(i) })
+	}
+	if !in.unsaid {
+		return
+	}
+	if hasBegun {
+		step(name+" goes into the conversation late, and Claude Code echoes it", func() {
+			in.unsaid = false
+			w.show(s, i)
+			s.echo(i)
+		})
+	}
+	if in.completed {
+		return
+	}
 	if in.started {
 		step("Claude Code says late that it cancelled "+name+", which it had started", func() { s.row(i, "cancelled") })
 		return
+	}
+	if !in.echoed && s.ownTurn {
+		step("Claude Code takes "+name+" late into the turn that runs, and echoes it", func() {
+			in.over, in.unsaid = false, false
+			w.show(s, i)
+			s.echo(i)
+		})
+	}
+	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
+		step("Claude Code starts "+name+" late", func() {
+			in.over, in.unsaid = false, false
+			s.start(i)
+		})
 	}
 	step("Claude Code says late that it cancelled "+name, func() {
 		in.dropped, in.late, in.unsaid = true, true, false
@@ -897,6 +923,7 @@ var orderRows = []orderRow{
 	{name: "a person's message and rare orders", mail: "p", copies: 1, breaks: 1, stops: 1},
 	{name: "a card", mail: "c", copies: 1, breaks: 1, stops: 1, turns: 1, usual: true},
 	{name: "a card and rare orders", mail: "c", copies: 1, breaks: 1, stops: 1},
+	{name: "a notice that names no input", mail: "n", copies: 1, stops: 1, turns: 1},
 	{name: "a person's message and a new pod", mail: "p", copies: 1, pods: 1, stops: 1, turns: 1, usual: true},
 	{name: "two messages of a person", mail: "pp", stops: 1, usual: true},
 	{name: "a card before a person's message", mail: "cp", stops: 1, usual: true},

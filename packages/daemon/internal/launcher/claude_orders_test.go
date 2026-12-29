@@ -35,6 +35,7 @@ type keeperOrderRow struct {
 	unsaved, untimed        bool
 	older, records, pair    bool
 	retimed, shortens       bool
+	returns                 bool
 }
 
 type keeperOrderFile struct {
@@ -66,6 +67,7 @@ type keeperOrderState struct {
 	half                     bool
 	disk, shown              []keeperOrderFile
 	answered, removed, whole []string
+	passed                   []string
 	lines, rewrites, starts  uint8
 	now                      uint8
 	older                    int64
@@ -262,6 +264,7 @@ func (s *keeperOrderState) key(main int) string {
 		fmt.Fprintf(&text, "%q ", version.content)
 	}
 	fmt.Fprintf(&text, "%s %t%t%t %t%q%q %d %d %d %d", s.owner, s.runs, s.claims, s.stale, s.half, s.answered, s.removed, s.lines, s.rewrites, s.starts, s.older)
+	fmt.Fprintf(&text, " %q", s.passed)
 	return text.String()
 }
 
@@ -408,6 +411,16 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 			return ""
 		})
 	}
+	if back, lines := keeperOrderLines(s.saved[r.main()].content), keeperOrderLines(file); r.row.returns && !s.half && s.rewrites < r.row.rewrites && len(back) > 0 && !slices.Equal(back, lines) {
+		step("Claude Code rewrites its file back to the lines of its row", func(r *keeperOrderRig, s *keeperOrderState) string {
+			gone := func(line string) bool { return !slices.Contains(back, line) }
+			s.rewrites++
+			s.answered = slices.DeleteFunc(slices.Clone(s.answered), gone)
+			s.removed = slices.DeleteFunc(append(slices.Clone(s.removed), lines...), func(line string) bool { return !gone(line) })
+			r.write(strings.Join(back, "\n")+"\n", os.O_TRUNC, r.tick(s))
+			return ""
+		})
+	}
 	if r.row.pair {
 		recorded := keeperOrderShown(s.files[2].content)
 		if i := slices.IndexFunc(s.answered, func(line string) bool { return !slices.Contains(recorded, line) }); i >= 0 {
@@ -484,7 +497,9 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 		r.write(file.content, os.O_TRUNC, file.written)
 	}
 	s.half, s.disk, s.shown = false, disk, records
-	s.whole = slices.DeleteFunc(keeperOrderLines(file.content), func(line string) bool { return slices.Contains(s.removed, line) })
+	s.whole = slices.DeleteFunc(keeperOrderLines(file.content), func(line string) bool {
+		return slices.Contains(s.removed, line) || slices.Contains(s.passed, line)
+	})
 	if r.row.older && s.starts == 0 {
 		s.older = s.kept[0].saved
 	}
@@ -501,6 +516,15 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 	for i, content := range r.contents() {
 		if content != before[i] {
 			r.must(os.Chtimes(r.paths[i], at, at))
+		}
+	}
+	held := keeperOrderLines(r.contents()[r.main()])
+	s.passed = nil
+	for _, version := range s.disk {
+		for _, line := range keeperOrderLines(version.content) {
+			if !slices.Contains(held, line) && !slices.Contains(s.whole, line) && !slices.Contains(s.passed, line) {
+				s.passed = append(s.passed, line)
+			}
 		}
 	}
 	return ""
@@ -692,6 +716,7 @@ var keeperOrderRows = []keeperOrderRow{
 	{name: "a conversation with an unsaved line on the disk", lines: 2, starts: 2, cuts: true, unsaved: true},
 	{name: "a conversation that Claude Code rewrites", lines: 3, rewrites: 1, starts: 1, cuts: true},
 	{name: "a conversation that Claude Code shortens", lines: 2, rewrites: 1, starts: 1, cuts: true, shortens: true},
+	{name: "a conversation that Claude Code rewrites and then writes back", lines: 2, rewrites: 2, starts: 2, returns: true},
 	{name: "a row without a time that differs from the file", lines: 1, starts: 1, untimed: true},
 	{name: "an older launcher beside the new one", lines: 2, starts: 1, older: true},
 	{name: "a record of handled messages that was not saved", lines: 2, starts: 2, unsaved: true, records: true},

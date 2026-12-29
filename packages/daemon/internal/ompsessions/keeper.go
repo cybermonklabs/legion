@@ -61,8 +61,11 @@ type KeeperOpening struct {
 	Rows map[string]KeeperRow
 }
 
+// KeeperEmptyPhase is the row that a claim makes for a phase reminder's record that no plugin has written.
+const KeeperEmptyPhase = "{}"
+
 // KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written, also where it adds none.
-// The time is zero only where there is no such file, or where file and row differ: the claim then leaves the row's time as it is.
+// The time is zero where the row keeps its own: there is no such file, it holds exactly the bytes of the row, or each holds a line that the other lacks.
 // It can run more than once.
 type KeeperUnsaved func(path string, row []byte) (added []byte, written time.Time)
 
@@ -226,7 +229,7 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		}
 		opening = KeeperOpening{Rows: make(map[string]KeeperRow),
 			KeeperState: KeeperState{Fence: fence, Files: bound, TranscriptBytes: Absent, Unfenced: held.Unfenced}}
-		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, "{}"}, {bound.Records, "\n"}} {
+		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, KeeperEmptyPhase}, {bound.Records, "\n"}} {
 			if file.path == "" {
 				continue
 			}
