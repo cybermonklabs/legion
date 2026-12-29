@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
 import { experimentMembershipMigrationSql } from "../../model/experiments";
-import { surfaceGenerationRead } from "../../model/surface-steps";
+import { type HistoryPart, surfaceGenerationRead } from "../../model/surface-steps";
 import { cutHostsSql } from "../../sources/cut-guard";
 import {
   type BoundParameters,
@@ -782,7 +782,7 @@ test("an Experiment refresh whose window starts before the kept read's window re
     last,
     budgetEndsAt: Date.now() + 60_000,
   });
-  const apply = (result: WriteGeneration | PartialWrite) => {
+  const apply = (result: WriteGeneration | HistoryPart) => {
     db.transaction(() => (typeof result === "function" ? result : result.write)(db, "g"))();
     return typeof result === "function" ? null : result.completeFrom;
   };

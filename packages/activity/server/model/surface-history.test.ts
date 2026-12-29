@@ -74,7 +74,7 @@ function initialPart(): Awaited<ReturnType<RefreshStep["prepare"]>> {
 }
 
 test.each(["experiment", "pulls"] as const)(
-  "%s history publishes provisional data and clears the verified stamp",
+  "%s history lets the publisher commit provisional data and coverage together",
   async (surface) => {
     const day = 24 * hour;
     const window = { from: day, to: 3 * day + hour, observedAt: 3 * day + hour };
@@ -154,11 +154,32 @@ test.each(["experiment", "pulls"] as const)(
       },
     });
     const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+    const [step] = surface === "experiment" ? refreshExperiment(store) : [pullsStep(store)];
+    if (!step?.prepareHistory) throw new Error("The fixture surface has no history step.");
+    const prepareHistory = step.prepareHistory.bind(step);
     const model = registerSurfaces(
       [
         {
           migrations: surface === "experiment" ? experimentMigrations : pullsMigrations,
-          refresh: surface === "experiment" ? refreshExperiment : (read) => [pullsStep(read)],
+          refresh: () => [
+            {
+              ...step,
+              async prepareHistory(cut, historySignal, context) {
+                const part = await prepareHistory(cut, historySignal, context);
+                if (part === null) return null;
+                const write = typeof part === "function" ? part : part.write;
+                const surfaceWrite: typeof write = (db, generation) => {
+                  db.run("UPDATE history_callback SET active = 1");
+                  try {
+                    return write(db, generation);
+                  } finally {
+                    db.run("UPDATE history_callback SET active = 0");
+                  }
+                };
+                return typeof part === "function" ? surfaceWrite : { ...part, write: surfaceWrite };
+              },
+            },
+          ],
           routes: () => [],
         },
       ],
@@ -186,18 +207,22 @@ test.each(["experiment", "pulls"] as const)(
     const notices = model.db.query(
       "SELECT source, state, detail FROM coverage WHERE detail = ? ORDER BY source"
     );
+    const dataTable = surface === "experiment" ? "experiment_tool_hours" : "pulls_snapshot";
     const data = model.db.query(
       surface === "experiment"
-        ? "SELECT hour, ms FROM experiment_tool_hours"
-        : "SELECT number, title FROM pulls_snapshot"
+        ? `SELECT hour, ms FROM ${dataTable}`
+        : `SELECT number, title FROM ${dataTable}`
     );
     const expectedRows =
       surface === "experiment" ? [[earlierHour, 2500]] : [[7, "Fixture pull request"]];
     const expectedNotices = [...unavailable].map((source) => [source, "unknown", notice]);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       const initial = await model.refresh(input, window, signal);
-      expect(surfacePreparation(model.db, surface)?.completeFrom).toBeGreaterThan(window.from);
-      expect(stamps.get()).toEqual({
+      const before = surfacePreparation(model.db, surface);
+      expect(before?.completeFrom).toBeGreaterThan(window.from);
+      const initialStamps = stamps.get();
+      expect(initialStamps).toEqual({
         proof: expect.stringContaining(initial.id),
         readCheckpoint: initial.id,
       });
@@ -205,7 +230,46 @@ test.each(["experiment", "pulls"] as const)(
       expect(data.values()).toEqual([]);
 
       filling = true;
+      model.db.run("CREATE TEMP TABLE history_callback (active INTEGER NOT NULL)");
+      model.db.run("INSERT INTO history_callback VALUES (0)");
+      for (const table of ["coverage", "generation"]) {
+        for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+          model.db.run(`CREATE TEMP TRIGGER guard_${table}_${operation}
+            BEFORE ${operation} ON main.${table}
+            WHEN (SELECT active FROM history_callback) = 1
+            BEGIN SELECT RAISE(ABORT, 'surface callback wrote ${table}'); END`);
+        }
+      }
+      model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
+        AFTER UPDATE OF complete_from ON main.surface_preparations
+        WHEN NEW.surface = '${surface}' AND NEW.complete_from IS NULL
+        BEGIN
+          SELECT CASE
+            WHEN NOT EXISTS (SELECT 1 FROM ${dataTable})
+              OR (SELECT count(*) FROM coverage WHERE state = 'unknown' AND detail = '${notice}')
+                <> ${unavailable.size}
+              OR (SELECT replica_proof_generation_id FROM generation) IS NOT NULL
+            THEN RAISE(ABORT, 'history results were missing at the checkpoint')
+            ELSE RAISE(ABORT, 'history fixture refused the completed checkpoint')
+          END;
+        END`);
+
       await model.fillHistory(Date.now() + 30_000, signal);
+      expect(errors.mock.calls).toEqual([
+        [
+          `Activity could not write ${surface} history.`,
+          expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
+        ],
+      ]);
+      expect(surfacePreparation(model.db, surface)).toEqual(before);
+      expect(data.values()).toEqual([]);
+      expect(notices.values(notice)).toEqual([]);
+      expect(stamps.get()).toEqual(initialStamps);
+
+      model.db.run("DROP TRIGGER refuse_history_checkpoint");
+      errors.mockClear();
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect(errors.mock.calls).toEqual([]);
       expect(surfacePreparation(model.db, surface)).toMatchObject({
         generation: initial.id,
         completeFrom: null,
@@ -222,6 +286,7 @@ test.each(["experiment", "pulls"] as const)(
         expect(stamps.get()).toEqual({ proof: null, readCheckpoint: refreshed.id });
       }
     } finally {
+      errors.mockRestore();
       model.close();
       await upstream.stop(true);
     }

@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
+import { replicaStatusUnavailable } from "../../shared/contract";
 import type { ReadCut } from "../sources/types";
 import { type Generation, openReadModel, type ReadModel } from "./index";
 import {
   announcePublished,
-  type PartialWrite,
+  type HistoryPart,
   type RefreshStep,
   readFailureCause,
   type SurfacePreparation,
@@ -19,17 +20,25 @@ type Writer = Pick<ReadModel, "current" | "db">;
 const timeoutReason = "the history read reached the next refresh";
 const noProgress = "no earlier part was ready";
 
+function keepUnknownReplicaCoverage(db: Database, sources: readonly string[]) {
+  if (sources.length === 0) return;
+  const insert = db.query(`INSERT INTO coverage (source, state, detail)
+    SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
+      SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
+    )`);
+  for (const source of sources) insert.run(source, replicaStatusUnavailable);
+  db.run("UPDATE generation SET replica_proof_generation_id = NULL");
+}
+
 function publishHistory(
   model: Writer,
   generation: Generation,
   surface: string,
   before: SurfacePreparation,
-  result: WriteGeneration | PartialWrite,
+  { write, completeFrom, unavailableReplicaSources = [] }: HistoryPart,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
-  const write = typeof result === "function" ? result : result.write;
-  const completeFrom = typeof result === "function" ? null : result.completeFrom;
   return model.db
     .transaction(() => {
       const current = surfacePreparation(model.db, surface);
@@ -51,6 +60,7 @@ function publishHistory(
       if (Date.now() >= budgetEndsAt) return false;
       if (write(model.db, generation.id) !== undefined)
         throw new Error("A history step must write synchronously.");
+      keepUnknownReplicaCoverage(model.db, unavailableReplicaSources);
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
       model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
@@ -136,7 +146,7 @@ export async function fillSurfaceHistory(
       while (!stop.aborted && Date.now() < budgetEndsAt) {
         const last = currentPartial(step.surface);
         if (!last) break;
-        let ready: WriteGeneration | PartialWrite | null;
+        let ready: WriteGeneration | HistoryPart | null;
         try {
           ready = await Promise.race([
             prepare(cut, stop, { db: reader.db, generation: generationRead, last, budgetEndsAt }),
@@ -153,8 +163,9 @@ export async function fillSurfaceHistory(
           break;
         }
         if (ready === null) break;
+        const part = typeof ready === "function" ? { write: ready, completeFrom: null } : ready;
         try {
-          if (!publishHistory(model, generation, step.surface, last, ready, stop, budgetEndsAt)) {
+          if (!publishHistory(model, generation, step.surface, last, part, stop, budgetEndsAt)) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason
@@ -168,7 +179,7 @@ export async function fillSurfaceHistory(
         }
         progressed = true;
         announcePublished([step], generation.id);
-        if (typeof ready === "function") {
+        if (part.completeFrom === null) {
           completed = true;
           break;
         }

@@ -1,6 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
-import { keepUnknownReplicaCoverage, type MergedPullCredit } from "../../model/surface-steps";
+import type { HistoryPart, MergedPullCredit } from "../../model/surface-steps";
 import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -813,7 +813,7 @@ export function pullsStep(
       cut: ReadCut,
       signal: AbortSignal,
       context: SurfaceStepContext
-    ): Promise<WriteGeneration | PartialWrite | null> {
+    ): Promise<WriteGeneration | HistoryPart | null> {
       const previous = context.last?.completeFrom ?? null;
       if (previous === null) {
         newestRead = undefined;
@@ -877,7 +877,6 @@ export function pullsStep(
         const touched = [...kept, ...written];
         writeLoaded(db, reading.collected, kept, written, touched, credited, cut.from);
         writeBehind(db, updated, new Map());
-        keepUnknownReplicaCoverage(db, unavailable);
         preparePulls(
           db,
           { generation, captured: stamp?.captured ?? observedAt, observedAt },
@@ -898,9 +897,10 @@ export function pullsStep(
         }
         return undefined;
       };
-      if (completeFrom !== null) return { write, completeFrom };
-      newestRead = undefined;
-      return write;
+      if (completeFrom === null) newestRead = undefined;
+      if (unavailable.length > 0)
+        return { write, completeFrom, unavailableReplicaSources: unavailable };
+      return completeFrom === null ? write : { write, completeFrom };
     }, "pullsHistory"),
   };
 }

@@ -111,7 +111,8 @@ The partial surface whose last full turn was oldest fills first and keeps the wa
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
 Experiment and Pulls history check their own backend before and after fetching each part.
-Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
+When a part reports unavailable sources, the publisher records them as unknown and clears the verified replica stamp.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
@@ -316,6 +317,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    A partial write can move it later by returning `invalidates: true` when it withholds previously prepared data.
    Register at most one history step per surface.
    The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   The history callback writes only its own tables.
+   Return `unavailableReplicaSources` with the write and checkpoint when replica status could not be verified, using `completeFrom: null` for a completed fill.
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.

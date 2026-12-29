@@ -1,5 +1,4 @@
 import { type Database, SQLiteError } from "bun:sqlite";
-import { replicaStatusUnavailable } from "../../shared/contract";
 import { ReplicaCutError } from "../sources/replica";
 import {
   HostCoverageError,
@@ -29,6 +28,13 @@ export interface PartialWrite {
   completeFrom: number;
   /** An opted-in foreground write sets this to retract coverage from its previous checkpoint. */
   invalidates?: true;
+}
+
+/** An earlier part and any replica sources whose status the history read could not verify. */
+export interface HistoryPart {
+  write: WriteGeneration;
+  completeFrom: number | null;
+  unavailableReplicaSources?: readonly string[];
 }
 
 /** A surface's last good preparation and its last failure. */
@@ -122,13 +128,13 @@ export interface RefreshStep {
   /**
    * Extends a partial checkpoint during the writer's wait using the published cut.
    * Pass `signal` to each short read and let an abort throw.
-   * Return a synchronous write that finishes within a few seconds, or null if no part is ready.
+   * The synchronous write owns only the surface's tables. Return null when no part is ready.
    */
   prepareHistory?(
     cut: ReadCut,
     signal: AbortSignal,
     context: SurfaceStepContext
-  ): Promise<WriteGeneration | PartialWrite | null>;
+  ): Promise<WriteGeneration | HistoryPart | null>;
   /** Called after each kept write commits, including history parts within one generation. */
   published?(generation: string): void;
 }
@@ -142,17 +148,6 @@ export interface RefreshStep {
 export const surfaceStepBudgetMs = 60_000;
 
 const replicaFailurePrefix = "the replica check reported ";
-
-/** Commits history coverage in the same transaction as a provisional fill. */
-export function keepUnknownReplicaCoverage(db: Database, sources: readonly string[]) {
-  if (sources.length === 0) return;
-  const insert = db.query(`INSERT INTO coverage (source, state, detail)
-    SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
-      SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
-    )`);
-  for (const source of sources) insert.run(source, replicaStatusUnavailable);
-  db.run("UPDATE generation SET replica_proof_generation_id = NULL");
-}
 
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {

@@ -7,7 +7,6 @@ import type {
   SurfaceStepContext,
   WriteGeneration,
 } from "../../model";
-import { keepUnknownReplicaCoverage } from "../../model/surface-steps";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
 import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import {
@@ -555,10 +554,12 @@ export function refresh(
         }, "experimentHistory")();
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
-          keepUnknownReplicaCoverage(writer, unavailable);
           return undefined;
         };
-        return from <= cut.from ? write : { write, completeFrom: from };
+        const completeFrom = from <= cut.from ? null : from;
+        if (unavailable.length > 0)
+          return { write, completeFrom, unavailableReplicaSources: unavailable };
+        return completeFrom === null ? write : { write, completeFrom };
       },
     },
   ];
