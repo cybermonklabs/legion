@@ -816,6 +816,21 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+Each GitHub answer that refuses a call is read by the shared refusal rule (githubrate), the rule
+the broker's lines follow ([Health and logs](/legion/broker/operate/#health-and-logs)). A rate
+refusal writes a `github_quota_refusal` line. A `401`, and a `403` whose top-level message is one
+of GitHub's non-rate messages ("Resource not accessible by integration" or "by personal access
+token", "Must have admin rights", "Resource protected by organization SAML enforcement", an IP
+allow list's "Although you appear to have the correct authorization credentials", "This
+installation has been suspended") and whose body holds no rate evidence, write a
+`github_quota_non_rate_refusal` line of its `kind`. Neither holds request or response contents.
+Both name `status`, the HTTP status GitHub answered with (a GraphQL refusal's is `200`), as an
+integer, since nothing else tells a `429` from a `403` that the rule reads as the one class
+`unclassified`. A `github_quota_inspection_gap` line names an answer whose body the rule needed
+and could not decode whole as GitHub's envelope (cut off, past the inspection limit, in an
+encoding the reader does not read, or not GitHub's JSON); the rule then classes the refusal by its
+headers alone.
+
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and

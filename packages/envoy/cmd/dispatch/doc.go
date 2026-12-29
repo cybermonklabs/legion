@@ -390,34 +390,24 @@
 // answer, or before the first scrape, still opens its series above 0, so a check that reads zero
 // refusals also reads the github_quota_refusal lines or last_refusal_timestamp_seconds, which no
 // refusal-free source holds. inspection_gaps_total counts, under the same labels but class, the
-// answers whose body the refusal rule needed and could not decode whole as GitHub's envelope. The
-// installation label is
+// answers whose body the refusal rule needed and could not read whole. The installation label is
 // unknown for a credential the process cannot name, and is app-<id> for a call signed with the
 // App's JSON Web Token, which no installation's budget pays for and no window slot holds; app is
 // the App that minted the token or signed the call, where the process knows it; an unknown
 // resource is labelled unknown.
 // The class follows the refusal rule (githubrate.ReadAnswer). A 429 is a refusal. A 403 is one
-// unless its body's message is one of GitHub's non-rate messages ("Resource not accessible by
-// integration" or "by personal access token", "Must have admin rights", "Resource protected by
-// organization SAML enforcement", an IP allow list's "Although you appear to have the correct
-// authorization credentials", "This installation has been suspended"), whatever its headers say.
-// A GraphQL HTTP 200 is one when its errors name a rate limit,
+// unless its body's message is "Resource not accessible by integration" or "Must have admin
+// rights", whatever its headers say. A GraphQL HTTP 200 is one when its errors name a rate limit,
 // by type RATE_LIMITED or by a documented rate message. The class is primary for
 // X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
 // documented message names, else unclassified, which a reader counts as unknown. A successful
 // reply or an existing hold is not a refusal.
-// Each refusal also writes a github_quota_refusal record, and a 401 or a non-rate 403 a
-// github_quota_non_rate_refusal record of its kind, without contents, when its headers arrived.
-// Both name status, the HTTP status GitHub answered with (a GraphQL refusal's is 200), as an
-// integer, so a 429 and a 403 of the one class unclassified stay apart.
-// github_quota_inspection_gap records response identity and time when the body the rule needed is
-// not GitHub's envelope decoded whole: cut off, past the inspection limit, in an encoding the
-// reader does not read, empty, or not a JSON object with a message or named errors (403, 429) or
-// with an object data or errors, each error named by type or message (GraphQL 200); a refusal is
-// then classed by its headers alone. The first answer of each source in each clock hour writes
-// github_quota_seen, and no later answer of that hour writes a second, whatever order the hours'
-// answers arrive in, so a reader can tell an hour with no refusal from an hour the process never
-// saw the credential. A new process has no refusal timestamp until it sees one, not a zero series.
+// Each refusal also writes a github_quota_refusal record without request or response contents.
+// github_quota_inspection_gap records response identity and time when the body cannot be read
+// whole; the refusal is then classed by its headers alone. The first answer of each source in each
+// clock hour writes github_quota_seen, so a reader can tell an hour with no refusal from an hour
+// the process never saw the credential.
+// A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
 // process publishes (githubRatePass in githubrate_events.go): result stored (the notification
