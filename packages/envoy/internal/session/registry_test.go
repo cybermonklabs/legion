@@ -844,4 +844,4 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }

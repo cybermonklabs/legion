@@ -153,6 +153,8 @@ root="$(cd ../.. && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
+entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+readonly entry_fields
 
 list_items=0
 if ((large)); then
@@ -487,7 +489,15 @@ mention_xmins() {
 }
 
 deferral_line() {
-  grep -m 1 -E "it holds more blocks than a write indexes in its own request\".* artifact=$document_id version=$1 blocks=[0-9]+" "$server_log"
+  local line
+  line="$(jq -Rrn --arg doc "$document_id" --arg version "$1" "$entry_fields"'first(inputs | . as $raw
+    | line_fields
+    | select((.message | strings | endswith("it holds more blocks than a write indexes in its own request"))
+        and (.artifact | tostring) == $doc and (.version | tostring) == $version
+        and (.blocks | tostring | test("^[0-9]+$")))
+    | $raw)' "$server_log")" || return 1
+  [[ -n "$line" ]] || return 1
+  printf '%s\n' "$line"
 }
 
 drain_state() {
@@ -821,7 +831,7 @@ plans() {
   step "run TestExcerptStatementPlans from the head tree on the database, the $side side"
   set +e
   (cd "$head_tree/packages/envoy" && DISPATCH_BENCH_DATABASE_URL="$database_url" \
-    go test -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
+    go test -count=1 -v -tags testhooks -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
   status=${PIPESTATUS[0]}
   set -e
   ((status == 0)) || fail "TestExcerptStatementPlans failed (status $status); $output holds its output"
@@ -1198,7 +1208,7 @@ repair_plans() {
   step "explain actual production generic/ready insertions with bound values and forced generic plans"
   if (cd "$head_tree/packages/envoy" &&
     DISPATCH_BENCH_DATABASE_URL="$MEASUREMENT_DSN" DISPATCH_EXCERPT_REPAIR_PLANS=1 \
-      go test -count=1 -v -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
+      go test -count=1 -v -tags testhooks -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
     statuses=("${PIPESTATUS[@]}")
   else
     statuses=("${PIPESTATUS[@]}")
