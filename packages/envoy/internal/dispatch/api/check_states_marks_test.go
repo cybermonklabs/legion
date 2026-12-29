@@ -959,11 +959,13 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		rig.awaitWatchPast(t, 81)
 		var deadline time.Time
-		var attachedEarly int
+		var attachedEarly, initialAttributed int
 		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select
 			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
-			(select count(*) from check_states_owed where issue_key = $2 and id > $3)`, ciJobRepository, sentinel, start).Scan(&deadline, &attachedEarly); err != nil {
-			t.Fatalf("read the CI record deadline of #70 and the marks of %s: %v", sentinel, err)
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3),
+			(select count(*) from check_states_owed where issue_key = $4 and due_at <= now())`,
+			ciJobRepository, sentinel, start, rig.issue).Scan(&deadline, &attachedEarly, &initialAttributed); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s and %s: %v", sentinel, rig.issue, err)
 		}
 		if attachedEarly != 0 {
 			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
@@ -971,6 +973,9 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if want := latest.Created().Add(rig.listener.ttl).Truncate(time.Microsecond); deadline.Before(want) {
 			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
 				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
+		if initialAttributed == 0 {
+			t.Fatalf("the run's first observation of H1 left no due mark of %s before the push", rig.issue)
 		}
 		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
