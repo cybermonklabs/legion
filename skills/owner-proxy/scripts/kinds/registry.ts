@@ -15,6 +15,16 @@ export interface SourceScope {
   excludeProjects?: readonly string[];
 }
 
+export function sourceScopeForMode(
+  config: ProxyConfig,
+  mode: (project?: string) => Mode
+): SourceScope {
+  const projects = Object.keys(config.projects);
+  return mode() === "off"
+    ? { config, projects: projects.filter((project) => mode(project) !== "off") }
+    : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+}
+
 export interface SourceItem {
   item: string;
   project: string;

@@ -1,5 +1,7 @@
+import { sourceScopeForMode } from "../kinds/registry.ts";
 import type { CommandResult } from "./commands.ts";
 import { credentialFor, type Kind, type Mode, type ProxyConfig } from "./config.ts";
+import { indexProjectRepositories, projectInScope } from "./github-projects.ts";
 
 type Permission = "read" | "write";
 
@@ -50,27 +52,27 @@ export async function requestGrants(
 
   const github = config.credentials.github;
   if (github !== undefined) {
-    const repos = Object.entries(projectRepos).map(
-      ([project, repo]) => [project, repo.toLowerCase()] as const
-    );
+    const repos = indexProjectRepositories(projectRepos);
+    const reviewMode = (project?: string) => mode("code_owner_reviews", project);
+    const reviewScope = sourceScopeForMode(config, reviewMode);
     const reviewOrgs = new Set(config.github.orgs.map((org) => org.toLowerCase()));
     for (const org of reviewOrgs) {
-      const scopes = repos
-        .filter(([, repo]) => repo.startsWith(`${org}/`))
-        .map(([project]) => project);
-      const modes = [undefined, ...scopes].map((project) => mode("code_owner_reviews", project));
+      const modes = [reviewMode()];
+      for (const repo of repos.keys()) {
+        if (!repo.startsWith(`${org}/`)) continue;
+        const project = projectInScope(reviewScope, repos, repo);
+        if (project !== undefined) modes.push(reviewMode(project));
+      }
       add("github", modes, org);
       if (modes.some((value) => value !== "off")) add("dispatch", ["shadow"]);
     }
+    const deploymentMode = (project?: string) => mode("deployments", project);
+    const deploymentScope = sourceScopeForMode(config, deploymentMode);
     for (const value of config.github.deploy_repositories) {
       const repository = (typeof value === "string" ? value : value.repository).toLowerCase();
       const org = repository.split("/", 1)[0] ?? "";
-      const scopes = repos.filter(([, repo]) => repo === repository).map(([project]) => project);
-      add(
-        "github",
-        (scopes.length ? scopes : [undefined]).map((project) => mode("deployments", project)),
-        org
-      );
+      const project = projectInScope(deploymentScope, repos, repository);
+      if (project !== undefined) add("github", [deploymentMode(project)], org);
     }
   }
 

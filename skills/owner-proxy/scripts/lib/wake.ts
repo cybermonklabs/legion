@@ -13,7 +13,7 @@ import {
   registeredSources,
   registerSource,
   type Source,
-  type SourceScope,
+  sourceScopeForMode,
 } from "../kinds/registry.ts";
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
@@ -38,14 +38,8 @@ function scopeSource(
   const mode: WakeScope["mode"] = kind
     ? (project) => effectiveMode(config, records(), kind, project)
     : () => (source.kind === "graph_items" ? config.graph.mode : "off");
-  const projects = Object.keys(config.projects);
-  const ownerMode = mode();
-  const liveProjects = projects.filter((project) => mode(project) !== "off");
-  if (ownerMode === "off" && liveProjects.length === 0) return undefined;
-  const scope: SourceScope =
-    ownerMode === "off"
-      ? { config, projects: liveProjects }
-      : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+  const scope = sourceScopeForMode(config, mode);
+  if (scope.projects?.length === 0) return undefined;
   const fromEvent = source.fromEvents;
   const readGitHubEvent = source.readGitHubEvent;
   const due = registration?.verdictDueMs;
