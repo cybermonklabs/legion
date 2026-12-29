@@ -286,6 +286,18 @@ describe("a not now", () => {
     expect(row.wait(10 * SECOND).given).toEqual(["m1", "m2", "m3"]);
   });
 
+  test("R15: the case of a refusal goes out with it, also from a word that can be called", () => {
+    const never = "other_session" as const;
+    const words: readonly HostWord[] = [{ never }, Object.assign(() => {}, { never })];
+    for (const word of words) {
+      const row = new Row().store("m1").run();
+      row.answer("m1", word);
+      expect(row.state.endings).toMatchObject([
+        { kind: "refuse", reason: { kind: "agent_input_refused", case: "other_session" } },
+      ]);
+    }
+  });
+
   test("R16: 16 are given before the first answer, and the next one starts with each answer", () => {
     const row = new Row().store(...names(20)).run();
     expect(row.since()).toEqual(names(16));

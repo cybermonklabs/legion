@@ -125,7 +125,8 @@ export function takeWord<T>(
   const entry = row.entries[index];
   if (entry?.place.kind !== "open") return { row };
   const { item } = entry;
-  const refused = (word === "never" || typeof word === "object") && !isMail(item);
+  const refused =
+    !isMail(item) && word !== "handled" && word !== "handled-before" && word !== "not-now";
   if (word !== "not-now" && !refused) {
     const entries = row.entries.filter((other) => other !== entry);
     return { row: { ...row, entries, answeredAt: now }, taken: { item, index, goes: "ended" } };

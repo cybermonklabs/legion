@@ -253,9 +253,9 @@ export function takeAnswer(
           copy,
           seq,
           reason:
-            typeof word === "object"
-              ? { kind: "agent_input_refused", case: word.never }
-              : { kind: "host_refused" },
+            typeof word === "string"
+              ? { kind: "host_refused" }
+              : { kind: "agent_input_refused", case: word.never },
         };
   return { state: { ...answered, endings: [...state.endings, end] }, end };
 }
