@@ -1,6 +1,6 @@
 ---
 title: Meaning search embedding queue
 parent: dispatch-search
-depends_on: [dispatch-duty, dispatch-model, dispatch-store, dispatch-text]
+depends_on: {dispatch-duty: build, dispatch-model: build, dispatch-store: build, dispatch-text: build}
 paths: [packages/envoy/internal/dispatch/embedqueue, packages/envoy/internal/dispatch/embed]
 ---

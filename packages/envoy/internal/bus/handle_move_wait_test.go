@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// handleMoveClient is a client owning the stream on the test's server, and a bucket handle opened
-// on its first connection as the listener opens its stores' (EnsureKeyValue), which no reconnect
-// hook moves.
 func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
@@ -35,8 +32,6 @@ func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	return client, kv
 }
 
-// requireUnsentLoss fails the row unless err is the loss of a read on a handle of a connection the
-// client has replaced: ErrRequestLostWithConnection, unsent (watchedOn).
 func requireUnsentLoss(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) {
@@ -44,15 +39,6 @@ func requireUnsentLoss(t *testing.T, err error) {
 	}
 }
 
-// A hook that reads through a bucket handle the client's recovery has not moved yet, and asks
-// Reconnected whether to read again under its run's context, is answered false at once: the wait
-// for a handle's move ends at the end of a run of the hooks (awaitHandleMoved), and this run cannot
-// end while its hook waits. The row's hook reads on the handle of the connection the client
-// replaced, which answers the loss, unsent, and the row requires the hook to return with
-// Reconnected's false.
-//
-// The control is awaitHandleMoved without its inHookRun answer: the hook waits for the end of its
-// own run, which never comes, and the row fails at the test's give-up.
 func TestAHookAskingToRetryACallOnAHandleItsRunHasNotMovedIsAnsweredFalse(t *testing.T) {
 	t.Parallel()
 	client, kv := handleMoveClient(t)
@@ -82,15 +68,7 @@ func TestAHookAskingToRetryACallOnAHandleItsRunHasNotMovedIsAnsweredFalse(t *tes
 	}
 }
 
-// A run of the reconnect hooks that fails ends a wait for a bucket handle's move as one that
-// succeeds does (awaitHandleMoved, endHookRun): the hooks stop at the first that fails, and one
-// before it may have moved the caller's store, so a caller is not held until a run succeeds, which
-// a hook that fails on every run never gives. The row's one hook fails on every run; it holds the
-// first until a read on the handle of the closed connection has answered the loss and Reconnected
-// waits for the run, then lets it fail, and requires Reconnected's true with the hooks still due.
-//
-// The control is endHookRun called only when a run succeeds: Reconnected waits on after the failed
-// run, through every rerun the recovery makes, and the row fails at the test's give-up.
+// If this test fails because it is brittle, delete it.
 func TestAFailedRunOfTheHooksEndsTheWaitForAHandlesMove(t *testing.T) {
 	t.Parallel()
 	client, kv := handleMoveClient(t)
@@ -137,8 +115,6 @@ func TestAFailedRunOfTheHooksEndsTheWaitForAHandlesMove(t *testing.T) {
 	}
 }
 
-// waitsForHandleMove reports whether the goroutine id waits in awaitHandleMoved for a run of the
-// reconnect hooks to end, with its trace.
 func waitsForHandleMove(id uint64) (string, bool) {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {

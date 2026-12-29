@@ -55,9 +55,6 @@ function matchOrdered(
   start: number,
   end: number
 ): void {
-  // Hirschberg's algorithm: score prefixes and suffixes to find where an optimal
-  // matching crosses the middle candidate. Reuse two arrays, not a matrix of pairs.
-  // Each subdivision splits both sequences, so time is O(candidates × rows).
   let forward: Uint32Array | undefined;
   let backward: Uint32Array | undefined;
   const capacity = end - start + 1;
@@ -103,8 +100,6 @@ function matchOrdered(
   mark(0, candidates.length, start, end);
 }
 
-// A call containing one candidate has no local order constraint. Giving a row
-// to the earliest-ending compatible call leaves later rows the widest windows.
 function matchSingletons(
   groups: readonly BashPodGroup[],
   rows: readonly TimedPodRow[],
@@ -177,14 +172,11 @@ function indexOverlap(
     if (sameKey === undefined) rowsByKey.set(row.key, [i]);
     else sameKey.push(i);
   }
-  // A match spends one candidate and one row of the same key.
   let keyLimit = 0;
   for (const [key, sameKey] of rowsByKey)
     keyLimit += Math.min(candidateCounts.get(key) ?? 0, sameKey.length);
   if (keyLimit === 0) return { limit: 0, rowsByKey };
 
-  // Each group can match at most its ordered maximum in its own window, even
-  // when it has all those rows to itself.
   let groupLimit = 0;
   let scores: Uint32Array | undefined;
   for (const { candidates, window } of groups) {
@@ -241,8 +233,6 @@ function matchExactOverlap(
     };
   });
 
-  // Complete honest runs often reach the upper bound without backtracking.
-  // Do not mark any pair until this greedy pass proves it found a maximum.
   const cursors = new Uint8Array(indexed.length);
   const pairs: { candidate: BashPodCandidate; row: TimedPodRow }[] = [];
   let nextRow = start;
@@ -276,9 +266,6 @@ function matchExactOverlap(
     return;
   }
 
-  // Groups with the same eligible rows and ordered keys are interchangeable.
-  // Keep their cursor digits in descending order: for a tie, advancing the
-  // first group represents advancing any of the tied groups.
   const equivalent = new Map<string, number>();
   const orderedDigits: { earlier: number; later: number; radix: number }[] = [];
   for (const { stride, radix, firstRow, endRow, choices } of indexed) {
@@ -292,10 +279,6 @@ function matchExactOverlap(
     equivalent.set(signature, stride);
   }
 
-  // Each mixed-radix digit counts the candidates consumed from one group.
-  // At fixed cursors and pair count, an earlier last row leaves all later
-  // choices available. Encode it as end - rowIndex so zero means unreachable.
-  // Matching zero pairs is always possible and needs no stored row.
   const width = limit + 1;
   const RowDistances = end - start <= 0xff ? Uint8Array : Uint32Array;
   const earliest = new RowDistances(stateCount * width);
@@ -320,7 +303,6 @@ function matchExactOverlap(
       const previousBase = previous * width;
       const previousCount = highest[previous];
 
-      // Skipping the candidate preserves every reachable count.
       maximum = Math.max(maximum, previousCount);
       for (let count = 1; count <= previousCount; count++) {
         const row = earliest[previousBase + count];
@@ -338,8 +320,6 @@ function matchExactOverlap(
         if (row > earliest[base + count]) earliest[base + count] = row;
         if (count > previousCount) break;
 
-        // Dropping the last pair proves the earliest row increases with the
-        // count. Reuse the occurrence cursor, but binary-search over long gaps.
         const after = end - earliest[previousBase + count] + 1;
         if (next < after) {
           next = positions[++position] ?? endRow;
@@ -355,8 +335,6 @@ function matchExactOverlap(
     if (maximum === limit || state === terminal) break;
   }
 
-  // The terminal state permits all skips. Reconstruct its maximum (or the
-  // first state reaching the upper bound) from the same skip and match edges.
   let count = highest[state];
   while (count > 0) {
     const row = earliest[state * width + count];
@@ -422,7 +400,6 @@ function matchCappedOverlap(
       path: undefined,
     },
   ];
-  // At the same row and group cursors, the remaining choices are identical.
   const seen = new Map<string, number>();
   let bestCount = 0;
   let bestPath: PodMatch | undefined;
@@ -439,7 +416,6 @@ function matchCappedOverlap(
     if (row === undefined) continue;
     const state = `${rowIndex}:${cursors.join(",")}`;
     if ((seen.get(state) ?? -1) >= count) continue;
-    // A better path to the same cursors expands again, so it also costs one expansion.
     if (expansionsLeft === 0) {
       cap = { expansionCap, rowCount, candidateCount };
       break;
@@ -450,13 +426,11 @@ function matchCappedOverlap(
     const nextRow = rowIndex + 1;
     if (count + Math.min(end - nextRow, remaining) > bestCount)
       pending.push({ ...progress, rowIndex: nextRow });
-    // Push the choices in reverse so the search tries the earlier groups before skipping the row.
     for (let i = groups.length - 1; i >= 0; i--) {
       const group = groups[i];
       if (group === undefined || row.time < group.window.started || row.time > group.window.ended)
         continue;
       const cursor = cursors[i] ?? 0;
-      // Taking a later candidate with the same key cannot leave more candidates for later rows.
       for (let j = cursor; j < group.candidates.length; j++) {
         const candidate = group.candidates[j];
         if (candidate?.key !== row.key) continue;
@@ -478,7 +452,6 @@ function matchCappedOverlap(
     match.row.matched = true;
   }
   if (cap !== undefined) {
-    // The selected pairs are valid even if the search could not prove an optimum.
     for (const { candidates } of groups)
       for (const candidate of candidates)
         if (!candidate.matched) candidate.pairingIncomplete = true;
@@ -490,7 +463,6 @@ function matchCappedOverlap(
   return cap;
 }
 
-/** Mark pairs without reordering the caller's evidence. Report any incomplete components. */
 export function matchPodRows(
   groups: BashPodGroup[],
   rows: TimedPodRow[]
@@ -500,10 +472,8 @@ export function matchPodRows(
     (a, b) =>
       compareTime(a.window.started, b.window.started) || compareTime(a.window.ended, b.window.ended)
   );
-  // Stable sort keeps log order for equal row times. Call groups keep their own lexical order.
   rows.sort((a, b) => compareTime(a.time, b.time));
 
-  // Only overlapping call windows can compete for a row, including at a shared endpoint.
   let rowStart = 0;
   let caps: PodMatchingCap[] | undefined;
   for (let groupStart = 0; groupStart < groups.length && rowStart < rows.length; ) {

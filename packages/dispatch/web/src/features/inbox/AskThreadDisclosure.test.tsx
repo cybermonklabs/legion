@@ -18,14 +18,12 @@ beforeAll(warmMarkdownRenderer);
 const QUESTION = "Does the ledger recover without moving the reader?";
 const QUOTE = `> ${QUESTION}\n\n`;
 
-/** The Conversation's selection keys, above the real collapsed ask card. */
 function QuotePage({ children }: { children: ReactNode }): ReactNode {
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   return children;
 }
 
-/** One finger's native touch events; user-event's pointer API sends no TouchEvent. */
 function retryTouch(
   retry: Element,
   type: "touchstart" | "touchend" | "touchmove",
@@ -54,7 +52,6 @@ function retryTouch(
   });
 }
 
-/** A cached ask whose background read fails, with its own Retry's answer held after Quote reply. */
 async function deferredQuote() {
   const user = userEvent.setup();
   const ask = answeredAsk({ question: QUESTION });
@@ -175,8 +172,6 @@ for (const type of ["keydown", "pointerdown", "wheel", "touchstart"] as const) {
   test(`an outside ${type} before Retry never revives the deferred quote landing`, async () => {
     const pending = await deferredQuote();
     try {
-      // No focus move: this row isolates the reader-act gate from the focus-leaving gate. The
-      // page's keymap reads a keydown's `key`, so the act is a real KeyboardEvent.
       act(() => {
         window.dispatchEvent(
           type === "keydown" ? new KeyboardEvent(type, { key: "x" }) : new Event(type)
@@ -269,7 +264,6 @@ for (const loss of ["removed", "disabled", "hidden"] as const) {
         expect(document.activeElement).toBe(control);
         act(() => {
           pending.changeControl(loss);
-          // happy-dom does not implement every native focus fixup for disabled/hidden controls.
           control.blur();
         });
         expect(document.activeElement, "SETUP: the uncaused loss leaves body focus").toBe(

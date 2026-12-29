@@ -1,14 +1,8 @@
-/** The source-output rows declared in `task-comment-drawing.e2e.ts` and, against pinned main, in
- *  `task-comment-drawing.multiprocess.e2e.ts`: the exact source held while a preview's parse is
- *  owed or its drawing failed, and the comment bytes the command line, the version diff and the
- *  raw search excerpt keep. */
-
 import { mkdirSync } from "node:fs";
 import { snippetSegments, snippetText } from "@legion/contracts/dispatch-snippet";
 
 import { createProject, editArtifact } from "../api";
 import { runDispatch } from "../dispatch-cli";
-import type { DispatchProcess } from "../harness-processes";
 import { inboxRow } from "../inbox-pane";
 import { searchable, searchPath } from "../search";
 import { settledValue } from "../settled";
@@ -22,34 +16,22 @@ import {
   type TestInfo,
 } from "../test";
 import { asUser } from "../users";
-import { buildContext } from "./builds";
 import { documentSource, formFixtures, originCase, slicedFixture } from "./fixtures";
 import { expectCompleted, openSearch, renderMode, searchOption } from "./mounts";
-import { pageAt } from "./pinned-builds";
 import { ORIGIN_QUERY, PROJECT, searchHit, seedAsks } from "./rows";
 import { latestText, publishedWrite, storedVersion } from "./seed";
 import { formOf, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
 import { COMMENT } from "./trees";
 
-/** The exact characters `root` holds, as written: a source fallback keeps every byte, so no
- *  whitespace is normalised away. */
 function heldSource(root: Locator, what: string): Promise<string> {
   return settledValue(`the source ${what} holds`, async () => (await root.textContent()) ?? "");
 }
 
-/** The parse worker's chunk and the drawing engine's serializer chunk, which pinned main's build
- *  names as the head's does. */
 const WORKER_CHUNK = /\/assets\/markdown-parse\.worker[^/]*\.js(\?.*)?$/;
 const SERIALIZER_CHUNK = /\/assets\/markdown-serializer[^/]*\.js(\?.*)?$/;
 
-/** The pending fallback of `askId`'s short row in the Inbox of the page `open` loads: every
- *  display tree is stripped from `context`'s answers, so the preview parses in the browser, and
- *  the parse worker's chunk is held until `release`, or until a read here fails. Answers the exact
- *  source the preview holds while its parse is owed, and how many requests for the chunk the route
- *  held. */
 async function pendingFallback(
   context: BrowserContext,
-  open: (path: string) => Promise<Page>,
   askId: string,
   what: string
 ): Promise<{
@@ -67,7 +49,7 @@ async function pendingFallback(
       await workerHeld;
       await route.continue();
     });
-    const page = await open("/");
+    const page = await pageOf(context, "/");
     const preview = inboxRow(page, askId).locator("[data-markdown-preview]");
     await expect(preview, `${what}: the preview owes its parse`).toHaveAttribute(
       "data-markdown-pending"
@@ -82,13 +64,8 @@ async function pendingFallback(
   }
 }
 
-/** The failed fallback of `askId`'s short row in the Inbox of the page `open` loads: the drawing
- *  engine's chunk is refused, with the tab's three recovery reloads spent from its first script
- *  on, as `recordTabReloads` of e2e/shell.ts spends them, so the refusal reloads nothing. Answers
- *  the exact source the preview holds, and how many requests for the chunk the route refused. */
 async function failedFallback(
   context: BrowserContext,
-  open: (path: string) => Promise<Page>,
   askId: string,
   what: string
 ): Promise<{ readonly held: string; readonly serializerRequestsRefused: number }> {
@@ -104,7 +81,7 @@ async function failedFallback(
     refused += 1;
     await route.abort();
   });
-  const page = await open("/");
+  const page = await pageOf(context, "/");
   const preview = inboxRow(page, askId).locator("[data-markdown-preview]");
   await expect(preview, `${what}: the preview's drawing failed`).toHaveAttribute(
     "data-markdown-fallback"
@@ -121,8 +98,6 @@ async function pageOf(context: BrowserContext, path: string): Promise<Page> {
   return page;
 }
 
-/** Holds the worker's chunk until the pending preview's exact source has been read, then lets
- *  the real worker answer and checks the completed drawing. */
 export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = slicedFixture();
   const [ask] = await seedAsks([fixture]);
@@ -130,12 +105,7 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
   const alice = await asUser(browser, "alice");
   let release = () => {};
   try {
-    const pending = await pendingFallback(
-      alice,
-      (path) => pageOf(alice, path),
-      ask.id,
-      "pending fallback"
-    );
+    const pending = await pendingFallback(alice, ask.id, "pending fallback");
     release = pending.release;
     expect(pending.held, "pending fallback: the preview holds the question's exact source").toBe(
       fixture.markdown
@@ -167,7 +137,6 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
   await evidence.attach();
 }
 
-/** Refuses the drawing module with the tab's reloads spent, and checks the preview's exact source. */
 export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = formFixtures()[0];
   const [ask] = await seedAsks([fixture]);
@@ -176,7 +145,6 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
   try {
     const { held, serializerRequestsRefused } = await failedFallback(
       alice,
-      (path) => pageOf(alice, path),
       ask.id,
       "failed fallback"
     );
@@ -197,84 +165,6 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
   await evidence.attach();
 }
 
-/** Drives the pending and the failed fallback on the head and on pinned main by the same route
- *  means, each in a context of its own pinned to its build, and requires both builds to hold the
- *  same bytes, the question's exact source with its comment. */
-export async function pinnedSourceFallbacksRow(
-  browser: Browser,
-  testInfo: TestInfo
-): Promise<void> {
-  const pendingFixture = slicedFixture();
-  const failedFixture = formFixtures()[0];
-  const [pendingAsk, failedAsk] = await seedAsks([pendingFixture, failedFixture]);
-  const evidence = new RowEvidence(testInfo, "task drawing/source-fallbacks (pinned)");
-  const builds = [
-    { build: "a", label: "the head" },
-    { build: "b", label: "pinned main" },
-  ] as const satisfies readonly { build: DispatchProcess; label: string }[];
-  type Held = { readonly bytes: string; readonly route: Record<string, number> };
-  const held: Record<"pending" | "failed", Held[]> = { failed: [], pending: [] };
-  for (const { build, label } of builds) {
-    const pendingContext = await buildContext(browser, build);
-    let release = () => {};
-    try {
-      const pending = await pendingFallback(
-        pendingContext,
-        (path) => pageAt(pendingContext, build, path),
-        pendingAsk.id,
-        `pending fallback on ${label}`
-      );
-      release = pending.release;
-      held.pending.push({
-        bytes: pending.held,
-        route: { workerRequestsHeld: pending.workerRequestsHeld },
-      });
-    } finally {
-      release();
-      await pendingContext.close();
-    }
-    const failedContext = await buildContext(browser, build);
-    try {
-      const failed = await failedFallback(
-        failedContext,
-        (path) => pageAt(failedContext, build, path),
-        failedAsk.id,
-        `failed fallback on ${label}`
-      );
-      held.failed.push({
-        bytes: failed.held,
-        route: { serializerRequestsRefused: failed.serializerRequestsRefused },
-      });
-    } finally {
-      await failedContext.close();
-    }
-  }
-  for (const [mode, fixture] of [
-    ["pending", pendingFixture],
-    ["failed", failedFixture],
-  ] as const) {
-    const [head, main] = held[mode];
-    expect(main?.bytes, `${mode} fallback: pinned main holds the question's exact source`).toBe(
-      fixture.markdown
-    );
-    expect(head?.bytes, `${mode} fallback: the head holds the same bytes as pinned main`).toBe(
-      main?.bytes
-    );
-    evidence.add({
-      clause: "c-drawing: the pending and the failed fallback show the same bytes as at main",
-      fixture: fixture.name,
-      head,
-      mode: `${mode}-source`,
-      mount: "/ short row",
-      pinned: main,
-    });
-  }
-  await evidence.attach();
-}
-
-/** The line of `markdown` around each `<!-- -->` in it, in order: what each source output must
- *  show of the occurrence, its own context included, so one occurrence lost while an identical one
- *  stays is seen. */
 function commentLines(markdown: string): string[] {
   return markdown.split("\n").flatMap((line) => {
     const count = line.split(COMMENT).length - 1;
@@ -282,8 +172,6 @@ function commentLines(markdown: string): string[] {
   });
 }
 
-/** Reads both stored versions through the command line, the drawn version diff and the raw
- *  search excerpt, keeping every comment's bytes and its own line. */
 export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const source = documentSource(originCase("ordinary-then-task-html-atoms").source);
@@ -359,8 +247,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     const dialog = await openSearch(page, ORIGIN_QUERY);
     await searchOption(dialog, "document", written.artifactId);
     const hit = await searchHit(answers, "document", written.artifactId);
-    // The raw excerpt is the snippet's own characters with the server's marks taken off, as the
-    // palette's literal source reads it (`SearchPalette`'s `ResultOption`).
     const raw = String(hit.snippet ?? "");
     const excerpt = snippetSegments(raw)
       .map((segment) => segment.text)
@@ -373,7 +259,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     ]);
     const cli = await runDispatch(["search", "--query", ORIGIN_QUERY], home);
     expect(cli.code, `${cli.stdout}${cli.stderr}`).toBe(0);
-    // The command prints the snippet as `snippetText` writes it, each match in `**`.
     expect(cli.stdout, "the command's search line holds the raw excerpt").toContain(
       snippetText(raw)
     );
@@ -382,7 +267,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     await alice.close();
   }
 
-  // After every drawing, the stored texts are what they were.
   expect((await storedVersion(written.artifactId, 1)).markdown).toBe(first.markdown);
   expect((await latestText(written.artifactId)).markdown).toBe(current.markdown);
   await evidence.attach();

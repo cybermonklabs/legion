@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every issue `admission.waiting` names carries the line's own fields beside its place: the part
-// it waits in and why it waits there, in the words the record gives the wire
-// (record.LinePart.String, record.LineKind.String), its place within that part, the length of
-// that part, whether it holds one of the cap's slots, what placed it — the moment its work
-// came back for a member of the returned part, the Dispatch ranks and the tree root's key for a
-// member of the starting part — and the sentence rendered from all of them
-// (waitingLineReason), which is the same fields read as a person reads them. The part's length
-// is counted within the member's priority band, so the band with no priority answers 3 and 1 for
-// its two parts and the P0 band 1, and never the length of the line.
-//
-// The fixture is internal/record's TestWaitingLinePartAndKeyOnEveryEntry written for this
-// package, so the projected view and the entries it is read from say the same thing about the
-// same facts: an owed start, an answered root and a tree root's own first phase in the returned
-// part, and a queued root and a child's first phase in the starting one. The queued root is P0
-// of its own, so it stands first in the whole line, ahead of the band with no priority.
 func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	opened, owedAt, answeredAt := projectedAt.Add(-3*time.Hour), projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
 	approved := 1
@@ -40,9 +25,6 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		issues: []record.Issue{
 			lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 			lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
-			// The member that owes its worker a start stands at testing and not in accepting,
-			// retro or merging, which need none of the cap's slots and so stand in no line
-			// (record.SlotRule.PhaseKeepsSlot), as internal/record's own fixture has it.
 			lineIssue("LEGION-12", "LEGION-10", "in_progress", phase.Testing, "O"),
 			p0Root,
 			answered,
@@ -53,11 +35,8 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 				ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
 		},
 		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
-		// The root whose gate opened and the answered root each kept the row they hold, as
-		// neither waits on another issue (record.KeepsSlot); the other three members hold none.
 		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}},
-		// LEGION-10 and LEGION-40 hold slots, so the other three wait for one, LEGION-20 first.
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{
@@ -125,8 +104,6 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		}
 	}
 
-	// Dispatch's board-only order puts the child before the P0 root. The two share a part,
-	// and the three returned members all stand ahead of the starting part.
 	store.rank.Decision.Setting = record.BoardRankAlone
 	store.rank.Decision.Bands = []record.RankBand{{
 		Band: "all", Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"},
@@ -161,7 +138,6 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project without a decision: %v", err)
 	}
-	// No rank row and no decision: the wait is dated at the zero time, never the projection's clock.
 	if rank := got.Admission.Rank; rank == nil || rank.Order == nil || len(rank.Order) != 0 ||
 		rank.ReadAt != nil || rank.Setting != "" || rank.Unread == nil || rank.Unread.Reason == "" || !rank.Unread.Since.IsZero() {
 		t.Fatalf("admission.rank = %+v, want a never-read decision", rank)
@@ -178,12 +154,6 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	}
 }
 
-// lineViewSaid is one waiting-line view as the JSON it would be served as: every member the
-// view holds, named, with the two pointers followed, which `%+v` prints as addresses that say
-// nothing about the part a member stands in. It is read out of the value rather than written
-// member by member so that a member added to the view later is in the failure too: a renderer
-// naming today's members prints `got` and `want` identically when they differ only in a member
-// it does not know, which is a failure nobody can read.
 func lineViewSaid(view api.WaitingLineView) string {
 	said, err := json.Marshal(view)
 	if err != nil {

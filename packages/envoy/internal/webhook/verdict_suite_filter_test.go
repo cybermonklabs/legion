@@ -2,18 +2,11 @@ package webhook
 
 import (
 	"fmt"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"slices"
 	"testing"
 )
 
-// The listener leaves out of the CI record every check suite whose App cannot hold a head,
-// whatever ENVOY_VERDICT_APP_ID holds (contracts.GithubSuiteCanHold): with the setting naming the
-// verdict App or unset, only GitHub Actions' suite and the suite naming no App reach the CI
-// recorder, and the verdict App's and another App's queued and failed suites do not, while that
-// other App's check run still does. ENVOY_VERDICT_APP_ID keeps its own rule beside that one
-// (contracts.VerdictAppsOwnSuite): set to Actions' own id, which no deployment does, it leaves out
-// Actions' suite too. Whether a queued suite holds its head is the CI store's rule (cistore's
-// suiteHolds).
 func TestTheVerdictAppSettingKeepsItsRuleBesideTheHoldingSuiteFilter(t *testing.T) {
 	suite := func(id int, app, status, conclusion string) []byte {
 		field := ""
@@ -47,7 +40,7 @@ func TestTheVerdictAppSettingKeepsItsRuleBesideTheHoldingSuiteFilter(t *testing.
 	recorded := func(verdictAppID string) (suites, runs []string) {
 		t.Helper()
 		rec := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", verdictAppID, &mockPublisher{}, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictAppID, &mockPublisher{}, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		for i, d := range deliveries {
 			postDelivery(t, handler, "check_suite", fmt.Sprintf("d-suite-%d", i), suite(d.id, d.app, d.status, d.conclusion), nil)
 		}

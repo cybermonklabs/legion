@@ -15,7 +15,6 @@ import (
 
 var cidrRuleName = strings.NewReplacer(".", "-", "/", "-")
 
-// TaskClientArgs names a client group with a stable key for its ingress rule.
 type TaskClientArgs struct {
 	Key             string             `pulumi:"key"`
 	SecurityGroupId pulumi.StringInput `pulumi:"securityGroupId"`
@@ -77,8 +76,6 @@ func validateTaskIngress(subnets int, group pulumi.StringInput, clients []TaskCl
 	return nil
 }
 
-// taskIngress is what newTaskSecurityGroup admits on each of ports: vpcCidr unless nil, each CIDR
-// block and each client's group.
 type taskIngress struct {
 	ports      []int
 	vpcCidr    pulumi.StringInput
@@ -86,8 +83,6 @@ type taskIngress struct {
 	clients    []TaskClientArgs
 }
 
-// newTaskSecurityGroup registers separate ingress rules and an egress rule. The provider removes
-// the group's default egress, so tasks wait for the rules before starting.
 func newTaskSecurityGroup(ctx *pulumi.Context, name, description string, vpcId pulumi.StringInput, ingress taskIngress,
 	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, []pulumi.Resource, error) {

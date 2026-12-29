@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// An accepted Aside command reports its recorded outcome, or not_known when the session
-// recorded none, just as a Send does.
 func TestAnAcceptedAsideCommandRecordsItsOutcomeAndIsListedAsACommand(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

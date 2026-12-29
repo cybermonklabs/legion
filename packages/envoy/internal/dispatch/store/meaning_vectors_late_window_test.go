@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A window created after repair locks its source set belongs to its own writer,
-// not to a later owner-wide rescan by the repair.
 func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {

@@ -9,7 +9,7 @@ The release adds no store migration, no outbox kind or payload key, and no `legi
 **The daemon, the plugin and the worker image pair on this entry.**
 An earlier daemon refuses `expectedSequence`, a member it does not read, since it decodes the request body strictly.
 An earlier `pi-legion` sends no `expectedSequence`, which this daemon refuses as above.
-The boot and image gates hold the daemon-launched controller and every role to the pair, as for every entry ([Contract discipline](../../kubernetes.md#contract-discipline)).
+The boot and image gates hold the daemon-launched controller and every role to the pair, as for every entry ([Contract discipline](../../kubernetes/contract-discipline.md#contract-discipline)).
 
 **An operator-launched controller needs this release's `pi-legion` before it can write a status.**
 Under `controller: operator`, the daemon refuses to mint a grant for a controller whose registration recorded another plugin contract than its own: it answers `409 STALE_PLUGIN_CONTRACT`, with the remedy `run legion controller start from the release built with this daemon` (`refuseIfStaleController` in `internal/api/controller.go`).
@@ -19,7 +19,7 @@ The daemon relaunches no controller of this kind.
 So once the daemon runs this release, stop `legion controller start` and run it again with this release's `legion` and `pi-legion` installed.
 
 **The operator's `legion issue status` takes `--sequence`.**
-This release's `legion issue status <KEY> <status> --sequence <last_seq> --operator-token-file <file>` requires `--sequence`, the issue's `last_seq` in Dispatch (`dispatch api --path /api/v1/issues/<KEY> | jq .last_seq`), and exits 2 without it.
+This release's `legion issue status <KEY> <status> --sequence <last_seq> --operator-token-file <file>` requires `--sequence`, the issue's `last_seq` in Dispatch (`dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq`), and exits 2 without it.
 An earlier `legion` sends no `expectedSequence`, and this daemon refuses it with `400 MISSING_FIELD`.
 This release's `legion` sends one, and an earlier daemon refuses it.
 So run the `legion` of the daemon's own release.

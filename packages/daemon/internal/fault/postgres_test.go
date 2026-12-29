@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// TestThePostgresPolicySortsEachErrorTheServerGives does not generate policy
-// answers by parsing messages. Its live cases ask PostgreSQL or pgx for the
-// actual error. The companion cases hold the identities that are expensive or
-// unsafe to produce on a shared test server.
 func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 	t.Parallel()
 	t.Run("live PostgreSQL", testLivePostgresPolicy)
@@ -30,11 +26,11 @@ func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 	t.Run("open transport", testPostgresOpenTransport)
 	t.Run("commit evidence", testPostgresCommitReply)
 	t.Run("session repair", testSessionStoreRepair)
+	t.Run("tree lock fallback", testTreeLockFallback)
 }
 
-// testLivePostgresPolicy puts the real server's replies through each operation
-// that uses them. Only connections and tables in this test's database are used.
 func testLivePostgresPolicy(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "fault_policy")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -70,8 +66,6 @@ func testLivePostgresPolicy(t *testing.T) {
 		bad, err := pgconn.ConnectConfig(ctx, cfg)
 		if err == nil {
 			_ = bad.Close(ctx)
-			// The issue pod sets trust for every non-superuser on loopback.
-			// Do not modify pg_hba.conf or start a second server to force a password check.
 			t.Log("the test server accepts a wrong password under loopback trust; exercise the real pgx ConnectError with a startup ErrorResponse instead")
 			err = startupRefusal(t, "28P01")
 		}
@@ -158,7 +152,6 @@ func testLivePostgresPolicy(t *testing.T) {
 	}
 }
 
-// checkSQLState proves a live test obtained the outside answer it was meant to get.
 func checkSQLState(t *testing.T, err error, code, constraint string) {
 	t.Helper()
 	var pgErr *pgconn.PgError
@@ -172,8 +165,6 @@ func checkPostgres(t *testing.T, op fault.Op, err error, class fault.Class, code
 	checkFault(t, fault.Postgres(op, err), fault.PostgresBoundary, op, class, code, err)
 }
 
-// startupRefusal drives the real pgx startup path with a single server packet.
-// It does not change the authentication settings of the pod's server.
 func startupRefusal(t *testing.T, code string) error {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -216,7 +207,6 @@ func startupRefusal(t *testing.T, code string) error {
 	return err
 }
 
-// testPostgresCodes checks each operation's SQLSTATE or passed-code rows.
 func testPostgresCodes(t *testing.T) {
 	for _, row := range []struct {
 		code            string
@@ -276,14 +266,9 @@ func testPostgresCodes(t *testing.T) {
 	checkPostgres(t, fault.Transact, noState, fault.Permanent, "server_error")
 }
 
-// testPostgresOpenTransport covers non-SQL store-open failures, including
-// both orders of mixed TLS and network refusal. The local refused connection
-// is from pgx, not a constructed ConnectError.
 func testPostgresOpenTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	// Port zero cannot have a listener. pgx's DSN parser rejects it, so set
-	// the port on the parsed configuration and let pgx try the real dial.
 	cfg, err := pgconn.ParseConfig("postgres://test@127.0.0.1:5432/test?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -336,14 +321,11 @@ func testPostgresOpenTransport(t *testing.T) {
 	}
 }
 
-// unsentError implements pgconn's safe-to-retry evidence without a server reply.
 type unsentError struct{}
 
 func (unsentError) Error() string     { return "nothing reached the server" }
 func (unsentError) SafeToRetry() bool { return true }
 
-// testPostgresCommitReply holds the transaction policy's distinction between
-// an answered but retryable 40001, a safe unsent write, and a lost reply.
 func testPostgresCommitReply(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -375,8 +357,6 @@ func testPostgresCommitReply(t *testing.T) {
 	checkFault(t, fault.PostgresCode(fault.Transact, fault.NestedAcquire, io.ErrUnexpectedEOF), fault.PostgresBoundary, fault.Transact, fault.Permanent, fault.NestedAcquire, io.ErrUnexpectedEOF)
 }
 
-// testSessionStoreRepair covers the error inputs of the session-store repair
-// table. The caller keeps stage, connection state and its retry bound.
 func testSessionStoreRepair(t *testing.T) {
 	for _, row := range []struct {
 		severity, unlocalized, state string
@@ -404,8 +384,6 @@ func testSessionStoreRepair(t *testing.T) {
 			t.Errorf("SessionConnectionUnusable(%v) = %t", err, got)
 		}
 	}
-	// SQLSTATE text is not an outside answer. ompsessions' own step wrappers
-	// intentionally preserve the text but do not unwrap to the SQL error.
 	for _, err := range []error{errors.New("step failed: SQLSTATE 42P01"), pgx.ErrNoRows, io.ErrUnexpectedEOF, context.Canceled} {
 		checkPostgres(t, fault.SessionStoreRepair, err, fault.Transient, fault.UnknownCode)
 	}
@@ -425,6 +403,50 @@ func testSessionStoreRepair(t *testing.T) {
 	} {
 		if got := fault.SessionCommitAnswered(row.err, row.closed); got != row.answered {
 			t.Errorf("SessionCommitAnswered(%v, %t) = %t, want %t", row.err, row.closed, got, row.answered)
+		}
+	}
+}
+
+func testTreeLockFallback(t *testing.T) {
+	for _, row := range []struct {
+		state string
+		class fault.Class
+		code  string
+	}{
+		{"LGT02", fault.Transient, "placement"},
+		{"40P01", fault.Transient, "deadlock"},
+		{"40001", fault.Transient, "aborted"},
+		{"LGT01", fault.Permanent, "fence"},
+		{"LGT03", fault.Permanent, "unrecorded"},
+		{"25P02", fault.Permanent, "aborted"},
+	} {
+		checkPostgres(t, fault.TreeLockFallback, fmt.Errorf("apply fact: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+	}
+	for _, err := range []error{&pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "57P01"}, errors.New("tree lock: LGT02"), io.ErrUnexpectedEOF} {
+		if got := fault.Postgres(fault.TreeLockFallback, err); got != nil {
+			t.Errorf("Postgres(TreeLockFallback, %v) = %v, want no fallback", err, got)
+		}
+	}
+}
+
+func TestSessionLogAppendPolicy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		state string
+		class fault.Class
+		code  string
+	}{
+		{"P1001", fault.CallerFault, "invalid_write"},
+		{"P1002", fault.Permanent, "not_planned"},
+		{"P1003", fault.Permanent, "already_started"},
+		{"P1004", fault.Permanent, "result_exists"},
+		{"P1005", fault.Permanent, "cancelled"},
+	} {
+		checkPostgres(t, fault.SessionLogAppend, fmt.Errorf("append: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+	}
+	for _, err := range []error{nil, &pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "P1006"}, errors.New("append: P1005")} {
+		if got := fault.Postgres(fault.SessionLogAppend, err); got != nil {
+			t.Errorf("Postgres(SessionLogAppend, %v) = %v, want no classification", err, got)
 		}
 	}
 }

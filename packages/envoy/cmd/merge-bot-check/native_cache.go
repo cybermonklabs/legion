@@ -2,23 +2,22 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
-// cacheInvocation projects only cache options from Bazel's canonical command
-// line. Cache URLs retain only scheme and host. Credential options are not recorded.
 type cacheInvocation struct {
-	ID      string            `json:"id"`
-	Command string            `json:"command"`
-	Options map[string]string `json:"options"`
+	ID          string            `json:"id"`
+	Command     string            `json:"command"`
+	Options     map[string]string `json:"options"`
+	BEPComplete bool              `json:"bep_complete,omitempty"`
 }
 
 func recordedCacheEndpoint(raw string) (string, error) {
@@ -51,49 +50,15 @@ func (invocation *cacheInvocation) UnmarshalJSON(data []byte) error {
 
 func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	var result cacheInvocation
-	decoder := json.NewDecoder(reader)
-	canonical := false
-	for {
-		var event struct {
-			Started *struct {
-				UUID    string `json:"uuid"`
-				Command string `json:"command"`
-			} `json:"started"`
-			CommandLine *struct {
-				Label    string `json:"commandLineLabel"`
-				Sections []struct {
-					Label   string `json:"sectionLabel"`
-					Options struct {
-						Options []struct {
-							Name  string `json:"optionName"`
-							Value string `json:"optionValue"`
-						} `json:"option"`
-					} `json:"optionList"`
-				} `json:"sections"`
-			} `json:"structuredCommandLine"`
+	invocation, err := runner.ReadBazelBEPCommandLines(reader, func(line *runner.BazelCommandLine) error {
+		if line.Label != "canonical" {
+			return nil
 		}
-		err := decoder.Decode(&event)
-		if errors.Is(err, io.EOF) {
-			break
+		if result.Options != nil {
+			return errors.New("invocation has multiple canonical command lines")
 		}
-		if err != nil {
-			return result, errors.New("invocation build events are unreadable")
-		}
-		if event.Started != nil {
-			if result.ID != "" {
-				return result, errors.New("invocation build events have multiple starts")
-			}
-			result.ID, result.Command = event.Started.UUID, event.Started.Command
-		}
-		if event.CommandLine == nil || event.CommandLine.Label != "canonical" {
-			continue
-		}
-		if canonical {
-			return result, errors.New("invocation has multiple canonical command lines")
-		}
-		canonical = true
 		result.Options = map[string]string{}
-		for _, section := range event.CommandLine.Sections {
+		for _, section := range line.Sections {
 			if section.Label != "command options" {
 				continue
 			}
@@ -101,95 +66,141 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 				switch option.Name {
 				case "remote_cache", "remote_upload_local_results", "remote_accept_cached", "cache_test_results":
 					if _, exists := result.Options[option.Name]; exists {
-						return result, fmt.Errorf("canonical invocation repeats %s", option.Name)
+						return fmt.Errorf("canonical invocation repeats %s", option.Name)
 					}
 					value := option.Value
 					if option.Name == "remote_cache" {
-						value, err = recordedCacheEndpoint(value)
+						endpoint, err := recordedCacheEndpoint(value)
 						if err != nil {
-							return result, err
+							return err
 						}
+						value = endpoint
 					}
 					result.Options[option.Name] = value
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return result, err
 	}
-	if result.ID == "" || result.Command == "" || !canonical {
+	if invocation.ID == "" || invocation.Command == "" || result.Options == nil {
 		return result, errors.New("invocation lacks its identity or canonical command line")
 	}
+	result.ID, result.Command, result.BEPComplete = invocation.ID, invocation.Command, invocation.Complete
 	return result, nil
 }
 
-func (c *apiClient) legCacheEvidence(ctx context.Context, repo, leg string, artifacts []artifact) (legAttempt, []cacheInvocation, error) {
-	var attempt legAttempt
-	name := "bazel-bep-" + leg
-	var selected *artifact
-	for i := range artifacts {
-		if artifacts[i].Name == name {
-			if selected != nil {
-				return attempt, nil, fmt.Errorf("leg %s has ambiguous %s artifacts", leg, name)
-			}
-			selected = &artifacts[i]
-		}
-	}
-	if selected == nil {
-		return attempt, nil, fmt.Errorf("leg %s has no %s artifact", leg, name)
-	}
-	if selected.Expired {
-		return attempt, nil, fmt.Errorf("leg %s artifact %s expired", leg, name)
-	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, selected.ID), nil)
-	if err != nil {
-		return attempt, nil, err
-	}
-	archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	if err != nil {
-		return attempt, nil, fmt.Errorf("leg %s artifact is unreadable", leg)
-	}
-	var attemptData, bepData []byte
-	for _, file := range archive.File {
-		var dest *[]byte
-		switch file.Name {
-		case "attempt.json":
-			dest = &attemptData
-		case "ordinary/bep.json":
-			dest = &bepData
-		default:
-			continue
-		}
-		if *dest != nil {
-			return attempt, nil, fmt.Errorf("leg %s has duplicate %s", leg, file.Name)
-		}
-		reader, err := file.Open()
-		if err != nil {
-			return attempt, nil, fmt.Errorf("leg %s %s is unreadable", leg, file.Name)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
-		closeErr := reader.Close()
-		if readErr != nil || closeErr != nil || len(data) > inputLimit {
-			return attempt, nil, fmt.Errorf("leg %s %s is unreadable or too large", leg, file.Name)
-		}
-		*dest = data
-	}
-	if attemptData == nil || json.Unmarshal(attemptData, &attempt) != nil {
-		return attempt, nil, fmt.Errorf("leg %s attempt.json is missing or unreadable", leg)
-	}
-	if bepData == nil {
-		return attempt, nil, fmt.Errorf("leg %s ordinary/bep.json is missing", leg)
-	}
-	invocation, err := decodeCacheInvocation(bytes.NewReader(bepData))
-	if err != nil {
-		return attempt, nil, fmt.Errorf("leg %s: %w", leg, err)
-	}
-	return attempt, []cacheInvocation{invocation}, nil
+type cacheIdentity struct {
+	RunID   int64  `json:"run_id"`
+	HeadSHA string `json:"head_sha"`
 }
 
-func checkNativeCache(j job, invocations []cacheInvocation, out *result) {
+type stagingCache struct {
+	Identity    cacheIdentity     `json:"identity"`
+	EmptyPart   bool              `json:"empty_part,omitempty"`
+	Invocations []cacheInvocation `json:"invocations"`
+}
+
+func openBEPEntry(a artifact, file *zip.File, limit uint64) (io.ReadCloser, error) {
+	if !file.Mode().IsRegular() || file.UncompressedSize64 > limit {
+		return nil, fmt.Errorf("artifact %s %s is not a regular file within %d bytes", a.Name, file.Name, limit)
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return nil, fmt.Errorf("artifact %s %s is unreadable", a.Name, file.Name)
+	}
+	return reader, nil
+}
+
+func readBEPEntry(a artifact, file *zip.File, limit uint64, read func(io.Reader) error) error {
+	reader, err := openBEPEntry(a, file, limit)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+	return read(reader)
+}
+
+func (c *apiClient) visitBazelBEP(ctx context.Context, repo string, a artifact, read func(io.Reader) error) error {
+	return c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+		var bep *zip.File
+		for _, file := range archive.File {
+			if file.Name != runner.BazelBEPFile {
+				continue
+			}
+			if bep != nil {
+				return fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+			}
+			bep = file
+		}
+		if bep == nil {
+			return fmt.Errorf("artifact %s lacks %s", a.Name, runner.BazelBEPFile)
+		}
+		return readBEPEntry(a, bep, runner.BazelBEPMaxBytes, read)
+	})
+}
+
+func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
+	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
+	read := func(r io.Reader) error {
+		invocation, err := decodeCacheInvocation(r)
+		if err != nil {
+			return fmt.Errorf("artifact %s: %w", a.Name, err)
+		}
+		evidence.Invocations = []cacheInvocation{invocation}
+		return nil
+	}
+	var err error
+	if a.Name == runner.BazelBEPArtifact {
+		err = c.visitBazelBEP(ctx, repo, a, read)
+	} else {
+		err = c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+			bep, empty, err := legBEP(archive, a)
+			evidence.EmptyPart = empty
+			if err != nil || empty {
+				return err
+			}
+			return readBEPEntry(a, bep, inputLimit, read)
+		})
+	}
+	if err != nil {
+		return evidence, err
+	}
+	return evidence, nil
+}
+
+func legBEP(archive *zip.Reader, a artifact) (*zip.File, bool, error) {
+	var bep *zip.File
+	empty := false
+	for _, file := range archive.File {
+		switch file.Name {
+		case "empty-part":
+			empty = true
+		case "ordinary/bep.json":
+			if bep != nil {
+				return nil, false, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+			}
+			bep = file
+		}
+	}
+	switch {
+	case empty && bep == nil:
+		return nil, true, nil
+	case bep == nil:
+		return nil, false, fmt.Errorf("artifact %s holds neither ordinary/bep.json nor empty-part", a.Name)
+	case empty:
+		return nil, false, fmt.Errorf("artifact %s holds both ordinary/bep.json and empty-part", a.Name)
+	}
+	return bep, false, nil
+}
+
+func checkNativeCache(name string, invocations []cacheInvocation, out *result) {
 	work := 0
 	for _, invocation := range invocations {
 		if invocation.ID == "" || invocation.Command == "" || invocation.Options == nil {
-			out.unread("job %s (%d) invocation facts are unreadable", j.Name, j.ID)
+			out.unread("artifact %s invocation facts are unreadable", name)
 			continue
 		}
 		switch invocation.Command {
@@ -199,23 +210,23 @@ func checkNativeCache(j job, invocations []cacheInvocation, out *result) {
 		}
 		work++
 		if invocation.Options["remote_cache"] == "" {
-			out.fail("job %s invocation %s has no remote cache", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s has no remote cache", name, invocation.ID)
 		}
 		writes, err := strconv.ParseBool(invocation.Options["remote_upload_local_results"])
 		if err != nil || !writes {
-			out.fail("job %s invocation %s has no native writes (--remote_upload_local_results)", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s has no native writes (--remote_upload_local_results)", name, invocation.ID)
 		}
 		if value, present := invocation.Options["remote_accept_cached"]; present {
 			reads, err := strconv.ParseBool(value)
 			if err != nil || !reads {
-				out.fail("job %s invocation %s disables the cache read", j.Name, invocation.ID)
+				out.fail("artifact %s invocation %s disables the cache read", name, invocation.ID)
 			}
 		}
 		if value, present := invocation.Options["cache_test_results"]; present && value != "auto" && value != "yes" && value != "true" && value != "1" {
-			out.fail("job %s invocation %s disables cached test results", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s disables cached test results", name, invocation.ID)
 		}
 	}
 	if work == 0 {
-		out.unread("job %s (%d) enumerated no build, test or run invocation evidence", j.Name, j.ID)
+		out.unread("artifact %s enumerated no build, test or run invocation evidence", name)
 	}
 }

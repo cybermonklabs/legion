@@ -1,13 +1,3 @@
-/**
- * Collab-free, `prosemirror-view`-free types and DOM renderer for drawing a shown document
- * (`DocumentJSON` or `ProseMirrorNode`) with its marks, block hosts, active highlights, block
- * marks and change decorations without constructing an editor.
- *
- * The block-index and text-offset resolver (`resolveChangeDecorations`) is shared with
- * `./editor-change-decorations.ts` so a display surface and the live editor place every change
- * decoration and widget at the same characters.
- */
-
 import {
   type Attrs,
   type DOMOutputSpec,
@@ -20,51 +10,30 @@ import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
 import { isTaskFormCommentParagraph } from "./task-form-comment";
 
-/** One run of a document's text drawn with a class. */
 export interface TextDecoration {
-  /** Index of the top-level block of the document the decoration sits in. */
   blockIndex: number;
-  /** Character offsets into that block's own text; with none, the whole block carries the class
-   *  as a node decoration. The two ends are one field, so a run with only one end cannot be
-   *  written. */
   range?: { from: number; to: number };
   className: string;
 }
 
-/** A piece of text drawn beside a document without being part of it. */
 export interface BlockWidget {
-  /** The widget is drawn before the top-level block at this index; `doc.childCount` draws it at
-   *  the end of the document. */
   blockIndex: number;
-  /** Character offset into that block's own text to draw the widget at. With none, or in a block
-   *  that holds no text of its own, the widget is drawn before the whole block. */
   offset?: number;
   text: string;
   className: string;
 }
 
-/** The whole change a host draws: the runs of text it marks, and the text it draws beside the
- *  document. One set replaces the last one. */
 export interface ChangeDecorations {
   text: readonly TextDecoration[];
   widgets: readonly BlockWidget[];
 }
 
-/** A host's mark on a block, named by its stable `blockId`. */
 export interface BlockMark {
   readonly blockId: string;
   readonly className: string;
   readonly title?: string;
 }
 
-/**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call.
- */
 export type RenderSpecWithAttrs = (
   doc: Document,
   structure: DOMOutputSpec,
@@ -73,25 +42,13 @@ export type RenderSpecWithAttrs = (
 ) => { dom: HTMLElement; contentDOM?: HTMLElement };
 
 export interface DrawDisplayTreeOptions {
-  /** Schema used to decode a `DocumentJSON` input and build a default `DOMSerializer` when
-   *  `serializer` is omitted. */
   schema: Schema;
-  /** Optional custom `DOMSerializer` (for example one that rewrites picture nodes). Defaults to
-   *  `DOMSerializer.fromSchema(schema)`. */
   serializer?: DOMSerializer;
-  /** DOM document used to create nodes. Defaults to `globalThis.document`. */
   document?: Document;
-  /** Optional block ids aligned with top-level blocks: `blockIds[i]` stamps `data-block-id` on
-   *  top-level block element `i` when it does not already carry one. */
   blockIds?: readonly (string | null | undefined)[];
-  /** Presentation marks applied to elements carrying matching `data-block-id` attributes. */
   blockMarks?: readonly BlockMark[];
-  /** Mark ids whose rendered `[data-id]` or `[data-proof-id]` elements receive
-   *  `dispatch-mark-active`. */
   activeMarks?: ReadonlySet<string>;
-  /** Block ids whose rendered `[data-block-id]` elements receive `dispatch-block-active`. */
   activeBlocks?: ReadonlySet<string>;
-  /** Presentation-only change decorations drawn over and beside the document. */
   changeDecorations?: ChangeDecorations;
 }
 
@@ -108,11 +65,6 @@ function topLevelBlocks(doc: ProseMirrorNode): TopLevelBlock[] {
   return blocks;
 }
 
-/** Where one run of a block's own text sits: the offset into that text the run starts at, its
- *  length, and the document position of its first character. A block's text is what ProseMirror
- *  counts as its text content, so an inline atom standing between two runs takes positions
- *  without taking offsets unless its type draws text for one (`leafText`), and the boundary
- *  between two of the block's own text blocks takes positions without taking offsets. */
 interface TextRun {
   offset: number;
   length: number;
@@ -125,17 +77,11 @@ function textRuns(block: TopLevelBlock): TextRun[] {
   block.node.descendants((node, pos) => {
     if (node.isText) {
       const length = node.text?.length ?? 0;
-      // `descendants` counts from the start of the block's content, one position inside the
-      // block.
       runs.push({ offset, length, position: block.start + 1 + pos });
       offset += length;
       return false;
     }
     if (node.isLeaf) {
-      // ProseMirror's `textContent` draws a leaf through its type's `leafText` - commonmark's
-      // `hardbreak` declares one newline - so the block's text counts those characters where its
-      // text nodes count none, and a run after the leaf stands that much further on. A host
-      // reading its offsets off `textContent` would otherwise name the wrong characters.
       offset += node.type.spec.leafText?.(node).length ?? 0;
       return false;
     }
@@ -144,14 +90,6 @@ function textRuns(block: TopLevelBlock): TextRun[] {
   return runs;
 }
 
-/** The document position `offset` characters into the block's text, or `undefined` for an offset
- *  past its end. The position where one run ends and the next begins is two positions in the
- *  document whenever anything stands between them, so an offset there belongs to the run that
- *  begins at it while a decoration opens (`"from"`) and to the one that ends at it while a
- *  decoration closes (`"to"`): a mark over a word never reaches over the atom or the block
- *  boundary beside it. An offset inside a leaf's own text - the newline of a hard break - names
- *  no character of any run, so it is drawn at the boundary of the run it falls against.
- */
 function positionAt(
   runs: readonly TextRun[],
   offset: number,
@@ -168,11 +106,6 @@ function positionAt(
   return undefined;
 }
 
-/** Where a widget is drawn: the position its offset names inside the block's text, or the start
- *  of the whole block where the block holds no text at all - a paragraph a change replaced by a
- *  rule or an image keeps none, and the words it lost are drawn before it rather than dropped.
- *  An offset the text of a block that does hold text does not reach names nothing. `runsOf` is
- *  the walk of the block's inline content, shared with the rest of the set. */
 function widgetPlacement(
   doc: ProseMirrorNode,
   blocks: readonly TopLevelBlock[],
@@ -228,18 +161,6 @@ interface ResolvedChangeDecorations {
   readonly widgets: readonly ResolvedWidget[];
 }
 
-/**
- * Resolves `decorations` over `doc` to document positions: whole-block classes, ranged inline
- * runs, and widgets with their placement. An entry naming a block the document does not hold, or
- * offsets its text does not reach, names nothing to draw and is dropped; a widget naming a block
- * that holds no text at all is drawn before that block instead (`widgetPlacement`).
- *
- * Each block's inline content is walked once for the whole set, however many entries and widgets
- * name it: a rewritten paragraph carries an entry for every run of words it gained and a widget
- * for every run it lost.
- *
- * @internal Shared with `./editor-change-decorations.ts`.
- */
 export function resolveChangeDecorations(
   doc: ProseMirrorNode,
   decorations: ChangeDecorations
@@ -287,14 +208,9 @@ export function resolveChangeDecorations(
   return { blockClasses, ranges, widgets };
 }
 
-/** @internal Shared with `./editor-highlights.ts`. */
 export const ACTIVE_MARK_CLASS = "dispatch-mark-active";
-/** @internal Shared with `./editor-highlights.ts`. */
 export const ACTIVE_BLOCK_CLASS = "dispatch-block-active";
 
-/** The marks a host draws on blocks, grouped by `blockId`: each block's distinct classes and
- *  titles, in the order the marks name them.
- *  @internal Shared with `./editor-highlights.ts`. */
 export function blockMarkDrawings(
   marks: readonly BlockMark[]
 ): Map<string, { classes: string[]; titles: string[] }> {
@@ -323,10 +239,6 @@ function addClasses(element: Element, className: string): void {
   }
 }
 
-/** Draws the content of `parent` into `target`. A paragraph that holds the task
- *  form's comment alone (`isTaskFormCommentParagraph`, judged at the place it stands in `parent`)
- *  is drawn as its own empty element, so the task draws its box, its state and the blocks after
- *  it, and the comment draws as nothing while it stays in the tree. */
 function drawFragment(
   parent: ProseMirrorNode,
   basePos: number,
@@ -401,10 +313,7 @@ interface InlineWidgetEntry {
   widget: BlockWidget;
 }
 
-/** @internal Shared with `./editor-change-decorations.ts`. */
 export function widgetElement(doc: Document, widget: BlockWidget, inline: boolean): HTMLElement {
-  // A widget drawn inside a block's text stands among that text, where only an inline element
-  // belongs; one drawn before a whole block stands among the blocks.
   const element = doc.createElement(inline ? "span" : "div");
   element.className = widget.className;
   element.textContent = widget.text;
@@ -572,15 +481,6 @@ function applyChangeDecorations(
   }
 }
 
-/**
- * Draws a shown document (`DocumentJSON` or `ProseMirrorNode`) into a detached `DocumentFragment`
- * with no editor and no collaboration modules: decodes JSON with `documentFromJSON`, serializes
- * via `serializer` (or `DOMSerializer.fromSchema(schema)`), stamps missing top-level
- * `data-block-id` attributes from `options.blockIds`, applies `options.blockMarks`,
- * `options.activeMarks`, `options.activeBlocks`, and `options.changeDecorations`. A task whose
- * first paragraph holds the task form's comment alone draws that paragraph empty, with the
- * comment left in the tree it was handed (`drawFragment`).
- */
 export function drawDisplayTree(
   docOrTree: ProseMirrorNode | DocumentJSON,
   options: DrawDisplayTreeOptions
@@ -589,7 +489,6 @@ export function drawDisplayTree(
   const domDoc = options.document ?? globalThis.document;
   const serializer = options.serializer ?? DOMSerializer.fromSchema(options.schema);
   const fragment = domDoc.createDocumentFragment();
-  // The drawn text nodes by document position, which only change decorations read.
   const textNodes = options.changeDecorations === undefined ? undefined : new Map<number, Text>();
   const topLevelHosts: Node[] = [];
 
@@ -659,10 +558,6 @@ export function drawDisplayTree(
   return fragment;
 }
 
-/**
- * Locates the element under `root` carrying `data-block-id === blockId` without interpolating
- * `blockId` into a CSS selector.
- */
 export function findBlockHost(root: ParentNode, blockId: string): HTMLElement | null {
   const candidates = root.querySelectorAll(`[${BLOCK_ID_DOM_ATTR}]`);
   for (let i = 0; i < candidates.length; i += 1) {

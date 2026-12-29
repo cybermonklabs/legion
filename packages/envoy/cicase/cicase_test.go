@@ -2,8 +2,6 @@ package cicase
 
 import "testing"
 
-// A case is of a job that ended, of one that has not ended, or of no check a CI job runs (""),
-// and never two of these; a case the event's schema refuses is none of them, and Known refuses it.
 func TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		ciCase          string

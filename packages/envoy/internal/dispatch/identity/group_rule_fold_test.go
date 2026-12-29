@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// The person a Cognito username carries is its email with the ASCII letters lowered and nothing
-// else folded: Unicode lowers U+212A KELVIN SIGN to k, so a Unicode fold would sign the owner of
-// "\u212aate@d.example" in as kate@d.example, a person that address does not name.
 func TestPersonLowersTheUsernamesASCIILettersAlone(t *testing.T) {
 	for _, tc := range []struct{ name, username, want string }{
 		{"ASCII capitals are lowered", "ExampleIdP_Kate@D.example", "kate@d.example"},

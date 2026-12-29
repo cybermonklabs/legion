@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# gofmt-check.sh <module directory>: `gofmt -l` of one Go module, run by its gofmt target
-# (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt) under with-tools.sh, with the
-# gofmt tool (the SDK's gofmt) and source_tree: it lists the files gofmt would change in the tree of
-# the target's declared files (LEGION_TEST_CHECKOUT), and fails naming them.
 set -euo pipefail
 
-module=${1:?usage: gofmt-check.sh <module directory>}
-tree=${LEGION_TEST_CHECKOUT:?gofmt-check.sh runs under with-tools.sh with the source_tree tool}
-cd "$tree/$module"
-unformatted=$(gofmt -l .)
+[ "$#" -gt 0 ] || { echo "usage: gofmt-check.sh <path>..." >&2; exit 2; }
+cd "${LEGION_TEST_CHECKOUT:?gofmt-check.sh runs under with-tools.sh with the source_tree tool}"
+command -v gofmt >/dev/null || { echo "::error::gofmt-check: no gofmt on PATH" >&2; exit 2; }
+for path in "$@"; do
+  [ -e "$path" ] || { echo "::error::gofmt-check: $path does not exist under $PWD" >&2; exit 2; }
+done
+first_go_file=$(find -L "$@" -type f -name '*.go' -print -quit)
+[ -n "$first_go_file" ] || { echo "::error::gofmt-check: $* hold no Go file, so gofmt would read nothing" >&2; exit 2; }
+
+unformatted=$(gofmt -l -- "$@")
 if [ -n "$unformatted" ]; then
-  echo "::error::gofmt -l lists files of $module that are not gofmt-formatted; run gofmt -w on them:"
+  echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
   echo "$unformatted"
   exit 1
 fi
-echo "gofmt-check.sh: every Go file of $module is gofmt-formatted"
+echo "gofmt-check.sh: every Go file under $* is gofmt-formatted"

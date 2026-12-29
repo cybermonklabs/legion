@@ -77,8 +77,6 @@ await test("insertTypedBlock creates an empty typed block with schema defaults a
     assert(ask.child(0).content.size === 0, "ask body paragraph is not empty");
     assert(ask.attrs.urgency === "med", `urgency = ${ask.attrs.urgency}`);
     assert(ask.attrs.multiple === false, `multiple = ${ask.attrs.multiple}`);
-    // A server attribute has no default in the editor (`writtenDefault`): the server writes an
-    // ask's state, or nobody does.
     assert(ask.attrs.state === undefined, `state = ${ask.attrs.state}`);
     assert(ask.attrs.answered_by === undefined, `answered_by = ${ask.attrs.answered_by}`);
     assert(blockIdOf(ask) === "local-1", `ask blockId = ${blockIdOf(ask)}`);
@@ -114,8 +112,6 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed 
 });
 
 await test("retypeBlock leaves a block its typed body rule refuses as it is", async () => {
-  // The ask accepts any server block as its content (relaxAskContentCheck), but its rule is
-  // `paragraph+`: a heading must not become an ask.
   const { commands, state } = await commandsFor("# Which transport?", 1);
   const before = state().doc;
   const blockId = blockIdOf(before.child(0));

@@ -37,11 +37,6 @@ func init() {
 	})
 }
 
-// withoutStartWaitTokens is the issue whose `startWaitsForPod` is the roles of its starts, each role
-// once and in the order of the first start of it, as a caller below startWaitTokenContract reads the
-// list: each entry left is written as its role alone (StartWaitView.asRole). An issue whose list is
-// empty is returned as it is; otherwise the list is built anew, so the state the source answered is
-// left as it was.
 func withoutStartWaitTokens(issue Issue) (Issue, bool) {
 	if len(issue.StartWaitsForPod) == 0 {
 		return issue, false

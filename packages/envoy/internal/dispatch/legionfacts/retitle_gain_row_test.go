@@ -5,19 +5,6 @@ import (
 	"time"
 )
 
-// TestAClosedIssueThatGainsPhaseWorkOnNoIssueGetsItsRow: a closed issue that gains phase work
-// through a session title written on the project, with no event on the issue, must get a stored
-// row.
-//
-// A session's newest title is read from every event it wrote, whichever of an issue, a project
-// or an artifact that event owns (delivery.ResolveSessionTitles), so a session writing on the
-// project under a closed issue's key gives that issue the work of every event it ever wrote.
-// The issue has no event of its own after the write, and no stored row a read of the table finds.
-//
-// The pass reaches it through the titles arm of the session read: an event on no issue is kept
-// where its actor is a session, and the issue the title that event carries names joins the
-// pass's work (readEventPage, sessionIssues). The stored-row arm cannot reach this issue,
-// because the test asserts it holds no row at that point.
 func TestAClosedIssueThatGainsPhaseWorkOnNoIssueGetsItsRow(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)
@@ -36,7 +23,7 @@ func TestAClosedIssueThatGainsPhaseWorkOnNoIssueGetsItsRow(t *testing.T) {
 	run.pass(t)
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
-	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{gain}, nil, run.at)
+	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{gain}, nil, run.at, nil)
 	if err != nil {
 		t.Fatalf("compute %s on its own: %v", gain, err)
 	}

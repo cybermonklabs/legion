@@ -27,8 +27,8 @@ import (
 // `claimLeft`. Why: from this change a move out of the workflow and each session the daemon leaves
 // behind queue the release of the issue's Dispatch claim, and a release that leaves a claim must
 // say why where a role reads its issue (`read_record` hands the record on as the route serves it),
-// not only in the daemon's log. A caller whose contract (the one it states, else its pod's) is
-// below this entry is served each issue without `claimLeft` on both routes (the entry's band,
+// not only in the daemon's log. A caller that states a contract below this entry is served each
+// issue without `claimLeft` on both routes (the entry's band,
 // `withoutClaimLeft`), since a reader of an older contract parses the issue with a strict schema
 // and would refuse the whole body for a key it does not name. The entry adds one enumerated field,
 // the issue's `claimLeft.reason` (`issues.*.claimLeft.reason` of the state, and `claimLeft.reason`
@@ -49,14 +49,9 @@ func init() {
 			{contract: claimLeftContract, issue: withoutClaimLeft, dropped: "the issues' claimLeft"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// `reason` of the issue's claimLeft (ClaimLeftView.Reason, record.ClaimLeftReason). It
-			// arrived with the key, which is served down whole below this entry
-			// (withoutClaimLeft), so no value of it is held back.
 			{Answer: AnswerState, KeyPath: issueKeyPath + "claimLeft.reason", Values: claimLeftReasons},
 		},
 	})
 }
 
-// claimLeftReasons is every value of the issue's `claimLeft.reason`, the words of
-// record.ClaimLeftReasons, recorded at claimLeftContract, the entry the field arrived at whole.
 var claimLeftReasons = valuesFrom(claimLeftContract, record.ClaimLeftReasons()...)

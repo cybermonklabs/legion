@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// Event appends change issues.updated_at but must not touch the stored vector or its graph.
 func TestMeaningVectorIgnoresIssueUpdatedAt(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {

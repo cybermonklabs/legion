@@ -46,9 +46,6 @@ func wordRecordsCursor(t *testing.T, store *Store) *int64 {
 	return cursor
 }
 
-// 20261119050003 creates the records and the cursor and refuses no row; the cursor starts null,
-// a verdict the selection prompt does not give is refused, and a record whose verdict is about
-// words says so.
 func TestMigrationCreatesTheWordRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,11 +75,6 @@ func TestMigrationCreatesTheWordRecords(t *testing.T) {
 	}
 }
 
-// Each Define use is a done record of its reader's, made once however often it is recorded, and a
-// reader's words read that reader's records alone: each word once, as the reader last wrote it,
-// the most recently asked first, before a time where one is given, and a page of them by limit and
-// offset with the total of the whole list. Another reader's Define use of the same word neither
-// adds to a reader's count of it nor shows among their words.
 func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

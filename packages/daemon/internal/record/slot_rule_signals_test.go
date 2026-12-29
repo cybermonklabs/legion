@@ -7,15 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// signalsRule is the rule that admits below P0 by signals, as a value of the test's own: the
-// daemon's own rule with the start of a P0 issue outside the cap and a mode of admission
-// (Signals), signals with the cap as a ceiling.
 func signalsRule() SlotRule {
 	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
 }
 
-// The daemon's own rule, and the zero rule that names none, name no mode of admission by signals
-// (Signals), so no signal is read for them unless the caller's snapshot names a mode.
 func TestTheDaemonsRuleNamesNoSignalsMode(t *testing.T) {
 	t.Parallel()
 	if MainRule.Signals != signals.Off || (SlotRule{}).OrMain().Signals != signals.Off {
@@ -23,11 +18,6 @@ func TestTheDaemonsRuleNamesNoSignalsMode(t *testing.T) {
 	}
 }
 
-// SignalsLet is signals.Decide in the rule's own mode, else in the snapshot's: a signal rule admits
-// by its own mode whatever the snapshot's, and the daemon's own rule admits by signals only where
-// its caller's snapshot names a mode, with MainRule and no other change. A tick starts nothing
-// below P0 in either, an event does while no signal that has a limit binds, and the cap is the cap
-// where no mode is named.
 func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.November, 25, 10, 30, 0, 0, time.UTC)

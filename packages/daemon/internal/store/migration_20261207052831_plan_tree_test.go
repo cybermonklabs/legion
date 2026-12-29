@@ -7,39 +7,12 @@ import (
 	"testing"
 )
 
-// planTreeColumns is each column of plan_tasks that holds a copy of the plan's task tree or a
-// start held on a task, which 20261207052831_step_runs drops: the part, the owner's role and the
-// `parent` of a task's block, and the four columns of a task's held start. It reads
-// information_schema, so a later migration that adds one of them back under any type is read too.
 const planTreeColumns = `select coalesce(string_agg(column_name, ',' order by column_name), '') from information_schema.columns
 	where table_schema = current_schema() and table_name = 'plan_tasks'
 	and (column_name in ('part_of', 'owner_role', 'parent_ref') or column_name like 'children\_wait\_%')`
 
-// planTreeColumnsBefore is what planTreeColumns reads where every one of them stands: on the store
-// of the release before 20261207052831, and after its way back.
 const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,children_wait_start,children_wait_task,owner_role,parent_ref,part_of"
 
-// 20261207052831 keeps no copy of the plan's task tree and no start held on a task: after every
-// migration plan_tasks has no column part_of, owner_role, parent_ref or children_wait_*, since the
-// plan document is the one source of a task's part, parent and owner (register_plan reads it before
-// a later version's fact, intake.PlanGiven.Held) and every start open children hold is kept on the
-// issue (issues.children_wait_start). A task that holds a start of its own stops the migration,
-// naming it, and nothing is dropped; once the start is cleared the migration runs. The way back,
-// run after 20261215102522_plan_run_generation_bounds' and 20261210084214_legacy_reviewer_runs' as
-// a rollback runs the ways back newest first, adds the columns again, empty on every task, with the
-// checks 20261204000100_task_held wrote, and runs again with no error; the roll forward drops them
-// again.
-//
-// The check that fails where a stored copy comes back is planTreeColumns read after the
-// migrations: it must read none. Its control is the way back, which adds the seven columns again:
-// the same read then answers every one of them, so a migration that kept or added back any of them
-// fails that read after the migrations, naming the column. The faults it catches beside it are a
-// migration that drops a task's held start it holds (its control: the migration without its
-// refusal, under which the task's start of reviewing is dropped with its column), and a way back
-// that leaves a column out or its check (its controls: the way back without one of its adds, under
-// which planTreeColumns read after the way back lacks that column and the read of the issue's task
-// names a column plan_tasks does not hold, and the way back without the checks, under which a task
-// beside no start takes a task text).
 func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,8 +21,6 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{planTreeColumnsBefore}) {
 		t.Fatalf("the columns of the task tree and the held start before the migration = %v, want %s", got, planTreeColumnsBefore)
 	}
-	// The issue's task a holds a start of its own, as a release before wrote one on a task of a plan
-	// of several, with a parent its block named.
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'reviewing', 1, 'in_progress', 'A', 1)`,
@@ -79,7 +50,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	}
 
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	}
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{planTreeColumnsBefore}) {

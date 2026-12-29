@@ -6,29 +6,12 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 
-/** A character `encodeBlockId` percent-encodes: any but the plain ones, ASCII letters, digits and
- *  `-`, which it writes as they are. Not global, so `test` keeps no `lastIndex` between calls. */
 const NONPLAIN_CHARACTER = /[^A-Za-z0-9-]/u;
 
-/** `byte` percent-encoded in upper-case hex. */
 function percentEncoded(byte: number): string {
   return `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
 }
 
-/**
- * The `#b-` fragment of a block reference: every UTF-8 byte of the block id percent-encoded in
- * upper-case hex except ASCII letters, digits and `-`, so no character a reference ends at or the
- * grammar trims (`'`, `.`, `!`, `*`, `_`, `~`, `)`), and no `@` a pin (`@v<N>` after the
- * fragment) could be read from, is ever written bare. Readers accept any percent-encoding; every
- * writer writes this one. Go's twin is `text.EncodeBlockID`; both are tested against
- * DISPATCH_BLOCK_ID_ENCODINGS, whose JSON copy is
- * `packages/envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json`. Each code
- * point is encoded on its own: Bun 1.3's `encode` writes a non-ASCII Latin-1 character of a string
- * past 1024 characters as a NUL, and an id has no length bound. The plain characters before the
- * first other one (`NONPLAIN_CHARACTER`) are their own encoding, so an id of plain characters only,
- * the empty one included, is written as it is, and an ASCII character is its own one UTF-8 byte,
- * so only a code point past ASCII goes through the encoder: a page encodes every block id it links.
- */
 export function encodeBlockId(id: string): string {
   const start = id.search(NONPLAIN_CHARACTER);
   if (start === -1) return id;
@@ -44,24 +27,8 @@ export function encodeBlockId(id: string): string {
   return encoded;
 }
 
-/**
- * The most UTF-8 bytes (`utf8Bytes`) a block id, decoded, may hold for text to cite its block. The
- * reference graph keys a block by its id in Postgres B-tree keys, which hold at most 2704 bytes,
- * so the server makes no graph node of a block carrying a longer one, and text naming one cites
- * nothing: a reader of text (the dashboard's composer and links, as the server's `text.Extract`)
- * holds a block id to it. It decides only what the graph keys: such a block is written and read as
- * any other, and a request naming it, which `decodeBlockId` and `parseBlockFragment` read whatever
- * its length, finds no node. Go's twin is `text.MaxBlockIDBytes`.
- */
 export const MAX_BLOCK_ID_BYTES = 256;
 
-/**
- * The block id a `#b-` fragment (`encoded`, after the `b-`) names, of any length, or undefined when
- * it names none: empty, holding a raw `@` (a pin is no part of the id; `encodeBlockId` writes `@`
- * as `%40`), not decoding, or decoding to an empty id or one holding a control character. Any
- * valid percent-encoding is read, as the server's `text` package reads it. A reader of text holds
- * the id to MAX_BLOCK_ID_BYTES as well.
- */
 export function decodeBlockId(encoded: string): string | undefined {
   if (encoded === "" || encoded.includes("@")) {
     return undefined;
@@ -75,21 +42,8 @@ export function decodeBlockId(encoded: string): string | undefined {
   return id === "" || hasControlCharacter(id) ? undefined : id;
 }
 
-/**
- * The largest version a block reference's pin (`@v<N>`) may name: Go's `int` on the 64-bit
- * platforms the server runs on, which `text.parseBlock` reads N into. A pin past it names nothing.
- */
 const MAX_BLOCK_PIN = 9223372036854775807n;
 
-/**
- * The block a `#b-` fragment (`encoded`, after the `b-`) names, and the version `pin` it pins when
- * it ends in `@v<N>` (a version of a document, or a revision of a comment; whether the block's
- * holder takes a pin, which an issue message does not, is its caller's to ask), as the server's
- * `text.parseBlock` reads it: a raw `@` only as the start of a well-formed pin (`N` a positive
- * integer with no leading zero, at most MAX_BLOCK_PIN), and the id before it as `decodeBlockId`
- * reads it. Undefined for any other fragment. `pin` is N's decimal digits as written, so a pin past
- * the integers a JavaScript number holds exactly is carried and written back unrounded.
- */
 export function parseBlockFragment(encoded: string): { block: string; pin?: string } | undefined {
   const at = encoded.indexOf("@");
   const pin = at === -1 ? undefined : encoded.slice(at + 1).match(/^v([1-9][0-9]*)$/)?.[1];
@@ -122,41 +76,19 @@ export interface DispatchBlockReference {
   readonly pin?: string;
 }
 
-// Go's `text` grammars: a project key (PROJECT_KEY_PATTERN, unanchored), an issue key and a
-// document slug.
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const DOCUMENT_SLUG = "[a-z0-9]+(?:-[a-z0-9]+)*";
-/** A whole issue key, as Dispatch writes one: a project key (`PROJECT_KEY_PATTERN`), a dash and a
- *  number from 1. */
 export const ISSUE_KEY_PATTERN = new RegExp(`^${ISSUE_KEY}$`);
 const BLOCK_REFERENCE = new RegExp(
   `^dispatch://(?:(${ISSUE_KEY})/spec|(${ISSUE_KEY}|${PROJECT_KEY})/artifact/(${DOCUMENT_SLUG}))#b-(.*)$`,
   "s"
 );
-// A part of an ask, or a block of a comment or of an issue message, in the two shapes Go's
-// `text.parseDispatch` reads with a `#b-` fragment: `<ISSUE>/ask/<id>`, `<ISSUE>/comment/<id>` or
-// `<ISSUE>/message/<id>`, and a project document's `<PROJECT>/artifact/<slug>/ask/<id>` or
-// `<PROJECT>/artifact/<slug>/comment/<id>` (a project key only, as Go reads an issue key's
-// `artifact/` tail as a document alone). The id is checked by itemBlockKind.
 const ITEM_BLOCK_REFERENCE = new RegExp(
   `^dispatch://(?:${ISSUE_KEY}/(ask|comment|message)|${PROJECT_KEY}/artifact/${DOCUMENT_SLUG}/(ask|comment))/([^/?#]+)#b-(.*)$`,
   "s"
 );
 
-/**
- * The kind of item (`ask`, `comment` or `message`) whose block `value` names - a part of an ask,
- * as a block of a comment - or undefined when it names no block of an ask, a comment or a message.
- * It applies the rules of Go's `text.parseDispatch` to the whole value: the item id is written
- * with no whitespace (JavaScript's `\s`, as Go's `itemSegment`), then decoded as `decodeBlockId`
- * decodes a block id, which refuses a `%` two hex digits do not follow, a decoding that is not
- * UTF-8 or holds a control character, and an `@`, which Go refuses anywhere before a block's
- * fragment. Go's validator reads the value through `text.ParseRef`, which first ends it at a
- * character no reference holds (`referenceEnd`: `'`, `"`, `<`, `>`, a backtick, `[`, `]`, `|` or
- * whitespace) and trims trailing punctuation, so such a value may be refused here with a different
- * reason than Go gives; both refuse it. A message records no revisions, so a pinned message block
- * is no reference.
- */
 function itemBlockKind(value: string): "ask" | "comment" | "message" | undefined {
   const match = ITEM_BLOCK_REFERENCE.exec(value);
   if (match === null) {
@@ -174,13 +106,6 @@ function itemBlockKind(value: string): "ask" | "comment" | "message" | undefined
   return kind;
 }
 
-/**
- * A block reference as every writer writes one: `dispatch://<ISSUE>/spec` for a block of an
- * issue's primary document, `dispatch://<ISSUE or PROJECT>/artifact/<slug>` for any other document
- * of an issue or a project (a project's document whose slug is `spec` included), then `#b-` and
- * the id as `encodeBlockId` writes it, then `@v<pin>` when it is pinned. Go's twin is
- * `text.FormatBlockRef`.
- */
 export function formatBlockReference(reference: DispatchBlockReference): string {
   const document =
     reference.issue !== undefined && reference.document === "spec"
@@ -190,17 +115,6 @@ export function formatBlockReference(reference: DispatchBlockReference): string 
   return `dispatch://${document}#b-${encodeBlockId(reference.block)}${pin}`;
 }
 
-/**
- * The block `value` names when it is one block reference written exactly as
- * `formatBlockReference` writes it - the one way a typed block's `block[]` attribute holds a
- * pointer - or undefined. Its document part is an issue's primary document
- * (`dispatch://<ISSUE>/spec`) or a document of an issue or a project
- * (`dispatch://<ISSUE or PROJECT>/artifact/<slug>`), its fragment one `parseBlockFragment` reads,
- * its id at most MAX_BLOCK_ID_BYTES and its target id at most MAX_REFERENCE_TARGET_BYTES, as text
- * cites a block; and `formatBlockReference` must write it back as `value`, which refuses what a
- * reader alone accepts: lower-case or needless percent-encoding, and an issue's primary document
- * spelled `artifact/spec`. Go's twin is `text.CanonicalBlockRef`.
- */
 export function parseCanonicalBlockReference(value: string): DispatchBlockReference | undefined {
   const match = BLOCK_REFERENCE.exec(value);
   if (match === null) {
@@ -224,22 +138,8 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
   return formatBlockReference(reference) === value ? reference : undefined;
 }
 
-/**
- * The attribute that places a typed block under another block of its plan: a `block[]` attribute
- * holding at most one reference, because a block has one parent. Go's twin is
- * `pmdoc.ParentAttribute`.
- */
 export const PARENT_ATTRIBUTE = "parent";
 
-/**
- * The pointers a typed block's `block[]` attribute holds, as markdown writes it: the empty string
- * for none, else canonical block references (`parseCanonicalBlockReference`) joined by exactly one
- * space, with none leading or trailing and none repeated. Undefined for any other value, which is
- * refused, never normalised, so the editor and the server never disagree on one
- * (`blockPointerValueProblem` says why). Go's twin is `pmdoc.ParseBlockPointerValue`; both are
- * tested against DISPATCH_BLOCK_POINTER_VALUES, whose JSON copy is
- * `packages/envoy/internal/dispatch/pmdoc/testdata/block-pointer-values.json`.
- */
 export function parseBlockPointerValue(value: string): string[] | undefined {
   if (blockPointerValueProblem(value) !== undefined) {
     return undefined;
@@ -247,12 +147,6 @@ export function parseBlockPointerValue(value: string): string[] | undefined {
   return value === "" ? [] : value.split(" ");
 }
 
-/**
- * Why `value` is not a `block[]` attribute as markdown writes it (`parseBlockPointerValue`),
- * following the wording of Go's `pmdoc.ParseBlockPointerValue` (the value quoted with
- * `JSON.stringify` where Go uses `%q`, which escapes a control or non-printing character
- * differently), or undefined when it is one.
- */
 export function blockPointerValueProblem(value: string): string | undefined {
   if (value === "") {
     return undefined;
@@ -263,20 +157,11 @@ export function blockPointerValueProblem(value: string): string | undefined {
   return blockPointersProblem(value.split(" "));
 }
 
-/**
- * Why `values` are not the pointers of a `block[]` attribute - one is a part of an ask or a block
- * of a comment or a message, which a pointer never names (a `block[]` attribute points at blocks
- * of documents, whose types its targets limit, and an item's block has no type), one is otherwise
- * not a canonical block reference (`parseCanonicalBlockReference`), or one is named twice -
- * following the wording of Go's `pmdoc.validateBlockPointerValues`, quoted as above, or undefined
- * when they are.
- */
 export function blockPointersProblem(values: readonly string[]): string | undefined {
   const seen = new Set<string>();
   for (const value of values) {
     const item = itemBlockKind(value);
     if (item !== undefined) {
-      // The kind takes the article its noun does: an ask, a comment, a message.
       const article = item === "ask" ? "an" : "a";
       return `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`;
     }
@@ -291,13 +176,6 @@ export function blockPointersProblem(values: readonly string[]): string | undefi
   return undefined;
 }
 
-/**
- * Why `pointers`, the references the `block[]` attribute `name` holds, are no value of it beside
- * what `blockPointersProblem` refuses: the parent (`PARENT_ATTRIBUTE`) holds at most one, because
- * a block has one parent. Undefined for every other attribute and for one parent. The proof
- * editor's `block[]` parser and commands call it; Go's twin is `pmdoc.parentCount`, and both are
- * tested against the rows of DISPATCH_BLOCK_POINTER_VALUES that name an attribute.
- */
 export function parentProblem(name: string, pointers: readonly string[]): string | undefined {
   if (name !== PARENT_ATTRIBUTE || pointers.length <= 1) {
     return undefined;
@@ -307,13 +185,6 @@ export function parentProblem(name: string, pointers: readonly string[]): string
 
 const atIdBound = `dispatch://CORE-1/spec#b-${"x".repeat(MAX_BLOCK_ID_BYTES)}`;
 
-/**
- * Every value a `block[]` attribute may hold (`ok`) or not, and why; `problem`, where a row has
- * one, is a part of the reason both parsers must give for refusing it. A row that names an
- * `attribute` holds a well-formed value and tests that attribute's own rule (`parentProblem`):
- * `ok` says whether the attribute takes the value. Every other row holds for any `block[]`
- * attribute.
- */
 export const DISPATCH_BLOCK_POINTER_VALUES: readonly {
   value: string;
   ok: boolean;
@@ -509,30 +380,12 @@ export const DISPATCH_BLOCK_POINTER_VALUES: readonly {
   },
 ];
 
-/**
- * Each character a typed block's written `#id` cannot hold. The browser editor's parser
- * (micromark-extension-directive) ends the shortcut at a space, a tab, a line ending, `#`, `.` or
- * `}`, and reads a line whose shortcut holds a quote, `<`, `=`, `>` or a backtick as no directive.
- * An `&` ends nothing there, but that parser decodes a character reference in the shortcut and
- * Go's reader refuses one holding `&`, so the two never read one back alike. Go's twin is
- * `pmdoc.typedBlockIDShortcutExcluded`.
- */
 export const TYPED_BLOCK_ID_SHORTCUT_EXCLUDED = "\t\n\r \"#&'.<=>`}";
 
-/**
- * How a typed block's opening line writes the block's id, as Go's renderer
- * (`pmdoc.TypedBlockIDAttribute`) writes it: `#id` when the id is not empty and holds no
- * TYPED_BLOCK_ID_SHORTCUT_EXCLUDED character, else `id="…"` with its `&`, `"`, line feeds and
- * carriage returns as character references (`q:1` is written `#q:1`, `a b` `id="a b"`, `R&D`
- * `id="R&amp;D"`). A reader finding a block's opener in a version's markdown looks for this
- * spelling. Both are tested against DISPATCH_TYPED_BLOCK_ID_SPELLINGS, whose JSON copy is
- * `packages/envoy/internal/dispatch/pmdoc/testdata/typed-block-id-spellings.json`.
- */
 export function typedBlockIdAttribute(id: string): string {
   if (id !== "" && ![...TYPED_BLOCK_ID_SHORTCUT_EXCLUDED].some((stop) => id.includes(stop))) {
     return `#${id}`;
   }
-  // `&` first, so no reference written after it is written again.
   const value = id
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&#x22;")
@@ -541,37 +394,11 @@ export function typedBlockIdAttribute(id: string): string {
   return `id="${value}"`;
 }
 
-/**
- * A typed block's opening line as pmdoc's renderer writes it, which ParseTypedDirectiveOpen reads:
- * three colons or more, a name of letters, digits, `_` and `-`, then `{` at once, and a line that
- * ends with `}`. ParseTypedDirectiveOpen also takes spaces and tabs after the `}`, which no
- * rendering writes. Its attributes are not read: a stored document holds no opener whose attributes
- * pmdoc refuses.
- */
 const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
 
-/**
- * Each typed block of `markdown` in document order, as its type and its opening line from the
- * opener's first colon on, as pmdoc's parser reads the canonical rendering a text route serves: a
- * line TYPED_OPENER frames, outside fenced and indented code and outside the front matter a
- * document opens with. It reads the document's blocks with readAskBlocks
- * (dispatch-block-reader.ts), which records only the typed blocks its `typedOpener` names `ask`.
- * That name decides nothing else: with `bodies: false` every typed block opens the same way
- * whatever its name. So this reading names each typed block `ask` and keeps the block's own type
- * beside that name, and askOpenerLines reads that type, never the name: the `ask` name this
- * reading gives every block changes none of its answers while `bodies` is false. A reading with
- * `bodies: true` collects the lines of each block it names `ask` (AskBlockLines.body), so it must
- * not reuse that name.
- *
- * `markdown` is a whole text, a version or a live text read from its start, so one byte order mark
- * it starts with is dropped before its first line is read, as pmdoc's parse of a whole text drops
- * it (BlockReading.wholeText): a typed block opened behind the mark opens, and front matter behind
- * it is front matter. A second mark is the first line's text.
- */
 export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
-    // Both groups are in each match, so they are undefined only where `text` does not match.
     const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
     return colons === undefined || type === undefined
       ? undefined
@@ -585,35 +412,12 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
   }).map(({ opener, frame }) => ({ type: frame.type, opener }));
 }
 
-/**
- * Each line of `markdown` that opens an ask block, from the opener's first colon on, as pmdoc's
- * parser reads the canonical rendering a text route serves: a typed block named `ask` (three
- * colons or more, `ask{`, and a line that ends with `}`, as TYPED_OPENER frames it), outside
- * fenced and indented code and outside the front matter a document opens with. It reads the
- * document's typed blocks with typedBlockOpeners, which reads them with readAskBlocks
- * (dispatch-block-reader.ts), the one reader of a document's blocks, which follows goldmark and
- * pmdoc.
- * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
- * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
- * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
- * that name. Like typedBlockOpeners, it drops one byte order mark that `markdown` starts with.
- *
- * The web's reader of a live text of the release before, and the CLI's reader of a live text and
- * its check of a version for open ask blocks before an approval request, all read openers here.
- * So none takes a line that a document's writer quoted for a state or an answer that Dispatch
- * recorded. Go's twin is pmdoc.QuestionBlocks.
- */
 export function askOpenerLines(markdown: string): string[] {
   return typedBlockOpeners(markdown)
     .filter((block) => block.type === "ask")
     .map((block) => block.opener);
 }
 
-/**
- * The named character references an ask opener's quoted value reads back, each with its
- * character: the `&amp;`, `&lt;` and `&gt;` the renderer writes (pmdoc's escapeDirectiveAttribute),
- * and `&quot;` and `&apos;`.
- */
 const NAMED_ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
   amp: "&",
   apos: "'",
@@ -622,19 +426,6 @@ const NAMED_ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
   quot: '"',
 };
 
-/**
- * `raw`, a quoted attribute value, with its character references read back, in one pass, so a
- * character a reference decodes to starts no reference of its own (`&amp;#x22;` is `&#x22;`):
- * every numeric reference, hexadecimal or decimal (`&#x22;`, `&#xA;`, `&#xD;`, `&#34;`), and the
- * five named ones (NAMED_ATTRIBUTE_REFERENCES). Any other named reference stays as written. A
- * numeric reference that names no character - zero, a surrogate, one past U+10FFFF - is U+FFFD,
- * as it is to Go's `html.UnescapeString`, which pmdoc's directive reader decodes an attribute with
- * (`pmdoc.ParseTypedDirectiveOpen`). Those are the references the renderer writes (pmdoc's
- * escapeDirectiveAttribute: `&amp;`, `&#x22;`, `&lt;`, `&gt;`, `&#xA;` and `&#xD;`) and a
- * browser's parser reads back; Go's reader holds the whole HTML named-reference table besides,
- * which no renderer writes into an opener. It is the one reading every reader of an ask opener's
- * attributes reads them back by (`askOpenerBlockId`, `askOpenerAttributes`).
- */
 function attributeValue(raw: string): string {
   return raw.replace(
     /&(?:#([xX][0-9a-fA-F]+|[0-9]+)|(amp|apos|gt|lt|quot));/g,
@@ -651,18 +442,7 @@ function attributeValue(raw: string): string {
   );
 }
 
-/**
- * The block id that `line`, an ask block's opener as `askOpenerLines` gives it, names: the
- * attribute right after the directive's `{`, written as `typedBlockIdAttribute` writes an id, then
- * a space or the closing brace. A `#id` runs to the first TYPED_BLOCK_ID_SHORTCUT_EXCLUDED
- * character, so a no-break space, a line separator (U+2028) or an ideographic space stays in the
- * id. An `id="…"` names the id that its `&amp;`, `&#x22;`, `&#xA;` and `&#xD;` read back to, where
- * the renderer writes that id so (attributeValue, whose other references no id the renderer writes
- * holds). Undefined where the line writes its id in no spelling that the renderer writes.
- * `askOpeners` reads ids here, and so does `askOpenerAttributes`.
- */
 export function askOpenerBlockId(line: string): string | undefined {
-  // Each line opens the directive (`:::ask{`), so its first brace is the directive's.
   const attributes = line.slice(line.indexOf("{") + 1);
   let id: string;
   let end: number;
@@ -687,18 +467,6 @@ export function askOpenerBlockId(line: string): string | undefined {
   return typedBlockIdAttribute(id) === attributes.slice(0, end) ? id : undefined;
 }
 
-/**
- * The ask that `line`, an ask block's opener as `askOpenerLines` gives it, carries on it, as a
- * Dispatch of the release before writes it there: the block id (`askOpenerBlockId`) and each of
- * the block's server-owned attributes the line holds, its value with its character references
- * read back (attributeValue), `state` only where it is `open`, `answered` or `resolved`, and
- * `selected` read as the JSON list of strings it is written as. A name written twice keeps its
- * last value. An attribute the line does not hold, a `state` that is none of those three, or a
- * `selected` that holds no such list, is absent. Undefined where the line has no braces or names
- * no block id. The CLI's reader of a live text and its check of a version for open ask blocks, and
- * the web's reader of a live text of the release before, all read an opener's attributes here, so
- * they read one line one way.
- */
 // kept for one release: release-before-text
 export function askOpenerAttributes(line: string): TextAsk | undefined {
   const end = line.lastIndexOf("}");
@@ -711,8 +479,6 @@ export function askOpenerAttributes(line: string): TextAsk | undefined {
   }
   const id = askOpenerBlockId(line);
   if (id === undefined) return undefined;
-  // The line is text a document's writer controls, so its `state` may hold any string: it is read
-  // only where it is a state an ask holds.
   const written = values.get("state");
   const state: TextAsk["state"] | undefined =
     written === "open" || written === "answered" || written === "resolved" ? written : undefined;
@@ -728,14 +494,11 @@ export function askOpenerAttributes(line: string): TextAsk | undefined {
   };
 }
 
-/** `{ [name]: value }`, or nothing where value is undefined. */
 // kept for one release: release-before-text
 function optional<K extends string, V>(name: K, value: V | undefined): { [key in K]?: V } {
   return value === undefined ? {} : ({ [name]: value } as { [key in K]?: V });
 }
 
-/** The options a `selected` attribute names, a JSON list of strings, or undefined where it holds
- *  none or no such list. */
 // kept for one release: release-before-text
 function selectionOf(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;
@@ -749,14 +512,10 @@ function selectionOf(value: string | undefined): string[] | undefined {
   }
 }
 
-/** The lines of `openers`, a version's ask block openers as `askOpenerLines` gives them, that
- *  open the ask block `blockId`: the lines whose id (`askOpenerBlockId`) is `blockId`. The web's
- *  and the CLI's readers of one block's opening line both take it here. */
 export function askOpeners(openers: readonly string[], blockId: string): string[] {
   return openers.filter((line) => askOpenerBlockId(line) === blockId);
 }
 
-/** Each typed block id and how its opening line writes it (`typedBlockIdAttribute`). */
 export const DISPATCH_TYPED_BLOCK_ID_SPELLINGS: readonly { id: string; written: string }[] = [
   { id: "callout-1", written: "#callout-1" },
   { id: "q:1", written: "#q:1" },

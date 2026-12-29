@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// An issue's branch and the issue of a branch are one rule read in both directions: every branch
-// IssueBranch builds names its issue again. The issue's own branch and each task's branch
-// (TestATaskBranchNamesItsIssueAndSlug) are the issue's, and a branch of any other shape is no
-// issue's, so the daemon records no pull request there and takes no push there for the issue's.
 func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 	for _, issue := range []string{"ACME-1", "ACME-208", "A1-9000"} {
 		branch := IssueBranch(issue)
@@ -37,12 +33,6 @@ func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 	}
 }
 
-// A task of an issue's plan has a branch of its own: the issue's branch for no slug, the issue's
-// branch, a dot and the slug otherwise, and for a later give of the same slug in one generation
-// that branch, a dot and the give's number, 2 or more. Every form names its issue, so each GitHub
-// event on a task's branch reaches its issue, and a branch whose part after the key is none of the
-// forms is no task's and no issue's: a capital letter, a second word, a number below 2 or with a
-// leading zero, and the words no slug may be (notSlugs), `lock`, `removing` and `join`.
 func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 	if got := TaskBranch("ACME-1", ""); got != "legion/ACME-1" {
 		t.Fatalf("TaskBranch(no slug) = %q", got)
@@ -82,10 +72,6 @@ func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 	}
 }
 
-// The first give of a slug in a generation is the slug's own branch, and each later give carries
-// its number after a second dot. A slug holds no dot, so no first give of any slug, `d-2` among
-// them, is a later give of another, and BranchTask reads each give back as the part TaskBranch
-// writes.
 func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
 	if got := TaskBranchOfGive("ACME-1", "d", 1); got != "legion/ACME-1.d" {
 		t.Fatalf("TaskBranchOfGive(d, 1) = %q, want the slug's own branch", got)
@@ -102,6 +88,14 @@ func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
 		issue, part, ok := BranchTask(branch)
 		if !ok || issue != "ACME-1" || TaskBranch(issue, part) != branch {
 			t.Errorf("BranchTask(%q) = %q, %q, %v; want the give read back", branch, issue, part, ok)
+		}
+	}
+}
+
+func TestJoinBranchesAreNotPullRequestHeads(t *testing.T) {
+	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), TaskBranchOfGive("ACME-1", "d", 2)} {
+		if _, ok := BranchIssue(branch + JoinBranchSuffix); ok {
+			t.Errorf("BranchIssue(%q) succeeded, want the join branch excluded from pull request heads", branch+JoinBranchSuffix)
 		}
 	}
 }

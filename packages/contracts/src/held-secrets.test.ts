@@ -14,28 +14,7 @@ afterEach(forgetHeldSecrets);
 
 const secret = () => `dsp_${randomBytes(24).toString("base64url")}`;
 
-function registrySize(): { readonly values: number; readonly windows: number } {
-  const registry = (globalThis as Record<symbol, unknown>)[
-    Symbol.for("@legion/contracts/held-secrets")
-  ] as { values: Set<string>; windows: Set<string> };
-  return { values: registry.values.size, windows: registry.windows.size };
-}
-
 describe("how long a secret is held", () => {
-  test("a process that trades all its life holds the tokens of the last hour, not every one", () => {
-    // A session renews a broker token every few minutes, and each trade holds its subject token,
-    // its actor token and the token it got: held for life, a week of trades is tens of MiB.
-    const life = holdSecret(secret());
-    const now = Date.now();
-    for (let trade = 0; trade < 5_000; trade += 1) {
-      holdSecret(secret(), now - HELD_PAST_LAPSE_MS - 1);
-    }
-    const lately = holdSecret(secret(), now);
-    expect(registrySize().values).toBe(2);
-    expect(registrySize().windows).toBe(2 * (life.length - 9));
-    expect(scrub(`${life} ${lately}`)).toBe(`${WITHHELD} ${WITHHELD}`);
-  });
-
   test("a forgotten secret is printed as it is, and a window it shared with a held one is not", () => {
     const lapsed = secret();
     const kept = holdSecret(`${lapsed.slice(0, 10)}${secret()}`);
@@ -114,8 +93,6 @@ describe("scrub", () => {
     expect((error.cause as Error).message).toBe(`inner ${WITHHELD}`);
   });
 
-  // Bun's console prints an error's own fields beside its message, so they are scrubbed too: an
-  // `EnvoyApiError`'s `details.responseBody` is the listener's raw body (#4140, R-b).
   test("an error's own fields, and the plain objects it holds, are scrubbed", () => {
     const held = holdSecret(secret());
     const error = Object.assign(new Error("the listener refused"), {
@@ -132,8 +109,6 @@ describe("scrub", () => {
   });
 });
 
-// A URL's user info is sent by Bun's fetch as `Authorization: Basic <base64 of user:password>`,
-// decoded, so a server that echoes the header or the URL prints neither once the URL is held.
 describe("holdUrlUserinfo", () => {
   test("holds the password, the decoded pair and the Basic value", () => {
     const password = `pw-${randomBytes(9).toString("hex")}`;

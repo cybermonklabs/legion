@@ -9,8 +9,9 @@ go_library(
 
 go_test(
     name = "runnerlog_test",
+    size = "small",  # keep
     srcs = ["runnerlog_test.go"],
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     embed = [":runnerlog"],
     tags = ["x86_64"],
 )

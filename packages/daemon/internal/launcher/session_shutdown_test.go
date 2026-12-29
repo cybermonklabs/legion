@@ -16,12 +16,8 @@ import (
 
 const launcherTermDialerEnv = "LEGION_LAUNCHER_TEST_TERM_DIALER"
 
-// TestLauncherTermDialer is a child that does what an agent does when its container is told to stop:
-// it keeps working through its grace, and the work it finishes then is written to its session. Once
-// it is ready it waits for SIGTERM, then opens a fresh connection to its generation's session socket
-// and records whether anything answered, as an agent's last write after its pool went idle would.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherTermDialer(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(launcherTermDialerEnv) != "1" {
 		return
 	}
@@ -38,7 +34,6 @@ func TestLauncherTermDialer(t *testing.T) {
 	} else {
 		_ = conn.Close()
 	}
-	// Written aside and renamed, so the test never reads it half-written.
 	resultFile := os.Getenv("LEGION_LAUNCHER_RESULT")
 	if err := os.WriteFile(resultFile+".tmp", []byte(seen), 0o600); err != nil {
 		os.Exit(3)
@@ -49,12 +44,6 @@ func TestLauncherTermDialer(t *testing.T) {
 	exitHelper(t)
 }
 
-// A generation's session database is the generation's until its child exits, however the stop
-// arrives: the daemon's stop command, or the container's own SIGTERM (the launcher's context
-// ending), which is what a pod deletion, an eviction or a node drain sends. The agent spends its
-// grace finishing and recording its work, and every write in that grace that needs a connection must
-// still find the proxy serving; the old postgres store, which dials the database directly, never
-// lost its last writes this way (INFRA-271).
 func TestASessionDatabaseServesItsChildThroughTheChildsShutdownGrace(t *testing.T) {
 	t.Parallel()
 	for _, how := range []string{"daemon stop", "container shutdown"} {
@@ -95,7 +84,7 @@ func TestASessionDatabaseServesItsChildThroughTheChildsShutdownGrace(t *testing.
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		_, err := os.Stat(path)
 		return err == nil
 	}) {

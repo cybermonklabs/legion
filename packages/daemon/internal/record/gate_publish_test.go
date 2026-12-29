@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// gatePublication is the one design_gates_publish row of issue and the set it carries, with the
-// number of such rows the outbox holds for it: the enqueue keeps one row per issue (the partial
-// index of 20261110235320), and every assertion below reads the row and that count together, so a
-// second row queued beside the first would fail wherever it was written.
 func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, DesignGatesPublish, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -42,21 +38,8 @@ func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, De
 	return row, publish, rows
 }
 
-// An issue's design-gate publication is one row for as long as it waits: every gate change inside
-// the window where Dispatch has not taken the row writes the whole set again, and the enqueue
-// replaces what that row carries rather than queueing beside it
-// (Postgres.EnqueueDesignGates). Queueing beside it would send Dispatch the older set after the
-// newer one, which is the one outcome the row exists to prevent.
-//
-// The replacement keeps the row's attempts and its next time, because it is the same publish
-// waiting on the same lane and only the set it carries is newer: a set that changed while the row
-// backed off must not restart that backoff against a Dispatch that is down. It marks the lease of
-// a row a lane already holds queued again, because that worker read the older set: its finish
-// frees the row carrying the newer one, due at once, rather than deleting it and leaving Dispatch
-// holding what the record no longer says (TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther).
-// And a publication of the set the row already carries writes nothing at all, so a boot pass or a
-// re-registration over an unchanged set costs the waiting row neither its lease nor its place.
 func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -81,8 +64,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 	}
 	id := queued.ID
 
-	// The lane runs the row and Dispatch is down, so it waits on its backoff: attempts 1, due in
-	// five minutes. This is the window a gate change lands in.
 	claim := func(at time.Time, lease time.Duration) OutboxRow {
 		t.Helper()
 		var claimed OutboxRow
@@ -102,8 +83,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 		must(t, records.RetryOutbox(ctx, tx, id, attempt.LeaseToken, retried, "Dispatch is down", nil))
 	})
 
-	// A gate change while the row waits replaces what it carries, and leaves the row itself alone:
-	// the same row, due at the same moment, with the attempts it has already spent.
 	enqueue(both, now.Add(time.Minute))
 	waiting, carried, rows := gatePublication(t, st, issue)
 	if rows != 1 || waiting.ID != id {
@@ -117,10 +96,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 			issue, waiting.Attempts, waiting.NextAt, retried)
 	}
 
-	// The lane claims the row and is inside the PUT, carrying the set it read, when a gate change
-	// writes a newer one. The replacement marks the lease queued again, so that worker's finish
-	// frees the row rather than deleting it: the newer set waits for no lease to lapse, and is
-	// lost by no delete.
 	leased := claim(retried, time.Minute)
 	enqueue(spec, retried)
 	marked, carried, rows := gatePublication(t, st, issue)
@@ -146,8 +121,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 			issue, survived.LeaseToken, survived.Attempts, survived.NextAt, retried)
 	}
 
-	// A publication of the set the row already carries writes nothing at all: the lane that holds
-	// the row keeps its lease, so the attempt sending exactly that set finishes it.
 	running := claim(retried.Add(time.Hour), time.Minute)
 	enqueue(spec, retried.Add(time.Hour))
 	unchanged, carried, rows := gatePublication(t, st, issue)

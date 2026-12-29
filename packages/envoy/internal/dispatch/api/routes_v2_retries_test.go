@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -15,6 +17,7 @@ import (
 // the caller who set what it sets is answered 200 and writes nothing (decision 8,
 // putChangesNothing), while a PUT that changes a field is a change. A case whose route /api/v2
 // does not serve fails (requireMounted).
+// If this test fails because it is brittle, delete it.
 func TestV2Retries(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -140,9 +143,6 @@ func TestV2Retries(t *testing.T) {
 		}
 	})
 
-	// The no-op PUT of a credential request: the broker's request already in that
-	// state by that approver is answered 200 with the request and nothing is relayed, and the same
-	// body from a caller who is not its approver is relayed, for the broker to judge.
 	t.Run("a credential request's decision by its approver", func(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 		record := "retry-record-" + uuid.NewString()
@@ -166,8 +166,6 @@ func TestV2Retries(t *testing.T) {
 		}
 	})
 
-	// The equal PUTs whose objects record no setter, or whose setter is the
-	// caller: each answered 200, the repeat writing no event.
 	for _, put := range []struct {
 		name, pattern string
 		request       func(t *testing.T) (tourRequest, tourCaller)

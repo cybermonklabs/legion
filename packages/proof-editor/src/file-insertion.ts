@@ -1,4 +1,7 @@
-import { isPendingPictureAddress, pendingPictureAddress } from "@legion/contracts";
+import {
+  isPendingPictureAddress,
+  pendingPictureAddress,
+} from "@legion/contracts/dispatch-text-rules";
 import { Fragment, type Node, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
@@ -28,7 +31,6 @@ export interface EditorInsertHost {
   receiveFiles(insertions: readonly FileInsertion[]): void;
 }
 
-/** The JSON of one Yjs relative position, kept only for Retry after a refusal. */
 export interface RetryPlace {
   type?: Y.ID;
   tname?: string;
@@ -50,7 +52,6 @@ export function setEditorInsertHost(view: EditorView, host: EditorInsertHost | n
   } else if (!insertHosts.delete(view)) {
     return;
   }
-  // The host is not document state, but both menu views must redraw immediately.
   view.updateState(view.state);
 }
 
@@ -90,10 +91,8 @@ export function takeChosenFiles(view: EditorView, files: readonly File[]): void 
 
 function prefersClipboardHtml(html: string): boolean {
   if (!html) return false;
-  // Parse in an inert document: clipboard markup must never enter the live DOM here.
   const parsed = new window.DOMParser().parseFromString(html, "text/html");
   if (parsed.querySelector("table")) return true;
-  // Office's head can hold styles and metadata even when only a picture was copied.
   return (
     /urn:schemas-microsoft-com:office/iu.test(html) && /\S/u.test(parsed.body.textContent ?? "")
   );
@@ -209,7 +208,6 @@ export function removePendingPicture(view: EditorView, address: string): RetryPl
   if (!dispatchSettlement(view, tr, address)) return undefined;
   const sync = ySyncPluginKey.getState(view.state);
   if (!sync) return undefined;
-  // Read after dispatch: the text on either side of the removed node is now one Yjs text.
   const pos = tr.mapping.map(positions[0]);
   return Y.relativePositionToJSON(
     absolutePositionToRelativePosition(pos, sync.type, sync.binding.mapping)

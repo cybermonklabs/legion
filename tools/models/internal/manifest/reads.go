@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"strings"
 )
 
-// PatchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
 func PatchPaths(path string) (map[string]bool, error) {
 	data, err := ReadSource(path)
 	if err != nil {
@@ -43,10 +43,6 @@ func PatchPaths(path string) (map[string]bool, error) {
 	return paths, nil
 }
 
-// AbsoluteLinkRefusal says why a fault must not patch one of the paths it
-// names, or "" when it may patch each of them. A fault may retarget only a
-// relative link: a scratch tree copies no absolute link, and the preimage of
-// such a patch is a path of the machine that wrote it.
 func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
 		path := filepath.Clean(name)
@@ -64,8 +60,6 @@ func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 	return ""
 }
 
-// ReadPath is one source path a model's manifest entry makes the command read,
-// with the role validationPaths gives it: why the command reads the path.
 type ReadPath struct {
 	Path string `json:"path"`
 	Role string `json:"role"`
@@ -164,9 +158,20 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		}
 		if args, _ := in.get("generate").([]any); len(args) != 0 {
 			program, _ := args[0].(string)
-			pin := generatorPins[program]
-			if pin.path != "" {
+			if pin, ok := generatorPinFor(root, program); ok {
 				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
+				generate := make([]string, 0, len(args))
+				for _, arg := range args {
+					if text, ok := arg.(string); ok {
+						generate = append(generate, text)
+					}
+				}
+				shards, err := number(in, "shards").Int64()
+				if len(generate) == len(args) && err == nil && shards > 0 && pin.valid(root) {
+					goRunPackage(root, generate, int(shards), func(name string) {
+						paths = append(paths, ReadPath{name, "generator Go file"})
+					})
+				}
 			}
 			if relative(program) && !GeneratorIsTool(root, program) {
 				paths = append(paths, ReadPath{filepath.Clean(program), "generator program"})
@@ -195,54 +200,59 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		if !ok || !relative(test.get("module")) || !relative(test.get("package")) {
 			return nil, errors.New("bad Go test path")
 		}
-		module := filepath.Clean(test.text("module"))
-		paths = append(paths, ReadPath{module, goModuleDirectory},
-			ReadPath{filepath.Join(module, "go.mod"), "Go module file"},
-			ReadPath{filepath.Join(module, test.text("package")), "Go package directory"})
-		if RegularFile(filepath.Join(root, module, "go.mod")) {
-			workspace, err := Workspace(ctx, root, module)
+		directory := filepath.Clean(test.text("module"))
+		owner, ownerErr := ModuleDirectory(root, directory)
+		if ownerErr != nil {
+			owner = directory
+		}
+		paths = append(paths, ReadPath{directory, goModuleDirectory},
+			ReadPath{filepath.Join(owner, "go.mod"), "Go module file"},
+			ReadPath{filepath.Join(directory, test.text("package")), "Go package directory"})
+		if ownerErr != nil {
+			continue
+		}
+		workspace, err := Workspace(ctx, root, directory)
+		if err != nil {
+			return nil, err
+		}
+		for _, local := range workspace.Directories[1:] {
+			if local == "." {
+				paths = append(paths, ReadPath{"go.mod", "Go module file"}, ReadPath{"go.sum", "Go module file"})
+			} else {
+				paths = append(paths, ReadPath{local, "Go workspace module"})
+			}
+		}
+		for _, local := range workspace.Directories {
+			pin := filepath.Join(local, "go.mod")
+			read, err := workspace.Resolve(pin)
 			if err != nil {
 				return nil, err
 			}
-			for _, local := range workspace.Directories[1:] {
-				paths = append(paths, ReadPath{local, "Go workspace module"})
+			if read != pin {
+				paths = append(paths, ReadPath{read, "Go module file"})
 			}
-			// The walk reads each go.mod where Go does: a linked one at its
-			// target, which Resolve names, with each link on the way added to
-			// the inputs.
-			for _, local := range workspace.Directories {
-				pin := filepath.Join(local, "go.mod")
-				read, err := workspace.Resolve(pin)
-				if err != nil {
-					return nil, err
-				}
-				if read != pin {
-					paths = append(paths, ReadPath{read, "Go module file"})
-				}
+		}
+		for _, input := range workspace.Inputs {
+			read, err := workspace.Resolve(input)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
 			}
-			for _, input := range workspace.Inputs {
+			if err != nil || read != "." {
 				paths = append(paths, ReadPath{input, "Go replacement path"})
 			}
-			// The walk reads where a replacement target is missing too, and a
-			// change there can make it a module of the workspace.
-			for _, missing := range workspace.Missing {
-				paths = append(paths, ReadPath{missing, "Go replacement target"})
-			}
+		}
+		for _, missing := range workspace.Missing {
+			paths = append(paths, ReadPath{missing, "Go replacement target"})
 		}
 	}
 	return paths, nil
 }
 
-// ModelInputs is one model's share of ValidationInputs: the model's id and the
-// source paths its manifest entry makes the command read, each with its role.
 type ModelInputs struct {
 	Model string
 	Paths []ReadPath
 }
 
-// ValidationInputsByModel lists, for each model in the manifest's order, the
-// source paths a nested command needs to load the complete manifest. A model
-// always reads its directory, so no Paths is empty.
 func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, error) {
 	m, err := read(root)
 	if err != nil {
@@ -269,8 +279,6 @@ func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, e
 	return byModel, nil
 }
 
-// ValidationInputs lists the source paths a nested command needs to load the
-// complete manifest before it applies model selection.
 func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 	byModel, err := ValidationInputsByModel(ctx, root)
 	if err != nil {

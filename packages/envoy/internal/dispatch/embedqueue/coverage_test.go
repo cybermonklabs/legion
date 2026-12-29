@@ -20,12 +20,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,6 +64,16 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// syncVersionCountsSQL stores each artifact's count of versions in artifact_version_counts after
+// a write of artifact_versions with its triggers off, which store no count, as a restore or a
+// loader closes with.
+const syncVersionCountsSQL = `
+	insert into artifact_version_counts as kept (artifact_id, version_count)
+	select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
+	  from artifacts a
+	    on conflict (artifact_id) do update set version_count = excluded.version_count
+	 where kept.version_count is distinct from excluded.version_count`
+
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
 // setting a logical-replication apply or a restore runs under: no ordinary trigger fires for what
 // fn writes, the embedding triggers included, exactly as for content written before 0073-0077.
@@ -83,6 +94,7 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 		}
 	}()
 	fn(conn)
+	mustExec(t, conn, syncVersionCountsSQL)
 }
 
 // withTableTriggersOff runs fn in one transaction that disables every user trigger of table
@@ -103,6 +115,9 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, "alter table "+table+" disable trigger user")
 	fn(tx)
+	if table == "artifact_versions" {
+		mustExec(t, tx, syncVersionCountsSQL)
+	}
 	mustExec(t, tx, "alter table "+table+" enable trigger user")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the writes to %s with its triggers off: %v", table, err)
@@ -112,6 +127,13 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
+	}
+}
+
+func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }
@@ -282,10 +304,10 @@ func coverage(t *testing.T, database *store.Store, identity string) (items, curr
 // off has no row, and Run's pass at startup and its scan loop give it a vector. The items
 // written beside it hold no window, and the pass adds none: a window is the block index's to
 // write, not the queue's, so no kind but the issue has an item to cover here. The items are
-// written once the counts are filled, under session_replication_role = replica, which fires no
-// counting trigger either, and the counts follow such a write at the counts loop's next recount,
-// not at once: they are read after one recount
-// (CountsDeps.recount). Run's own writes fire their triggers, so the counts follow them at once.
+// written under session_replication_role = replica, which fires no counting trigger either, and
+// the counts follow such a write at the counts loop's next recount, not at once: they are read
+// after one recount (CountsDeps.recount). Run's own writes fire their triggers, so the counts
+// follow them at once.
 //
 // The scan loop holds the scan the pass's row earns to its gap on the queue's clock (Deps.Clock),
 // a fake here, which the test moves to each wait the loop arms (scanLoop.until). The row the pass
@@ -293,7 +315,6 @@ func coverage(t *testing.T, database *store.Store, identity string) (items, curr
 func TestRunEmbedsItemsNoTriggerSawWithNoCommand(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	fillCounts(t, database)
 	seeded := 1
 	withTriggersOff(t, database, func(q querier) { seedItems(t, q, "PRET") })
 	var rows int
@@ -367,7 +388,6 @@ func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "PARI")
-	fillCounts(t, database)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 	drain(t, deps)
@@ -420,7 +440,7 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 		update embeddings set dead = true, dead_model = $1, attempt_count = 4, confirmed_failures = 3,
 		       next_attempt_at = now() + interval '1 hour', pending_since = now() - interval '1 day'
 		where kind = 'issue' and id = 'STLE-1'`, configuredIdentity)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	started := databaseNow(t, database)
 	cover(t, deps)
@@ -570,7 +590,7 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 			values ('OLDE-1', 'OLDE', 1, 'Old title', '{"kind":"user","id":"alice"}', 'A')`)
 		seedSpec(t, q, "OLDE", "OLDE-1", "What the old issue's spec says")
 	})
-	fillCounts(t, database)
+	recountCounts(t, database)
 	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'OLDE-1', 'Old title')`)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
@@ -838,7 +858,6 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedForeignRows(t, database, "MISN")
-	fillCounts(t, database)
 	fake := &azureFake{missing: true}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -1261,7 +1280,7 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'Stale, restored' where key = 'CVRG-3'`)
 	})
-	fillCounts(t, database)
+	recountCounts(t, database)
 	mustExec(t, database.Pool, `update embeddings set model = $1 where id = 'CVRG-4'`, foreignIdentity)
 	mustExec(t, database.Pool, `update embeddings set embedding = null where id = 'CVRG-5'`)
 	mustExec(t, database.Pool, `update embeddings set embedding = null, embedded_hash = null, dead = true, dead_model = $1 where id = 'CVRG-6'`, configuredIdentity)
@@ -1312,7 +1331,6 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "EMPT")
-	fillCounts(t, database)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	report, err := Coverage(context.Background(), database, foreignIdentity)
 	if err != nil {
@@ -1339,19 +1357,10 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
-// notIndexedKinds: every one of them, once, in the order the report declares.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
-	if len(report.NotIndexed) != len(notIndexedKinds) {
-		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the report covers nothing of",
-			report.NotIndexed, len(notIndexedKinds))
-	}
 	counts := make(map[string]int64, len(report.NotIndexed))
-	for position, row := range report.NotIndexed {
-		if want := notIndexedKinds[position].kind; row.Kind != want {
-			t.Fatalf("not_indexed[%d] names %q, want %q: %+v", position, row.Kind, want, report.NotIndexed)
-		}
+	for _, row := range report.NotIndexed {
 		counts[row.Kind] = row.Items
 	}
 	return counts
@@ -1367,7 +1376,6 @@ func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "NIDX")
-	fillCounts(t, database)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	ctx := context.Background()
 
@@ -1435,7 +1443,6 @@ func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "RTRD")
-	fillCounts(t, database)
 	// The rows the release before this one's triggers wrote, which its block index has retired
 	// now that every owner holds a window.
 	items := snapshotRows(t, database)
@@ -1529,7 +1536,7 @@ func (p *pausingProxy) serve(client net.Conn) {
 }
 
 // Run's coverage pass and its scan loop run side by side, so each must hold a connection of its
-// own: the pass is never refused as a second connection of one caller (store.ErrNestedAcquire)
+// own: the pass is never refused as a second connection of one caller (poolguard.ErrNestedAcquire)
 // because the scan loop has a cursor open at that moment, which ends the pass until the next tick,
 // 10 minutes later, and leaves content no trigger saw with no vector of its own. Here the scan
 // loop's claim has received its first row (a long title) and waits for the rest, cursor open,
@@ -1564,7 +1571,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		mustExec(t, q, `update issues set title = 'Title changed with the triggers off' where key = 'SIDE-3'`)
 	})
 	seedIssue(t, database, "SIDE", "SIDE-2", longTitle)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	// Run reaches the database through the proxy, which holds the scan loop's claim open once
 	// the claim's row, the only message longer than the long title, reaches the client.

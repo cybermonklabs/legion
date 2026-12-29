@@ -1,22 +1,14 @@
 #!/usr/bin/env bash
-# The settings every CI Postgres service starts with, and their read-back from the running server.
-# This file is the source every service's `command:` line is held to.
+# PostgreSQL settings for container-backed tests, with a command to check a running server.
 #
 #   .github/scripts/postgres-service-settings.sh --command
 #   [WORKFLOW_REPOSITORY=<workflow repository> WORKFLOW_SHA=<workflow sha>] \
 #     .github/scripts/postgres-service-settings.sh <container id> <service id>
 #
-# --command prints the server's command line, the value each Postgres service's `command:` in
-# .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
-# refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
-# and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (the check names each one it refuses). The second form reads each setting
-# back from the server in the container and fails unless each is what the command line asks for:
+# --command prints the server's command line. The second form reads the settings back
+# from the server in the container and fails unless they match:
 # the line of the workflow revision that defined the service when the step names that revision
 # (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step sets in its own `env:`), else this copy's.
-# Every job with a Postgres service runs it in its step "Read the service's settings back", and
-# check-workflow-files.sh refuses a job with no such step for each of its Postgres services, and
-# such a step whose `env:` does not set the two.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -34,11 +26,11 @@
 # script: postgres exits, and the job fails in "Initialize containers".
 #
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
-# job, and that file need not be at the commit the job checked out. A push run of a branch runs
-# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
-# file in it, is the branch's: a branch that changes this list would fail that job against main's
-# server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
+# job, and that file need not be at the commit the job checked out: a reusable workflow called at
+# another ref (`uses: <owner>/<repo>/.github/workflows/<file>@<ref>`) starts its services on that
+# ref's command line while its checkout, and this file in it, is the caller's commit, so a commit
+# that changes this list would fail that job against the called ref's server. So each read-back
+# step sets, in its own `env:`, WORKFLOW_REPOSITORY to
 # `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
 # and commit of the workflow file that defines the current job, a reusable workflow's own included
 # (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
@@ -72,11 +64,9 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1039. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
-#     superuser reserve of 3 (1036 + 3 = 1039 at this writing), which
-#     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
-#     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
-#     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
+#   max_connections = 1255, above testlimits.FullSizeServerConnections plus the
+#     superuser reserve of 3. Eight Dispatch processes peaked at 182 and 184 client
+#     backends in one pod (and 109 and 133 with four).
 #     The rest is room for a job whose `go test -p` runs several package binaries against one
 #     service at once, each with pools of its own; the largest peaks the samplers read in the merge
 #     groups of 2026-11-25 were 121 client backends (envoy-go-race-api) and 111 (daemon-go-race).
@@ -86,7 +76,7 @@
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
 #     transaction at a time, so 10 is room enough.
-#   pg_textsearch.compress_segments = off, as production's Cloud SQL database flag sets it.
+#   pg_textsearch.compress_segments = off for the test service; production sets no such flag.
 #     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
 #     block starts, past the segment's end for a block near it, and an index holding such a block
 #     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX
@@ -134,20 +124,21 @@
 #
 # Run from anywhere: the checkout is the git repository this file is in, found from the file's own
 # path. With no revision (neither variable set) it reads only that checkout's commit, to name it,
-# and outside a git checkout it names this copy of the script instead. With one it reads the
-# checkout's commit, and for another commit that the checkout lacks it fetches that one commit by
-# its sha from ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's
-# repository, through the checkout's fetch-depth-if-shallow.sh: shallow into a shallow checkout,
-# as actions/checkout leaves one, and whole into a full one (that script's header says why). The
-# fetch moves no ref, writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were,
-# and this repository is public, so the job's checkout needs no credential for it. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which a test leg of ci.yaml runs.
+# and outside a git checkout it names this copy of the script instead. With a revision it reads
+# that revision's copy of this file from the local git object database when present, or fetches
+# the named commit from
+# ${GITHUB_SERVER_URL:-https://github.com}/<repository>, without its files, into a scratch
+# repository of its own that it deletes after the read, and reads the file from there. It fetches
+# into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,
+# and one without a depth would pull a whole history into a job that reads one file. The
+# checkout's HEAD, refs and files are left as they were, and this repository is public, so the
+# job's checkout needs no credential for the fetch.
 set -euo pipefail
 shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1039 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
@@ -254,20 +245,37 @@ else
   if [ "$sha" = "$head" ]; then
     relation="which is the checked-out commit"
   else
-    # The revision's list is the line its own copy of this file prints with --command. A
-    # checkout lacks the revision when it is shallow, as actions/checkout leaves it, so the one
-    # commit is fetched by its sha first, shallow only into a shallow checkout.
-    if ! git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    # The revision's list is the line its own copy of this file prints with --command. The
+    # checkout holds the revision where its job fetched the history; where it does not, the one
+    # commit is fetched into a scratch repository of the script's own, without its files
+    # (--filter=blob:none), and the `git show` below fetches the one file it reads from the same
+    # URL. The header says why neither the checkout nor a developer's clone is fetched into.
+    #
+    # GIT_NO_LAZY_FETCH holds the question to what the checkout's own object store holds: the
+    # history step's fetch leaves the files out, which makes the checkout a partial clone, where
+    # git fetches any object a read names from the checkout's own origin, so this test would
+    # answer true for every commit that origin holds and fetch that commit, with its history,
+    # into the checkout. A git that does not know the variable ignores it, and the test then
+    # answers through that fetch.
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    from=$here
+    if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
-      if ! (cd "$here" && ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
-        echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
-          "checkout at $here"
+      from=$scratch
+      # No automatic maintenance: a fetch can start it in the background, writing into the
+      # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+      # make the removal fail, which then replaces the run's exit code.
+      if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" config maintenance.auto false &&
+        git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
+        echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
+          "scratch repository of its own"
         exit 1
       fi
     fi
-    copy=$(mktemp)
-    trap 'rm -f "$copy"' EXIT
-    if ! git -C "$here" show "$sha:$self" >"$copy"; then
+    copy=$scratch/copy
+    if ! git -C "$from" show "$sha:$self" >"$copy"; then
       echo "::error::$label: git could not read $self at the workflow revision $at"
       exit 1
     fi

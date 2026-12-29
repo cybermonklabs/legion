@@ -10,26 +10,16 @@ import (
 	"time"
 )
 
-// read.go is everything this reading takes out of the database, and the shape it keeps it in.
-// Four tables hold what R6's words are written over: `issues` is each issue with its parent and
-// its close, `events` is what Dispatch recorded of an issue, `handoffs` is each phase handed on,
-// and `legion_observations` is what Dispatch's Legion state intake recorded of the daemon, from
-// its state events and its whole reads. The reading reads them itself, with statements of its
-// own, so a fault in another reader's statements cannot reach it.
-
-// mark is one value as of one moment: a status an event carried, or a field the intake recorded.
 type mark struct {
 	at    time.Time
 	value string
 }
 
-// handoff is one phase handed on: the word the handoff names and when it was recorded.
 type handoff struct {
 	phase string
 	at    time.Time
 }
 
-// issue is one issue of the project with everything the rules read of it.
 type issue struct {
 	key     string
 	parent  string
@@ -37,60 +27,37 @@ type issue struct {
 	created time.Time
 	closed  *time.Time
 
-	// firstRoleEvent is the first event each Legion role wrote on this issue, by role: an event
-	// of a session titled `Legion <role> · <this issue's key>`. It and handoffs are the issue's
-	// Legion phase work.
 	firstRoleEvent map[string]time.Time
 	handoffs       []handoff
 
-	// statusMarks is every status the issue's own `issue.*` events carried, oldest first: its
-	// status writes.
 	statusMarks []mark
-	// observed is what the intake recorded of each field, oldest first within a field.
-	observed map[string][]mark
-	// askTurns is the stretches an ask opened on this issue by a Legion session of its tree
-	// stood on a person's turn.
-	askTurns []span
+	observed    map[string][]mark
+	askTurns    []span
 
-	// tree is the tree root the daemon named for the issue, empty where it named none, and
-	// reported is whether the daemon reports the issue at all.
 	tree     string
 	reported bool
 }
 
-// worked is whether the issue has Legion phase work: a Legion role wrote on it, or a phase of it
-// was handed on.
 func (i *issue) worked() bool {
 	return len(i.firstRoleEvent) > 0 || len(i.handoffs) > 0
 }
 
-// filing is one issue a Legion session created: the issue, when, the parent its `issue.created`
-// event gave it, and the title of the session that created it.
 type filing struct {
 	key, parent string
 	at          time.Time
 	filer       sessionTitle
 }
 
-// population is every issue of the project with the facts the rules read of it, and the filings
-// its Legion sessions made.
 type population struct {
-	project string
-	window  Window
-	issues  map[string]*issue
-	// keys is every issue of the project in key order, so a pass over the population is the same
-	// pass every time.
-	keys []string
-	// asks is every ask turn the read found, before the tree test picked the ones that count for
-	// the issue the ask was opened on (keepTreeAsks).
-	asks    []askTurn
-	filings []filing
-	// firstClaim and firstSlot are the moments of the project's first `claim.<role>` and first
-	// `slot` observation, nil where it has none.
+	project               string
+	window                Window
+	issues                map[string]*issue
+	keys                  []string
+	asks                  []askTurn
+	filings               []filing
 	firstClaim, firstSlot *time.Time
 }
 
-// readPopulation reads the project's issues and everything the rules measure them with.
 func readPopulation(ctx context.Context, db Querier, project string, window Window) (*population, error) {
 	held := &population{project: project, window: window, issues: map[string]*issue{}}
 	for _, read := range []func(context.Context, Querier) error{
@@ -103,9 +70,6 @@ func readPopulation(ctx context.Context, db Querier, project string, window Wind
 	return held, nil
 }
 
-// readIssues reads every issue of the project: its parent link, its status, when it was created
-// and when it closed. The whole project and not a window of it: a tree and a root's children are
-// the project's, whatever window a measure counts.
 func (p *population) readIssues(ctx context.Context, db Querier) error {
 	rows, err := db.Query(ctx, `
 		select key, coalesce(parent_key, ''), status, created_at, closed_at
@@ -132,17 +96,11 @@ func (p *population) readIssues(ctx context.Context, db Querier) error {
 	return nil
 }
 
-// eventRow is one row of the event read: what it was, who wrote it, and the payload fields the
-// rules read.
 type eventRow struct {
 	key, kind, actorKind, session, status, ask string
 	at                                         time.Time
 }
 
-// readEvents reads every event of the project's issues and takes from it the three things the
-// rules read of the event log: the first event of each Legion role on each issue, the statuses the
-// issues passed through, and the asks that stood on a person's turn. One pass, by the moment of
-// the event and by the row's own id where two events share a moment.
 func (p *population) readEvents(ctx context.Context, db Querier) error {
 	rows, err := db.Query(ctx, `
 		select e.issue_key, e.created_at, e.type, coalesce(e.actor->>'kind', ''),
@@ -183,10 +141,6 @@ func (p *population) readEvents(ctx context.Context, db Querier) error {
 	return nil
 }
 
-// readTitles is the title each of the sessions goes by: "a session, by its session id, has a
-// title `Legion <role> · <KEY>` anywhere in Dispatch's events", so the newest title that session
-// stamped on anything it wrote, whatever issue it wrote it on. A session that stamped none has
-// none.
 func readTitles(ctx context.Context, db Querier, sessions map[string]bool) (map[string]string, error) {
 	named := slices.Sorted(maps.Keys(sessions))
 	titles := make(map[string]string, len(named))
@@ -217,9 +171,6 @@ func readTitles(ctx context.Context, db Querier, sessions map[string]bool) (map[
 	return titles, nil
 }
 
-// takeRoleEvents keeps, for each issue, the first event each Legion role wrote on that same
-// issue: "an event on an issue by a Legion session of another issue is not a worker event of that
-// issue", so a root's architect filing a child wrote on the child without working it.
 func (p *population) takeRoleEvents(read []eventRow, titles map[string]string) {
 	for _, one := range read {
 		if one.actorKind != "session" {
@@ -236,9 +187,6 @@ func (p *population) takeRoleEvents(read []eventRow, titles map[string]string) {
 	}
 }
 
-// takeStatusMarks keeps every status write of the issues, oldest first: the status an `issue.*`
-// event carried. They say when an issue sat parked and, for an issue the intake never observed,
-// which phase it was in.
 func (p *population) takeStatusMarks(read []eventRow) {
 	for _, one := range read {
 		if !strings.HasPrefix(one.kind, "issue.") || one.status == "" {
@@ -249,24 +197,16 @@ func (p *population) takeStatusMarks(read []eventRow) {
 	}
 }
 
-// askOpenings and askClosings are the events that put an ask on a person's turn and the events
-// that take it back: "`ask.opened` or `ask.handed_back`, until `ask.answered`, `ask.resolved`".
 var (
 	askOpenings = []string{"ask.opened", "ask.handed_back"}
 	askClosings = []string{"ask.answered", "ask.resolved"}
 )
 
-// askTurn is one stretch an ask stood on a person's turn: the issue it was opened on, the issue
-// the opening session's title named, and the stretch itself.
 type askTurn struct {
 	on, by  string
 	stretch span
 }
 
-// takeAskTurns turns the ask events into the stretches each ask stood on a person's turn: from
-// the moment a Legion session opened it or handed it back, to the answer or the resolution that
-// took it back, and to the issue's own end where neither came. Whether a turn counts for the
-// issue it was opened on needs the trees, so the tree test runs later (keepTreeAsks).
 func (p *population) takeAskTurns(read []eventRow, titles map[string]string) {
 	open := map[string]askTurn{}
 	for _, one := range read {
@@ -299,7 +239,6 @@ func (p *population) takeAskTurns(read []eventRow, titles map[string]string) {
 	}
 }
 
-// readHandoffs reads every phase handed on, oldest first.
 func (p *population) readHandoffs(ctx context.Context, db Querier) error {
 	rows, err := db.Query(ctx, `
 		select h.issue_key, h.phase, h.created_at
@@ -328,17 +267,6 @@ func (p *population) readHandoffs(ctx context.Context, db Querier) error {
 	return nil
 }
 
-// readObservations reads what the intake recorded of the project's issues, oldest first
-// within each field: the phase of each issue, the slot it held, each role's claim and the wait the
-// daemon reported, with which issues the daemon reports at all and the tree root it last named
-// for each. It reads too the moments of the project's first claim and first slot observation,
-// over every row of the project, which is where idle time and slot wait begin to have data.
-//
-// The daemon reports an issue that is in its state or that Dispatch observed a phase of
-// (dispatch://INFRA-1077's spec, "The top issue of a tree", as the base reads it since
-// 2eed8f979e): one of its fields still holds a value at its newest mark, or it has a `phase` mark
-// at all. An issue that left the daemon's state has every field written `null`, so it stays
-// reported only through a phase Dispatch once observed.
 func (p *population) readObservations(ctx context.Context, db Querier) error {
 	if err := db.QueryRow(ctx, `
 		select min(observed_at) filter (where field like 'claim.%'),
@@ -382,8 +310,6 @@ func (p *population) readObservations(ctx context.Context, db Querier) error {
 	return nil
 }
 
-// reportedByObservations is whether the daemon reports an issue whose marks, oldest first within
-// each field, are observed: it has a `phase` mark, or a field whose newest mark holds a value.
 func reportedByObservations(observed map[string][]mark) bool {
 	if len(observed[fieldPhase]) > 0 {
 		return true
@@ -396,10 +322,6 @@ func reportedByObservations(observed map[string][]mark) bool {
 	return false
 }
 
-// readFilings reads every issue a Legion session of the project created, in whichever project
-// the issue lives: the `issue.created` event of each issue whose actor is a session titled
-// `Legion <role> · <an issue of this project>` or `Legion controller · <this project>`, with the
-// parent the event gave the new issue.
 func (p *population) readFilings(ctx context.Context, db Querier) error {
 	rows, err := db.Query(ctx, `
 		select issue_key, created_at, actor->>'id', coalesce(payload->>'parent', '')
@@ -451,8 +373,6 @@ func (p *population) readFilings(ctx context.Context, db Querier) error {
 	return nil
 }
 
-// end is where an issue's time stops: its close, or the end of the window for one still open
-// ("An issue that has not closed ... runs to the end of the window").
 func (p *population) end(key string) time.Time {
 	if held := p.issues[key]; held != nil && held.closed != nil {
 		return *held.closed
@@ -460,8 +380,6 @@ func (p *population) end(key string) time.Time {
 	return p.window.To
 }
 
-// jsonString is the string a recorded value holds, and "" for a null, a number or a value of any
-// other shape: the intake writes each field as JSON.
 func jsonString(value string) string {
 	var held string
 	if err := json.Unmarshal([]byte(value), &held); err != nil {
@@ -470,8 +388,6 @@ func jsonString(value string) string {
 	return held
 }
 
-// sessionTitle is what a session's title says it is: the role it works and the issue it works, or
-// that it is the controller of the project it names.
 type sessionTitle struct {
 	role       string
 	issue      string
@@ -479,13 +395,8 @@ type sessionTitle struct {
 	controller bool
 }
 
-// legionRoles are the six worker types a Legion session can name, which is what makes a title a
-// role's title.
 var legionRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
-// parseSessionTitle reads a session's title as Legion writes it: `Legion <role> · <KEY>` for a
-// role working an issue, and `Legion controller · <PROJECT>` for a project's controller. A title
-// of another shape, or one naming a role Legion does not run, is no Legion session.
 func parseSessionTitle(title string) (sessionTitle, bool) {
 	rest, isLegion := strings.CutPrefix(strings.TrimSpace(title), "Legion ")
 	if !isLegion {

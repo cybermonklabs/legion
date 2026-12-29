@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// sortedParts is one series' days as the stored figures' fold holds them: each day's samples
-// sorted.
 func sortedParts(series string, days [][]float64) []DayPart {
 	parts := make([]DayPart, len(days))
 	for index, samples := range days {
@@ -22,7 +20,6 @@ func sortedParts(series string, days [][]float64) []DayPart {
 	return parts
 }
 
-// mergedOf is every sample of days merged and sorted, as a read of the rows folds them.
 func mergedOf(days [][]float64) []float64 {
 	var merged []float64
 	for _, samples := range days {
@@ -32,11 +29,6 @@ func mergedOf(days [][]float64) []float64 {
 	return merged
 }
 
-// TestASelectedRankIsTheSortsRankBitForBit: over day lists of every shape a series' days take (one
-// sample, none, many, repeated values, values that differ in their last bit, negatives, zeros and
-// very large and very small magnitudes), every rank selected across the days' sorted lists, the
-// largest and each quantile a fold reads are the merge and sort's, bit for bit, as the stored
-// figures' fold needs them to be (SortedSamples).
 func TestASelectedRankIsTheSortsRankBitForBit(t *testing.T) {
 	random := rand.New(rand.NewPCG(7, 11))
 	value := func() float64 {
@@ -71,8 +63,6 @@ func TestASelectedRankIsTheSortsRankBitForBit(t *testing.T) {
 		if len(merged) == 0 {
 			continue
 		}
-		// Every rank of a merge of up to 100 samples; of a longer one, its two ends and 100 ranks
-		// at random.
 		ranks := []int{0, len(merged) - 1}
 		for k := range min(len(merged), 100) {
 			if len(merged) > 100 {
@@ -96,10 +86,7 @@ func TestASelectedRankIsTheSortsRankBitForBit(t *testing.T) {
 	}
 }
 
-// TestAPartNotSortedMergesEveryPart: a fold of parts one of which holds its samples in the order
-// they were stored, as a part read for a request does, merges and sorts every part's samples,
-// whatever the others hold; so does one whose sorted list holds a -0 or a NaN, which is no list a
-// sort holds bit for bit (SortableSamples), since a -0 beside a 0 may sort to either side of it.
+// If this test fails because it is brittle, delete it.
 func TestAPartNotSortedMergesEveryPart(t *testing.T) {
 	days := [][]float64{{3, 1}, {2, 5}, {4}}
 	parts := sortedParts("minutes", days)
@@ -131,16 +118,10 @@ func TestAPartNotSortedMergesEveryPart(t *testing.T) {
 	}
 }
 
-// sameBits reports whether got and want are one float, bit for bit.
 func sameBits(got, want float64) bool {
 	return math.Float64bits(got) == math.Float64bits(want)
 }
 
-// expectRanksOf checks every pair of adjacent ranks of lists, each sorted ascending and holding no
-// -0 and no NaN, and each quantile of ps and of the middle of each pair, against the sorted merge
-// of the lists, bit for bit: selected across the lists (SortedSamples' lists, adjacent and
-// Quantile) and read by index from the merge (its merged form). It answers how many pairs it
-// checked.
 func expectRanksOf(t *testing.T, what string, lists [][]float64, ps []float64) int {
 	t.Helper()
 	merged := mergedOf(lists)
@@ -162,13 +143,7 @@ func expectRanksOf(t *testing.T, what string, lists [][]float64, ps []float64) i
 	return max(len(merged)-1, 0)
 }
 
-// TestTwoAdjacentRanksSelectedAreTheSortsBitForBit: over thousands of sets of sorted lists, drawn
-// from a few values each so that equal values run within and across lists (repeated values, values
-// that differ in their last bit, negatives, zeros, infinities and very large and very small
-// magnitudes), of single-element lists and longer ones, some sitting wholly above others, every
-// pair of adjacent ranks one selection answers (adjacent, kth) is the sorted merge's, bit for bit,
-// and so is every quantile read through it. The test prints its seed, and MEASURES_RANKS_SEED draws
-// the same lists again.
+// If this test fails because it is brittle, delete it.
 func TestTwoAdjacentRanksSelectedAreTheSortsBitForBit(t *testing.T) {
 	seed := rand.Uint64()
 	if given := os.Getenv("MEASURES_RANKS_SEED"); given != "" {
@@ -212,7 +187,6 @@ func TestTwoAdjacentRanksSelectedAreTheSortsBitForBit(t *testing.T) {
 			if random.IntN(3) > 0 {
 				length += random.IntN(40)
 			}
-			// Each list draws from a window of the pool, so some sit wholly above others.
 			from := random.IntN(len(pool))
 			window := pool[from : from+1+random.IntN(len(pool)-from)]
 			list := make([]float64, length)
@@ -227,13 +201,6 @@ func TestTwoAdjacentRanksSelectedAreTheSortsBitForBit(t *testing.T) {
 	t.Logf("%d sets of lists: %d pairs of adjacent ranks selected, each the sort's, bit for bit", sets, pairs)
 }
 
-// TestTheQuantileEdgesSelectedAreTheSortsBitForBit: the shapes where the rank after a selected one
-// is read otherwise than the rank itself, each pair of adjacent ranks and each quantile, through
-// Quantile and the two-rank selection both, the sorted merge's bit for bit: ties at rank k and
-// k+1; several copies of the pivot, rank k+1 inside their run (the pivot again) and just past it
-// (the smallest value above it in all of the lists); even and odd counts; one sample and two; one
-// list and many; a list whose values all sit above the pivot, some beyond its window; and values
-// that differ in their last bit.
 func TestTheQuantileEdgesSelectedAreTheSortsBitForBit(t *testing.T) {
 	one, many := []float64{1}, make([][]float64, 20)
 	for index := range many {
@@ -261,8 +228,7 @@ func TestTheQuantileEdgesSelectedAreTheSortsBitForBit(t *testing.T) {
 	}
 }
 
-// TestASelectionAllocatesOnce: one selection of two ranks across lists, a fortnight of days' each,
-// makes one allocation, the slice of the lists' windows (kth).
+// If this test fails because it is brittle, delete it.
 func TestASelectionAllocatesOnce(t *testing.T) {
 	lists := make([][]float64, 14)
 	for index := range lists {
@@ -274,11 +240,6 @@ func TestASelectionAllocatesOnce(t *testing.T) {
 	}
 }
 
-// TestQuantileDoesNotOverflowFiniteExtremesOrEqualInfinities: interpolating across finite samples
-// whose difference overflows float64, across equal infinities, or at an exact rank beside an
-// infinity never produces a spurious NaN or ±Inf, through Quantile and through SortedSamples.Quantile
-// over lists and over the merged list; and the figure between two finite extremes stays between
-// them.
 func TestQuantileDoesNotOverflowFiniteExtremesOrEqualInfinities(t *testing.T) {
 	cases := []struct {
 		name  string

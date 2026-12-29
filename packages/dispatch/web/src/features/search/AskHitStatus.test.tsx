@@ -18,10 +18,6 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-// A hit's `Chose …` draws each label from the tree the hit carries beside it, at the label's own
-// index (`search-ask-chosen-options`), and parses nothing: the trees here read `Bronze` and
-// `Iron` where the labels' markdown says `Brass` and `Steel`, so a line that parsed its labels,
-// or took one label's tree for another, would show other words.
 test("an ask hit's chosen options are drawn from the trees of their labels", async () => {
   const ask = {
     answer: {
@@ -46,23 +42,19 @@ test("an ask hit's chosen options are drawn from the trees of their labels", asy
   }
 });
 
-/** A paragraph of words `length` characters long, for an answer whose head the cut ends in. */
 function wordsParagraph(length: number): DisplayTree {
   const text = "word ".repeat(Math.ceil(length / 5)).slice(0, length);
   return { content: [{ text, type: "text" }], type: "paragraph" };
 }
 
-/** A document holding `blocks`, each a run of top-level blocks, one run after another. */
 function documentOf(...blocks: DisplayTree[][]): DisplayTree {
   return { content: blocks.flat(), type: "doc" };
 }
 
-/** The top-level blocks of the tree pmdoc's generator recorded for the file `name`. */
 function blocksOf(name: string): DisplayTree[] {
   return formTree(name).content as DisplayTree[];
 }
 
-/** The markup of the first preview under `container`, once it holds any text. */
 function previewMarkup(container: HTMLElement): Promise<string> {
   return waitFor(() => {
     const found = container.querySelector("[data-markdown-preview]");
@@ -71,8 +63,6 @@ function previewMarkup(container: HTMLElement): Promise<string> {
   });
 }
 
-/** What an answered ask hit whose answer reads `whole` draws as the start of its answer, and
- *  whether `whole` reads as it did before. */
 async function answerPreview(whole: DisplayTree): Promise<{ html: string; kept: boolean }> {
   const before = structuredClone(whole);
   const answer = {
@@ -96,8 +86,6 @@ async function answerPreview(whole: DisplayTree): Promise<{ html: string; kept: 
   }
 }
 
-/** What a preview draws of `tree`, the reference of a row: as a whole text, or as a cut whose
- *  scope names no comment. */
 async function referencePreview(tree: DisplayTree, cut: boolean): Promise<string> {
   const view = render(
     <MemoryRouter>
@@ -116,9 +104,6 @@ async function referencePreview(tree: DisplayTree, cut: boolean): Promise<string
   }
 }
 
-// The start of an answer is a cut of its text (`treeHead`), which can drop the task around a
-// comment or the words after it. So the hit classifies the whole answer, and hides only those of
-// the form's comments that the head still holds (`useAnswerHeadScope`).
 test("an ask hit's answer of the task form draws the task with its comment hidden", async () => {
   const whole = formTree("task-form-checked-heading");
   expect(treeHead(whole, ANSWER_PREVIEW_CHARS)).toBe(whole);
@@ -129,9 +114,6 @@ test("an ask hit's answer of the task form draws the task with its comment hidde
 });
 
 test("an ask hit's answer whose head keeps a comment and cuts the words after it draws the comment", async () => {
-  // A paragraph that fills the head but one character, then `- [x] <!-- --> AFTER`: the head keeps
-  // the comment alone in the task's paragraph and drops ` AFTER`, so the head looks like the form,
-  // and the whole answer says it is not.
   const whole = documentOf(
     [wordsParagraph(ANSWER_PREVIEW_CHARS - 1)],
     blocksOf("inline-drawing-after-checked")
@@ -149,8 +131,6 @@ test("an ask hit's answer whose head keeps a comment and cuts the words after it
 });
 
 test("an ask hit's answer hides the form's comment its head keeps, and draws nothing of one the head cuts out", async () => {
-  // The form's task, a paragraph that ends the head, and the form's task again: the whole answer
-  // holds two of the form's comments, and the head the first alone.
   const whole = documentOf(
     blocksOf("task-form-checked-heading"),
     [wordsParagraph(ANSWER_PREVIEW_CHARS + 40)],

@@ -12,23 +12,13 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// appDrain is the app pod's drain as rendered: its terminationGracePeriodSeconds, and the seconds
-// its envoy-dispatch container's preStop hook sleeps before the kubelet signals it.
 func appDrain(t *testing.T, m *pulumitest.Mocks) (grace, wait float64) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, "example-dispatch")
 	return template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64), preStopSeconds(t, podContainer(t, template, "envoy-dispatch"))
 }
 
-// The app pod's preStop wait and its grace period are preStopSeconds and
-// terminationGracePeriodSeconds, 5 and 35 seconds when unset. The kubelet spends the wait and then
-// the server's 30-second shutdown inside the one grace period, so a grace period of exactly the
-// wait plus 30 is taken, and one second less is refused, set or not, naming
-// terminationGracePeriodSeconds; a wait under 1 second is refused, and so is one that overflows
-// once those 30 seconds are added, which would wrap below every grace period. Each refusal comes
-// before anything registers. The listener's and the front door's pods keep their own drain
-// whatever the two inputs hold, and the apply's wait for the app's Deployment follows the grace
-// period it renders (requireAppAwaitCoversItsStart).
+// If this test fails because it is brittle, delete it.
 func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 	t.Parallel()
 	drain := func(preStop, grace *int) func() *gcp.DispatchArgs {

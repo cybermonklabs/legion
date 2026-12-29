@@ -5,8 +5,7 @@ import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// @pr: The progress surface's only row: the spec's task list and the children count, on the issue page, the list and the board.
-test("an issue shows its spec's task list and its children counted, on its page, in the list and on the board @pr", async ({
+test("an issue shows its spec's task list and its children counted, on its page, in the list and on the board", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -20,7 +19,6 @@ test("an issue shows its spec's task list and its children counted, on its page,
   await patchIssue(first.key, { status: "done" });
   const plain = await createIssue({ project: "CORE", spec: "Just prose.\n", title: "Plain" });
 
-  // The API, before any screen: the contract the check-in collector reads.
   const read = await getIssue(root.key);
   expect(read.progress).toEqual({
     tasks: { done: 2, total: 4 },
@@ -67,7 +65,6 @@ test("an issue shows its spec's task list and its children counted, on its page,
     await expect(plainRow.getByTestId("issue-progress-tasks")).toHaveCount(0);
     await shot("list");
 
-    // The board is one toggle away from the list this row is already on.
     await page.getByRole("button", { name: "Board" }).click();
     const rootCard = page.getByRole("article", { name: `${root.key} Tracked work` });
     await expect(rootCard.getByTestId("issue-progress-tasks")).toHaveText("2/4 tasks");

@@ -1,11 +1,5 @@
 //go:build !unix
 
-// packages/envoy/cmd/cipher/machinecache_lock_other.go
-//
-// The machine cache pairs its key.pem and enrollment, and orders the writers of its audience, under
-// a flock (machinecache_lock_unix.go). Where there is no flock the machine source refuses rather
-// than keep state two commands could split between them; this client is released for Linux and
-// macOS alone.
 package main
 
 import "errors"

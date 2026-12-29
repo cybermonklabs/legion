@@ -4,16 +4,20 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
-import { REQUEST_DEADLINE_MS } from "./client";
+import { userOnFakeClock } from "../__tests__/user";
+import { holdHandOff, pressOfWrite } from "../components/focus-place";
+import { heldPress } from "../components/held-press";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { ApiError, REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";
 
-/** What `answer` holds so far: its value once it has settled, else `"waiting"`. */
 function watch<T>(answer: Promise<T>): () => T | "waiting" {
   let value: T | "waiting" = "waiting";
   void answer.then((settled) => {
@@ -22,8 +26,6 @@ function watch<T>(answer: Promise<T>): () => T | "waiting" {
   return () => value;
 }
 
-// A read that settles before the bound is all the hold waits for: it answers at once, with no
-// reason, and the clock need not move.
 test("a read that settles before the bound ends the wait at once with no reason", async () => {
   await onFakeClock(async () => {
     const read = Promise.withResolvers<void>();
@@ -37,7 +39,6 @@ test("a read that settles before the bound ends the wait at once with no reason"
   });
 });
 
-// A read that fails settles the wait too: the page shows that failure its own way.
 test("a read that fails ends the wait at once with no reason", async () => {
   await onFakeClock(async () => {
     const read = Promise.withResolvers<void>();
@@ -48,10 +49,6 @@ test("a read that fails ends the wait at once with no reason", async () => {
   });
 });
 
-/** Runs `body` on the fake clock with a client of its own whose issues list an observer reads,
- *  once that read has settled and the browser has gone offline. The client is cleared before the
- *  browser comes back online, so a read still paused goes with it and starts no request after the
- *  test. */
 async function onOfflineIssues(
   body: (queryClient: DispatchQueryClient) => Promise<void>
 ): Promise<void> {
@@ -76,19 +73,12 @@ async function onOfflineIssues(
   }
 }
 
-/** Asks for the issues list again while the browser is offline, as the live feed does before a
- *  write's own read, and waits until the network has paused that fetch. */
 async function pauseIssuesRead(queryClient: DispatchQueryClient): Promise<void> {
   void queryClient.invalidateQueries({ queryKey: ["issues"] });
   await settle();
   expect(queryClient.getQueryState(["issues"])?.fetchStatus).toBe("paused");
 }
 
-// `DispatchQueryClient` answers an invalidation of an idle query with the query's own fetch, which
-// TanStack pauses while the browser is offline: that fetch does not settle until the network
-// returns, and no request deadline runs while it is paused. The bound is the wait's own timer, so
-// the wait ends at the request deadline (`REQUEST_DEADLINE_MS`) all the same, and says the network
-// is why.
 test("an invalidation paused offline is let go at the request deadline, saying Dispatch could not be reached", async () => {
   await onOfflineIssues(async (queryClient) => {
     const invalidation = queryClient.invalidateQueries({ queryKey: ["issues"] });
@@ -109,16 +99,9 @@ test("an invalidation paused offline is let go at the request deadline, saying D
   });
 });
 
-// A query whose own fetch the network has already paused is read again no sooner for a caller
-// that waits on it (`waitingForPausedReads`): the invalidation after a write is answered when
-// that fetch is, as for a query that was idle, so a hold through it waits out its bound rather
-// than ending at once. The project List's offline Take out of epic ended its hold about 0.3 s
-// after the press where the list's read was already paused, and the bar went with nothing said
-// (INFRA-3135, round 24).
 test("a read waiting on a paused fetch is let go at the request deadline, not at once", async () => {
   await onOfflineIssues(async (queryClient) => {
     await pauseIssuesRead(queryClient);
-    // The action's own read of the list, asked while that fetch is still paused.
     const invalidation = waitingForPausedReads(queryClient, () =>
       queryClient.invalidateQueries({ queryKey: ["issues"] })
     );
@@ -131,9 +114,6 @@ test("a read waiting on a paused fetch is let go at the request deadline, not at
   });
 });
 
-// Every other caller keeps TanStack's own answer for a query whose fetch is already paused: the
-// invalidation resolves at once, so a hold with no bound of its own does not wait on that fetch.
-// Only the call that asks waits (`waitingForPausedReads`).
 test("an invalidation that does not ask to wait resolves at once for a query whose fetch is paused", async () => {
   await onOfflineIssues(async (queryClient) => {
     await pauseIssuesRead(queryClient);
@@ -143,8 +123,6 @@ test("an invalidation that does not ask to wait resolves at once for a query who
   });
 });
 
-// Online, a read can still be out at the bound - a Dispatch slow to answer, a read retried - and
-// the wait ends there too, in the words of a read that timed out.
 test("a read still out online at the bound is let go, saying Dispatch did not answer in time", async () => {
   await onFakeClock(async () => {
     const answer = watch(readWithinBound(Promise.withResolvers<void>().promise));
@@ -153,17 +131,12 @@ test("a read still out online at the bound is let go, saying Dispatch did not an
   });
 });
 
-/** The read the hooks below hold through, by its query key. */
 const ISSUES = ["issues"];
 
-/** What draws a hook under `client`, whose holds through reads are the row's own: every hook a
- *  row draws with one wrapper reads the same holds, as every caller in one app does. */
 function under(client = new QueryClient()): (props: { children: ReactNode }) => ReactNode {
   return ({ children }) => createElement(QueryClientProvider, { client }, children);
 }
 
-// The hook keeps why the read of a hold that ran out has not settled, for the page to show, and
-// lets it go once that read settles. A hold whose read settles in time leaves nothing to show.
 test("useReadBound shows why a hold's read has not settled until that read settles", async () => {
   const online = onlineManager.isOnline();
   jest.useFakeTimers();
@@ -172,7 +145,6 @@ test("useReadBound shows why a hold's read has not settled until that read settl
     onlineManager.setOnline(false);
     const read = Promise.withResolvers<void>();
     let held = true;
-    // No press of the reader's made the writes these holds are over (`null`).
     act(() => {
       void hook.result.current[1](read.promise, null).then(() => {
         held = false;
@@ -199,7 +171,6 @@ test("useReadBound shows why a hold's read has not settled until that read settl
         quick = false;
       });
     });
-    // The hold's end is drawn, inside `act`: the hook reads it from the query client's holds.
     await act(settle);
     expect({ quick, unsettled: hook.result.current[0] }).toEqual({
       quick: false,
@@ -212,17 +183,12 @@ test("useReadBound shows why a hold's read has not settled until that read settl
   }
 });
 
-/** Why a read still out online at the bound has not settled, as `readWithinBound` says it. */
 const NOT_ANSWERED = `Dispatch did not answer within ${REQUEST_DEADLINE_MS / 1000} seconds`;
 
-// The page shows why the latest hold's read has not settled, and nothing of an earlier hold's: a
-// later hold forgets the earlier reason as it begins, though the earlier read never settles, and
-// its own read answering in time leaves nothing to show.
 test("useReadBound forgets an earlier hold's reason as a later hold begins", async () => {
   jest.useFakeTimers();
   const hook = renderHook(() => useReadBound(ISSUES), { wrapper: under() });
   try {
-    // No press of the reader's made the writes these holds are over (`null`).
     act(() => {
       void hook.result.current[1](Promise.withResolvers<void>().promise, null);
     });
@@ -253,10 +219,6 @@ test("useReadBound forgets an earlier hold's reason as a later hold begins", asy
   }
 });
 
-// An earlier hold whose bound ends after a later hold began puts no reason back: what is shown is
-// the later hold's alone - nothing while its read is still within its own bound, why it has not
-// settled once that bound ends, which the earlier read settling late leaves in place, and nothing
-// once its own read settles.
 test("useReadBound keeps the later hold's state when an earlier hold's bound ends after it began", async () => {
   jest.useFakeTimers();
   const hook = renderHook(() => useReadBound(ISSUES), { wrapper: under() });
@@ -290,9 +252,6 @@ test("useReadBound keeps the later hold's state when an earlier hold's bound end
   }
 });
 
-// An earlier hold whose bound ended before a later hold began still waits for its read to settle:
-// that read settling once the later hold's bound has ended takes nothing away, and the later
-// hold's reason goes only once the later read settles.
 test("useReadBound keeps the later hold's reason when an earlier hold's read settles after it", async () => {
   jest.useFakeTimers();
   const hook = renderHook(() => useReadBound(ISSUES), { wrapper: under() });
@@ -322,10 +281,6 @@ test("useReadBound keeps the later hold's reason when an earlier hold's read set
   }
 });
 
-// Every caller of one read draws its one hold: a hold one caller takes is the other's too, and the
-// next hold, whichever caller takes it, forgets why the earlier read had not settled for both,
-// though that read never settles. A hold of another read is that read's alone, and keeps its
-// reason through both.
 test("every caller of one read shows that read's one hold, and a hold of another read changes none of it", async () => {
   jest.useFakeTimers();
   const wrapper = under();
@@ -369,9 +324,6 @@ test("every caller of one read shows that read's one hold, and a hold of another
   }
 });
 
-// A caller drawn again while its read is out - its card's view closed and opened, its tab left
-// and opened again - finds why the read has not settled, once the bound ends the hold the caller
-// drawn before it took, until the read settles.
 test("a caller drawn again while its read is out finds why the read has not settled, until it settles", async () => {
   jest.useFakeTimers();
   const wrapper = under();
@@ -395,11 +347,6 @@ test("a caller drawn again while its read is out finds why the read has not sett
   }
 });
 
-// A list's one hold (`useListReadBound`) says why the latest read has not settled for the row
-// whose press made it and for no other: another row's press forgets it as its hold begins, though
-// that earlier read never settles, and the reason of its own read is said for that row alone.
-// Each row of the list may draw the hook itself, as each expired credential request does: every
-// row reads the list's one hold.
 test("useListReadBound says why the latest read has not settled for the row whose press made it alone", async () => {
   jest.useFakeTimers();
   const wrapper = under();
@@ -434,4 +381,52 @@ test("useListReadBound says why the latest read has not settled for the row whos
     secondRow.unmount();
     realClock();
   }
+});
+
+test("a hold whose read got no answer lets its control go, and its press hands the focus on at the next answer", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    let answer: () => Promise<string> = () => Promise.reject(new ApiError(503, { error: "down" }));
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["rows"], "before");
+    function Rows(): ReactNode {
+      const rows = useQuery({
+        queryFn: () => answer(),
+        queryKey: ["rows"],
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      const [, holdThrough] = useReadBound(["rows"]);
+      const move = heldPress(false, () => {
+        const press = pressOfWrite();
+        const held = holdHandOff(press);
+        void Promise.resolve().then(async () => {
+          await holdThrough(client.invalidateQueries({ queryKey: ["rows"] }), press);
+          held();
+        });
+      });
+      const row = createElement("button", { key: "move", type: "button", ...move }, "Move");
+      const next = createElement("button", { key: "next", type: "button" }, "Next");
+      return createElement("main", null, rows.data === "after" ? [next] : [row, next]);
+    }
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(createElement(QueryClientProvider, { client }, createElement(Rows)));
+    try {
+      const move = view.getByRole("button", { name: "Move" });
+      act(() => move.focus());
+      await user.keyboard("{Enter}");
+      await tick(90_000, 5_000);
+      expect(client.getQueryState(["rows"])?.status).toBe("error");
+      expect(move).toHaveFocus();
+
+      answer = async () => "after";
+      await act(async () => client.invalidateQueries({ queryKey: ["rows"] }));
+      await tick(1_000, 100);
+      expect(move).not.toBeInTheDocument();
+      expect(view.getByRole("button", { name: "Next" })).toHaveFocus();
+    } finally {
+      view.unmount();
+      client.clear();
+      stopFixup();
+    }
+  });
 });

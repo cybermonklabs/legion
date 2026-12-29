@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,10 +22,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// standInToken is the credential every call to the stand-in model presents, which reads none.
 func standInToken(context.Context) (string, error) { return "stand-in", nil }
 
-// chatModel is a model group of kind azure at url: a Chat Completions deployment.
 func chatModel(url, deployment string) Model {
 	return Model{
 		Model:   agentloop.Model{Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: url, Token: standInToken}, ID: deployment, Effort: "off"},
@@ -31,7 +31,6 @@ func chatModel(url, deployment string) Model {
 	}
 }
 
-// anthropicModel is a model group of kind anthropic at url: an Anthropic Messages service.
 func anthropicModel(url, id string) Model {
 	return Model{
 		Model:   agentloop.Model{Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: url, Token: standInToken}, ID: id, Effort: "off"},
@@ -39,7 +38,6 @@ func anthropicModel(url, id string) Model {
 	}
 }
 
-// asJSON is v as the JSON text a stand-in model answers with.
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
 	encoded, err := json.Marshal(v)
@@ -49,15 +47,74 @@ func asJSON(t *testing.T, v any) string {
 	return string(encoded)
 }
 
-// The markers of the prompts' own text, by which a stand-in's rule tells the calls apart.
+func sentSchema(t *testing.T, request modeltest.Request) json.RawMessage {
+	t.Helper()
+	var body struct {
+		OutputConfig struct {
+			Format struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"format"`
+		} `json:"output_config"`
+		ResponseFormat struct {
+			JSONSchema struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"json_schema"`
+		} `json:"response_format"`
+	}
+	if err := json.Unmarshal(request.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if request.Protocol == modeltest.Anthropic {
+		return body.OutputConfig.Format.Schema
+	}
+	return body.ResponseFormat.JSONSchema.Schema
+}
+
+func propertyOrder(t *testing.T, schema json.RawMessage, path ...string) []string {
+	t.Helper()
+	for _, step := range path {
+		var node struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Items      json.RawMessage            `json:"items"`
+		}
+		if err := json.Unmarshal(schema, &node); err != nil {
+			t.Fatalf("%s: %v", schema, err)
+		}
+		if step == "items" {
+			schema = node.Items
+		} else {
+			schema = node.Properties[step]
+		}
+	}
+	var object struct {
+		Properties json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &object); err != nil {
+		t.Fatalf("%s: %v", schema, err)
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(object.Properties))
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '{' {
+		t.Fatalf("the schema %s has no object of properties: %v", schema, err)
+	}
+	var names []string
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name.String())
+		if err := decoder.SkipValue(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return names
+}
+
 const (
 	rewriteMarker = "You write a text again for its reader."
 	defineMarker  = "You define words for a reader."
 )
 
-// askRecord is the record of an ask with two options, a thread, the document it stands in, the
-// issue's decisions document, the writer's texts and the words its reader asked about before. Its
-// options carry no id, as the ask's row holds them (AskSubject).
 func askRecord() Record {
 	return Record{
 		Text: Text{
@@ -81,8 +138,6 @@ func askRecord() Record {
 	}
 }
 
-// keptRewrite is a rewrite of askRecord's ask that keeps every rule of what a rewrite keeps, as
-// the schema has a reply write it: options with no id.
 func keptRewrite() Text {
 	return Text{
 		Kind: KindAsk,
@@ -94,9 +149,6 @@ func keptRewrite() Text {
 	}
 }
 
-// servedAs is a proxy in front of the stand-in that answers each reply as served by served: it
-// writes served in place of the model the request named, as an Azure deployment or a gateway
-// alias answers with the model behind it.
 func servedAs(t *testing.T, stand *modeltest.Model, named, served string) string {
 	t.Helper()
 	target, err := url.Parse(stand.URL)

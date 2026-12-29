@@ -12,6 +12,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+  Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
+  The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
@@ -30,19 +32,66 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
-- The address, in the features that `components/one-definition.test.ts` names in `ADDRESS_FEATURES`: `lib/page-address.ts`, so every parameter follows one rule.
+- The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
-  `components/one-definition.test.ts` refuses a page's own, since it would compile, pass its tests and look right.
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
+
+- Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
+
+- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
-  A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
+  A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
+  What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
+  A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so does a `useReadBound` hold (`api/read-bound.ts`).
+  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
+  A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
+  An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
+  A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
+  A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
+  Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
+
+## Layout
+
+1. A component that shows several elements in a row puts them in named groups in a fixed order.
+   Each element belongs to one group.
+
+2. When a row is too narrow, a whole group moves to the next line.
+   Entries may wrap inside a group.
+   Text wraps or truncates inside its element, leaving space for the next element.
+   A truncated element exposes the whole text as its title.
+
+3. A closed list of chips from data shows at most 10 entries and a `+N` control that reveals the rest in place.
+   `web/src/components/CappedGroup.tsx` implements the disclosure and marks the group with `data-layout-group`.
+
+4. Content fits horizontally or truncates with an ellipsis.
+   A code block, a picture, a data table, a board marked `data-layout-scroll="board"` or an issue map marked `data-layout-scroll="map"` may scroll inside its own box.
+
+5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
+   Put each other property in Details as a label and value.
+   Show a property once if it is already visible on the page at every width outside a closed disclosure.
+   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   At narrow widths all properties remain reachable as their groups wrap to the next line.
+
+6. A change in what is shown or where it appears follows a state the reader can see or set.
+   The reader sets the width and opens each disclosure.
+
+## Page design
+
+- Give each screen one primary element and place the surrounding controls after it.
+  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use colour to indicate state.
+
+- Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
+  When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
 
 ## What not to do
 
@@ -55,7 +104,12 @@ Each concern goes through one module (paths under `web/src/`):
 
 `bun run build:web` writes `web/dist`.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
+In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
+The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
+
+The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
+Its script has no build-specific imports or data, so the same worker runs through a rolling release.
 
 ## Where to start
 
@@ -67,7 +121,7 @@ In a rolling release a tab can meet the other build's server, which the suite's 
 
 The notes in `.dispatch/architecture/` at the repository root that describe this package:
 
-- `.dispatch/architecture/dispatch-web.md`: the web app.
+- [`dispatch-web.md`](../../.dispatch/architecture/dispatch-web.md) describes this web app.
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 

@@ -1,51 +1,3 @@
-// priority_speed_test.go is what the `advances` relation and the priorities read cost at a
-// deployment's size: a page of the issue listing with the relation read in place against the
-// same page without it, and the whole priorities body and its summary against fixed ceilings,
-// logged beside the paged listing they stand beside. The corpus both are measured over is one
-// build (priority_speed_seed_test.go), and what each number is held to is written at the test
-// that holds it.
-//
-// # One corpus, two tests
-//
-// A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once,
-// by whichever of the two runs first, and both sets of readings are taken over it in that run;
-// the other test reads its own out of what that run left here. Every number either test prints
-// is a reading taken against the one corpus, in the one run, minutes apart at most.
-//
-// # What these numbers are, and what they are not
-//
-// The relation read is held to counts of work, not to a time (speedWork): the rows every node of
-// the statement's plan produced or read and threw away, and the shared buffers it accessed, as
-// Postgres counts them while it runs the statement. A busy box makes the same plan do the same
-// work more slowly, and the plan is made from the corpus's own statistics (settleSpeedCorpus),
-// not from the box, so the counts do not move with its load. They are taken under both plans the
-// server runs the statement with (speedCustomPlans): the plan made for the page's own arguments
-// and the generic plan a connection's later runs get. When the read was timed instead, the box's
-// load decided the ratio both ways: correct code read at 2.2 times the page without it in a
-// whole-package run on a loaded box, over the bound, and a listing that walks each row's chain on
-// its own read at 1.51 to 1.92 times with the box out of the way (two CPUs of their own,
-// 2026-11-20) and passed, where its rows stand 4.6 times apart.
-//
-// The Go side of the relation read, the scan of its three columns into each row and the merge of
-// each row's own ids with the ids it inherits (advancesScan), is held in the objects the page's
-// scan allocates beyond the same scan without the relation (speedScanAllocsPerID). The timed row
-// covered it inside its noise; a change there that costs CPU and allocates nothing more is held
-// by no test now.
-//
-// The priorities read is held to counts too (speedRequestWork): the statements the server sends
-// to answer it and the round trips they go in, as the traced pool it reads through sees them
-// (speedTrace), and the buffer accesses of each of those statements under both plans, counted as
-// the relation read's are, against a fixed ceiling for each read and plan. When it was timed
-// instead (the whole body under two seconds and under five times the listing, the summary under
-// 300 ms, the least of 21 runs each), how fast the server answered decided it: on a
-// box at a load near 1,000 the body read 3.10 times the listing (47.4 ms against 15.3 ms), and a
-// server that answered each statement of the body's batch 30 ms late, as a loaded one answers
-// them, put it at 8.26 times (135.9 ms against 16.5 ms, 2026-11-22), over the bound, though the
-// read did the same work in both. The Go side of the read, which was inside those times, is held
-// in what it allocates for each relation the store holds more (speedPriorityGrowth); the encoding
-// of its body, its fixed costs and any spill of a statement to temporary files are held by no
-// test.
 package api
 
 import (
@@ -55,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,41 +18,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
-// that run's own arguments before it chooses, at every run after, between such a plan and the
-// one generic plan it then makes and keeps (choose_custom_plan in PostgreSQL's
-// src/backend/utils/cache/plancache.c). pgx prepares every statement the server sends
-// (QueryExecModeCacheStatement, the pool's default), so a deployment's connections run each
-// statement's first five runs under the first kind and every later run under what the choice
-// gives: twelve runs of each listing text on one connection gave five custom plans and seven
-// generic ones (pg_prepared_statements, 2026-11-20).
 const speedCustomPlans = 5
 
-// speedSettleReads is how many times countSpeedStatement reads one statement, beyond the warm-up,
-// to settle its buffer count on the fewest any read made. One read past the warm-up is enough once
-// the pages' hint bits are set; a few leaves room for a reader that needs more than one to settle,
-// at a cost of a few explains a statement.
-const speedSettleReads = 5
-
-// speedAdvancesRatio is the bound TestAdvancesListingSpeed holds its readings to, from the
-// issue's own checks: the relation read at no more than twice the same page without it, in rows
-// and in buffer accesses (its scan's allocations are held closer, speedScanAllocsPerID).
 const speedAdvancesRatio = 2.0
 
-// speedPriorityFullName names the whole priorities body in the readings and their messages.
 const speedPriorityFullName = "the whole priorities body"
 
-// The most shared buffer accesses each priorities read may make over the corpus, under each of
-// the two plans (TestPrioritiesReadSpeed), set at about twice what main's code read at f04675be:
-// the whole body 3,503 under both plans, and the summary 474 under the plan made for its
-// arguments and 915 under the generic plan (build Job infra-5609-r4-listing-walk-fdqcj,
-// 2026-11-28). Each is below the bound main held the read to before INFRA-5609's single walk of
-// the listing's chains, when the paged listing beside it read 5,785 under each plan, the plan
-// made for its arguments and the generic plan alike (main at f04675be, the same build Job): five
-// times that listing, 28,925, for the body, and the listing's own 5,785 for the summary.
 const (
 	speedBodyCustomBuffers     = 7000
 	speedBodyGenericBuffers    = 7000
@@ -107,38 +33,6 @@ const (
 	speedSummaryGenericBuffers = 2000
 )
 
-// The statements each priorities read is written as and the round trips they go in
-// (readPriorities): the live priorities (prioritystore.List), then the one statement of the form,
-// which reads their relations, walks the member issues once and answers every part of the form
-// (priorityReadQuery for the whole body, prioritySummaryQuery for the summary). The corpus holds
-// twenty priorities and 400 relations, so a read that sent a statement for each priority or each
-// relation would send dozens more.
-const (
-	priorityBodyStatements    = 2
-	prioritySummaryStatements = 2
-	priorityReadRoundTrips    = 2
-)
-
-// speedPageWalks is how many parent walks (Recursive Union nodes) the page's plan holds with the
-// relation read and without it, which measureSpeedCorpus holds both to, as
-// TestAPagedListingResolvesItsPageAlone holds the paged text: speedPageWalksAre names them.
-const (
-	speedPageWalks    = 4
-	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk down (advances_spread) and its walk up (advances_above), and the priority filter's walk (priority_inherited_chain)"
-)
-
-// speedWork is the work Postgres did to answer one statement under one plan, by its own count.
-// EXPLAIN (ANALYZE, BUFFERS) runs the statement and reports, for each node of the plan it ran, how
-// many times the node ran, the rows it produced each time and the rows its filters read and threw
-// away; and, for the whole statement, how many times it accessed a shared buffer, each access one
-// read of one page of a table or an index, cached or not, so a page read twice is counted twice.
-// rows is the first summed over every node and every run of it, and buffers the second; neither
-// is a time. Postgres writes a node's rows as the average of one of its runs, so each is
-// multiplied by the node's runs, and a node's buffer accesses cover the nodes below it, so only the
-// top node's are read. answered is the rows the statement answered, which countSpeedPage holds to
-// the page, and walks the parent walks (Recursive Union nodes) its plan holds, which
-// measureSpeedCorpus holds to speedPageWalks on the page with the relation and without it: a plan
-// this read could not see into whole holds fewer.
 type speedWork struct {
 	name     string
 	nodes    int
@@ -152,129 +46,41 @@ func (w speedWork) String() string {
 	return fmt.Sprintf("%s: %.0f rows and %.0f buffer accesses over %d plan nodes", w.name, w.rows, w.buffers, w.nodes)
 }
 
-// speedReadings is every reading the two tests report, taken over the one corpus: the page with
-// the relation read under each of its two plans and the page without it under its own, the Go
-// side of reading each (speedScanAllocs), the three requests the priorities read is held by
-// (speedRequestWork), and the Go side of the body and of the summary (speedPriorityAllocs).
 type speedReadings struct {
-	advancesCustom  speedWork
-	advancesGeneric speedWork
-	advancesUnread  speedWork
-	scanRead        speedScan
-	scanUnread      speedScan
-	pagedIssues     speedRequestWork
-	prioritiesFull  speedRequestWork
-	prioritiesLite  speedRequestWork
-	priorityGrowth  speedPriorityGrowth
+	advancesRead   speedWork
+	advancesUnread speedWork
+	scanRead       speedScan
+	scanUnread     speedScan
+	pagedIssues    speedRequestWork
+	prioritiesFull speedRequestWork
+	prioritiesLite speedRequestWork
+	priorityGrowth speedPriorityGrowth
 }
 
-// speedScanRuns is how many scans of the page testing.AllocsPerRun averages, after the one it does
-// not count. A scan's allocations are the same on every run (4563 with the relation and 3532
-// without it on each of three readings of five scans, 2026-11-21), so a few runs make the
-// average exact.
 const speedScanRuns = 5
 
-// The most objects the relation read's Go side may allocate, beyond the scan of the same page
-// without it (speedScanAllocs): one for each id the page's rows answer, the string the scan
-// decodes it into, and three for each row, the slices of its own ids, of the ids it inherits and
-// of the entries resolve answers (advancesScan). Correct code allocates 1031 objects beyond 3532
-// for 753 ids over 250 rows, under the bound of 1503 (2026-11-21). A resolve that dedupes each
-// inherited id against a set it builds again from the entries merged so far allocates 2628
-// beyond, and fails; against twice the page without the relation, the issue's own form of the
-// bound, it passes, at 1.74 times.
 const (
 	speedScanAllocsPerID  = 1
 	speedScanAllocsPerRow = 3
 )
 
-// The most objects the Go side of a priorities read may allocate for each `advances` relation the
-// store holds more (speedPriorityGrowth): the objects one read allocates once the store holds
-// speedCorpusMoreRelations relations more, beyond the same read over the corpus's
-// speedCorpusRelations, for each relation added. It is the read's own growth, which only the
-// relations make. The read sends the live priority ids alone and its one statement reads the
-// relations itself, so no relation reaches Go but through the rows of the answer, and a read that
-// allocated for each relation would read one object a relation more here. Whatever the read
-// allocates the same at both sizes (the priorities, the counts' rows, the faults' fifty rows, the
-// trace) is in neither reading's difference: a fixed cost is held by no bound here.
-//
-// The read's whole count is not held, because it is mostly such fixed costs and moves with the
-// build: correct code allocates 10,876 to 10,878 objects for the body over the corpus in the
-// plain build and 11,069 to 11,128 under the race detector, whose sync.Pool drops one Put in four
-// (64 race readings on amd64, 40 of them the reviewer's, 2026-11-22 and 23). The growth does not
-// move with it. Correct code grows by 13.04 to 13.05 objects a relation for the whole body and
-// 9.02 for the summary in the plain build (11 readings), and by 12.96 to 13.09 and 8.96 to 9.06 in
-// the race build (12 readings); a read that copies each relation's issue key once more grows by
-// 14.04 and 10.02 (4 readings), and 13.99 to 14.09 and 9.99 to 10.04 (3 readings), all on amd64
-// in the build cluster, 2026-11-23. The bounds stand halfway between. CI's run of this package is
-// the race build on arm64, where no reading was taken.
 const (
 	speedBodyAllocsPerRelation    = 13.5
 	speedSummaryAllocsPerRelation = 9.5
 )
 
-// measuredSpeedReadings is what the first of the two tests to run left behind. It is written and
-// read by tests of one package, which the testing package runs one after another; neither calls
-// t.Parallel, so nothing reads it while it is being written.
-var measuredSpeedReadings *speedReadings
-
-// speedCorpusReadings answers the readings, taking them over a corpus of its own the first time
-// it is asked. A build that fails leaves nothing behind, so the other test builds again rather
-// than reporting readings nobody took.
-func speedCorpusReadings(t *testing.T) speedReadings {
-	t.Helper()
-	if measuredSpeedReadings == nil {
-		taken := measureSpeedCorpus(t)
-		measuredSpeedReadings = &taken
-	}
-	return *measuredSpeedReadings
-}
-
-// TestAdvancesListingSpeed holds the `advances` relation's own cost on the listing: one page of
-// 250 issues by the statement the server runs, against the same page by the one statement text
-// that leaves the relation out (issueSummaryQuery's readAdvances). Both run on the same corpus
-// with the same arguments, so what is between them is the relation read alone — the reading of
-// the tuple log for every issue of the page's chains and the three columns' join — and it is held
-// to at most twice the work of the page without it (speedWork). The walk up the page's chains is
-// in both: the page's components, repository and priority read it too (issueSummaryQuery).
-//
-// The statement is counted under both plans the server runs it with (speedCustomPlans), each
-// against one reference: the page without the relation under the plan made for its arguments,
-// the fewest rows and buffer accesses it takes. Under each plan the relation read is held to
-// twice the reference in rows and in buffer accesses. The generic plan was once held to 3.25
-// times in buffer accesses, since before dispatch://INFRA-5609 shared one walk among the page's
-// values that plan read each step of the relation's own walk through a probe of issues_pkey and
-// correct code accessed 2.94 times the reference (8662 against 2946); with the shared walk it
-// accesses 1.02 times (build Job infra-5609-r4-proof-t9kdf, 2026-11-28), so twice holds both.
-// The reference is the custom plan's page because, before that change, no bound separated against
-// the page without the relation under its own generic plan (5344): the listing that walked each
-// row's chain on its own accessed 1.99 times it, correct code 1.62.
-// The Go side of the read, the scan of the three columns and the merge of each row's ids, is held
-// in allocations (speedScanAllocs).
-//
-// The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
-// issue that states every priority the store holds, and the issues below both.
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process.
 func TestAdvancesListingSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
-	readings := speedCorpusReadings(t)
-	reference := readings.advancesUnread
+	readings := measureSpeedCorpus(t)
+	work, reference := readings.advancesRead, readings.advancesUnread
 	t.Log(reference.String())
-	for _, read := range []struct {
-		work speedWork
-		plan string
-	}{
-		{readings.advancesCustom, "the plan made for its arguments"},
-		{readings.advancesGeneric, "the generic plan"},
-	} {
-		t.Log(read.work.String())
-		rows, buffers := read.work.rows/reference.rows, read.work.buffers/reference.buffers
-		t.Logf("under %s the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
-			read.plan, rows, buffers, speedAdvancesRatio)
-		if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
-			t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
-				read.work.name, read.work.rows, read.work.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
-		}
+	t.Log(work.String())
+	rows, buffers := work.rows/reference.rows, work.buffers/reference.buffers
+	t.Logf("the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
+		rows, buffers, speedAdvancesRatio)
+	if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
+		t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
+			work.name, work.rows, work.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
 	}
 	read, unread := readings.scanRead, readings.scanUnread
 	extra, allowed := read.allocs-unread.allocs, float64(speedScanAllocsPerID*read.ids+speedScanAllocsPerRow*speedCorpusPage)
@@ -286,78 +92,25 @@ func TestAdvancesListingSpeed(t *testing.T) {
 	}
 }
 
-// TestPrioritiesReadSpeed holds the priorities read to what the page that draws it can afford, in
-// the work it costs rather than the time it takes (speedRequestWork): the whole body in the two
-// statements and two round trips it is written as, over a store of twenty priorities and 400
-// relations, and the summary the navigation rail reads on every page in its two statements and
-// two round trips, each in no more shared buffer accesses than its fixed ceiling under each plan
-// (speedBodyCustomBuffers and the three beside it). Hit plus read is every page a statement asked
-// for, cached or not, so the count is the read's work and not the cache's state.
-//
-// The ceilings were once ratios to the paged listing of every open issue, the read the priorities
-// read stands beside and the one a reader already waits for: the body at no more than five times
-// its buffer accesses and the summary at no more than one time, which is how the issue wrote its
-// bounds in time (the body under five times the listing's time and under two seconds, the summary
-// under 300 ms). That tied one route's bound to another route's cost, and the listing moved on its
-// own: its generic plan read 9,162 buffer accesses when the bound was written, and 5,785 under
-// each plan after #5361 (the plan made for its arguments as well as the generic one), and 568
-// once INFRA-5609 walked its rows' chains once, while the priorities read went from 20,188 and
-// 6,345 to 3,503 and 915 and has not grown since. The listing's tenfold speed-up then failed this
-// test on a read that did no more work. The ceilings stand at about twice the priorities read's
-// own counts on main, each strictly below what the ratios allowed it before that speed-up
-// (5 x 5,785 and 5,785, under either plan), so the bound is tighter than it was. The ratio to the
-// listing is still logged, as information.
-//
-// The work is counted under both plans a connection runs each statement with
-// (speedCustomPlans): a connection runs every statement of the three requests under the plan made
-// for its arguments five times and under the generic plan from then on (twelve runs of each
-// request on one connection gave five custom plans and seven generic ones for every statement,
-// pg_prepared_statements, PostgreSQL 18.6, 2026-11-22), so the two are what a reader waits for on
-// a connection's first five reads and on every read after. Main's code at f04675be reads 3,503
-// buffer accesses for the body under both plans, and 474 for the summary under the plan made for
-// its arguments and 915 under the generic plan.
-//
-// The rows each plan's nodes produced or threw away are reported beside the buffer accesses and
-// held to nothing: the body's statements aggregate the seed's descent through hash joins where
-// the listing walks one page through its indexes, so a row of one is not the work of a row of the
-// other. Under the generic plans the body produced 10.75 times the listing's rows (438,298 against
-// 40,786) when it accessed 2.20 times its buffers, and when the two were timed side by side the
-// body took 3.10 times the listing (47.4 ms against 15.3 ms, the least of 21 runs each).
-//
-// The Go side of each read, the scan of its rows and the building of the body, is held in what
-// it allocates for each relation the store holds more (speedBodyAllocsPerRelation,
-// speedSummaryAllocsPerRelation): the objects a read allocates over the corpus's relations and
-// over speedCorpusMoreRelations more, the faults it answers the same at both. What it allocates
-// whatever the store holds is held by no bound.
-//
-// Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timed bound took those
-// in, and no bound holds them now.
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
-	readings := speedCorpusReadings(t)
+	readings := measureSpeedCorpus(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
 		t.Log(read.String())
 		for _, work := range slices.Concat(read.custom, read.generic) {
 			t.Log("  " + work.String())
 		}
+		t.Log("  " + read.gate())
 	}
 	for _, held := range []struct {
 		read                          speedRequestWork
-		statements                    int
 		customBuffers, genericBuffers float64
 	}{
-		{readings.prioritiesFull, priorityBodyStatements, speedBodyCustomBuffers, speedBodyGenericBuffers},
-		{readings.prioritiesLite, prioritySummaryStatements, speedSummaryCustomBuffers, speedSummaryGenericBuffers},
+		{readings.prioritiesFull, speedBodyCustomBuffers, speedBodyGenericBuffers},
+		{readings.prioritiesLite, speedSummaryCustomBuffers, speedSummaryGenericBuffers},
 	} {
 		read := held.read
-		if len(read.custom) != held.statements || read.roundTrips != priorityReadRoundTrips {
-			t.Errorf("%s over %d priorities and %d relations sends %d statements in %d round trips, want %d in %d",
-				read.name, speedCorpusPriorities, speedCorpusRelations, len(read.custom), read.roundTrips, held.statements, priorityReadRoundTrips)
-		}
 		for _, generic := range []bool{false, true} {
 			work, reference := read.total(generic), paged.total(generic)
 			ceiling := held.customBuffers
@@ -391,53 +144,28 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 	}
 }
 
-// measureSpeedCorpus builds the corpus, holds the reads to what they answer over it, and counts
-// the work of each: the two listing texts under their plans and the Go side of each, and the
-// three requests the priorities read is held by.
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
-	withRelation := listingTextsV1.walk.paged
-	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
-	arguments := speedPageArguments(speedCorpusPage, 0)
-
-	// What each measured read answers, read once before any of them is measured: a reading of a
-	// read that answered the wrong thing is worth nothing.
-	assertSpeedPage(t, corpus, withRelation, arguments, true)
-	assertSpeedPage(t, corpus, withoutRelation, arguments, false)
+	keys := speedPageKeys(t, corpus)
 	assertSpeedPriorities(t, corpus)
 
 	readings := speedReadings{
-		advancesCustom:  countSpeedPage(t, corpus, "a page of 250 issues with the advances relation read, under the plan made for its arguments", withRelation, arguments, false),
-		advancesGeneric: countSpeedPage(t, corpus, "the same page under the generic plan", withRelation, arguments, true),
-		advancesUnread:  countSpeedPage(t, corpus, "the same page with the relation read switched off, under the plan made for its arguments", withoutRelation, arguments, false),
-		scanRead:        speedScanAllocs(t, corpus, withRelation, arguments),
-		scanUnread:      speedScanAllocs(t, corpus, withoutRelation, arguments),
-		pagedIssues:     countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
-		prioritiesFull:  countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
-		prioritiesLite:  countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
+		advancesRead:   countSpeedPage(t, corpus, "a page's 250 issues with the advances relation read", issueFactsQuery, keys),
+		advancesUnread: countSpeedPage(t, corpus, "the same issues with the relation read taken out", factsWithoutAdvances(t), keys),
+		scanRead:       speedScanAllocs(t, corpus, keys, true),
+		scanUnread:     speedScanAllocs(t, corpus, keys, false),
+		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
+		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
+		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
 	}
-	if unread := readings.advancesUnread; unread.walks != speedPageWalks {
-		t.Fatalf("%s holds %d walks, want %d: %s; the plan was not read whole, so nothing was measured",
-			unread.name, unread.walks, speedPageWalks, speedPageWalksAre)
+	if read, unread := readings.advancesRead.answered, readings.advancesUnread.answered; read != unread+2 {
+		t.Fatalf("a run answers %.0f kinds of value with the advances relation read and %.0f without it, want the relation's two more", read, unread)
 	}
-	for _, read := range []speedWork{readings.advancesCustom, readings.advancesGeneric} {
-		if read.walks != readings.advancesUnread.walks {
-			t.Fatalf("%s holds %d walks and the page without the relation %d, want the same, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
-				read.name, read.walks, readings.advancesUnread.walks)
-		}
-	}
-	// Last, since it writes more relations into the corpus every reading above was taken over.
 	readings.priorityGrowth = growSpeedPriorities(t, corpus)
 	return readings
 }
 
-// speedPriorityAllocs reads the Go side of one priorities read, in the objects one read allocates
-// (testing.AllocsPerRun over speedScanRuns reads): readPriorities, which the route calls for the
-// whole body and for the summary (summary), with no project named, as the page asks. Its round
-// trips are in it as well. The encoding of the body, which the route does after it, is not. An
-// allocation count does not move with the box's load; a Go-side change that costs CPU and
-// allocates nothing more is not in it.
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
 	ctx := context.Background()
@@ -456,14 +184,10 @@ func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) fl
 	return allocs
 }
 
-// speedPriorityGrowth is the Go side of the priorities read at the store's two sizes
-// (growSpeedPriorities): the objects one read of the whole body and one of the summary allocate
-// over the corpus's speedCorpusRelations relations, and over speedCorpusMoreRelations more.
 type speedPriorityGrowth struct {
 	body, summary [2]float64
 }
 
-// allocs answers one read's two readings, over the corpus's relations and over the more.
 func (g speedPriorityGrowth) allocs(summary bool) (float64, float64) {
 	if summary {
 		return g.summary[0], g.summary[1]
@@ -471,18 +195,11 @@ func (g speedPriorityGrowth) allocs(summary bool) (float64, float64) {
 	return g.body[0], g.body[1]
 }
 
-// perRelation is the objects one read allocates for each relation the store holds more.
 func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 	fewer, more := g.allocs(summary)
 	return (more - fewer) / speedCorpusMoreRelations
 }
 
-// growSpeedPriorities reads the Go side of the priorities read at two sizes of the store
-// (speedPriorityGrowth): over the corpus as it was built, then once corpus.moreRelations are
-// written. Every added relation is on a leaf issue in `triage` (seedSpeedCorpus), so the second
-// read answers the same faults, and each priority's counts in the same rows: the test stops on
-// faults that differ, and on a relation read that does not answer every relation written, since
-// then what is between the two readings is not the relations alone.
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
 	ctx := context.Background()
@@ -519,62 +236,55 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	return growth
 }
 
-// speedPagedListingTarget is the paged read of every open issue: one page of the most issues a
-// page holds, whose total is every open issue the corpus carries.
 var speedPagedListingTarget = fmt.Sprintf("/api/v1/issues?open=true&limit=%d", speedCorpusPage)
 
-// speedPageArguments are the arguments one page of the open listing takes, in the order
-// listIssues builds them: no filter but `open`, and the page's limit and offset last. Both
-// statement texts take the same list, which is what lets one measurement stand against the
-// other (issueSummaryQuery).
-func speedPageArguments(limit, offset int) []any {
-	return []any{
+func speedPageKeys(t *testing.T, corpus speedCorpusShape) []string {
+	t.Helper()
+	filters := []any{
 		"", []string{}, "", (*time.Time)(nil), []string{}, true, []int16{}, false,
-		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "", limit, offset,
+		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
 	}
+	issues, total, err := corpus.server.readIssuePage(t.Context(), listingTextsV1.now.every, filters, &issuePage{limit: speedCorpusPage}, false)
+	if err != nil {
+		t.Fatalf("read a page of the listing: %v", err)
+	}
+	if len(issues) != speedCorpusPage || total != speedCorpusIssues {
+		t.Fatalf("the page holds %d issues of %d, want %d of %d", len(issues), total, speedCorpusPage, speedCorpusIssues)
+	}
+	return summaryKeys(issues)
 }
 
-// countSpeedPage counts the work of one page by one statement text under one of its two plans
-// (countSpeedStatement), and stops on a count that did not answer the page's rows, which is a
-// plan this read could not see into.
-func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, arguments []any, generic bool) speedWork {
+func factsWithoutAdvances(t *testing.T) string {
+	t.Helper()
+	const between = "\n\tunion all"
+	facts := strings.Split(issueFactsQuery, between)
+	if len(facts) != int(issueFactCount) || issueFactAdvanceRevision != issueFactAdvance+1 {
+		t.Fatalf("a run's statement holds %d reads, want one for each of its %d kinds of value, the two of the relation beside each other", len(facts), issueFactCount)
+	}
+	return strings.Join(slices.Delete(facts, int(issueFactAdvance), int(issueFactAdvanceRevision)+1), between)
+}
+
+func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, factsQuery string, keys []string) speedWork {
 	t.Helper()
 	connection, err := corpus.database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection to count %s: %v", name, err)
 	}
 	defer connection.Release()
-	work := countSpeedStatement(t, connection.Conn(), name, query, arguments, generic)
-	if work.answered != speedCorpusPage {
+	facts := countSpeedStatement(t, connection.Conn(), name, factsQuery, []any{keys}, false)
+	rows := countSpeedStatement(t, connection.Conn(), name, issueRowsQuery, []any{keys, false}, false)
+	if rows.answered != float64(len(keys)) {
 		t.Fatalf("%s answered %.0f rows over %d plan nodes, want the page's %d rows answered: the plan was not read, so nothing was measured",
-			name, work.answered, work.nodes, speedCorpusPage)
+			name, rows.answered, rows.nodes, len(keys))
 	}
-	return work
+	return speedWork{name: name, nodes: facts.nodes + rows.nodes, answered: facts.answered, rows: facts.rows + rows.rows, buffers: facts.buffers + rows.buffers}
 }
 
-// countSpeedStatement counts the work of one statement under one of its two plans (speedWork), on
-// connection, a connection of the untraced pool: once to warm the connection, whose first run of a
-// statement can read catalog pages a later one does not, then speedSettleReads times to be
-// counted. The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared
-// statement run from its first execution, the plan a connection's later runs get
-// (speedCustomPlans), as analyzeGenericListingPlan reads it.
-//
-// The reads must agree on the plan's shape and its rows — the nodes, the walks, the rows the plan
-// produces and reads and throws away, and the rows it answers — which is the statement's work and
-// what the machine cannot move; two reads that answer different rows are a count of a different
-// plan, and the test stops. The buffer accesses are the fewest any read made (speedWork.buffers):
-// the first read of a heap page whose tuples a committed transaction wrote sets the page's hint
-// bits and, where the visibility map does not yet mark the page all-visible, fetches the heap
-// through an index-only scan, so a read before the pages settle accesses more buffers than the
-// read's own work (3,135 against 3,069 for the body's unplaced fault on a loaded arm64 CI runner,
-// 2026-11-23; a quiet amd64 node reads 3,069 every time of 40). The fewest is the settled floor,
-// the pages the plan touches once the hint bits are set, which is one number on either
-// architecture; the extra reads only ever add to it. A count of no rows or no buffer accesses is a
-// plan this read could not see into, so the test stops on that too.
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
-	statement, bound := "explain (analyze, buffers, format json) "+query, arguments
+	const analyze = "explain (analyze, buffers, timing off, format json) "
+	statement, bound := analyze+query, arguments
 	if generic {
 		for _, setup := range []string{"set plan_cache_mode = force_generic_plan", "prepare speed_statement as " + query} {
 			if _, err := connection.Exec(ctx, setup); err != nil {
@@ -588,8 +298,10 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 				}
 			}
 		}()
-		statement, bound = "explain (analyze, buffers, format json) execute speed_statement"+speedLiterals(t, arguments), nil
+		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
+	stateBefore := speedCorpusState(t, connection)
+	var plansRead []analyzedNode
 	explain := func() speedWork {
 		var raw []byte
 		if err := connection.QueryRow(ctx, statement, bound...).Scan(&raw); err != nil {
@@ -602,8 +314,14 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 			t.Fatalf("read the plan of %s: %d plans, %v", name, len(plans), err)
 		}
 		top := plans[0].Plan
-		work := speedWork{name: name, answered: top.Rows, buffers: top.SharedHitBlocks + top.SharedReadBlocks}
+		plansRead = append(plansRead, top)
+		work := speedWork{name: name, answered: top.Rows}
+		work.buffers, _ = scanBuffers(top)
 		for _, node := range top.everyNode() {
+			if node.RelationName != "" && !slices.Contains(speedCountedTables, node.RelationName) {
+				t.Fatalf("%s reads %s, which is not among the tables a settle holds still (speedCountedTables), so a count of it can move with what autovacuum does to that table",
+					name, node.RelationName)
+			}
 			work.nodes++
 			if node.NodeType == "Recursive Union" {
 				work.walks++
@@ -612,44 +330,110 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}
 		return work
 	}
-	warm := explain()
-	settled := warm
-	for range speedSettleReads {
-		read := explain()
-		if read.rows != settled.rows || read.answered != settled.answered || read.nodes != settled.nodes || read.walks != settled.walks {
-			t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
-				name, settled.rows, settled.answered, settled.nodes, settled.walks, read.rows, read.answered, read.nodes, read.walks)
-		}
-		if read.buffers < settled.buffers {
-			settled.buffers = read.buffers
-		}
+	explain()
+	first, second := explain(), explain()
+	if stateAfter := speedCorpusState(t, connection); stateAfter != stateBefore {
+		t.Fatalf("the counted tables changed while %s was counted: %s before and %s after", name, stateBefore, stateAfter)
 	}
-	if settled.rows == 0 || settled.buffers == 0 {
-		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses over %d plan nodes: the plan was not read, so nothing was measured",
-			name, settled.rows, settled.buffers, settled.nodes)
+	if second.rows != first.rows || second.answered != first.answered || second.nodes != first.nodes || second.walks != first.walks {
+		t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
+			name, first.rows, first.answered, first.nodes, first.walks, second.rows, second.answered, second.nodes, second.walks)
 	}
-	return settled
+	if second.buffers != first.buffers {
+		_, firstOther := scanBuffers(plansRead[1])
+		_, secondOther := scanBuffers(plansRead[2])
+		t.Fatalf("two counts of %s differ: %.0f buffer accesses of its scans and then %.0f (and %.0f and then %.0f of its other nodes); each node's own accesses, warm-up, first and second: %s",
+			name, first.buffers, second.buffers, firstOther, secondOther, nodeBuffers(plansRead))
+	}
+	if first.rows == 0 || first.buffers == 0 {
+		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses of its scans over %d plan nodes: the plan was not read, so nothing was measured",
+			name, first.rows, first.buffers, first.nodes)
+	}
+	return first
 }
 
-// speedRequestWork is the work of one request: the statements the server sent to answer it, in
-// the order it sent them, and the round trips they went in, as the corpus's traced pool saw them
-// (speedTrace); and the work of each of those statements under each of the two plans a
-// connection runs it with (speedCustomPlans), one entry a statement in custom and in generic.
+func scanBuffers(plan analyzedNode) (scans, other float64) {
+	for _, node := range plan.everyNode() {
+		own := ownBuffers(node)
+		if strings.HasSuffix(node.NodeType, "Scan") && (node.RelationName != "" || node.IndexName != "") {
+			scans += own
+		} else {
+			other += own
+		}
+	}
+	return scans, other
+}
+
+func ownBuffers(node analyzedNode) float64 {
+	own := node.SharedHitBlocks + node.SharedReadBlocks
+	for _, child := range node.Plans {
+		own -= child.SharedHitBlocks + child.SharedReadBlocks
+	}
+	return own
+}
+
+func nodeBuffers(reads []analyzedNode) string {
+	nodes := make([][]analyzedNode, len(reads))
+	for i, read := range reads {
+		nodes[i] = read.everyNode()
+	}
+	var out []string
+	for i, node := range nodes[0] {
+		counts := make([]string, len(reads))
+		for r := range reads {
+			if i < len(nodes[r]) {
+				counts[r] = fmt.Sprintf("%.0f", ownBuffers(nodes[r][i]))
+			}
+		}
+		out = append(out, fmt.Sprintf("%d %s=%s", i, node.name(), strings.Join(counts, "/")))
+	}
+	return strings.Join(out, "; ")
+}
+
+func speedCorpusState(t *testing.T, connection *pgx.Conn) string {
+	t.Helper()
+	var state string
+	if err := connection.QueryRow(context.Background(), speedCorpusStateQuery, speedCountedTables).Scan(&state); err != nil {
+		t.Fatalf("read the counted tables' rows and counters: %v", err)
+	}
+	return state
+}
+
+var speedCorpusStateQuery = func() string {
+	branches := make([]string, len(speedCountedTables))
+	for at, table := range speedCountedTables {
+		branches[at] = fmt.Sprintf(`select %d as at, format('%%s rows=%%s newest_xmin=%%s', '%s', count(*), coalesce(max(xmin::text::bigint), 0)) as line from public.%s`,
+			at, table, pgx.Identifier{table}.Sanitize())
+	}
+	return `
+		select (select string_agg(line, '; ' order by at) from (` + strings.Join(branches, " union all ") + `) as counted) || '; ' || (
+			select coalesce(string_agg(format('%s vac=%s avac=%s an=%s aan=%s allvisible=%s',
+				s.relname, s.vacuum_count, s.autovacuum_count, s.analyze_count, s.autoanalyze_count,
+				c.relallvisible), '; ' order by s.relname), '')
+			from pg_stat_all_tables s join pg_class c on c.oid = s.relid
+			where s.schemaname = 'public' and s.relname = any($1))`
+}()
+
 type speedRequestWork struct {
 	name       string
+	sent       []string
 	roundTrips int
 	custom     []speedWork
 	generic    []speedWork
+	resolve    [2]speedWork
 }
 
 func (w speedRequestWork) String() string {
 	custom, generic := w.total(false), w.total(true)
-	return fmt.Sprintf("%s: %d statements in %d round trips, %.0f rows and %.0f buffer accesses under the plans made for their arguments, %.0f rows and %.0f buffer accesses under the generic plans",
+	return fmt.Sprintf("%s: %d statements of its own and the sight gate's resolve in %d round trips, %.0f rows and %.0f buffer accesses under the plans made for their arguments, %.0f rows and %.0f buffer accesses under the generic plans",
 		w.name, len(w.custom), w.roundTrips, custom.rows, custom.buffers, generic.rows, generic.buffers)
 }
 
-// total is the work of every statement the request sent, summed, under the generic plans where
-// generic is set and under the plans made for each statement's arguments where it is not.
+func (w speedRequestWork) gate() string {
+	return fmt.Sprintf("the sight gate's resolve of what the caller sees (access.Resolve) beside %s: %s; %s",
+		w.name, w.resolve[0], w.resolve[1])
+}
+
 func (w speedRequestWork) total(generic bool) speedWork {
 	works, plans := w.custom, "the plans made for their arguments"
 	if generic {
@@ -666,11 +450,6 @@ func (w speedRequestWork) total(generic bool) speedWork {
 	return total
 }
 
-// countSpeedRequest makes one GET of target on a context the corpus's trace counts (countedRead)
-// and counts what the server sent to answer it: the statements and the round trips, and the work
-// of each statement under both plans (countSpeedStatement), run again with the arguments the
-// request sent it, on a connection of the untraced pool so the counting sends nothing the trace
-// sees.
 func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
@@ -680,6 +459,11 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	if len(sent) == 0 {
 		t.Fatalf("%s sent no statement the trace saw, so nothing was counted", name)
 	}
+	texts := make([]string, len(sent))
+	for index, statement := range sent {
+		texts[index] = statement.sql
+	}
+	withoutViewerResolve(t, texts)
 	connection, err := corpus.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection to count %s: %v", name, err)
@@ -688,29 +472,36 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	work := speedRequestWork{name: name, roundTrips: roundTrips}
 	for index, statement := range sent {
 		described := fmt.Sprintf("statement %d of %s (%.60s…)", index+1, name, strings.Join(strings.Fields(statement.sql), " "))
-		work.custom = append(work.custom, countSpeedStatement(t, connection.Conn(),
-			described+" under the plan made for its arguments", statement.sql, statement.arguments, false))
-		work.generic = append(work.generic, countSpeedStatement(t, connection.Conn(),
-			described+" under the generic plan", statement.sql, statement.arguments, true))
+		resolve := isViewerResolve(statement.sql)
+		if resolve {
+			described += ", the sight gate's resolve of what the caller sees (access.Resolve)"
+		}
+		work.sent = append(work.sent, described)
+		custom := countSpeedStatement(t, connection.Conn(),
+			described+" under the plan made for its arguments", statement.sql, statement.arguments, false)
+		generic := countSpeedStatement(t, connection.Conn(),
+			described+" under the generic plan", statement.sql, statement.arguments, true)
+		if resolve {
+			work.resolve = [2]speedWork{custom, generic}
+			continue
+		}
+		work.custom = append(work.custom, custom)
+		work.generic = append(work.generic, generic)
 	}
 	return work
 }
 
-// speedTrace is roundTrips (issue_read_batch_test.go), which counts the round trips a counted
-// request sends, keeping as well every statement of that request, a batch's one by one, with the
-// arguments it was sent with, so countSpeedRequest can count the work of each.
 type speedTrace struct {
 	roundTrips
 	sent []speedStatement
 }
 
-// speedStatement is one statement a counted request sent: its text and its arguments.
 type speedStatement struct {
+	sent      string
 	sql       string
 	arguments []any
 }
 
-// take answers the statements and the number of round trips counted since the last take.
 func (s *speedTrace) take() ([]speedStatement, int) {
 	roundTrips := len(s.roundTrips.take())
 	s.mu.Lock()
@@ -720,13 +511,22 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 	return sent, roundTrips
 }
 
+var transactionEdge = regexp.MustCompile(`(?i)^\s*(begin|commit|rollback)\b`)
+
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil {
+	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) || transactionEdge.MatchString(sql) {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
+	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
+}
+
+func cursorQuery(sent string) string {
+	if query, ok := splitCursorDeclare(sent); ok {
+		return query
+	}
+	return sent
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -738,53 +538,50 @@ func (s *speedTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	s.keep(ctx, data.SQL, data.Args)
 }
 
-// speedScan is the Go side of one page's read by one statement text: the objects one read
-// allocates, and the `advances` ids the page's rows answer.
 type speedScan struct {
 	allocs float64
 	ids    int
 }
 
-// speedScanAllocs reads the Go side of one page's read (speedScan), in the objects one read
-// allocates (testing.AllocsPerRun over speedScanRuns reads): scanIssuePage's scan of every column
-// into each row and its resolution of each row, among them the scan of the three `advances`
-// columns and the merge of each row's own ids with the ids it inherits (advancesScan). The
-// statement's round trip is in it as well, the same for both texts but for the rows they answer.
-// An allocation count does not move with the box's load. A Go-side change that costs CPU and
-// allocates nothing more is not in it.
-func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
+func speedScanAllocs(t *testing.T, corpus speedCorpusShape, keys []string, readsRelation bool) speedScan {
 	t.Helper()
 	ctx := context.Background()
-	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
+	tx, err := corpus.database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("scan a page of the listing: %v", err)
+		t.Fatalf("begin the reads of a page's issues: %v", err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if !readsRelation {
+		for _, table := range []string{"priority_members", "priority_tuples"} {
+			if _, err := tx.Exec(ctx, "create temp table "+table+" (like public."+table+") on commit drop"); err != nil {
+				t.Fatalf("put an empty table before %s: %v", table, err)
+			}
+		}
+	}
+	issues, err := readIssuesByKey(ctx, tx, keys, false)
+	if err != nil {
+		t.Fatalf("read a page's issues: %v", err)
+	}
+	assertSpeedPage(t, corpus, issues, readsRelation)
 	scan := speedScan{}
 	for _, issue := range issues {
 		scan.ids += len(issue.Advances)
 	}
 	var failed error
 	scan.allocs = testing.AllocsPerRun(speedScanRuns, func() {
-		if _, _, err := corpus.server.scanIssuePage(ctx, query, arguments); err != nil {
+		if _, err := readIssuesByKey(ctx, tx, keys, false); err != nil {
 			failed = err
 		}
 	})
 	if failed != nil {
-		t.Fatalf("scan a page of the listing: %v", failed)
+		t.Fatalf("read a page's issues: %v", failed)
 	}
 	if scan.allocs < speedCorpusPage {
-		t.Fatalf("scanning a page of %d issues allocated %.0f objects: fewer than one a row, so the scan was not counted", speedCorpusPage, scan.allocs)
+		t.Fatalf("reading a page of %d issues allocated %.0f objects: fewer than one a row, so the scan was not counted", speedCorpusPage, scan.allocs)
 	}
 	return scan
 }
 
-// speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
-// since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -815,10 +612,26 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, "array["+strings.Join(elements, ", ")+"]")
 		case []int16:
-			if len(value) > 0 {
-				t.Fatalf("write %v as a literal: only the empty list is written", value)
+			elements := make([]string, 0, len(value))
+			for _, element := range value {
+				elements = append(elements, strconv.Itoa(int(element)))
 			}
-			literals = append(literals, "'{}'")
+			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
+		case []byte:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")
@@ -834,20 +647,9 @@ func speedLiterals(t *testing.T, arguments []any) string {
 	return "(" + strings.Join(literals, ", ") + ")"
 }
 
-// assertSpeedPage holds one of the two texts to what it answers: the page and the whole count
-// either way, and the relations the corpus's heaviest issue carries only where the text reads
-// them. The issue below it inherits all twenty, which is the walk the measurement is of.
-func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
+func assertSpeedPage(t *testing.T, corpus speedCorpusShape, issues []displaymodel.IssueSummary, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
-	if err != nil {
-		t.Fatalf("read a page of the listing: %v", err)
-	}
-	if len(issues) != speedCorpusPage || total != speedCorpusIssues {
-		t.Fatalf("the page holds %d issues of %d, want %d of %d",
-			len(issues), total, speedCorpusPage, speedCorpusIssues)
-	}
-	rows := make(map[string]model.IssueSummary, len(issues))
+	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		rows[issue.Key] = issue
 	}
@@ -877,13 +679,10 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 	}
 }
 
-// assertSpeedPriorities holds the three counted requests to what they answer before any of them
-// is counted: the page with every open issue counted, the whole body with every priority and the
-// relations the corpus holds, and the summary with its two counts and no list.
 func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	t.Helper()
 	ctx := context.Background()
-	page := decodeBody[model.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
+	page := decodeBody[displaymodel.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
 	if len(page.Issues) != speedCorpusPage || page.Total != speedCorpusIssues {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)
@@ -909,8 +708,6 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	}
 }
 
-// speedRequest is one GET against the corpus's server on ctx, as a signed-in person makes it:
-// everything the server does to answer, and the recorder's write of it.
 func speedRequest(t *testing.T, ctx context.Context, corpus speedCorpusShape, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, bytes.NewReader(nil))

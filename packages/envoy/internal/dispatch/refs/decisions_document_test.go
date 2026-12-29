@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// The function and DecisionsDocumentOf agree on present reads of every document shape. At a cut
-// of the transaction's time the lookup omits the stored update and checkpoint tests, because
-// neither table keeps a history the cut can read, sees no version written after the cut, and
-// reads a version by the version mark. The test names each expected answer so agreement on no
-// rows is not enough.
 func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -26,25 +21,20 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 	}
 	const updatesThrough = 1
 	cases := []struct {
-		name    string
-		project string
-		// ofProject is whether the document is its project's rather than its issue's.
-		ofProject bool
-		kind      string
-		slug      string
-		role      *string
-		retired   bool
-		// versionOffset is microseconds from the latest retirement, or nil for no version.
-		versionOffset *int
-		// versionsThrough is the retirement's version mark: 1 where the version is the
-		// retirement's own, written in its transaction, and 0 where the version followed it.
+		name            string
+		project         string
+		ofProject       bool
+		kind            string
+		slug            string
+		role            *string
+		retired         bool
+		versionOffset   *int
 		versionsThrough int
 		updateVersion   int
 		contentChange   bool
 		checkpoint      int
 		want            bool
-		// wantAtCut is what the lookup at a cut of the transaction's time answers.
-		wantAtCut bool
+		wantAtCut       bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true, wantAtCut: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true, wantAtCut: true},
@@ -126,6 +116,43 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		var namedAtCut bool
 		if err := tx.QueryRow(ctx, atCut, id, issue).Scan(&namedAtCut); err != nil || namedAtCut != c.wantAtCut {
 			t.Errorf("%s: the past lookup names the document %t (%v), want %t", c.name, namedAtCut, err, c.wantAtCut)
+		}
+	}
+}
+
+func TestDecisionsDocumentOfNamesOneOfTwoThatPlayTheRole(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	ctx := context.Background()
+	role := "decisions"
+	type document struct {
+		slug, kind string
+		role       *string
+	}
+	holder, roleless := document{"choices", "doc", &role}, document{RetiredDecisionsSlug, "doc", nil}
+	for _, c := range []struct {
+		name         string
+		older, newer document
+		want         string
+	}{
+		{name: "the role is the older", older: holder, newer: roleless, want: "choices"},
+		{name: "the role is the newer", older: roleless, newer: holder, want: RetiredDecisionsSlug},
+		{name: "the older is a file", older: document{RetiredDecisionsSlug, "file", nil}, newer: holder, want: "choices"},
+	} {
+		if _, err := tx.Exec(ctx, `delete from artifacts where issue_key = 'CORE-1'`); err != nil {
+			t.Fatalf("%s: clear the documents: %v", c.name, err)
+		}
+		for age, stored := range []document{c.older, c.newer} {
+			if _, err := tx.Exec(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, created_at)
+				values ('CORE-1', 'CORE', $1, $1, $2, $3, '{"kind":"user","id":"alice"}', now() + make_interval(hours => $4::int))
+			`, stored.slug, stored.kind, stored.role, age); err != nil {
+				t.Fatalf("%s: store %s: %v", c.name, stored.slug, err)
+			}
+		}
+		var named string
+		if err := tx.QueryRow(ctx, `select a.slug `+DecisionsDocumentOf("$1", false), "CORE-1").Scan(&named); err != nil || named != c.want {
+			t.Errorf("%s: the lookup names %q (%v), want %q", c.name, named, err, c.want)
 		}
 	}
 }

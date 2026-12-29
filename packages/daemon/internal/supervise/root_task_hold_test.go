@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// restoredRootTask is the tree root architect's claim as a restart reads it: ready, its agent
-// registered, holding the task of a run that nobody has sent — a start row gave it, and the root
-// had no architect to hear it then (Deps.RootHears). The task names no phase and a run, and the
-// claim is its tree's root, so it is the one delivery supervise holds to that answer.
 func restoredRootTask() Claim {
 	c := rootClaim()
 	c.State = StateReady
@@ -27,11 +23,6 @@ func restoredRootTask() Claim {
 	return c
 }
 
-// A root architect's held task is not confirmed by the question a restart left (askFirst) while
-// its root has nobody to hear it: the agent is in a turn, but that turn is its own — nothing sent
-// this task, and the decisions it names are told by its confirmation, so a confirmation would tell
-// them to a turn that never read them. The task stays pending and unconfirmed through that turn
-// and is prompted once the root has an architect to hear it again.
 func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()
@@ -44,14 +35,14 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 		}
 		return hears, nil
 	}
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(rootToken, h.conn)
-	h.conn.SetStreaming(true) // the agent is in a turn an earlier daemon may have seen start
+	h.conn.SetStreaming(true)
 	h.start(restored)
 
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
@@ -61,8 +52,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 		t.Fatalf("pending delivery = %+v, want the held task unsent and unconfirmed: the agent's turn is its own", p)
 	}
 
-	// The agent's own turn starts and ends. Neither confirms the task: nothing sent it, so no turn
-	// of the agent's own is its.
 	h.must(StreamTurnStart{Claim: rootToken})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending delivery = %+v after a turn the agent started itself, want it unconfirmed", p)
@@ -74,7 +63,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 	h.wantPrompts(0)
 
-	// The root runs again, and the task it held is prompted.
 	hears = true
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
 	if sent := h.wantPrompts(1)[0]; sent.Message != "a person decided on the tree" {
@@ -82,18 +70,13 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 }
 
-// A turn the agent starts on its own — an Envoy notice's, a person's message in its session —
-// confirms no root architect's held task, however the machine came by it: a restored claim whose
-// agent it has still to ask about (askFirst) is not a task in flight. Only a send of this machine's
-// own, or a prompt it is waiting for a turn on, makes an agent_start naming no delivery that
-// delivery's.
 func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()
 	h := newBareHarness(t)
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
@@ -101,8 +84,6 @@ func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 	h.start(restored)
 
-	// No connection yet, so nothing has asked the agent anything: the question the restart left is
-	// still armed when the agent starts a turn of its own.
 	h.must(StreamTurnStart{Claim: rootToken})
 
 	h.wantState(StateWorking)

@@ -1,4 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+exports_files(
+    ["testdata/split.go"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
 
 go_library(
     name = "splittest",
@@ -14,6 +19,48 @@ go_library(
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
     ],
+)
+
+# keep
+go_binary(
+    name = "gosplit",
+    testonly = True,
+    srcs = ["testdata/gosplit.go"],
+)
+
+# keep
+go_binary(
+    name = "join",
+    testonly = True,
+    srcs = ["testdata/join.go"],
+)
+
+# keep
+go_binary(
+    name = "pysplit",
+    testonly = True,
+    srcs = ["testdata/pysplit.go"],
+)
+
+# keep
+go_binary(
+    name = "split",
+    testonly = True,
+    srcs = ["testdata/split.go"],
+)
+
+# keep
+filegroup(
+    name = "programs",
+    testonly = True,
+    srcs = [
+        ":gosplit",
+        ":join",
+        ":pysplit",
+        ":split",
+    ],
+    visibility = ["//tools/moves:__subpackages__"],
 )

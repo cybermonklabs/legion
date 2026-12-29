@@ -8,40 +8,8 @@ import (
 	"testing"
 )
 
-// designNewsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const designNewsVersion = 20261119203047
 
-// 20261119203047 records what each holder of a tree's work took of its approved design
-// (design_news_told, with the number of each settlement of its opening, opening_seq), the change
-// sets between two approved versions (design_changes), the questions of a document's review
-// history the reconcile could not answer (design_history_unread), the news a delivery carries, the
-// copy of it the prompt a confirmation answers carried and whether the task is one of news alone
-// (pending_task_deliveries.design_news, carried_news and news_only), and the outbox kind that
-// reconciles them (design_changes), and seeds the told rows from the gates the release before it
-// left, so the upgrade owes nobody news of what the record already shows as taken.
-//
-// The seed is read on five trees that release can leave: a tree whose spec gate stands open at
-// version 4, with a member at work, a member held from implementing, a member held from admitted, a
-// member the gate released that has not started, and a member done; a tree whose gate a changes
-// request closed, which cleared its approved version (classify.ApplyDesignGateEvent), so what its
-// holders took is unknown; a tree whose gate a new version closed, which keeps the approval of
-// version 4 it closed; a tree whose gate opened at version 2 and none of whose members has started;
-// and a tree whose gate never opened, waiting for its first approval. Each member in the workflow
-// whose phase has work, the member held from implementing among them, gets a holder row at its
-// root's approved version. A member or a root at admitted, or held from it, gets none, so its first
-// working entry takes the version approved then as its baseline. Each root of a member at work, and
-// each root holding an approved version, gets an architect row: the architect of the tree that
-// opened at version 2 took that version though no member has started. The tree a changes request
-// closed gets the same rows, each knowing no version, so the member's next phase entry takes no
-// baseline over the news it is owed. The tree that never opened gets none: nothing of it has
-// started, so its first opening and each member's first phase take their own. The done member gets
-// none.
-//
-// The negative control is the schema before the migration, which holds neither the told rows table
-// nor the unread history table; after it, an unread history is taken only with its reason and a
-// version above 0, and a change set is taken as unchanged only where Dispatch answered it and it is
-// not ask-only (decision_only).
 func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,10 +25,6 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			values ('` + key + `', '` + tree + `', 'LEGION', '` + key + `', 'held', '` + from + `', 1, 'in_progress', '` + key + `', 1)`
 	}
 	for _, seed := range []string{
-		// The tree whose spec gate stands open at version 4, with a member at work, a member held
-		// from implementing, a member held from admitted, which an earlier release could write and
-		// issues_held_from_check still takes, a member the gate released that waits admitted for its
-		// turn, and a member done.
 		issue("LEGION-100", "LEGION-100", "admitted", "in_progress"),
 		issue("LEGION-101", "LEGION-100", "implementing", "in_progress"),
 		issue("LEGION-102", "LEGION-100", "done", "done"),
@@ -69,25 +33,19 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 		held("LEGION-105", "LEGION-100", "admitted"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-100', 'spec', 'doc-100', 4, 4, true)`,
-		// The tree a changes request closed: the review cleared the approval and was told.
 		issue("LEGION-200", "LEGION-200", "admitted", "in_progress"),
 		issue("LEGION-201", "LEGION-200", "implementing", "in_progress"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened,
 			told_changes_version, told_changes_reason)
 			values ('LEGION-200', 'spec', 'doc-200', 4, null, true, 4, 'Name the rollback.')`,
-		// The tree a new version closed: version 5 stands unapproved above the approval of 4.
 		issue("LEGION-300", "LEGION-300", "admitted", "in_progress"),
 		issue("LEGION-301", "LEGION-300", "reviewing", "needs_review"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-300', 'spec', 'doc-300', 5, 4, true)`,
-		// The tree whose gate opened at version 2 and none of whose members has started: its root
-		// stands admitted while its child waits admitted for its turn.
 		issue("LEGION-500", "LEGION-500", "admitted", "in_progress"),
 		issue("LEGION-501", "LEGION-500", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-500', 'spec', 'doc-500', 2, 2, true)`,
-		// The tree whose gate never opened: its architect registered the spec, and no person has
-		// approved it yet, so its member waits admitted.
 		issue("LEGION-400", "LEGION-400", "admitted", "in_progress"),
 		issue("LEGION-401", "LEGION-400", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)

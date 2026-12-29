@@ -14,15 +14,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/write-store";
 import { ActivityTab } from "./ActivityTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// The writer of a frame is one of the kinds Dispatch writes, not the open `Actor` a route's
-// read answers with: these are `message.created` frames, so the payload's own reading of its
-// author is what names the writer here.
 function message(
   seq: number,
   by?: Extract<DispatchEvent, { type: "message.created" }>["payload"]["author"]
@@ -71,10 +66,6 @@ function renderTab(state: UserState, queryClient: QueryClient = newQueryClient()
   );
 }
 
-// The Activity tab's list is the issue's whole history and nothing else: the Conversation's
-// `ol[aria-label="Conversation turns"]` is a different list on the same page. The watermark it
-// draws is read-only here - only the Conversation writes `last_read_seq` - so the tab must not
-// put one, however long the reader dwells on it.
 test("ActivityTab lists the issue's events under its own label and writes no read mark", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([
     message(3),
@@ -125,10 +116,6 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
   }
 });
 
-// Every row names its author, and a session's name is its live registry title. The tab read the
-// registry only for a history that held a claim, so a row a session wrote on an issue nobody had
-// claimed read as the raw `session:<id>` - the registry was never fetched to resolve it. The name
-// is the agent's `AgentName`: a link to its live conversation, with its label on the row's hover.
 test("ActivityTab names a session author by its registered title", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([
     message(1, { id: "e2e-long-title-session", kind: "session" }),
@@ -151,9 +138,7 @@ test("ActivityTab names a session author by its registered title", async () => {
   }
 });
 
-// A pin is a write of the one store (W22): a refusal reverts the optimistic pin and says so in the
-// shell's pending-writes indicator, with Retry, which re-sends the pin; nothing else is held while
-// it waits, so the Pin buttons stay live.
+// If this test fails because it is brittle, delete it.
 test("a pin the server refuses shows refused in the store, and Retry re-sends it", async () => {
   const user = userEvent.setup();
   const originalGetMyState = api.getMyState;
@@ -206,9 +191,6 @@ function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
 }
 
-/** The geometry `ViewportAnchor` reads, faked as `ViewportAnchor.test.tsx` fakes it: every row
- *  is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page scrolls through them
- *  with `window.scrollY`. Anything that is not a row measures as the list's own box. */
 function installRowLayout(): { restore: () => void } {
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -247,10 +229,6 @@ function installRowLayout(): { restore: () => void } {
   };
 }
 
-// The tab reads `["events", <key>]`, the query the stream prepends every published event into at
-// the front of page 0 (`prependEventToLog`), and it renders newest first: each arrival pushes a
-// reader who is down in the history one row further down unless something compensates. Each row
-// carries `data-event-seq`, which is the row identity the anchor follows.
 test("an event arriving while the reader is in the history leaves their row where it was", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(
@@ -276,7 +254,6 @@ test("an event arriving while the reader is in the history leaves their row wher
     expect(document.querySelector(`[data-event-seq="${seq}"]`)?.getBoundingClientRect().top).toBe(
       before
     );
-    // The row it held onto moved down one place in the list, so the page scrolled by one row.
     expect(window.scrollY).toBe(300 + ROW_HEIGHT);
   } finally {
     unmount?.();

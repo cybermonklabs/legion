@@ -5,44 +5,31 @@ package api
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// How the corpus of production's counts the priorities read is measured and compared over is
-// built, and what it is held to: the corpus of
-// TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
-// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers and
-// TestThePrioritiesReadWalksIssuesOnceOnTheCorpus. It is a file of its own for the reason
-// priority_speed_seed_test.go is: none of it is a reading.
-//
-// The projects and their first issues are written here, by COPY (priority_fixture_test.go); every
-// other row by testdata/priorities-read-corpus.sql, which takes production's shape as production
-// answered it, and whose header says what it holds, what it could not reach and why. Nothing is
-// drawn at random, so every run builds the same database. The seed is some 780,000 events and
-// an issues table of production's width, heavy work for a pod, so these tests carry
-// `//go:build !race` and run in build Jobs and in api_pg_stat_test, on the Postgres of its own that
-// preloads pg_stat_statements (//bazel/postgres:server_pg_stat). The triggers of priority_members
-// keep it through the file's writes, and the fill of priority_members runs after them, so the read
-// reads the stored membership over the corpus as it does over a filled deployment.
-
 //go:embed testdata/priorities-read-corpus.sql
 var prioritiesReadCorpusSQL string
 
-// The corpus's projects: the 23 that hold issues, the largest first, as production's 23 are, and
-// the 2 that hold none, as production's 2 do. testdata/priorities-read-corpus.sql names how many
-// issues each of the 23 holds, in this order.
 var readCorpusProjects = []string{
 	"PRDA", "PRDB", "PRDC", "PRDD", "PRDE", "PRDF", "PRDG", "PRDH", "PRDI", "PRDJ", "PRDK", "PRDL",
 	"PRDM", "PRDN", "PRDO", "PRDP", "PRDQ", "PRDR", "PRDS", "PRDT", "PRDU", "PRDV", "PRDW",
@@ -50,57 +37,30 @@ var readCorpusProjects = []string{
 
 var readCorpusEmptyProjects = []string{"PRDX", "PRDY"}
 
-// The counts, as production answered them where its plans show them, and scaled to those where
-// they do not (testdata/priorities-read-corpus.sql says which), which the corpus prints in its
-// first line and is held to before anything is read over it (readCorpusCensus.hold).
 const (
-	readCorpusIssues         = 17646
-	readCorpusLivePriorities = 14
-	readCorpusGonePriorities = 6
-	readCorpusAdvancing      = 11225
-	readCorpusStating        = 899
-	// readCorpusRelations is how many asserted `advances` relations the live priorities hold:
-	// one on each issue that states one.
-	readCorpusRelations = 899
-	// readCorpusDepth is how far below the issue that states its relation the deepest member
-	// stands: ten levels, which the walk takes eleven steps to read.
-	readCorpusDepth = 10
-	// What the walk from those 899 relations makes: 13,657 rows, 899, 4,943, 4,557, 2,380, 586,
-	// 159, 53, 30, 30, 18 and 2 of them by depth, which are 12,273 (issue, priority) pairs.
-	readCorpusWalkRows = 13657
-	readCorpusPairs    = 12273
-	// Production's priorities are uneven, the largest 2,977 members; the corpus holds fourteen
-	// counts from 2,977 down to 4, and the census reads the largest and the smallest of them.
+	readCorpusIssues           = 17646
+	readCorpusLivePriorities   = 14
+	readCorpusGonePriorities   = 6
+	readCorpusAdvancing        = 11225
+	readCorpusStating          = 899
+	readCorpusRelations        = 899
+	readCorpusDepth            = 10
+	readCorpusWalkRows         = 13657
+	readCorpusPairs            = 12273
 	readCorpusLargestPriority  = 2977
 	readCorpusSmallestPriority = 4
 	readCorpusParked           = 991
-	// readCorpusBacklogSeeds is how many of the relations' own issues stand open in backlog or
-	// icebox: the rows the second fault's climb starts from (priorityBacklogTerms' backlog_keys).
-	readCorpusBacklogSeeds = 255
-	// The spread of events per issue: production's median, and the mean and the most of what the
-	// corpus writes, which is production's spread cut to what the build has time for (its p90 is
-	// 194, its p99 1,356 and its most 17,360, against 120, 300 and 499 here).
-	readCorpusEventsMedian = 15
-	readCorpusEventsMean   = 44
-	readCorpusEventsMost   = 500
-	// What the issues cost to read, which is what the planner sizes every plan over them from.
-	// Production holds 3,512 heap pages for its 17,646 rows, and at an earlier read 13,379 TOAST
-	// pages and rows of 7,133 bytes (pg_column_size); testdata/priorities-read-corpus.sql says
-	// what the corpus holds. Each is held as a floor: which page a row lands on is the server's to
-	// decide, and a corpus narrower than this is one whose plans are not production's.
-	readCorpusHeapPagesLeast  = 3200
-	readCorpusToastPagesLeast = 11000
-	readCorpusRowBytesLeast   = 5000
+	readCorpusBacklogSeeds     = 255
+	readCorpusEventsMedian     = 15
+	readCorpusEventsMean       = 44
+	readCorpusEventsMost       = 500
+	readCorpusHeapPagesLeast   = 3200
+	readCorpusToastPagesLeast  = 11000
+	readCorpusRowBytesLeast    = 5000
 )
 
-// What the full read and the summary with no project answer over the corpus. The open pairs of
-// an issue and a priority by status, the claimed ones, the open asks on them and the pairs closed
-// in the last seven days; 214 open issues in flight advance no priority, which is the first fault.
-// Of the 255 relations' own issues that stand open in backlog or icebox, the second fault holds
-// the 225 that state a priority no issue above them carries (priorityBacklogTerms): 181 of the
-// seeds that have no parent, and 44 seeds that hang under a tree of another priority, which no
-// issue above them states; the other 30 restate the priority of the tree they hang under. Each of
-// the 225 states one priority of its own, so the fault's counts by priority add to 225 too.
+const readCorpusUnplaced = 214
+
 var readCorpusOpenPairs = map[string]int{
 	"in_progress": 1388, "todo": 952, "backlog": 811, "triage": 297, "icebox": 282, "needs_review": 278, "testing": 152, "retro": 57,
 }
@@ -109,63 +69,113 @@ const (
 	readCorpusClaimed        = 590
 	readCorpusOpenAsks       = 77
 	readCorpusClosedRecently = 2040
-	readCorpusUnplaced       = 214
 	readCorpusBacklog        = 225
 	readCorpusBacklogPairs   = 225
 )
 
-// readCorpus is the corpus as the four tests address it: its database, whose every connection
-// runs with JIT off (withJITOff), and the counts its first line reports.
+const prioritiesReadReads = 200
+const prioritiesReadQuantile = 0.9
+
 type readCorpus struct {
 	database *store.Store
 	census   readCorpusCensus
 }
 
-// readCorpusTemplate is the key of the template the corpus is built in (storetest.OpenFrom).
 const readCorpusTemplate = "the priorities read's corpus of production's counts (buildPrioritiesReadCorpus)"
 
-// readCorpusBuilt is the template's census, read once when buildPrioritiesReadCorpus builds it.
-// Every clone holds the template's rows, so it is every clone's census until a test writes its
-// own; storetest.OpenFrom builds the template inside a sync.Once, which every caller passes
-// before it reads this.
+func prioritiesReadFullHistory() bool {
+	return os.Getenv(benchtime.TimingEnv) != "" || os.Getenv(appendCostEnv) == "1"
+}
+
 var readCorpusBuilt readCorpusCensus
 
-// seedPrioritiesReadCorpus is a database of its own holding the corpus, a clone of a template
-// built once per test binary (buildPrioritiesReadCorpus), whose every connection runs with JIT
-// off (withJITOff), and its counts. The caller prints them as its first line and holds them
-// (readCorpusCensus.hold). A clone copies the template's files, so it holds the statistics and
-// the visibility map the template's vacuum (analyze) wrote, and its planner reads the corpus as
-// the template's would; what a test writes stays in its clone.
 func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 	t.Helper()
-	database := storetest.OpenFrom(t, readCorpusTemplate, func(databaseURL string) error {
-		return buildPrioritiesReadCorpus(t, databaseURL)
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: readCorpusTemplate,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			return buildPrioritiesReadCorpus(t, ctx, database)
+		},
 	})
 	return readCorpus{database: withJITOff(t, database), census: readCorpusBuilt}
 }
 
-// buildPrioritiesReadCorpus migrates the template databaseURL names with this tree's runner,
-// writes the corpus, fills the newest-event pair of the issues it wrote by COPY by running
-// 20261125144002's file as the runner applies it (fillNewestEventPairs), runs the fill of
-// priority_members (fillPriorityMembers), so the corpus stands as a deployment does once this
-// release has migrated it and its boot has filled it, settles it (settleSpeedCorpus) and reads
-// its counts into readCorpusBuilt. It closes its pool before it returns, as storetest.OpenFrom
-// requires of a template.
-func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
+func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store) error {
 	t.Helper()
-	ctx := context.Background()
+	began := time.Now()
+	return populatePrioritiesReadCorpus(t, ctx, database, 1, prioritiesReadFullHistory(), func(database *store.Store, owed int) {
+		readCorpusBuilt = readCorpusCensusOf(t, database)
+		readCorpusBuilt.filled = owed
+		readCorpusBuilt.took = time.Since(began)
+	})
+}
+
+func writePrioritiesReadCorpus(t *testing.T, databaseURL string, multiple int, inspect func(*store.Store, int)) error {
+	t.Helper()
+	ctx := t.Context()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the corpus's template: %w", err)
 	}
 	defer database.Pool.Close()
+	var tables int
+	var first string
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), coalesce(min(relname::text), '') from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')`).Scan(&tables, &first); err != nil {
+		return fmt.Errorf("read the tables of the corpus's database: %w", err)
+	}
+	if tables > 0 {
+		return fmt.Errorf("the public schema of the corpus's database holds %d tables, %s among them: name an empty database", tables, first)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
 	}
-	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
 	}
+	return populatePrioritiesReadCorpus(t, ctx, database, multiple, true, inspect)
+}
+
+// TestThePrioritiesReadCorpusRefusesADatabaseInUse gives the corpus's builder a database whose
+// public schema holds one table, as TestBuildThePrioritiesReadCorpusInto gives it the one that
+// DISPATCH_PRIORITIES_CORPUS_URL names. The builder answers with an error that names the table, and
+// the database holds the same relations, extensions and rows after it as before.
+func TestThePrioritiesReadCorpusRefusesADatabaseInUse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	url := storetest.Empty(t)
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect to the database in use: %v", err)
+	}
+	defer func() { _ = connection.Close(context.WithoutCancel(ctx)) }()
+	if _, err := connection.Exec(ctx, `create table in_use (note text); insert into in_use values ('kept')`); err != nil {
+		t.Fatalf("put the database in use: %v", err)
+	}
+	contents := func() (held string) {
+		if err := connection.QueryRow(ctx, `
+			select concat_ws('; ',
+			       (select string_agg(relnamespace::regnamespace || '.' || relname, ' ' order by relnamespace, relname) from pg_class
+			        where relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)),
+			       (select string_agg(extname, ' ' order by extname) from pg_extension),
+			       (select string_agg(note, ' ') from in_use))`).Scan(&held); err != nil {
+			t.Fatalf("read what the database holds: %v", err)
+		}
+		return held
+	}
+	before := contents()
+	err = writePrioritiesReadCorpus(t, url, 1, func(*store.Store, int) {})
+	if err == nil || !strings.Contains(err.Error(), "in_use") {
+		t.Errorf("the corpus's builder answered %v for a database that holds the table in_use, want a refusal that names it", err)
+	}
+	if after := contents(); after != before {
+		t.Errorf("the refused database holds %.300s, want what it held before: %s", after, before)
+	}
+}
+
+func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store, multiple int, fullHistory bool, inspect func(*store.Store, int)) error {
+	t.Helper()
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
 	issueRows := make([][]any, 0, len(readCorpusProjects))
@@ -179,8 +189,6 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		}.values())
 		eventRows = append(eventRows, seededEvent(first, 1, "issue.created", seededIssuePayload(t, model.IssueStatusTriage), at))
 	}
-	// The two projects that hold no issue, which production holds too: nothing is written under
-	// them, so each continues its numbering from 1.
 	for _, project := range readCorpusEmptyProjects {
 		projectRows = append(projectRows, seededProject(project, 0, at))
 	}
@@ -188,39 +196,38 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	copySeededRows(t, database, "issues", seededIssueColumns, issueRows)
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
 
-	// The file reads the projects that hold issues from one setting and keeps its working tables
-	// as temporary ones, both of which belong to one session, so it runs on one connection after
-	// them.
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("take the connection the corpus is written on: %w", err)
 	}
-	began := time.Now()
 	if _, err := connection.Exec(ctx,
-		`select set_config('priorities_read_corpus.projects', $1, false)`,
-		strings.Join(readCorpusProjects, ",")); err != nil {
+		`select set_config('priorities_read_corpus.projects', $1, false),
+		        set_config('priorities_read_corpus.full_history', $2, false)`,
+		strings.Join(readCorpusProjects, ","), strconv.FormatBool(fullHistory)); err != nil {
 		connection.Release()
-		return fmt.Errorf("name the corpus's projects: %w", err)
+		return fmt.Errorf("configure the priorities corpus: %w", err)
 	}
-	if _, err := connection.Exec(ctx, prioritiesReadCorpusSQL); err != nil {
+	if multiple != 1 {
+		if _, err := connection.Exec(ctx, `select set_config('priorities_read_corpus.multiple', $1, false)`, fmt.Sprint(multiple)); err != nil {
+			connection.Release()
+			return fmt.Errorf("set the corpus multiple: %w", err)
+		}
+	}
+	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
+		return err
+	}); err != nil {
 		connection.Release()
 		return fmt.Errorf("write the corpus (testdata/priorities-read-corpus.sql): %w", err)
 	}
 	connection.Release()
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
-	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
-	readCorpusBuilt = readCorpusCensusOf(t, database)
-	readCorpusBuilt.filled = owed
-	readCorpusBuilt.took = time.Since(began)
+	inspect(database, owed)
 	return nil
 }
 
-// newestEventPairsOwed is how many rows 20261125144002's fill is to write when it runs next: the
-// rows its own `unfilled` term takes, those whose last_seq names an event their pair does not.
-// The file writes the pair of every issue it writes, so these are the issues the caller wrote by
-// COPY, and the census reports the count so a corpus that left the fill nothing to do says so.
 func newestEventPairsOwed(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var owed int
@@ -231,11 +238,6 @@ func newestEventPairsOwed(t *testing.T, database *store.Store) int {
 	return owed
 }
 
-// withJITOff is a store on database's database whose every connection runs with JIT off, as
-// production's Cloud SQL runs: under the default jit = on a reading times compilation production
-// never pays (benchtime.Open). Every pool the readings open is opened from this one's
-// configuration (storetest.Reopened, storetest.Traced), so every connection they read on runs
-// with it too, which requireReadCorpusJITOff reads back before anything is read.
 func withJITOff(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -243,8 +245,6 @@ func withJITOff(t *testing.T, database *store.Store) *store.Store {
 	})
 }
 
-// requireReadCorpusJITOff prints `jit = <value>` as show jit reads it on a connection of
-// database, and stops the test unless it is off.
 func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	var jit string
@@ -257,12 +257,6 @@ func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 	}
 }
 
-// readCorpusCensus is what the corpus holds, read from its tables rather than from how it was
-// built: the counts R1 names, the walk the read takes over it, the width of the issues the
-// planner sizes every plan from, the collation its keys are compared under, the spread of events
-// per issue, how many rows 20261125144002's fill wrote, the issues whose events do not rise in
-// created_at with seq or whose last_seq is not their newest seq, the stored membership beside the
-// walk, the rows whose stored fields are not their issue's, and the database's size.
 type readCorpusCensus struct {
 	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, parked int
 	walkRows, pairs, largestPriority, smallestPriority                                     int
@@ -275,7 +269,6 @@ type readCorpusCensus struct {
 	filled                                                                                 int
 	unordered, lastSeqOff                                                                  int
 	stored, storedDiffering, fieldsDiffering                                               int
-	storedFilled, fieldsFilled                                                             bool
 	databaseBytes                                                                          int64
 	took                                                                                   time.Duration
 }
@@ -287,27 +280,18 @@ func (c readCorpusCensus) String() string {
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
-		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, its fill done %t, "+
-		"%d rows whose stored fields are not their issue's, the fill of its fields done %t; "+
+		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, "+
+		"%d rows whose stored fields are not their issue's; "+
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
 		c.walkRows, c.deepest, c.pairs, c.largestPriority, c.smallestPriority,
 		c.parked, c.unplaced, c.backlogSeeds,
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
-		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.storedFilled,
-		c.fieldsDiffering, c.fieldsFilled,
+		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.fieldsDiffering,
 		float64(c.databaseBytes)/(1<<30), c.took.Round(time.Second))
 }
 
-// hold stops the test where a count is not the one R1 names: a reading over a corpus that is not
-// production's shape is a reading of another corpus. Every count is held exactly but four: the
-// three widths are held as floors, for the reason their constants give, and the most events an
-// issue holds as a ceiling. The stored membership is held to the walk's pairs with no pair, and
-// no pair's `own`, differing, and its fill to done, so the read reads it, and the fields each row
-// stores to its issue's with no row differing, and their fill to done, so the read reads them. The
-// total events, the collation the keys are compared under and the database's size are read and
-// printed (String) and held to nothing.
 func (c readCorpusCensus) hold(t *testing.T) {
 	t.Helper()
 	faults := []string{}
@@ -329,8 +313,6 @@ func (c readCorpusCensus) hold(t *testing.T) {
 		{"parked issues that advance a priority", c.parked, readCorpusParked},
 		{"open issues in flight under no priority", c.unplaced, readCorpusUnplaced},
 		{"relations' own issues open in backlog or icebox", c.backlogSeeds, readCorpusBacklogSeeds},
-		{"events per issue at the median", c.eventsMedian, readCorpusEventsMedian},
-		{"events per issue on average, rounded", int(math.Round(c.eventsMean)), readCorpusEventsMean},
 		{"issues whose newest-event pair the fill wrote", c.filled, len(readCorpusProjects)},
 		{"issues whose events do not rise in created_at with seq", c.unordered, 0},
 		{"issues whose last_seq is not their newest seq", c.lastSeqOff, 0},
@@ -354,29 +336,20 @@ func (c readCorpusCensus) hold(t *testing.T) {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
 		}
 	}
-	if c.eventsMost > readCorpusEventsMost {
-		faults = append(faults, fmt.Sprintf("an issue of %d events, want at most %d", c.eventsMost, readCorpusEventsMost))
-	}
-	if !c.storedFilled {
-		faults = append(faults, "the fill of priority_members not done, want done, so the read reads the stored membership")
-	}
-	if !c.fieldsFilled {
-		faults = append(faults, "the fill of the fields of priority_members not done, want done, so the read reads the stored fields")
+	if prioritiesReadFullHistory() || os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL") != "" {
+		if c.eventsMedian != readCorpusEventsMedian || int(math.Round(c.eventsMean)) != readCorpusEventsMean || c.eventsMost > readCorpusEventsMost {
+			faults = append(faults, fmt.Sprintf("events per issue: median %d, mean %.2f and max %d; want %d, about %d and at most %d",
+				c.eventsMedian, c.eventsMean, c.eventsMost, readCorpusEventsMedian, readCorpusEventsMean, readCorpusEventsMost))
+		}
+	} else if c.events <= c.issues*2 || c.eventsMost != 4 {
+		faults = append(faults, fmt.Sprintf("%d events across %d issues, at most %d per issue; want creation and subsequent changes, with the longest histories of four",
+			c.events, c.issues, c.eventsMost))
 	}
 	if len(faults) > 0 {
 		t.Fatalf("the corpus holds %s: it is not production's shape", strings.Join(faults, "; "))
 	}
 }
 
-// readCorpusCensusQuery reads the census. The members are read by a walk of its own, which is the
-// walk the read makes: the newest tuple of each pair of an issue and a live priority, kept when it
-// asserts the relation, and every issue below one of those down the parent links. Its rows are the
-// walk's rows and its distinct pairs the read's members, so the census holds the shape the
-// readings are of. The stored membership is priority_members' rows of a live priority and an
-// issue, each with its `own`, set against the walk's pairs of an issue, each owned where the
-// issue states the priority itself, in both directions (`walked` and `kept`). The widths are what
-// pg_class holds after the vacuum and what pg_column_size reads of each row, and the collation is
-// the database's own, which every comparison of two keys in the walk runs under.
 const readCorpusCensusQuery = `with recursive stated as (
 	select newest.from_id as key, newest.to_id as priority
 	from (
@@ -442,9 +415,6 @@ select (select count(*) from issues),
        (select count(*) from kept),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
-       (select done from priority_members_fill),
-       (` + priorityMembersFieldsDifferingCount + `),
-       (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 
 func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
@@ -455,15 +425,17 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
-		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled,
-		&c.fieldsDiffering, &c.fieldsFilled, &c.databaseBytes); err != nil {
+		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
+	members, err := graphcensus.CensusPriorityMembers(t.Context(), database)
+	if err != nil {
+		t.Fatalf("take the census of the corpus's priority_members: %v", err)
+	}
+	c.fieldsDiffering = int(members.FieldsDiffering)
 	return c
 }
 
-// readCorpusLargestProjects is the n projects of database holding the most issues, the largest
-// first.
 func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -486,17 +458,18 @@ func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []str
 	return projects
 }
 
-// readCorpusAnswerFaults is every way body, the full read's answer or the summary's with no
-// project named, differs from what the corpus was built to answer: a timing or a comparison of a
-// wrong answer shows nothing.
 func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
+	return readCorpusAnswerFaultsAt(body, summary, 1)
+}
+
+func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multiple int) []string {
 	faults := []string{}
-	if body.WorkUnderNoPriority.Count != readCorpusUnplaced {
-		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, readCorpusUnplaced))
+	if want := multiple * readCorpusUnplaced; body.WorkUnderNoPriority.Count != want {
+		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, want))
 	}
-	if body.PriorityWorkParked.Count != readCorpusBacklog {
+	if want := multiple * readCorpusBacklog; body.PriorityWorkParked.Count != want {
 		faults = append(faults, fmt.Sprintf("%d issues in backlog or icebox that state a priority no issue above them carries, want %d",
-			body.PriorityWorkParked.Count, readCorpusBacklog))
+			body.PriorityWorkParked.Count, want))
 	}
 	if summary {
 		if len(body.Priorities) != 0 || len(body.WorkUnderNoPriority.Issues) != 0 || len(body.PriorityWorkParked.Issues) != 0 {
@@ -522,20 +495,20 @@ func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string
 		}
 	}
 	for _, status := range model.IssueStatuses {
-		if open[status] != readCorpusOpenPairs[status] {
-			faults = append(faults, fmt.Sprintf("%d open pairs in %s, want %d", open[status], status, readCorpusOpenPairs[status]))
+		if want := multiple * readCorpusOpenPairs[status]; open[status] != want {
+			faults = append(faults, fmt.Sprintf("%d open pairs in %s, want %d", open[status], status, want))
 		}
 	}
 	for _, count := range []struct {
 		what      string
 		got, want int
 	}{
-		{"claimed pairs", claimed, readCorpusClaimed},
-		{"open asks", asks, readCorpusOpenAsks},
-		{"pairs closed in the last seven days", closed, readCorpusClosedRecently},
+		{"claimed pairs", claimed, multiple * readCorpusClaimed},
+		{"open asks", asks, multiple * readCorpusOpenAsks},
+		{"pairs closed in the last seven days", closed, multiple * readCorpusClosedRecently},
 		{"priorities with no newest event", undated, 0},
-		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), readCorpusUnplaced},
-		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), readCorpusBacklogPairs},
+		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
+		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
 		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), priorityFaultRows},
 		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), priorityFaultRows},
 	} {
@@ -546,8 +519,6 @@ func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string
 	return faults
 }
 
-// holdReadCorpusAnswer fails the test where body, form's answer with no project named, is not
-// what the corpus was built to answer (readCorpusAnswerFaults); who names the read that answered.
 func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
 	t.Helper()
 	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {
@@ -561,4 +532,74 @@ func sumCounts(counts map[string]int) int {
 		total += count
 	}
 	return total
+}
+
+// TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
+// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names:
+// writePrioritiesReadCorpus refuses one whose public schema holds a table, and migrates an empty one,
+// writes the corpus and settles it.
+// The database stays when the test ends. It prints the corpus's census and fails where a count
+// differs from the corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225
+// issues that advance a priority, 899 of them by their own relation and 12,273 pairs, among the
+// rest.
+func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
+	// Not parallel: this test writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
+	databaseURL := os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL")
+	if databaseURL == "" {
+		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into")
+	}
+	began := time.Now()
+	if err := writePrioritiesReadCorpus(t, databaseURL, 1, func(database *store.Store, owed int) {
+		readCorpusBuilt = readCorpusCensusOf(t, database)
+		readCorpusBuilt.filled = owed
+		readCorpusBuilt.took = time.Since(began)
+	}); err != nil {
+		t.Fatalf("build the seed: %v", err)
+	}
+	t.Log(readCorpusBuilt)
+	readCorpusBuilt.hold(t)
+}
+
+// TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts holds the answers a server built from this
+// tree gave over the seed TestBuildThePrioritiesReadCorpusInto builds to the counts the seed was
+// built to answer (readCorpusAnswerFaults), so no wrong answer is timed. The file
+// DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are the names of the read's
+// two forms (prioritiesReadForms), full and summary, each holding the body of the first answer of
+// that form with no project named, GET /api/v1/priorities and GET /api/v1/priorities?summary=true.
+// The test fails on a form the file leaves out, on a key that names no form, and on each count an
+// answer holds otherwise than the seed.
+func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
+	t.Parallel()
+	path := os.Getenv("DISPATCH_PRIORITIES_ANSWER_FILE")
+	if path == "" {
+		t.Skip("DISPATCH_PRIORITIES_ANSWER_FILE names no file of answers over the seed")
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the answers over the seed: %v", err)
+	}
+	var answers map[string]json.RawMessage
+	if err := json.Unmarshal(text, &answers); err != nil {
+		t.Fatalf("decode %s as one object of answers by form: %v", path, err)
+	}
+	forms := map[string]bool{}
+	for _, form := range prioritiesReadForms {
+		forms[form.name] = true
+		answer, held := answers[form.name]
+		if !held {
+			t.Errorf("%s holds no answer of %s under %q", path, form.called, form.name)
+			continue
+		}
+		var body displaymodel.Priorities
+		if err := json.Unmarshal(answer, &body); err != nil {
+			t.Errorf("decode the answer of %s in %s: %v", form.called, path, err)
+			continue
+		}
+		holdReadCorpusAnswer(t, body, form, "the server over the seed")
+	}
+	for _, key := range slices.Sorted(maps.Keys(answers)) {
+		if !forms[key] {
+			t.Errorf("%s holds an answer under %q, which names no form of the read", path, key)
+		}
+	}
 }

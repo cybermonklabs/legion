@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// headlineMark is a word a test's headline marks, between markStart and markEnd.
 var headlineMark = regexp.MustCompile(markStart + "([^" + markStart + markEnd + "]*)" + markEnd)
 
-// snippetOfHeadline is snippetSharing of title with the words headline marks: a headline as
-// ts_headline wrote it under HighlightAll, which names the words a statement shares.
 func snippetOfHeadline(t *testing.T, database *store.Store, title, headline string) string {
 	t.Helper()
 	var words []string
@@ -28,8 +25,6 @@ func snippetOfHeadline(t *testing.T, database *store.Store, title, headline stri
 	return snippetSharing(t, database.Pool, title, words...)
 }
 
-// snippetSharing is a candidate's snippet for title, read on q as the near-copy statements read a
-// title (duplicateTitleWordsSQL), with the shared lexemes those of words.
 func snippetSharing(t *testing.T, q queryer, title string, words ...string) string {
 	t.Helper()
 	var tokens []string
@@ -43,9 +38,6 @@ func snippetSharing(t *testing.T, q queryer, title string, words ...string) stri
 	return candidateSnippet(title, tokens, marked)
 }
 
-// The default parser reads a compound, a hyphenated word or an address, and then its parts again,
-// so a candidate's snippet writes the compound once and what follows it as the title does. Two
-// equal tokens side by side are no compound and its parts.
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -70,8 +62,6 @@ func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T
 	}
 }
 
-// A candidate's title is read in the parser's order whatever plan the database takes, a plan with
-// no hash join included.
 func TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -90,8 +80,6 @@ func TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin(t *testing.T) {
 	}
 }
 
-// Where a title's tokens do not write it byte for byte, a candidate's snippet is the escaped
-// title with no mark.
 func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -112,13 +100,19 @@ func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testi
 	}
 }
 
-// Every generated near-copy title is written byte for byte by its tokens, and with each of its
-// lexemes shared, a mark holds a word: neither a space nor a byte of a tag.
 func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	titles := generatedNearCopyTitles(6924, 2000)
-	rows, err := database.Pool.Query(context.Background(), `select words.tokens, words.marked
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the read of the titles: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the read's statement_timeout off: %v", err)
+	}
+	rows, err := tx.Query(context.Background(), `select words.tokens, words.marked
   from unnest($1::text[]) with ordinality as g(title, n)
   cross join lateral (select g.title, title_lexemes(g.title) as shared_lex) c
 `+duplicateTitleWordsSQL+`
@@ -164,12 +158,6 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	}
 }
 
-// generatedNearCopyTitles are count titles built from seed: fixed titles first, then a few words
-// with short tags, Markdown punctuation, compounds the parser also reads in parts, stored
-// private-use characters, a character of every sentinel pair, and a tag or a word over 2,047
-// bytes, each put in at a random place, and a title over 1,000 UTF-16 units cut to 900
-// characters. The compounds and the punctuation include runs of more than sixteen
-// underscore-joined segments.
 func generatedNearCopyTitles(seed uint64, count int) []string {
 	words := strings.Fields("astrolabe calibration drifts reseat mount gyroscope sensor reading chart night run " +
 		"planet orbit lens mirror focus 語学 語")

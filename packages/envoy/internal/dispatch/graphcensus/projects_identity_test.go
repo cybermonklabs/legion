@@ -15,25 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A build before this one writes no node, so a document it removes leaves this build's node live
-// behind no row, and a document it makes next at the same issue and name takes that address and
-// stands behind that node. The node's live statement was made for the first row, and the census
-// names the second row gone, whatever the two rows' times: the statement names the row it was made
-// for by that row's own create event, the artifact.created whose payload names the row, and a
-// statement at the sentinel names a row only when the row has no create event of its own. Here the
-// second row's created_at is forced to equal the time of the first row's live statement, which is
-// the one case where a node's time could not tell the rows apart; both variants are run, the first
-// row's statement under its own event and at the sentinel (a document made before Dispatch recorded
-// artifact.created). In each, the census names the row gone, and the backfill states the node gone
-// and then live under the second row's own event, and moves the node's row onto that event: its
-// own row moved no base attribute, but its writer stated the node's state itself, so the node
-// write marks it for the append to move (graphstore's queueNodes). After that the census names
-// nothing.
-//
-// Each variant also reads the rule by time alone over the same rows, and holds it to reading the
-// second row as the node's own: the case is the collision a time cannot see, so the event is what
-// tells it. Its control is ownLiveStatement read by time (the newest state statement dated at the
-// row's created_at): the census then names nothing, and the test fails.
 func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.T) {
 	for _, variant := range []struct {
 		name  string
@@ -63,8 +44,6 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 			}); err != nil {
 				t.Fatalf("write the first document's node: %v", err)
 			}
-			// A build before this one removes the first document and makes the second at its
-			// address, dated at the very time of the first row's live statement.
 			if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1`, first); err != nil {
 				t.Fatalf("remove the first document as a build before this one does: %v", err)
 			}
@@ -114,7 +93,6 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 	}
 }
 
-// seedIdentityIssue writes project IDEN and issue IDEN-1 with its node, made at by author.
 func seedIdentityIssue(t *testing.T, database *store.Store, at time.Time, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,8 +110,6 @@ func seedIdentityIssue(t *testing.T, database *store.Store, at time.Time, author
 	}
 }
 
-// insertIdentityDocument writes the document IDEN-1/notes-md, made by author at created, as a
-// build before this one writes it: the row alone. It answers the row's id.
 func insertIdentityDocument(t *testing.T, database *store.Store, author string, created time.Time) string {
 	t.Helper()
 	var id string
@@ -147,9 +123,6 @@ func insertIdentityDocument(t *testing.T, database *store.Store, author string, 
 	return id
 }
 
-// insertCreateEvent appends, at seq of IDEN-1, the artifact.created event of the document row id,
-// whose payload names the row as every release's create names it
-// (docs.ArtifactCreatedEventPayload), and answers the event's id.
 func insertCreateEvent(t *testing.T, database *store.Store, seq int, id string) int64 {
 	t.Helper()
 	var event int64

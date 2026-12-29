@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// probeBootConfig is a Kubernetes daemon's configuration over the cluster at server, with the whole
-// workflow configured, whose Postgres cannot be reached, whose NATS listens nowhere and whose
-// Dispatch counts every request it gets: a probe-boot that opened its store, connected to NATS or
-// asked Dispatch anything would fail or show it.
 func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {
 	t.Helper()
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
@@ -35,18 +32,12 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(dispatch.Close)
-	cfg.DispatchURL = dispatch.URL
-	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte("dispatch-test-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatch.URL, true
 	cfg.NatsURLs = []string{"nats://127.0.0.1:1"}
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	return cfg, &dispatched
 }
 
-// agentSandboxCluster is an API server with Agent Sandbox installed and no Sandbox in the
-// namespace, recording each request it is sent.
 func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,21 +67,23 @@ func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *http
 	return server
 }
 
-// recordedProber is the image probe probeBoot is handed: it records what it was built from and
-// probed with, and answers report.
 type recordedProber struct {
 	report bootprobe.ImageReport
+	err    error
 	probed []sandbox.ImageProbe
 }
 
 func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe) (bootprobe.ImageReport, error) {
 	p.probed = append(p.probed, probe)
-	return p.report, nil
+	return p.report, p.err
 }
 
-// probe-boot runs the Kubernetes runtime's boot probe and refuses any other runtime by name.
+func (*recordedProber) ProbeInputDigest(sandbox.ImageProbe) (string, error) {
+	return strings.Repeat("5", 64), nil
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime = config.Runtime{Name: "tmux"}
 	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
@@ -99,9 +92,8 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	}
 }
 
-// probe-boot reads the configuration's files as boot does, so a file boot refuses refuses it too.
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.OperatorTokenFile = filepath.Join(t.TempDir(), "absent")
 	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
@@ -110,10 +102,8 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	}
 }
 
-// A cluster without Agent Sandbox is refused by name, as boot refuses it, before any probe; the
-// cluster is only read, and Dispatch is asked nothing.
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
 	var requested []string
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,17 +140,15 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	}
 }
 
-// On a cluster boot's check passes, probe-boot runs the cluster check and then the image probe a
-// booting daemon runs (sandboxBootOf, one value for both), on a runtime built from the Options boot
-// reads and holding no token source, store or connections, and it answers the probe's report. The
-// prober is built only once the check's last read, the census's Sandbox list, has been made. It
-// opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
 	var requested []string
 	server := agentSandboxCluster(t, &requested, &mu)
 	cfg, dispatched := probeBootConfig(t, server.URL)
+	cfg.Revision = strings.Repeat("1", 40)
+	cfg.SourceDigest = [32]byte{2}
+	verdictPath := filepath.Join(t.TempDir(), "verdict.json")
 	prober := &recordedProber{report: bootprobe.ImageReport{ModelFallback: "off"}}
 	var built []sandbox.Options
 	var checkedFirst bool
@@ -168,7 +156,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	report, err := probeBoot(ctx, cfg, nil, quietLogger(),
+	report, err := probeBoot(ctx, cfg, []string{"LEGION_BOOT_PROBE_VERDICT_OUT=" + verdictPath}, quietLogger(),
 		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (imageProber, error) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
@@ -179,6 +167,20 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 
 	if err != nil {
 		t.Fatalf("ProbeBoot = %v, want a pass", err)
+	}
+	data, err := os.ReadFile(verdictPath)
+	if err != nil {
+		t.Fatalf("a successful preflight did not write its boot verdict: %v", err)
+	}
+	var verdict struct {
+		Project, Image, Revision string
+		Report                   bootprobe.ImageReport
+	}
+	if err := json.Unmarshal(data, &verdict); err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Project != cfg.Project || verdict.Image != cfg.Runtime.Kubernetes.Image || verdict.Revision != cfg.Revision || verdict.Report != report {
+		t.Fatalf("verdict did not name the exact boot or carry its report: %+v", verdict)
 	}
 	if report.ModelFallback != "off" {
 		t.Errorf("report = %+v, want the probe's", report)
@@ -195,7 +197,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	}
 	opts := built[0]
 	k := cfg.Runtime.Kubernetes
-	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Bearer: "dispatch-test-token"}) {
+	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
@@ -210,5 +212,85 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 		if !strings.HasPrefix(request, "GET ") {
 			t.Errorf("probe-boot sent %s before its probe; the cluster check may only read", request)
 		}
+	}
+}
+
+func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	key := bootProbeIdentity{
+		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
+		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
+		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
+	}
+	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}
+	liveFailure := errors.New("the live probe refused the worker")
+	for _, tc := range []struct {
+		name   string
+		change func(*bootProbeVerdict)
+		miss   bool
+	}{
+		{name: "exact verdict"},
+		{name: "missing file", miss: true},
+		{name: "another rendered configuration", change: func(v *bootProbeVerdict) { v.ConfigSHA256 = strings.Repeat("3", 64) }},
+		{name: "another effective pod template", change: func(v *bootProbeVerdict) { v.ProbeSHA256 = strings.Repeat("6", 64) }},
+		{name: "another worker digest", change: func(v *bootProbeVerdict) { v.Image = "ghcr.io/example/worker@sha256:" + strings.Repeat("b", 64) }},
+		{name: "another daemon build", change: func(v *bootProbeVerdict) { v.Revision = strings.Repeat("4", 40) }},
+		{name: "another cluster", change: func(v *bootProbeVerdict) { v.Cluster = "https://other.example" }},
+		{name: "expired", change: func(v *bootProbeVerdict) { v.CompletedAt = now.Add(-bootProbeVerdictAge - time.Second) }},
+		{name: "future", change: func(v *bootProbeVerdict) { v.CompletedAt = now.Add(time.Second) }},
+		{name: "no report", change: func(v *bootProbeVerdict) { v.Report = bootprobe.ImageReport{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "verdict.json")
+			if !tc.miss {
+				verdict := bootProbeVerdict{bootProbeIdentity: key, Format: 1, CompletedAt: now, Report: passed}
+				if tc.change != nil {
+					tc.change(&verdict)
+				}
+				raw, err := json.Marshal(verdict)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runs := 0
+			report, err := probeOrUseVerdict(path, key, now, quietLogger(), func() (bootprobe.ImageReport, error) {
+				runs++
+				return bootprobe.ImageReport{}, liveFailure
+			})
+			if !tc.miss && tc.change == nil {
+				if err != nil || report != passed || runs != 0 {
+					t.Fatalf("exact receipt: report %+v, error %v, live runs %d", report, err, runs)
+				}
+			} else if !errors.Is(err, liveFailure) || runs != 1 {
+				t.Fatalf("unusable receipt must not pass without a live probe: error %v, live runs %d", err, runs)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
+func TestProbeBootWritesNoVerdictWhenTheWorkerProbeFails(t *testing.T) {
+	var mu sync.Mutex
+	var requested []string
+	server := agentSandboxCluster(t, &requested, &mu)
+	cfg, _ := probeBootConfig(t, server.URL)
+	cfg.Revision = strings.Repeat("1", 40)
+	cfg.SourceDigest = [32]byte{2}
+	path := filepath.Join(t.TempDir(), "verdict.json")
+	refusal := errors.New("the worker image did not pass")
+	_, err := probeBoot(t.Context(), cfg, []string{"LEGION_BOOT_PROBE_VERDICT_OUT=" + path}, quietLogger(),
+		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
+			return &recordedProber{err: refusal}, nil
+		})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("probe = %v, want the original refusal", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("a failed worker probe left a verdict: %v", err)
 	}
 }

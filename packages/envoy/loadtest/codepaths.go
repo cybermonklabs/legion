@@ -23,24 +23,13 @@ import (
 	"github.com/google/pprof/profile"
 )
 
-// codepaths is the code-path table of one replay step: Dispatch's CPU by entry point
-// (exclusive, the production profile's §2a rule) and by subsystem (inclusive, §2b, with INFRA-512's
-// write-path functions), its working set at the window's end split by the same entry points, and the
-// replay's cores and memory beside the 2026-10-26 outage's (§5), with the residual.
-
-// defaultOutageBucketsName is the committed outage buckets file that -outage-buckets defaults to:
-// the outage pod's 10-minute buckets 23:00-23:30 from the production profile's §5 table (Cloud
-// Monitoring, 2026-10-26), each at its offset in minutes from 22:55.
 const defaultOutageBucketsName = "outage-2026-10-26-buckets.csv"
 
 //go:embed outage-2026-10-26-buckets.csv
 var defaultOutageBucketsText string
 
-// outageBucketMinutes is the width of one outage bucket: Cloud Monitoring's 10-minute buckets, each
-// the mean and maximum of its 1-minute points.
 const outageBucketMinutes = 10
 
-// The Go package paths the classifier matches function names against.
 const (
 	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
@@ -48,7 +37,6 @@ const (
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 )
 
-// The entry-point rows that are not HTTP handlers, in precedence order after the handlers.
 const (
 	entryFold       = "docs cold-read fold (singleflight goroutine: coldRead/foldDocument)"
 	entryGCMark     = "GC background mark workers"
@@ -65,28 +53,19 @@ const (
 	entryOther      = "other"
 )
 
-// docWebsocketHandler is the handler name of the document websocket route, whose handler is the
-// docs service's ServeHTTP rather than a function of the API package.
 const docWebsocketHandler = "/ws/doc/{room} (document websocket)"
 
-// entryRule is one non-handler entry point: a stack (leaf first) belongs to it when match holds and
-// no handler and no earlier rule took it.
 type entryRule struct {
 	label string
 	match func(stack []string) bool
 }
 
-// entryRules are the non-handler entry points in precedence order. "document rooms, other",
-// "profiling" and "net/http serving outside a handler" are not rows of §2a: they keep the room
-// server's own goroutines, the profiles and memory statistics the harness reads from Dispatch's pprof
-// endpoint during the window, and the HTTP server's work around a handler out of `other`.
 var entryRules = []entryRule{
 	{entryFold, anyFrame(func(f string) bool {
 		return f == docsPkg+"(*Service).foldDocument" || strings.HasPrefix(f, docsPkg+"(*Service).coldRead.func")
 	})},
 	{entryGCMark, anyFrame(isFunc("runtime.gcBgMarkWorker", "runtime._GC"))},
 	{entryGCSweep, anyFrame(isFunc("runtime.bgsweep", "runtime.bgscavenge"))},
-	// Profiles may come from a different Dispatch build than this reader.
 	{entryObserver, anyFrame(hasPrefix(docsPkg+"(*roomRendering).", docsPkg+"(*renderedReplica)."))},
 	{entrySettlement, anyFrame(hasPrefix(docsPkg+"(*Service).settleRoom", docsPkg+"(*Service).settleLastPeer",
 		docsPkg+"(*Service).scheduleSettle", docsPkg+"(*Service).RunSettlementResumption"))},
@@ -101,7 +80,6 @@ var entryRules = []entryRule{
 	{entryScheduler, isSchedulerStack},
 }
 
-// fixedEntries are the non-handler rows in table order, `other` last.
 func fixedEntries() []string {
 	out := make([]string, 0, len(entryRules)+1)
 	for _, r := range entryRules {
@@ -110,8 +88,6 @@ func fixedEntries() []string {
 	return append(out, entryOther)
 }
 
-// entryPoint is the one row a stack (function names, leaf first) belongs to: the HTTP handler its
-// handler frame names, else the first rule that matches, else `other`.
 func entryPoint(stack []string) string {
 	if h := handlerOf(stack); h != "" {
 		return "HTTP " + h
@@ -124,16 +100,8 @@ func entryPoint(stack []string) string {
 	return entryOther
 }
 
-// closureName matches the parts of a Go function name that make it a closure, a go statement's
-// wrapper or a range-over-func body rather than a named function.
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
 
-// handlerOf is the handler a request goroutine's stack runs: walking from the root, the first named
-// (not closure) function of the API package below an HTTP server frame, by its bare name as §2a
-// writes it (getIssueReferences); the middleware between the server and the handler is closures
-// only. The document websocket's handler is the docs service's ServeHTTP. The event stream's
-// handler (streamEvents) is not a handler row: its samples are the SSE row's. "" when the stack runs
-// no handler.
 func handlerOf(stack []string) string {
 	served := false
 	for i := len(stack) - 1; i >= 0; i-- {
@@ -162,8 +130,6 @@ func handlerOf(stack []string) string {
 	return ""
 }
 
-// httpServerPrefixes are the function name prefixes of Go's HTTP server (HTTP/1 and HTTP/2, in net/http,
-// its bundled or internal http2 copy, and x/net/http2); an HTTP client's frames are not among them.
 var httpServerPrefixes = []string{
 	"net/http.(*conn).", "net/http.(*connReader).", "net/http.serverHandler.", "net/http.(*ServeMux).",
 	"net/http.HandlerFunc.ServeHTTP", "net/http.(*response).", "net/http.(*chunkWriter).",
@@ -174,7 +140,6 @@ var httpServerPrefixes = []string{
 
 var isHTTPServerFrame = hasPrefix(httpServerPrefixes...)
 
-// isSchedulerFrame holds for the Go runtime's scheduling and network-poller functions.
 var isSchedulerFrame = isFunc(
 	"runtime.schedule", "runtime.findRunnable", "runtime.findrunnable", "runtime.netpoll", "runtime.sysmon",
 	"runtime.park_m", "runtime.stopm", "runtime.startm", "runtime.wakep", "runtime.goschedImpl",
@@ -182,9 +147,6 @@ var isSchedulerFrame = isFunc(
 	"runtime.notesleep", "runtime.mPark", "runtime.handoffp", "runtime.injectglist",
 )
 
-// isSchedulerStack holds for a stack with a scheduling frame, or one made only of runtime frames
-// (the runtime's own goroutines and the profiler's pseudo-frames runtime._System, _ExternalCode
-// and _VDSO).
 func isSchedulerStack(stack []string) bool {
 	if slices.ContainsFunc(stack, isSchedulerFrame) {
 		return true
@@ -224,17 +186,12 @@ func hasSuffix(suffixes ...string) func(string) bool {
 	}
 }
 
-// subsystemRule is one row of the inclusive table: a sample counts toward it when any frame of its
-// stack matches.
 type subsystemRule struct {
 	name      string
 	writePath bool
 	match     func(string) bool
 }
 
-// subsystemRules are §2b's subsystems, then INFRA-512's write-path functions (matched by function
-// name suffix; len16 is pmdoc's, not the API package's own len16, and loadRoom is ygo's
-// (*Server).loadRoom), which overlap the subsystems and each other.
 var subsystemRules = []subsystemRule{
 	{"dispatch/docs (fold, read cache, rooms)", false, hasPrefix(docsPkg)},
 	{"pmdoc (document tree, render, block tokens)", false, hasPrefix(dispatchPkg + "pmdoc.")},
@@ -247,11 +204,10 @@ var subsystemRules = []subsystemRule{
 	{"crypto (sha256 of block tokens; TLS)", false, hasPrefix("crypto/")},
 	{"goldmark (markdown)", false, hasPrefix("github.com/yuin/goldmark")},
 	{"dispatch/events (SSE stream)", false, hasPrefix(dispatchPkg + "events.")},
-	// The symbol table escapes the dot of the last path element: nats%2ego.
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
 	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
-	{"len16", true, hasSuffix("/pmdoc.len16")},
+	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},
 	{"ProjectMark", true, hasSuffix(".ProjectMark")},
 	{"publishLiveWrite", true, hasSuffix(".publishLiveWrite")},
@@ -259,8 +215,6 @@ var subsystemRules = []subsystemRule{
 	{"loadRoom/fold", true, hasSuffix(".loadRoom", "/docs.fold")},
 }
 
-// stackFrames appends to buf the function names of a sample's stack, leaf first, each inlined
-// function its own frame; a location with no symbol is its address.
 func stackFrames(buf []string, s *profile.Sample) []string {
 	for _, loc := range s.Location {
 		if len(loc.Line) == 0 {
@@ -276,7 +230,6 @@ func stackFrames(buf []string, s *profile.Sample) []string {
 	return buf
 }
 
-// valueIndex is the index of the profile's sample type typ.
 func valueIndex(p *profile.Profile, typ string) (int, error) {
 	for i, st := range p.SampleType {
 		if st.Type == typ {
@@ -290,8 +243,6 @@ func valueIndex(p *profile.Profile, typ string) (int, error) {
 	return 0, fmt.Errorf("the profile has no %s sample type (it has %s)", typ, strings.Join(have, ", "))
 }
 
-// goroutineStart is the outermost frame of a stack outside the runtime, the function its goroutine
-// started in, or its root frame when it has none.
 func goroutineStart(stack []string) string {
 	for i := len(stack) - 1; i >= 0; i-- {
 		if !strings.HasPrefix(stack[i], "runtime.") {
@@ -304,10 +255,6 @@ func goroutineStart(stack []string) string {
 	return stack[len(stack)-1]
 }
 
-// --- the report ------------------------------------------------------------------------------
-
-// codepathsReport is codepaths.json: every number of CODEPATHS.md. A number an input did not give is
-// null, never 0.
 type codepathsReport struct {
 	Step          string        `json:"step"`
 	Inputs        []cpInput     `json:"inputs"`
@@ -318,14 +265,12 @@ type codepathsReport struct {
 	NotReproduced []string      `json:"not_reproduced"`
 }
 
-// cpInput is one input file: its path, or why it is missing.
 type cpInput struct {
 	Name    string `json:"name"`
 	Path    string `json:"path,omitempty"`
 	Missing string `json:"missing,omitempty"`
 }
 
-// cpCPU is the CPU profile's samples by entry point.
 type cpCPU struct {
 	Profile         string     `json:"profile"`
 	DurationS       float64    `json:"profile_duration_s"`
@@ -334,12 +279,9 @@ type cpCPU struct {
 	CgroupCoresMean *float64   `json:"cgroup_cores_mean"`
 	CoresMissing    string     `json:"cores_missing,omitempty"`
 	Rows            []cpCPURow `json:"rows"`
-	// OtherByStart is the `other` row's samples by goroutineStart, the 10 largest.
-	OtherByStart []cpCPURow `json:"other_by_goroutine_start"`
+	OtherByStart    []cpCPURow `json:"other_by_goroutine_start"`
 }
 
-// cpCPURow is one row of the CPU tables: share is its samples over the profile's (null with no
-// sample), cores its share of the cgroup's cores_mean (null without one).
 type cpCPURow struct {
 	Row     string   `json:"row"`
 	Samples int64    `json:"samples"`
@@ -349,14 +291,12 @@ type cpCPURow struct {
 	Cores   *float64 `json:"cores"`
 }
 
-// cpSubsystem is one row of the inclusive table.
 type cpSubsystem struct {
 	cpCPURow
 	WritePath bool `json:"write_path"`
 	InProfile bool `json:"in_profile"`
 }
 
-// cpMemory is the Dispatch working set at the window's end, split.
 type cpMemory struct {
 	WorkingSetBytes  *float64      `json:"working_set_bytes"`
 	WorkingSetSource string        `json:"working_set_source"`
@@ -369,8 +309,6 @@ type cpMemory struct {
 	Notes            []string      `json:"notes"`
 }
 
-// cpMemoryRow is one part of the working set. WindowAllocBytes is the entry point's alloc_space
-// rise over the window, for the Go heap rows only.
 type cpMemoryRow struct {
 	Row               string   `json:"row"`
 	Bytes             *float64 `json:"bytes"`
@@ -379,7 +317,6 @@ type cpMemoryRow struct {
 	WindowAllocBytes  *float64 `json:"window_alloc_bytes"`
 }
 
-// cpOutage is the replay beside the outage.
 type cpOutage struct {
 	BucketsSource      string     `json:"buckets_source"`
 	WindowOffsetMin    int        `json:"window_offset_min"`
@@ -396,7 +333,6 @@ type cpOutage struct {
 	Missing            []string   `json:"missing,omitempty"`
 }
 
-// cpBucket is one outage bucket and the replay's minutes at the same offset.
 type cpBucket struct {
 	Label            string   `json:"label"`
 	OffsetMin        int      `json:"offset_min"`
@@ -414,7 +350,6 @@ type cpBucket struct {
 
 func gibOf(b float64) float64 { return b / (1 << 30) }
 
-// shareCell is a share as a percentage with two decimals, "-" for nil.
 func shareCell(p *float64) string {
 	if p == nil {
 		return "-"
@@ -422,7 +357,6 @@ func shareCell(p *float64) string {
 	return num(100**p, 2) + "%"
 }
 
-// dispatchCores is the cgroup's Dispatch cores_mean over the window, or why there is none.
 func dispatchCores(cf *cgroupFile) (*float64, string) {
 	r, why := dispatchRole(cf)
 	switch {
@@ -435,7 +369,6 @@ func dispatchCores(cf *cgroupFile) (*float64, string) {
 	}
 }
 
-// dispatchRole is cf's dispatch role, or why there is none.
 func dispatchRole(cf *cgroupFile) (cgroupRole, string) {
 	if cf == nil {
 		return cgroupRole{}, "no cgroup.json (loadgen cgroup-merge)"
@@ -447,8 +380,6 @@ func dispatchRole(cf *cgroupFile) (cgroupRole, string) {
 	return r, ""
 }
 
-// workingSetAtEnd is the Dispatch working set at the window's end: the last minute's mean, else the
-// window's maximum; the source says which, or why there is none.
 func workingSetAtEnd(cf *cgroupFile) (*float64, string) {
 	r, why := dispatchRole(cf)
 	if why != "" {
@@ -463,8 +394,6 @@ func workingSetAtEnd(cf *cgroupFile) (*float64, string) {
 	return nil, "cgroup.json's dispatch role has no working set (no good sample in the window)"
 }
 
-// cpuByEntry assigns every sample of a CPU profile to one entry point, with cores from the
-// cgroup's cores_mean (nil: the cores column is null).
 func cpuByEntry(p *profile.Profile, cores *float64) (*cpCPU, error) {
 	si, err := valueIndex(p, "samples")
 	if err != nil {
@@ -518,8 +447,6 @@ func cpuByEntry(p *profile.Profile, cores *float64) (*cpCPU, error) {
 	return out, nil
 }
 
-// entryOrder is the table order of the entry points: the HTTP handlers in have, the largest weight
-// first, then every fixed row in precedence order, `other` last.
 func entryOrder[V any](have map[string]V, weight func(string) int64) []string {
 	var handlers []string
 	for e := range have {
@@ -533,7 +460,6 @@ func entryOrder[V any](have map[string]V, weight func(string) int64) []string {
 	return append(handlers, fixedEntries()...)
 }
 
-// subsystems counts each sample once toward every subsystem its stack holds a frame of.
 func subsystems(p *profile.Profile, cores *float64) ([]cpSubsystem, error) {
 	si, err := valueIndex(p, "samples")
 	if err != nil {
@@ -571,7 +497,6 @@ func subsystems(p *profile.Profile, cores *float64) ([]cpSubsystem, error) {
 	return out, nil
 }
 
-// heapByEntry sums a heap profile's inuse_space and alloc_space by entry point.
 func heapByEntry(p *profile.Profile) (inuse, alloc map[string]int64, inuseTotal int64, err error) {
 	ii, err := valueIndex(p, "inuse_space")
 	if err != nil {
@@ -593,20 +518,13 @@ func heapByEntry(p *profile.Profile) (inuse, alloc map[string]int64, inuseTotal 
 	return inuse, alloc, inuseTotal, nil
 }
 
-// memStats is the part of heap.txt's runtime.MemStats the memory table needs. HeapReleased is nil
-// when the block has no HeapReleased line.
 type memStats struct {
 	HeapSys, HeapInuse, StackSys, Sys float64
 	HeapReleased                      *float64
 }
 
-// errNoMemStats is parseMemStats' error for a heap.txt with no `# runtime.MemStats` block: the
-// block ends /debug/pprof/heap?debug=1, so a fetch cut before its end has none.
 var errNoMemStats = errors.New("no `# runtime.MemStats` block")
 
-// parseMemStats reads the `# runtime.MemStats` block of /debug/pprof/heap?debug=1: `# Key = value`
-// lines, and `# Stack = <inuse> / <sys>`. HeapSys, HeapInuse, Stack and Sys are required;
-// HeapReleased is read when present.
 func parseMemStats(text []byte) (memStats, error) {
 	_, blockBytes, ok := bytes.Cut(text, []byte("# runtime.MemStats\n"))
 	if !ok {
@@ -647,7 +565,6 @@ func parseMemStats(text []byte) (memStats, error) {
 	return ms, nil
 }
 
-// memoryInputs are what the memory table reads; each nil when missing, with why.
 type memoryInputs struct {
 	heapEnd, heapStart       *profile.Profile
 	heapEndWhy, heapStartWhy string
@@ -657,10 +574,6 @@ type memoryInputs struct {
 	wsSource                 string
 }
 
-// memoryTable splits the working set at the window's end: the Go heap in use by entry point
-// (inuse_space shares of HeapInuse), heap idle retained, stacks, other runtime memory and non-Go
-// memory. HeapReleased, the heap pages the runtime has returned to the OS, is in HeapSys and Sys
-// but not in the working set, so it is taken out of heap idle and out of Sys before non-Go memory.
 func memoryTable(in memoryInputs) (cpMemory, error) {
 	m := cpMemory{WorkingSetBytes: in.ws, WorkingSetSource: in.wsSource}
 	if in.ms != nil {
@@ -757,15 +670,12 @@ func memoryTable(in memoryInputs) (cpMemory, error) {
 	return m, nil
 }
 
-// outageBucket is one row of the outage buckets file.
 type outageBucket struct {
 	Label                                      string
 	OffsetMin                                  int
 	CoresMean, CoresMax, MemGiBMean, MemGiBMax float64
 }
 
-// parseOutageBuckets reads `label,offset_min,cores_mean,cores_max,mem_gib_mean,mem_gib_max` rows; a
-// first row whose label is "label" is the header.
 func parseOutageBuckets(source, text string) ([]outageBucket, error) {
 	r := csv.NewReader(strings.NewReader(text))
 	r.FieldsPerRecord = 6
@@ -798,9 +708,6 @@ func parseOutageBuckets(source, text string) ([]outageBucket, error) {
 	return out, nil
 }
 
-// replayBucket is the replay's figures over minutes start to start+outageBucketMinutes of the
-// Dispatch role's minutes, as production's are: the mean and maximum of the 1-minute points (the
-// working set's maximum is the highest minute mean). A minute outside the series or null is skipped.
 func replayBucket(b outageBucket, minutes []*cgroupMinute, start int) cpBucket {
 	out := cpBucket{Label: b.Label, OffsetMin: b.OffsetMin, OutageCoresMean: b.CoresMean, OutageCoresMax: b.CoresMax,
 		OutageMemGiBMean: b.MemGiBMean, OutageMemGiBMax: b.MemGiBMax}
@@ -825,10 +732,6 @@ func replayBucket(b outageBucket, minutes []*cgroupMinute, start int) cpBucket {
 	return out
 }
 
-// outageTable puts the replay beside the outage in o, which holds the outage's figures, the
-// buckets' source, the window's offset and the working set's source: each bucket at the same offset
-// from 22:55 (the replay's window starting o.WindowOffsetMin minutes after 22:55), then the totals
-// (Dispatch's cores, or coresWhy, and its working set ws) and the residual.
 func outageTable(o cpOutage, buckets []outageBucket, cf *cgroupFile, cores *float64, coresWhy string, ws *float64) cpOutage {
 	r, why := dispatchRole(cf)
 	for _, b := range buckets {
@@ -853,10 +756,8 @@ func outageTable(o cpOutage, buckets []outageBucket, cf *cgroupFile, cores *floa
 	return o
 }
 
-// mdListLine matches a markdown list item line.
 var mdListLine = regexp.MustCompile(`^\s*([-*+]|\d+[.)])\s`)
 
-// readResidualNotes is the markdown list lines of path, verbatim.
 func readResidualNotes(path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -874,10 +775,6 @@ func readResidualNotes(path string) ([]string, error) {
 	return out, nil
 }
 
-// --- the command -----------------------------------------------------------------------------
-
-// cpFile resolves one input file: the flag's path when given (it must exist), else the first of
-// the step directory's defaults that exists; missing says why there is none.
 func cpFile(flagPath, step string, defaults ...string) (path, missing string, err error) {
 	if flagPath != "" {
 		if _, err := os.Stat(flagPath); err != nil {
@@ -924,7 +821,6 @@ func readCgroupPath(path string) (*cgroupFile, error) {
 	return &cf, nil
 }
 
-// parseOutageCores reads -outage-cores: "low,high".
 func parseOutageCores(s string) (low, high float64, err error) {
 	a, b, ok := strings.Cut(s, ",")
 	if ok {
@@ -1094,8 +990,6 @@ func runCodepaths(args []string) error {
 	return nil
 }
 
-// --- CODEPATHS.md ----------------------------------------------------------------------------
-
 func renderCodepaths(rep codepathsReport) string {
 	var md markdown
 	title := "Code paths"
@@ -1160,7 +1054,7 @@ func subsystemMD(md *markdown, c *cpCPU, subs []cpSubsystem) {
 		return
 	}
 	md.line("\n## CPU by subsystem (inclusive)\n")
-	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
+	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`, or `text.Units16` in a build since `dispatch/text` took the UTF-16 length; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
 	md.header("subsystem", "samples", "share", "CPU s (profile)", "cores")
 	for _, s := range subs {
 		r := s.cpCPURow

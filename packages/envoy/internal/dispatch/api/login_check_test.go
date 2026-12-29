@@ -10,11 +10,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// pressedAs sends body to target as caller - a person by X-Dispatch-User, or the shared agent
-// token for "agent-token", or nobody for "" - naming pressed in Dispatch-Login when it is not nil,
-// under key when it is not empty.
 func pressedAs(t *testing.T, handler http.Handler, method, target string, body any, caller string, pressed *string, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -41,12 +39,10 @@ func pressedAs(t *testing.T, handler http.Handler, method, target string, body a
 	return response
 }
 
-// INFRA-258. A write the page sends names the person who pressed it (Dispatch-Login), and runs only
-// as that person: another tab that signed someone else in in place makes this tab's retry go out on
-// the new cookie, and Dispatch answers it 409 LOGIN_CHANGED before anything runs, its key untouched,
-// on every write method. The person who pressed it runs it, however their login is cased; a bearer
-// naming a login is refused the same way; a caller that resolves to nobody gets the 401 the keyed
-// layer writes for its keyed write; a write without the header, and every read, is not checked.
+// on every write method. The person who pressed it runs it, however their login is cased; the
+// shared token naming a login, which is no person's own token, is refused the same way; a caller
+// that resolves to nobody gets the 401 the keyed layer writes for its keyed write; a write without
+// the header, and every read, is not checked.
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -101,17 +97,13 @@ func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	}
 	if unresolved := pressedAs(t, handler, http.MethodPost, comments,
 		map[string]any{"body": "Signed out."}, "", &alice, "signed-out"); unresolved.Code != http.StatusUnauthorized {
-		t.Errorf("a caller that resolves to nobody: status=%d body=%s, want the keyed layer's 401", unresolved.Code, unresolved.Body.String())
+		t.Errorf("a caller that resolves to nobody: status=%d body=%s, want the caller gate's 401", unresolved.Code, unresolved.Body.String())
 	}
 	if read := pressedAs(t, handler, http.MethodGet, comments, nil, "alice", &bob, ""); read.Code != http.StatusOK {
 		t.Errorf("a read naming another login: status=%d, want it answered as ever", read.Code)
 	}
 }
 
-// INFRA-258. The Conversation's read mark is a PUT, and runs only as the person who
-// pressed it, as every write does: a mark pressed by bob that goes out on alice's session - another
-// tab signed her in in place - is refused 409 LOGIN_CHANGED and writes nothing into her state, so an
-// issue never reads as read for someone who never opened it. Pressed by alice, it is written.
 func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -143,9 +135,6 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	}
 }
 
-// Every write route of the table - each POST, PATCH, PUT and DELETE - checks Dispatch-Login before
-// its handler runs: register wraps every route but a read in the check, so no write route can be
-// added that a retry on another person's session runs.
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -166,15 +155,24 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			path = append(path, segment)
 		}
-		refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, "alice", &bob, "")
-		// A route the check let through answers whatever its handler does, which need not be JSON.
-		var refusal struct {
-			Code string `json:"code"`
+		callers := []string{"alice"}
+		if len(route.Caller.scopes()) == 0 {
+			callers = append(callers, "agent-token")
 		}
-		_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
-		if refused.Code != http.StatusConflict || refusal.Code != contracts.DispatchLoginChanged {
-			t.Errorf("%s %s pressed by bob on alice's session: status=%d body=%.200s, want 409 %s",
-				route.Method, route.Pattern, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		for _, caller := range callers {
+			refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
+			status, code := http.StatusConflict, contracts.DispatchLoginChanged
+			if caller == "agent-token" && route.Caller.Kind == callerBrowserSignIn {
+				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
+			}
+			if refused.Code != status || refusal.Code != code {
+				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
+					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
+			}
 		}
 	}
 	if writes == 0 {

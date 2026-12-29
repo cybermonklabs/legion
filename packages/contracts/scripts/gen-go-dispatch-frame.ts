@@ -9,15 +9,6 @@ import {
 } from "../src/dispatch-api";
 import { dispatchFrameCorpus } from "./dispatch-frame-corpus";
 
-// gen-go's Dispatch frame outputs: the shapes a host reads a Dispatch envelope's payload by
-// (readDispatchPayload, which the plugin's renderInbound calls), rendered as JSON Schema from the
-// zod schemas themselves - the event's header and, for a targeted frame, the two delivery lines and
-// the two payloads a frame of each kind carries - and the verdict readDispatchPayload gives each
-// payload of dispatchFrameCorpus. The choice among the shapes - a message.created event with a
-// message's delivery line and a message's payload, or a comment.created event with a comment's - is
-// DispatchTargetedFrameSchema's refinement, which JSON Schema cannot say; the edge listener's Go
-// reader makes it by hand (DispatchPayloadIsEvent), and the verdict fixture holds the two together.
-
 function dispatchShape(schema: z.ZodType) {
   const { $schema: _, ...shape } = z.toJSONSchema(schema, {
     io: "input",

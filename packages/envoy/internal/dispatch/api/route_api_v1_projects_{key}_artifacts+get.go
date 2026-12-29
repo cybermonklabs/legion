@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/artifacts",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
+	Sight:   sightPath,
 	Description: "List a project's documents." +
 		"\n\n" +
 		"List the project's non-primary artifacts. Use ?unlinked=true to restrict the list to artifacts with " +
@@ -19,4 +22,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []artifactRead{}, Params: projectArtifactsQuery{},
 	},
+	AbsentFields: asof.DocumentFields("/*"),
 })

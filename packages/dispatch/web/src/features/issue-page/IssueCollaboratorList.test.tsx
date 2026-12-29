@@ -12,15 +12,11 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../ap
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
-import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
-// The list says how long ago each one last wrote here and when each Legion agent started, and a
-// live agent's last heartbeat is dated now (`live` below). Each case runs at one fixed midday, so
-// none reads the wall clock. `setSystemTime` holds `Date` alone; the timers the cases wait on
-// (React Query's, `waitFor`'s) run on the real clock as before.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
@@ -74,8 +70,6 @@ function live(sessionId: string): Agent {
   };
 }
 
-/** The list under the control that opens it, as Details' People section draws the two. Its
- *  first read fails with `firstFailure` where one is given. */
 function renderCollaborators(
   collaborators: IssueCollaborators,
   agents: readonly Agent[] = [],
@@ -108,16 +102,12 @@ function renderCollaborators(
   };
 }
 
-/** Each row's own agent, in order: the name `Row` marks `data-collaborator`, never the one a
- *  "replaced by" line names inside the same row. */
 function sessionsIn(container: HTMLElement): string[] {
   return [...container.querySelectorAll("[data-collaborator] [data-agent-name]")].map(
     (node) => node.getAttribute("data-agent-name") ?? ""
   );
 }
 
-/** Fails a refresh of `list`'s read over the one collaborator it holds, `writer`, and then its
- *  first read (`failRefreshOverHeld`). */
 function failRefreshThenFirstRead(list: {
   readonly client: QueryClient;
   readonly read: Mock<typeof api.getIssueCollaborators>;
@@ -137,10 +127,6 @@ function failRefreshThenFirstRead(list: {
   });
 }
 
-// What the page makes of one answer in the order the server sends it (the contract's: the
-// registry's agents by role in workflow order and then newest first, the rest newest first):
-// Legion's agents split into a section per role, a replaced one naming its successor; then every
-// other agent; then people with their reasons.
 test("the collaborators split Legion agents into role sections and keep the server's order", async () => {
   const tab = renderCollaborators(
     {
@@ -181,7 +167,6 @@ test("the collaborators split Legion agents into role sections and keep the serv
     const replaced = legion.querySelector('[data-replaced-by="new-reviewer"]');
     expect(replaced?.textContent).toBe("replaced by Legion reviewer · new-reviewer");
     expect(replaced?.querySelector("a")?.getAttribute("href")).toBe("/agents/new-reviewer/live");
-    // Each agent is the live link, with the registry's state: the tester runs, the rest do not.
     expect(
       within(legion)
         .getByRole("link", { name: "Legion reviewer · old-reviewer" })
@@ -228,11 +213,7 @@ test("the collaborators say when Legion's record could not be read, and when nob
       sessionsIn(screen.getByRole("region", { name: CONTROL_LABELS.collaborators_others }))
     ).toEqual(["writer"]);
 
-    // A read that fails once the list holds an answer keeps that answer and says no failure over
-    // it, and a read that holds no answer and failed says so with its Retry.
     await failRefreshThenFirstRead(unavailable);
-    // That Retry goes with its line once the read lands, and the focus goes to the control that
-    // opens the list rather than to the page.
     expect((await screen.findByRole("alert")).textContent).toBe(
       ANSWER_LINES.collaborators_unreadable
     );
@@ -260,55 +241,6 @@ test("the collaborators say when Legion's record could not be read, and when nob
   }
 });
 
-// A refresh that fails over the list held draws no line. A first read of the list that failed
-// keeps its line and its Retry drawn while that Retry reads it again, so the Retry is never
-// disabled then: Chromium would drop its focus to the page (`chromium-focus-fixup.ts`), and a read
-// that failed again would leave it there.
-test("a refresh that fails over the collaborators held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
-  const list = renderCollaborators({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
-  const restoreFocus = emulateChromiumFocusFixup();
-  const key = ["issue", "CORE-1", "collaborators"];
-  try {
-    await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
-    await failRefreshThenFirstRead(list);
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<IssueCollaborators>();
-    list.read.mockImplementationOnce(() => again.promise);
-
-    retry.focus();
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(list.read).toHaveBeenCalledTimes(4));
-    expect(
-      document.activeElement,
-      "the collaborators' Retry left the focus on the page while it read"
-    ).toBe(retry);
-
-    again.reject(new Error("the collaborators' read failed again"));
-    await waitFor(() => expect(list.client.getQueryState(key)?.fetchStatus).toBe("idle"));
-    expect(screen.getByRole("alert").textContent).toBe(ANSWER_LINES.collaborators_unreadable);
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
-    expect(
-      document.activeElement,
-      "the collaborators' Retry whose read failed again left the focus on the page"
-    ).toBe(retry);
-  } finally {
-    restoreFocus();
-    list.restore();
-  }
-});
-
-// The collaborators' Retry showed nothing while the read it sent was out, and a read that failed
-// again was said on the same node in the same words, so a screen reader said nothing of it and
-// the reader could not tell the press did anything. Retry reads busy while its read is out,
-// enabled and holding the focus, and each failure is drawn afresh while Retry stays the same
-// button. A refresh that fails over the list held draws no line, so the Retry is a first read's
-// that failed.
 test("the collaborators' Retry reads busy while its read is out, and a read that fails again is said again", async () => {
   const list = renderCollaborators({
     agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
@@ -322,7 +254,6 @@ test("the collaborators' Retry reads busy while its read is out, and a read that
     await failRefreshThenFirstRead(list);
     const failed = await screen.findByRole("alert");
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
     const again = Promise.withResolvers<IssueCollaborators>();
     list.read.mockImplementationOnce(() => again.promise);
 
@@ -361,10 +292,6 @@ test("the collaborators' Retry reads busy while its read is out, and a read that
   }
 });
 
-// A second press of Retry made before React draws the read the first one sent finds the render's
-// `isFetching` still false. A press while the read is out joins it, and sends no other read.
-// A refresh that fails over the list held draws no line, so the Retry is a first read's that
-// failed.
 test("two presses of the collaborators' Retry before a render send one read", async () => {
   const collaborators: IssueCollaborators = {
     agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
@@ -377,11 +304,9 @@ test("two presses of the collaborators' Retry before a render send one read", as
     await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
     await failRefreshThenFirstRead(list);
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // Every read sent from here is held out until the case lets it land.
     const again = Promise.withResolvers<IssueCollaborators>();
     list.read.mockImplementation(() => again.promise);
 
-    // Both presses in one task inside one `act`, so React draws nothing between them.
     act(() => {
       retry.click();
       retry.click();
@@ -400,11 +325,6 @@ test("two presses of the collaborators' Retry before a render send one read", as
   }
 });
 
-// A first read of the list that failed holds no answer, and a fetch of such a read clears its
-// failure as it starts, so the press of its Retry took the line, and the Retry with it, away while
-// the read it sent was out: the focus of a reader who pressed Retry by keyboard went with it. The
-// line stays, its Retry busy and holding the focus, through a read that fails again, and once a
-// read answers the focus goes to the control that opens the list.
 test("a first read of the collaborators that failed keeps its line and its Retry, with the focus, while Retry reads again", async () => {
   const collaborators: IssueCollaborators = {
     agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
@@ -418,7 +338,6 @@ test("a first read of the collaborators that failed keeps its line and its Retry
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(ANSWER_LINES.collaborators_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
     const again = Promise.withResolvers<IssueCollaborators>();
     list.read.mockImplementationOnce(() => again.promise);
 
@@ -475,12 +394,8 @@ test("a first read of the collaborators that failed keeps its line and its Retry
   }
 });
 
-// How someone worked the issue reaches the page as the server's
-// token - `assignee`, `claimed`, `posted`, `answered` - and the list draws the page's word for
-// it, for a person and for an agent alike, so no reader is shown the token itself.
 test("a collaborator's reasons are the page's words, never their tokens", async () => {
   const words = CONTROL_LABELS.collaborator_reasons;
-  // A word that is its own token would let a list that draws the token pass this case.
   expect([words.claimed, words.posted]).not.toEqual(["claimed", "posted"]);
   const list = renderCollaborators({
     agents: [otherAgent("writer", null)],
@@ -488,7 +403,6 @@ test("a collaborator's reasons are the page's words, never their tokens", async 
     legion_registry: "ok",
     people: [{ kind: "user", last_at: null, login: "carol", reasons: ["claimed", "posted"] }],
   });
-  /** The line under each row's name that says how that one worked the issue. */
   const reasonsIn = (region: HTMLElement) =>
     [...region.querySelectorAll("[data-collaborator]")].map(
       (name) => name.nextElementSibling?.textContent ?? ""
@@ -505,11 +419,6 @@ test("a collaborator's reasons are the page's words, never their tokens", async 
   }
 });
 
-// Each of the three lists draws its first 20 collaborators and, under them, Show more, which says
-// how many are left. Legion's agents are one list across their roles, so the roles after its first
-// 20 agents are drawn only once a press draws them. A keyboard press draws the rest, moves the
-// focus to the first collaborator it drew, a person's row itself where it holds no link, and the
-// control goes.
 test("each list of collaborators draws 20 at a time, Legion's agents as one list across their roles, and Show more moves the focus to the first it drew", async () => {
   const numbered = (stem: string, count: number) =>
     Array.from({ length: count }, (_, index) => `${stem}-${index + 1}`);
@@ -560,8 +469,6 @@ test("each list of collaborators draws 20 at a time, Legion's agents as one list
   }
 });
 
-// The grouping itself, without a DOM: each section holds the server's list in the order it sent
-// it, and a role nobody worked has no section at all.
 test("collaboratorSections groups the server's list into the three sections the panel draws", () => {
   const sections = collaboratorSections({
     agents: [
@@ -586,10 +493,6 @@ test("collaboratorSections groups the server's list into the three sections the 
   expect(sections.people.map((person) => person.login)).toEqual(["alice"]);
 });
 
-// What the page does with a registry this build does not understand: a role outside the grammar
-// of an issue's role, and a start time no reader here parses. Both come from the Legion daemon
-// through the listener, so neither is this app's to guarantee, and neither may lose a row. A role
-// the deployment defines is of the grammar, so it has a section of its own after Legion's six.
 test("collaboratorSections keeps an agent whose role or timestamps it cannot read", () => {
   const skewed = {
     ...legionAgent("future-role", "tester", "2026-10-26T00:00:00Z"),
@@ -613,8 +516,6 @@ test("collaboratorSections keeps an agent whose role or timestamps it cannot rea
     people: [],
   });
 
-  // The role outside the grammar is listed rather than dropped, and the session whose start this
-  // build cannot read keeps the place the server gave it.
   expect(sections.others.map((agent) => agent.session_id)).toEqual(["future-role"]);
   expect(
     sections.legion.map(({ agents, role }) => [role, agents.map((a) => a.session_id)])

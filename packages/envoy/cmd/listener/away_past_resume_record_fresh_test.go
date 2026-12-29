@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -13,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fresh mode's twin of TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics.
-// A session released before the cutover, whose row the reaper stopped and whose resume record
-// expired, holds no consumer for the cutover to convert, so it comes back to a listener in the
-// fresh mode with no selection record, and its first create runs the first-create rule
-// (bus.SessionConsumers.EnsureAfterStop): it still receives what the stream holds on its kept
-// topics, and a first-time follower of the same topic receives only new messages. The cutover's
-// boundary is the stream's next sequence once the kept message is stored, so it lowers neither
-// start.
 func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics(t *testing.T) {
 	t.Parallel()
 	const (
@@ -31,7 +22,6 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 	)
 	agent := contracts.LegacyAgentSubject(id)
 
-	// Before the cutover: the session is released and stopped by a listener in the fixed mode.
 	before := newSessionConsumerRig(t)
 	releaseFollowedSession(t, before, id, widgets, tools)
 	reapFollowedSession(t, before, id)
@@ -45,12 +35,11 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 		t.Fatalf("purge the expired resume record: %v", err)
 	}
 	kept := before.store(t, "notifications.github.acme.widgets.pr.3370.review")
-	if _, err := consumernames.CreateSessionBucket(context.Background(), before.harness.client.Conn, bus.ConnRequester{Conn: before.harness.client.Conn}, 1,
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), before.harness.client.Conn, bus.ConnRequester{Conn: before.harness.client.Conn}, 1,
 		consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: kept + 1}); err != nil {
 		t.Fatalf("create the selection bucket at the cutover: %v", err)
 	}
 
-	// After the cutover: a listener in the fresh mode on the same server.
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
@@ -100,7 +89,6 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 	if start := rig.startSeq(t, follower); start != kept+1 {
 		t.Fatalf("the first-time consumer starts at %d; want %d, after the message stored before it subscribed", start, kept+1)
 	}
-	// The first delivery must be the message stored after registration, not the older one.
 	marker := rig.store(t, "notifications.github.acme.widgets.pr.3370.comment")
 	requireNext(follower, marker)
 }

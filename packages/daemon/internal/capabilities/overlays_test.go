@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// OverlayEntries leaves out the empty entries Oh My Pi leaves out.
 func TestOverlayEntriesSkipsEmptyEntries(t *testing.T) {
 	for value, want := range map[string][]string{
 		"":                  nil,
@@ -28,9 +27,6 @@ func TestOverlayEntriesSkipsEmptyEntries(t *testing.T) {
 	}
 }
 
-// CheckOverlays refuses only an overlay a run of Oh My Pi exits non-zero on, or one it cannot read,
-// naming the file and Oh My Pi's own error line however long the output before it; an answer it
-// cannot read as JSON, on exit 0, is no refusal, since the overlays started.
 func TestCheckOverlaysRefusesOnlyANonZeroExit(t *testing.T) {
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -66,8 +62,6 @@ func TestCheckOverlaysRefusesOnlyANonZeroExit(t *testing.T) {
 	}
 }
 
-// A run that never reaches an exit of its own (here a timeout) does not stop the check: it is
-// returned as err, and a role file Oh My Pi refuses after it is still refused.
 func TestCheckOverlaysKeepsCheckingAfterATimeout(t *testing.T) {
 	was := commandTimeout
 	commandTimeout = 300 * time.Millisecond

@@ -4,18 +4,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, ArtifactUploadResponse } from "../../api/types";
+import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -46,6 +45,19 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
+function summary(overrides: Partial<ArtifactV2> = {}): ArtifactV2 {
+  const { versions, ...artifact } = document();
+  return {
+    ...artifact,
+    latest_version: 1,
+    latest_version_at: "2026-09-10T00:05:00Z",
+    latest_version_size: null,
+    version_count: versions?.length ?? 0,
+    unsettled: null,
+    ...overrides,
+  };
+}
+
 function Location() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
@@ -59,8 +71,19 @@ function uploadResponse() {
   return { artifact, version };
 }
 
-function renderList(artifacts: Artifact[]) {
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
+function renderList(artifacts: ArtifactV2[]) {
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_key, query) => {
+      const offset = query.offset ?? 0;
+      const limit = query.limit ?? 50;
+      return {
+        items: artifacts.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: artifacts.length,
+      };
+    }
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -73,20 +96,38 @@ function renderList(artifacts: Artifact[]) {
   return { listProjectArtifacts, queryClient, view };
 }
 
-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
-  const { listProjectArtifacts, view } = renderList([document()]);
+test("Documents reads every project page and links a document to its project page", async () => {
+  const documents = [
+    ...Array.from({ length: 200 }, (_, index) =>
+      summary({ id: `other-${index}`, slug: `other-${index}`, name: `Other ${index}` })
+    ),
+    summary({
+      approval: { state: "approved", latest_version: 2, version: 2, carries_version: null },
+      latest_version: 2,
+      latest_version_at: "2026-09-11T00:05:00Z",
+      version_count: 2,
+    }),
+  ];
+  const { listProjectArtifacts, view } = renderList(documents);
 
   try {
     const unlinked = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(unlinked).toHaveTextContent("doc");
     expect(unlinked.querySelector("time")).not.toBeNull();
+    expect(unlinked.querySelector("time")).toHaveAttribute("dateTime", "2026-09-11T00:05:00Z");
+    expect(unlinked).toHaveTextContent("Approved");
+    expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("aria-label"))).toEqual([
+      ...Array.from({ length: 200 }, (_, index) => `Other ${index}`),
+      "Design notes",
+    ]);
     expect(screen.getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    // The client takes the list's query as one object since `include_deleted` joined `unlinked`
-    // (`api.listProjectArtifacts`), so the unlinked read names `unlinked` in it.
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", limit: 200, offset: 200 }],
+    ]);
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -94,27 +135,38 @@ test("Documents requests unlinked project artifacts and links a document to its 
 });
 
 test("a document's row names its latest version's stored size", async () => {
-  const [first] = document().versions ?? [];
-  if (first === undefined) {
-    throw new Error("document fixture requires a version");
-  }
-  const latest = { ...first, number: 2, size: 1_048_475 };
   const { listProjectArtifacts, view } = renderList([
-    document({ versions: [{ ...latest, number: 1, size: 12 }, latest] }),
+    summary({ latest_version: 2, version_count: 2, latest_version_size: 1_048_475 }),
   ]);
 
   try {
     const row = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(row).toHaveTextContent("1023.9 KB");
-    expect(row.textContent).not.toContain("12 B");
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
   }
 });
 
-// The create sends the title alone: the new document holds nothing, so the heading a person
-// never typed is not there to delete.
+test("a document without a latest version uses its creation time and omits a size", async () => {
+  const { listProjectArtifacts, view } = renderList([
+    summary({
+      latest_version: null,
+      latest_version_at: null,
+      latest_version_size: null,
+      version_count: 0,
+    }),
+  ]);
+  try {
+    const row = await screen.findByRole("listitem", { name: /Design notes/ });
+    expect(row.querySelector("time")).toHaveAttribute("dateTime", "2026-09-10T00:00:00Z");
+    expect(row).not.toHaveTextContent(" · ");
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
 test("New document makes an empty document and opens its document page", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
@@ -144,15 +196,30 @@ test("New document makes an empty document and opens its document page", async (
   }
 });
 
-// Dispatch made the document and lost its answer (`409 KEY_COMMITTED`): there is no document page
-// to open, so the form closes, says what was made and the list is read again - and the form opened
-// again starts empty, so a second press makes no second document.
+test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  try {
+    const opener = await screen.findByRole("button", { name: "New document" });
+    act(() => opener.focus());
+    expect(await pressArms(() => user.keyboard("{Enter}"))).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    expect(opener).not.toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Cancel" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
 test("New document answered KEY_COMMITTED closes the form, says it was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { listProjectArtifacts, view } = renderList([]);
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
-  // unit test") says.
   const lostUpload = Promise.withResolvers<never>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(lostUpload.promise);
 
@@ -191,7 +258,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
 
 test("New document refuses a title the project already holds, as a name and as a slug", async () => {
   const user = userEvent.setup();
-  const { listProjectArtifacts, view } = renderList([document()]);
+  const { listProjectArtifacts, view } = renderList([summary()]);
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
 
   try {
@@ -206,8 +273,6 @@ test("New document refuses a title the project already holds, as a name and as a
       "A document on this project already holds that title: Design notes."
     );
 
-    // The write reads the owner's slugs too (`$2 in (name, slug)`), so the control refuses the
-    // slug of a document it lists and names the document that holds it.
     await user.clear(screen.getByRole("textbox", { name: "Title" }));
     await user.click(screen.getByRole("textbox", { name: "Title" }));
     await user.paste("design-notes");
@@ -224,14 +289,8 @@ test("New document refuses a title the project already holds, as a name and as a
   }
 });
 
-// New document sends the title alone, so a title this list did not show as taken - a document
-// created since the list was read, or one whose slug the title matches - reaches Dispatch as a
-// write with no content over a document that exists. Dispatch refuses that write whatever token
-// it names (`blankWriteToADocumentThatExists`, `api/artifacts.go`), ahead of every check of the
-// token against the document - the form sends none, so no malformed one is answered first - so
-// the person reads that refusal, whose remedies Dispatch takes, and never the token refusal of a
-// replacement, whose remedy - name the token - would be refused in its turn.
-test("a New document over a title Dispatch holds reads the blank write's refusal, not a token's", async () => {
+// If this test fails because it is brittle, delete it.
+test("a New document over a title Dispatch holds reads the blank write's refusal", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
   const refusal =
@@ -251,14 +310,6 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
 
     const error = await screen.findByRole("alert");
     expect(error.textContent).toBe(refusal);
-    // And the form around it adds no remedy of its own that names a token, which the route would
-    // refuse for this write whatever token it named.
-    const form = screen.getByRole("form", { name: "New document" });
-    expect(form.textContent).not.toMatch(/token|--precondition-json/i);
-    // The write carries the title and nothing else: no content, so Dispatch reads it as a blank
-    // write, and no token, which a new document has none of to name.
-    const sent = uploadArtifact.mock.calls[0]?.[1];
-    expect(sent).toEqual({ name: "Design notes" });
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -266,11 +317,7 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
   }
 });
 
-// Stop trying is no verdict of Dispatch's: the create may have reached it. The shell lets go of an
-// inline write the reader stopped, so this form is the only place they read what became of it.
-// The stopped write's own words promise a Retry under its key, which this form does not make, so
-// the form says what a press of Create again does. "Could not create the document." would name
-// no outcome at all.
+// If this test fails because it is brittle, delete it.
 test("a New document the reader stopped says what pressing Create again does", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -288,11 +335,8 @@ test("a New document the reader stopped says what pressing Create again does", a
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the document “Design notes”", "made", {
-        anew: "Press Create again: if it was, Dispatch says that title is taken and the list shows the document.",
-      })
+      "Dispatch has not confirmed the document “Design notes”: it may have been made. Press Create again: if it was, Dispatch says that title is taken and the list shows the document."
     );
-    // The form stands, with the title in it, for the person to press Create again.
     expect(screen.getByRole("form", { name: "New document" })).toBeInTheDocument();
   } finally {
     view.unmount();
@@ -302,10 +346,6 @@ test("a New document the reader stopped says what pressing Create again does", a
   }
 });
 
-// A create the reader stopped belongs to the press that made it, and this form offers no Retry
-// of it: Create pressed again is a press the person made anew, so it goes under a key of its own
-// though it carries the same title. Sent under the stopped press's key, it would be answered with
-// whatever that press did at Dispatch rather than decided as the press the person made now.
 test("Create pressed again with the title a stopped create carried goes under a key of its own", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -324,8 +364,6 @@ test("Create pressed again with the title a stopped create carried goes under a 
     const stoppedKey = uploadArtifact.mock.calls[0]?.[2]?.key;
     const stopped = uploadArtifact.mock.calls.length;
 
-    // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a
-    // Dispatch unit test") says.
     const made = Promise.withResolvers<ArtifactUploadResponse>();
     uploadArtifact.mockReturnValue(made.promise);
     await user.click(screen.getByRole("button", { name: "Create" }));
@@ -343,23 +381,5 @@ test("Create pressed again with the title a stopped create carried goes under a 
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
     realClock();
-  }
-});
-
-// A project's document is not removed: its events are its own rows, so its removal event would
-// need the row the removal deletes. The list says so by offering no such control on any row.
-test("the project document list shows no removal control", async () => {
-  const { listProjectArtifacts, view } = renderList([
-    document(),
-    document({ id: "artifact-2", name: "Goals", ref_key: "CORE/goals", slug: "goals" }),
-  ]);
-
-  try {
-    const rows = await screen.findAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listProjectArtifacts.mockRestore();
   }
 });

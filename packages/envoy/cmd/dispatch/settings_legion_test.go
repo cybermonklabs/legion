@@ -8,10 +8,6 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_LEGION_STATE_TOKEN_DIR": func(t *testing.T) {
-		// The directory of the read-only bearers the Legion state intake's whole reads present,
-		// a file per project key (legion.stateToken, daemon API contract entry 20261130025255),
-		// taken trimmed and never read at boot: each read reads its project's file, so a
-		// directory that does not exist yet boots.
 		missing := filepath.Join(t.TempDir(), "legion-state-tokens")
 		if boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATE_TOKEN_DIR": " " + missing + " "}); boot.LegionStateTokenDir != missing {
 			t.Errorf("LegionStateTokenDir = %q, want %q", boot.LegionStateTokenDir, missing)
@@ -21,9 +17,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_LEGION_STATE_TOKEN_URLS": func(t *testing.T) {
-		// The daemon URL each project's read-only bearer is bound to (statetoken.Parse),
-		// read at boot in a Legion setting's state_url form: a whole read presents a project's
-		// bearer only to that URL. A malformed entry refuses the start, naming the setting.
 		want := map[string]string{"LEGION": "http://legion.legion.svc:13370"}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATE_TOKEN_URLS": " LEGION=http://legion.legion.svc:13370/ "}); !maps.Equal(boot.LegionStateTokenURLs, want) {
 			t.Errorf("LegionStateTokenURLs = %v, want %v", boot.LegionStateTokenURLs, want)

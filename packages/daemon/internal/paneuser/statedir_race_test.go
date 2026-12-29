@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// paneEntryKinds are what a pane can leave at a name the boot makes a directory of its own at:
-// each makes one under path, and stood is the word the boot's line names it by.
 var paneEntryKinds = []struct {
 	name  string
 	stood string
@@ -35,10 +33,6 @@ var paneEntryKinds = []struct {
 	}},
 }
 
-// paneOwnsWhatThisTestMakes has every directory the rest of t makes stand to the boot as the
-// pane user's own rather than the daemon's. This pod has one user, so the second owner is stood
-// in by moving the uid the daemon takes for its own (daemonUID), as
-// TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn does; t may not be parallel.
 func paneOwnsWhatThisTestMakes(t *testing.T) {
 	t.Helper()
 	own := daemonUID
@@ -46,9 +40,6 @@ func paneOwnsWhatThisTestMakes(t *testing.T) {
 	t.Cleanup(func() { daemonUID = own })
 }
 
-// raceAt has the boot meet a pane's loop at path, as beforeMake lets a test: the first times calls
-// of the boot's own make of that directory find, between the rename aside of what stood there and
-// the mkdir, an entry put back at the name. It answers how many it put back.
 func raceAt(t *testing.T, path string, times int, put func(t *testing.T, path string)) *int {
 	t.Helper()
 	count := 0
@@ -63,8 +54,6 @@ func raceAt(t *testing.T, path string, times int, put func(t *testing.T, path st
 	return &count
 }
 
-// asidesBeside is every name beside path a boot renamed a pane's entry to,
-// `<name>.pane-<UTC time>` and what follows it where two were renamed within one second.
 func asidesBeside(t *testing.T, path string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(path))
@@ -80,7 +69,6 @@ func asidesBeside(t *testing.T, path string) []string {
 	return asides
 }
 
-// linesNaming is every line of logs that holds each of words.
 func linesNaming(logs string, words ...string) []string {
 	var named []string
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
@@ -95,20 +83,8 @@ func linesNaming(logs string, words ...string) []string {
 	return named
 }
 
-// A pane cannot stop a boot by winning the race between the boot's rename aside of its entry and
-// the boot's make of the daemon's own directory at that name. The pane user writes
-// `<state_dir>/panes` and `<state_dir>/repos`, so a loop of that user's can put an entry back at
-// `panes/credentials` or `repos/github.com` the moment the boot has renamed the last one aside,
-// and the boot's mkdir then meets it. A loop in a pane outlives a daemon's restart, so it can try
-// at every boot. The boot tries its make again from the look at the name: the entry put back is
-// renamed aside in turn, with one log line of its own, and the daemon's own directory stands at
-// the name with its mode and its group. The race is run at one fixed point of the boot
-// (beforeMake) rather than by a loop of the test's own, so each row meets it every time.
-//
-// Not parallel: a row moves the hook the boot calls (beforeMake), and a directory row the uid the
-// boot takes for its own (paneOwnsWhatThisTestMakes).
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary; it sets daemonUID, a variable of the whole test binary.
 func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.T) {
-	// Not parallel: it sets beforeMake, a hook of the whole test binary; it sets daemonUID, a variable of the whole test binary.
 	for _, below := range paneWritableRows {
 		for _, kind := range paneEntryKinds {
 			t.Run(below+"/"+kind.name, func(t *testing.T) {
@@ -117,9 +93,6 @@ func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.
 				if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 					t.Fatalf("the first boot's PrepareStateDir: %v", err)
 				}
-				// What the pane user does between two boots: the name the daemon made, gone, and
-				// an entry of its own there; and, at the boot, the same once more the moment the
-				// boot has renamed that one aside.
 				swapped := filepath.Join(stateDir, below)
 				if err := os.Remove(swapped); err != nil {
 					t.Fatalf("remove %s as the pane user may: %v", swapped, err)
@@ -154,16 +127,8 @@ func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.
 	}
 }
 
-// A pane whose loop wins the race at every one of the boot's attempts to make its directory does
-// not stop the boot either. The boot tries makeDirAttempts times, renaming aside the entry it
-// finds at each, and then logs one line naming the directory it could not make and goes on
-// without it: every other directory of the layout is made, and what needs the one missing — a
-// provision's credential, a clone — fails when it runs, naming it. The entry the pane put back
-// last is what stands at the name.
-//
-// Not parallel: it moves the hook the boot calls (beforeMake).
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary.
 func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
-	// Not parallel: it sets beforeMake, a hook of the whole test binary.
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
@@ -209,24 +174,11 @@ func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
 	}
 }
 
-// Each entry a pane can leave where the boot makes a directory of its own inside a directory the
-// pane user writes is renamed aside with one line, and the boot goes on: a symlink
-// (TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory), a directory of the pane
-// user's (TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn), a file, and a directory of
-// the pane user's that holds an empty `.git`. What a pane leaves below such a directory — an
-// empty `.git`, a directory named for no repository with a `.git` in it — is not the boot's to
-// read here: it stands where the pane left it, the boot names none of it, and it goes on.
-//
-// Not parallel: a directory row moves the uid the boot takes for its own
-// (paneOwnsWhatThisTestMakes).
+//nolint:paralleltest // it sets daemonUID, a variable of the whole test binary.
 func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
-	// Not parallel: it sets daemonUID, a variable of the whole test binary.
 	for _, below := range paneWritableRows {
 		for _, tc := range []struct {
-			name string
-			// leave is what the pane did to swapped, the daemon's directory, between two boots,
-			// answering the entry it left; renamed is whether that entry stood at swapped itself,
-			// which the boot renames aside, or below it, which the boot leaves as it stands.
+			name    string
 			leave   func(t *testing.T, swapped string) string
 			renamed bool
 			stood   string
@@ -295,8 +247,6 @@ func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
 	}
 }
 
-// removeAsThePaneMay removes the daemon's directory at path, as the pane user may remove a name in
-// a directory it writes.
 func removeAsThePaneMay(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Remove(path); err != nil {

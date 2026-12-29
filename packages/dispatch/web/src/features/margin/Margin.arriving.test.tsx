@@ -1,30 +1,3 @@
-/**
- * The margin's card list (`CommentsTab`'s "Margin review items") is `aria-busy` while the margin
- * arrives on a document (`useMarginSheet`'s `arriving`): until the document's threads are in and
- * its arrival has shown again what it holds there. The tabs above the list are outside it. A busy
- * flag that never clears takes the margin's cards from a screen-reader user for good, so each row
- * here holds one path on which it must clear, or must not be set at all:
- *
- * - the arrival runs, and what it brings back (a thread whose reply is held) is open as it clears;
- * - the arrival runs after the reader acted elsewhere: what it holds stays where it is - the
- *   thread shut, its reply held for it - and moves no focus, and the flag clears all the same;
- * - the document holds no drafts, so the arrival has nothing to bring back;
- * - the document's threads read fails, and the arrival runs over the failure;
- * - the issue read fails, so there is no document to arrive on, and the margin is never busy;
- * - the reader leaves the document before its arrival runs: the flag is the document's, so the
- *   next document's own arrival clears it, and the first document's late threads set nothing;
- * - an arrival on one document does not stand for the next one;
- * - the margin is taken away while busy. "Clears on unmount" means this in the code: the flag is
- *   the `arrivedOn` state of the sheet's own `useMarginSheet` and the `aria-busy` attribute of the
- *   card list that `CommentsTab` draws inside `MarginSheet`'s `<aside>`, and nothing else holds it
- *   (no store, no document-level attribute, no effect clean-up). Taking the margin away removes
- *   both from the page, so nothing is left busy, and a margin drawn again starts from no arrival
- *   and clears at its own;
- * - the arrival throws. The margin is drawn as the app draws it, inside its own error boundary
- *   (`app.tsx`), which takes the whole margin away for its alert, so nothing is left busy: the
- *   reader loses the margin to the throw, which the alert names, not to a flag left set. A wait for
- *   the margin to arrive names that alert too.
- */
 import { expect, spyOn, test } from "bun:test";
 import { hashKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -32,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   heldIn,
@@ -43,6 +17,7 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
@@ -53,7 +28,6 @@ import { Margin } from "./Margin";
 import { MarginProvider, marginComposeKeptKey, marginReplySendKey } from "./margin-context";
 import { DESKTOP_WIDTH, issue, specArtifact, stubViewport } from "./margin-fixture";
 
-/** Another issue, whose spec is another document: going there leaves CORE-1's spec. */
 const secondIssue: IssueDetails = {
   ...issue,
   artifacts: [{ ...specArtifact, id: "artifact-2", issue_key: "CORE-2" }],
@@ -63,7 +37,6 @@ const secondIssue: IssueDetails = {
   title: "Second issue",
 };
 
-/** The margin as `app.tsx` draws it: inside the margin's own error boundary, reset by the path. */
 function MarginAsTheAppDrawsIt(): ReactNode {
   const { pathname } = useLocation();
   return (
@@ -73,8 +46,6 @@ function MarginAsTheAppDrawsIt(): ReactNode {
   );
 }
 
-/** CORE-1's page: links to CORE-2 and back, and the margin, which a press takes away and draws
- *  again while the page and the margin's provider stay. */
 function Page(): ReactNode {
   const navigate = useNavigate();
   const [shown, setShown] = useState(true);
@@ -95,26 +66,24 @@ function Page(): ReactNode {
 }
 
 interface Drawn {
-  /** Answers the threads read of issue `key` with `comments`, or refuses it with `error`. */
   readonly answer: (key: string, comments: readonly Comment[]) => Promise<void>;
+  readonly issueReads: () => number;
   readonly refuse: (key: string, error: unknown) => Promise<void>;
   readonly restore: () => void;
   readonly user: UserEvent;
 }
 
-/** A threads read the row settles: its promise, and the two ends that settle it. */
 interface HeldRead {
   readonly promise: Promise<Comment[]>;
   readonly reject: (error: unknown) => void;
   readonly resolve: (comments: Comment[]) => void;
 }
 
-/**
- * CORE-1's page at a desktop width over `queryClient`, whose threads reads (`listComments`) wait
- * until the row answers or refuses them, one read per issue; the issue reads answer CORE-1 and
- * CORE-2 as the cache was seeded, or refuse with `issueRead`.
- */
-function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
+function drawPage(
+  queryClient: QueryClient,
+  issueRead?: unknown,
+  issueAnswers: readonly (() => Promise<IssueDetails>)[] = []
+): Drawn {
   const reads = new Map<string, HeldRead>();
   const read = (key: string) => {
     const known = reads.get(key);
@@ -123,10 +92,13 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
     reads.set(key, made);
     return made;
   };
-  const listComments = spyOn(api, "listComments").mockImplementation(
-    (key: string) => read(key).promise
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+    commentThreadPage(await read(key).promise)
   );
+  const answers = [...issueAnswers];
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => {
+    const next = answers.shift();
+    if (next !== undefined) return next();
     if (issueRead !== undefined) throw issueRead;
     return key === secondIssue.key ? secondIssue : issue;
   });
@@ -144,6 +116,7 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
     answer: async (key, comments) => {
       await act(async () => read(key).resolve([...comments]));
     },
+    issueReads: () => getIssue.mock.calls.length,
     refuse: async (key, error) => {
       await act(async () => read(key).reject(error));
     },
@@ -157,17 +130,18 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
   };
 }
 
-/** The reader's query client for CORE-1 and CORE-2 with no threads read yet. */
 function threadsUnread(): QueryClient {
   const queryClient = marginClient([]);
   queryClient.removeQueries({ queryKey: ["comments", issue.key] });
   queryClient.setQueryData(["issue", secondIssue.key], secondIssue);
   queryClient.setQueryData(["asks", secondIssue.key], []);
+  queryClient.setQueryData(
+    ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+    []
+  );
   return queryClient;
 }
 
-/** The `aria-busy` of the margin's card list now, `"no margin"` where no margin is on screen, or
- *  `"no card list"` where the margin draws none. */
 function busy(): string | null {
   const sheet = screen.queryByTestId("margin-sheet");
   if (sheet === null) return "no margin";
@@ -175,11 +149,6 @@ function busy(): string | null {
   return cards === null ? "no card list" : cards.getAttribute("aria-busy");
 }
 
-/**
- * Waits until the margin's card list is on screen and no longer `aria-busy`, through setup.ts's
- * budget: a list still busy at the row's deadline fails naming its `aria-busy`, and a margin the
- * error boundary took away fails naming the boundary's alert.
- */
 async function marginArrives(): Promise<void> {
   await waitFor(() => {
     const sheet = screen.queryByTestId("margin-sheet");
@@ -223,10 +192,6 @@ test("the margin is aria-busy until its arrival has run, and the thread it opens
   }
 });
 
-// The same arrival after the reader's own act: the thread whose reply is held stays shut, the
-// reply held for it, and no focus moves (`useMarginSheet`'s `answersArrival`); the reader's own
-// press opens the thread with the reply and its note, the focus in its field. The module doc of
-// `components/focus-place.ts` states the rule.
 test("an arrival after the reader acted elsewhere opens no held thread and moves no focus, and still clears", async () => {
   const queryClient = threadsUnread();
   const createComment = spyOn(api, "createComment");
@@ -303,7 +268,6 @@ test("the margin is never aria-busy when the issue read fails, since it has no d
   const page = drawPage(queryClient, new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
   try {
     await screen.findByText("Could not load this issue's margin.");
-    // No card list is drawn with no document, and nothing else in the margin is busy.
     expect({
       busy: screen.getByTestId("margin-sheet").querySelectorAll("[aria-busy]").length,
       cards: busy(),
@@ -321,7 +285,6 @@ test("a document left before its arrival leaves no aria-busy on the next, once t
     expect(busy()).toBe("true");
     await page.answer(secondIssue.key, []);
     await marginArrives();
-    // CORE-1's threads, answered once the reader has left it, are no arrival of CORE-2's.
     await page.answer(issue.key, [threadA]);
     expect(busy()).toBe(null);
   } finally {
@@ -349,7 +312,6 @@ test("a margin taken away while aria-busy leaves nothing busy, and drawn again i
     expect(busy()).toBe("true");
     await page.user.click(screen.getByRole("button", { name: "Take the margin away" }));
     expect(document.querySelectorAll("[aria-busy]").length).toBe(0);
-    // The threads the taken margin asked for answer with no margin to arrive.
     await page.answer(issue.key, [threadA]);
     expect({
       busy: document.querySelectorAll("[aria-busy]").length,
@@ -367,8 +329,6 @@ test("an arrival that throws leaves nothing aria-busy: the margin's error bounda
   const queryClient = threadsUnread();
   const store = heldSends(queryClient);
   const read = store.get.bind(store);
-  // The arrival's first read of the held-send store, the stopped send set aside for the
-  // document, throws, as a store that cannot read what it keeps would.
   const keptKey = hashKey(marginComposeKeptKey(specArtifact.id));
   const get = spyOn(store, "get").mockImplementation((key) => {
     if (hashKey(key) === keptKey) throw new Error("the held sends could not be read");
@@ -390,5 +350,61 @@ test("an arrival that throws leaves nothing aria-busy: the margin's error bounda
   } finally {
     page.restore();
     get.mockRestore();
+  }
+});
+
+const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+
+const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: "" };
+
+test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    async () => noDocument,
+    async () => {
+      throw UNAVAILABLE;
+    },
+    () => retried.promise,
+  ]);
+  try {
+    await waitFor(() => expect(page.issueReads()).toBe(1));
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["issue", issue.key] }));
+    const sheet = screen.getByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    expect(page.issueReads()).toBe(2);
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    await pressHeld(page.user, retry, { name: "Retry", sent: () => page.issueReads() - 2 });
+    expect(retry).toHaveAccessibleName("Retrying…");
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
+  }
+});
+
+test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    async () => {
+      throw UNAVAILABLE;
+    },
+    () => retried.promise,
+  ]);
+  try {
+    const sheet = await screen.findByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(page.issueReads()).toBe(2);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.isConnected).toBe(true);
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
   }
 });

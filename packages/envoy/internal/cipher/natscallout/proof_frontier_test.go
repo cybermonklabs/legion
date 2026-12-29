@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Exercise the grant on an embedded JetStream server, not a deployed hub.
 func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -42,7 +40,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "proof-frontier-test")
-	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: testwait.BoundArm(t)})
 	require.NoError(t, err)
 	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
 	mint := func(t *testing.T, aud string) string {
@@ -60,7 +58,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: otherStream, Subjects: []string{otherSubject}, Storage: nats.MemoryStorage})
-	adminJS, err := jetstream.New(admin)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	provision := func(stream, durable, filter string) jetstream.ConsumerConfig {
 		t.Helper()
@@ -70,7 +68,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 		require.NoError(t, err)
 		return consumer.CachedInfo().Config
 	}
-	dispatchConfig := provision(bus.Stream, dispatchDurable, dispatchFilter)
+	dispatchConfig := jetstream.ConsumerConfig{Durable: dispatchDurable, FilterSubject: dispatchFilter, AckPolicy: jetstream.AckExplicitPolicy}
 	_, err = adminJS.Publish(t.Context(), dispatchSubject, []byte(payload))
 	require.NoError(t, err)
 	denied := []struct{ stream, durable, filter string }{
@@ -88,28 +86,38 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	settings := serviceSettings(t, url, calloutKeys)
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: tokens.Verify}, Decide)
-	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, mint(t, audience)), natsgrant.ProofFrontierInbox)
+	token := mint(t, audience)
+	_, err = tokens.Verify(t.Context(), token)
+	require.NoError(t, err)
+	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, token), natsgrant.ProofFrontierInbox)
 	cid, err := reader.GetClientID()
 	require.NoError(t, err)
 	require.Equal(t, "proof-frontier/"+proofFrontierAccount, authorizedUser(t, server, cid))
-	js, err := jetstream.New(reader.Conn)
+	js, err := jetstream.New(reader.Conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
+	t.Run("filtered create", func(t *testing.T) {
+		succeeds(t, reader.Conn,
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.EXAMPLE.>",
+			map[string]any{"stream_name": bus.Stream, "config": dispatchConfig})
+		consumer, err := adminJS.Consumer(t.Context(), bus.Stream, dispatchDurable)
+		require.NoError(t, err)
+		require.Equal(t, dispatchFilter, consumer.CachedInfo().Config.FilterSubject)
+	})
 	t.Run(dispatchDurable, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		consumer, err := js.Consumer(ctx, bus.Stream, dispatchDurable)
 		require.NoError(t, err)
 		info := consumer.CachedInfo()
 		require.Equal(t, dispatchFilter, info.Config.FilterSubject)
 		require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy)
-		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(time.Second))
+		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
 		require.NoError(t, err)
 		msgs := batch.Messages()
 		msg, ok := <-msgs
 		require.True(t, ok, "no message: %v", batch.Error())
 		require.Equal(t, dispatchSubject, msg.Subject())
 		require.Equal(t, payload, string(msg.Data()))
-		<-msgs // Wait for the batch to finish before reading its error.
+		<-msgs
 		require.NoError(t, batch.Error())
 		require.NoError(t, msg.DoubleAck(ctx))
 	})
@@ -124,7 +132,6 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 			}{
 				{"$JS.API.CONSUMER.INFO." + name, nil},
 				{"$JS.API.CONSUMER.MSG.NEXT." + name, pull},
-				// Authorization is based on the subject, including for a synthetic ACK.
 				{"$JS.ACK." + name + ".1.1.1.123.0", nil},
 			} {
 				t.Run(attempt.subject, func(t *testing.T) {
@@ -133,6 +140,11 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 				})
 			}
 		}
+		t.Run("create with another filter", func(t *testing.T) {
+			reader.refused(t,
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.OTHER.>",
+				map[string]any{"stream_name": bus.Stream, "config": dispatchConfig})
+		})
 		t.Run("consumer update", func(t *testing.T) {
 			dispatchConfig.MaxAckPending++
 			reader.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+dispatchDurable,
@@ -141,17 +153,15 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	})
 	t.Run("refused topic publish", func(t *testing.T) {
 		require.NoError(t, reader.Publish(dispatchSubject, []byte(payload)))
-		require.NoError(t, reader.Flush())
-		want := `Permissions Violation for Publish to "` + dispatchSubject + `"`
-		testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+		require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+		reader.errs.await(t, `Permissions Violation for Publish to "`+dispatchSubject+`"`)
 	})
 	t.Run("refused subscriptions", func(t *testing.T) {
 		for _, subject := range []string{"_INBOX.>", natsgrant.JSReadInbox + ".other.*", "notifications.>", dispatchSubject} {
 			_, err := reader.SubscribeSync(subject)
 			require.NoError(t, err)
-			require.NoError(t, reader.Flush())
-			want := `Permissions Violation for Subscription to "` + subject + `"`
-			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			reader.errs.await(t, `Permissions Violation for Subscription to "`+subject+`"`)
 		}
 	})
 	t.Run("refused token for another audience", func(t *testing.T) {
@@ -160,11 +170,6 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	})
 }
 
-// A proof-frontier token is taken only from an issuer its entry names, as every Kubernetes
-// service's is, and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER
-// alone. The token of the issuer the entry takes is answered with the grant of the entry's
-// projects (natsgrant.ProofFrontier). The same account's token of the other issuer, another
-// cluster's ServiceAccount, is refused service_not_listed and never answered with that grant.
 func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -185,7 +190,8 @@ func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(row.taken))
 			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want, Expires: now.Add(time.Hour)}, decision)
+			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want,
+				Owner: natsgrant.ProofFrontierOwner([]string{"EXAMPLE", "SECOND"}), Expires: now.Add(time.Hour)}, decision)
 			_, err = Decide(t.Context(), deps, services, serviceRequest(row.refused))
 			requireNotListed(t, err, "service not listed: "+proofFrontierAccount)
 		})

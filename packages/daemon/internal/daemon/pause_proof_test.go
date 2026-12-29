@@ -3,82 +3,57 @@ package daemon
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
+func TestALauncherDeclineNamesThePodActuallyRead(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
-	rig.drifts(podUpdateDrift)
-	rig.tick()
-	rig.awaitRound(claim.RoleArchitect, podUpdateRound)
-	rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-	rig.clock.advance(3 * podUpdateGrace)
-	pause := openLegionPause(t, rig.pool, podUpdateStart)
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart)
-	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(time.Minute))
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now(), "")
-	if err != nil || len(holds[podUpdateIssue]) != 1 {
-		t.Fatalf("round's pause holds = %+v, %v", holds, err)
-	}
-	if h := holds[podUpdateIssue][0]; h.End != "" || !h.EndedAt.IsZero() || h.UnusedSince.IsZero() {
-		t.Fatalf("unused round hold = %+v, want its durable end unchanged", h)
-	}
-	for _, tc := range []struct {
-		name   string
-		read   workspaceRead
-		refuse bool
-	}{
-		{name: "an ordinary clean read predates the unused hold", refuse: true},
-		{name: "an ordinary dirty read under breaking drift", read: workspaceRead{work: runtime.WorkspaceWork{Changed: true}}, refuse: true},
-		{name: "an all-head read failed", read: workspaceRead{allHeads: true, err: errors.New("disk unreadable")}, refuse: true},
-		{name: "an all-head read found work", read: workspaceRead{allHeads: true, work: runtime.WorkspaceWork{Count: 1}}, refuse: true},
-		{name: "the all-head clean proof", read: workspaceRead{allHeads: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			read := tc.read
-			read.at = rig.clock.Now()
-			for _, due := range []struct {
-				name  string
-				check func(string, string, workspaceRead, *roundEnd) func(context.Context) error
-			}{{"through a process", rig.s.replacementDue}, {"by issue", rig.s.issueReplacementDue}} {
-				var ended roundEnd
-				err := due.check(podUpdateIssue, podUpdateRound, read, &ended)(rig.ctx)
-				if tc.refuse {
-					if !errors.Is(err, errReplacementNotDue) || !strings.Contains(err.Error(), "needs an all-head clean read") {
-						t.Errorf("%s last word = %v, want the missing post-pause disk proof refused", due.name, err)
-					}
-				} else if err != nil {
-					t.Errorf("%s clean all-head last word = %v, want allowed", due.name, err)
-				}
-			}
-		})
+	rig := newIdleRig(t)
+	rig.stoppedImplementer(t, false)
+	for _, pod := range []string{"", "read-pod"} {
+		payload := record.IssueWorkspaceCheck{Launcher: true, PodUID: "queued-pod"}
+		work := runtime.WorkspaceWork{PodUID: pod, Count: 1}
+		decline, _, _, err := rig.runner.declineFor(context.Background(), rig.issue.Key, payload, time.Now(), work, nil)
+		if err != nil || decline.PodUID != pod || !decline.Kept || decline.Message == nil {
+			t.Fatalf("launcher decline = %+v, %v, want pod %q kept with a notice", decline, err, pod)
+		}
+		value, err := record.DecodeOutboxPayload(record.OutboxRow{Issue: rig.issue.Key,
+			Kind: record.OutboxKind(decline.Message.Kind), Payload: decline.Message.Payload})
+		notice, ok := value.(record.Notice)
+		if err != nil || !ok || notice.Kind != record.WorkspaceKeptNotice || notice.Role != claim.RoleArchitect {
+			t.Fatalf("launcher decline payload = %+v, %v, want a workspace-kept notice to the architect", value, err)
+		}
 	}
 }
 
-func TestAPostPauseDeclineNamesThePodActuallyReadWithoutWakingIt(t *testing.T) {
+func TestARoleDeclineNamesThePodTheReadNamed(t *testing.T) {
 	t.Parallel()
-	for _, pod := range []string{"", "read-pod"} {
-		payload := record.IssueWorkspaceCheck{Launcher: true, AllHeads: true, PodUID: "queued-pod"}
-		work := runtime.WorkspaceWork{PodUID: pod, Count: 1}
-		decline, _, _, err := (&outbox{}).declineFor(context.Background(), "LEGION-208", payload, time.Now(), work, nil)
-		want := pod
-		if want == "" {
-			want = "queued-pod"
-		}
-		if err != nil || decline.PodUID != want || !decline.Kept || decline.Message != nil {
-			t.Fatalf("post-pause decline = %+v, %v, want pod %s retained with no notice", decline, err, want)
+	rig := newIdleRig(t)
+	rig.rt.ScriptIssuePod(rig.issue.Key, "sandbox-pod")
+	unread := errors.New("the role's shim did not answer the read")
+	for _, tc := range []struct {
+		read, queued string
+		failed       error
+		want         string
+	}{
+		{read: "read-pod", queued: "read-pod", want: "read-pod"},
+		{read: "read-pod", want: "read-pod"},
+		{queued: "queued-pod", want: "queued-pod"},
+		{queued: "queued-pod", failed: unread, want: "queued-pod"},
+		{want: "sandbox-pod"},
+		{failed: unread, want: "sandbox-pod"},
+	} {
+		payload := record.IssueWorkspaceCheck{Role: claim.RoleImplementer, Claim: rig.token, PodUID: tc.queued}
+		work := runtime.WorkspaceWork{PodUID: tc.read, Count: 1}
+		decline, _, _, err := rig.runner.declineFor(context.Background(), rig.issue.Key, payload, time.Now(), work, tc.failed)
+		if err != nil || decline.PodUID != tc.want {
+			t.Errorf("role decline of a read of pod %q queued over pod %q (read error %v), while the Sandbox holds sandbox-pod = pod %q, %v; want pod %q",
+				tc.read, tc.queued, tc.failed, decline.PodUID, err, tc.want)
 		}
 	}
 }

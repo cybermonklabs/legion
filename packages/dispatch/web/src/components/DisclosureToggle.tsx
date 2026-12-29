@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { disclosureButtonText, textSecondaryOnCanvas } from "../theme/shell-classes";
 
-/** The fold glyph: a chevron pointing down at rest and up once `expanded`. */
 export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
   return (
     <svg
@@ -22,12 +21,8 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
   );
 }
 
-/** The one fold control: a labelled chevron button that reveals rows beneath it (the Agents
- * page's `Inactive (N)` sessions and `Show N older` exchanges, a component's `Show N done`
- * issues). `textClassName` is the text tone of the surface it sits on: the canvas by default,
- * `textSecondaryOnSurface` inside a card. `controls` is the id of the element it folds, where
- * that element stays in the page while folded. */
 export function DisclosureToggle({
+  compact = false,
   controls,
   expanded,
   label,
@@ -35,6 +30,7 @@ export function DisclosureToggle({
   testId,
   textClassName = textSecondaryOnCanvas,
 }: {
+  compact?: boolean;
   controls?: string;
   expanded: boolean;
   label: string;
@@ -46,12 +42,17 @@ export function DisclosureToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`}
+      className={
+        compact
+          ? `bar-control flex max-w-full items-center gap-1 text-left ${textClassName}`
+          : `flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`
+      }
+      data-list-group-toggle={compact ? "" : undefined}
       data-testid={testId}
       onClick={onToggle}
       type="button"
     >
-      {label}
+      {compact ? <span className="truncate">{label}</span> : label}
       <span className={disclosureButtonText}>
         <ChevronIcon expanded={expanded} />
       </span>

@@ -7,7 +7,6 @@ import { withMarksEditor } from "./marks-editor";
 
 const BY = "alice";
 const SENTENCE = "The quick brown fox";
-// "quick brown" inside the paragraph "The quick brown fox" (the paragraph opens at 0, text at 1).
 const RANGE = { from: 5, to: 16 };
 const BROWN = { from: 11, to: 16 };
 
@@ -46,12 +45,6 @@ function markAttrs(view: EditorView, markId: string): Record<string, unknown> | 
 
 const NOTHING_RECORDED = { history: 0, yjs: 0 };
 
-// Each row runs with both kinds of undo. With shared undo, the kind Dispatch's room editor takes,
-// Undo and Redo are Yjs's (`EditorUndoManager`), and both managers record what the editor writes.
-// With local undo, Undo and Redo are ProseMirror history's, and the Yjs manager captures nothing
-// (`connectWithLocalUndo`): it reads 0 whatever the editor writes, so there a row's `yjs: 0`
-// checks nothing, and its history depth and the marks it leaves are what it checks.
-
 for (const undo of ["local", "shared"] as const) {
   describe(`${undo} undo`, () => {
     const withEditor = (run: Parameters<typeof withMarksEditor>[1]) =>
@@ -85,10 +78,6 @@ for (const undo of ["local", "shared"] as const) {
 
     test("beside a recorded suggestion the composer's writes still leave no undo step", async () => {
       await withEditor(({ depths, handle, press, view }) => {
-        // A recorded suggestion: the bar wrote its mark with no replacement, and the server projects
-        // the replacement and its own time into the marks map, which the browser reads without
-        // touching the document. Upstream's creators then restamp that mark's attributes on every
-        // later mark write: a removal and an addition of the same mark, which take nothing from it.
         const suggestion = suggestReplace(view, "quick", "bob", "", { from: 5, to: 10 });
         if (suggestion === null) throw new Error("the suggestion was not written");
         handle.applyRemoteMarks(
@@ -120,9 +109,6 @@ for (const undo of ["local", "shared"] as const) {
 
     test("a bar action over the open composer's own mark, which the margin then removes, leaves no undo step", async () => {
       await withEditor(({ depths, press, view }) => {
-        // The reader comments on "quick brown", then refines the selection to "brown" before closing
-        // that composer: the second comment sits inside the first composer's mark (LEGION-458), the
-        // margin removes the first and the second composer takes over, as `composeForMark` does.
         const first = comment(view, "quick brown", BY, "", RANGE);
         const second = comment(view, "brown", BY, "", BROWN);
         expect(spansOf(view, first.id)).toEqual([RANGE]);
@@ -139,9 +125,6 @@ for (const undo of ["local", "shared"] as const) {
 
     test("a bar Comment over text another record's comment covers leaves that comment whole and is no undo step", async () => {
       await withEditor(({ depths, press, view }) => {
-        // Bob's recorded comment covers "quick brown"; Alice's bar Comment over "brown" sits inside
-        // it rather than cutting "brown" out of it (LEGION-458), so the creation removes nothing and
-        // is the composer's own write, which undo does not take back.
         const bob = comment(view, "quick brown", "bob", "", RANGE);
         const alice = comment(view, "brown", BY, "", BROWN);
         expect(spansOf(view, bob.id)).toEqual([RANGE]);
@@ -155,9 +138,6 @@ for (const undo of ["local", "shared"] as const) {
 
     test("a record-mark removal removeRecordMark did not make keeps its undo step", async () => {
       await withEditor(({ depths, press, view }) => {
-        // Only removeRecordMark labels its removal as the composer's own, with a key and value no
-        // other module holds. Any other removal of a record mark - here one carrying string metas
-        // named like that key - is an edit, and one undo restores the span.
         const bob = comment(view, "quick brown", "bob", "", RANGE);
         const mark = view.state.doc
           .nodeAt(RANGE.from)
@@ -182,9 +162,6 @@ for (const undo of ["local", "shared"] as const) {
       await withEditor(({ depths, press, view }) => {
         view.dispatch(view.state.tr.insertText("!", 20, 20));
         expect(view.state.doc.textContent).toBe("The quick brown fox!");
-        // With shared undo both managers record the reader's own edit: the positive control for
-        // every `yjs: 0` above, which would also read 0 if the Yjs manager had stopped recording.
-        // With local undo the Yjs manager records nothing, and Undo and Redo are the history's.
         expect(depths()).toEqual({ history: 1, yjs: undo === "shared" ? 1 : 0 });
         press("Mod-z");
         expect(view.state.doc.textContent).toBe("The quick brown fox");
@@ -196,9 +173,6 @@ for (const undo of ["local", "shared"] as const) {
   });
 }
 
-// The control for the rows above: without the plugin, prosemirror-history records every mark
-// write, and undo, undo, redo leaves the comment mark in the document again - the defect the
-// plugin exists for.
 test("without the plugin, undo, undo, redo puts the comment mark back", async () => {
   await withMarksEditor(SENTENCE, ({ depths, press, view }) => {
     const plugin = recordMarkHistoryPlugin.plugin();

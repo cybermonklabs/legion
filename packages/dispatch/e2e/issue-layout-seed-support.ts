@@ -1,9 +1,3 @@
-// What every seed of `e2e/issue-layout-seed.ts` stands on: the project, the fake GitHub's
-// component model and pull request, the fake Envoy's sessions, the polls that wait for the
-// server's own indexing, and the one issue-with-documents builder the whole issue and the request
-// baseline differ from each other only by size in. The gaps between what the page is specified to
-// draw and what today's model holds are recorded in `issue-layout-seed.ts`'s doc comment.
-
 import type { Actor } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
@@ -42,22 +36,15 @@ import {
 
 export const PROJECT = "LAY";
 const ARCHITECTURE_REPO = "legion/issue-layout-arch";
-/** The repository the whole issue carries, which each seed suffixes with a name of its own
- *  (`seedIssueWithDocuments`); the request baseline carries its own, so the two never share the
- *  App's cached answer about one repository. */
 export const WHOLE_REPO = "acme/issue-layout";
 export const BASELINE_REPO = "acme/issue-baseline";
-/** The commit the seeded pull request's head is at, so a result recorded there reads `current`. */
 export const HEAD_SHA = "a".repeat(40);
-/** A commit no seeded pull request names, so a result recorded there is at no head. */
 export const STRAY_SHA = "b".repeat(40);
 const PULL_NUMBER = 11;
 
 export const PLANNER = "issue-layout-planner";
 export const REVIEWER = "issue-layout-reviewer";
 export const TESTER = "issue-layout-tester";
-/** The title the planner's session stamps on what it writes, and the one the fake Envoy lists it
- *  under, so the page names it the same whichever it reads. */
 export const PLANNER_TITLE = "Planner (issue layout)";
 export const plannerActor: Actor = {
   id: PLANNER,
@@ -65,17 +52,12 @@ export const plannerActor: Actor = {
   origin: { session_title: PLANNER_TITLE },
 };
 export const asPlanner = { actor: plannerActor, as: "agent" as const };
-/** The agent session that records every seeded result. An Envoy session id is a UUID
- *  (`session-ids.ts`), which is the identifier the page must never draw in an author's place;
- *  the registry lists no such session, so the title the session stamped on its write is the
- *  only name it has. */
 export const recorderActor: Actor = {
   id: "019a1c0a-6d4b-7e8a-bf39-4a1b5c8d9e07",
   kind: "session",
   origin: { session_title: "Recorder (issue layout)" },
 };
 
-/** The component model the fake GitHub serves: two components, both attachable. */
 const ARCHITECTURE_MODEL = {
   "panel.md": "---\ntitle: Issue panel\n---\nThe one right-hand panel.\n",
   "tree.md": "---\ntitle: Issue tree\n---\nThe ordered body of the page.\n",
@@ -88,21 +70,11 @@ export async function pause(milliseconds: number): Promise<void> {
   await tick.promise;
 }
 
-/** The state a check seeded in `state` must read. `unmarked` reads itself only while the App is
- *  installed on no repository that covers the check's issue, since a check whose repository
- *  Dispatch cannot read is the one it can judge nothing of; with one installed, a result at a
- *  commit the default branch does not hold stands at another commit and reads `older` instead
- *  (results_comparison.go's `passStandsOf`). `no-control` is a pass like any other. */
 function wantedState(state: SeededCheckState, repositoryInstalled: boolean): string {
   if (state === "no-control") return "passed";
   return state === "unmarked" && repositoryInstalled ? "older" : state;
 }
 
-/** Waits until every check of the issue reads the state its seeding implies, so a fixture that
- *  came out in four states fails here and not inside the test that reads the fifth. The state is
- *  read with the page's own rule (`checkStanding` in `web/src/features/issue-page/statement-rules.ts`), so
- *  the seed waits for what the page draws and never for a copy of that rule that has fallen
- *  behind it. With `only`, it waits for the checks seeded in that one state alone. */
 export async function awaitSeededCheckStates(
   issueKey: string,
   checks: number,
@@ -131,8 +103,6 @@ export async function awaitSeededCheckStates(
   }
 }
 
-/** The id of the open ask the server indexed from a document's `ask` block. The document service
- *  settles the document after the write has answered, so the ask exists a moment later. */
 export async function awaitBlockAsk(issueKey: string, block: string): Promise<string> {
   const deadline = Date.now() + 20_000;
   for (;;) {
@@ -145,18 +115,10 @@ export async function awaitBlockAsk(issueKey: string, block: string): Promise<st
   }
 }
 
-/** The fake GitHub's component model and `repository`, whose pull request merged at `HEAD_SHA`
- *  under a title that attributes it to `issueKey`. */
 async function seedLandedRepository(issueKey: string, repository: string): Promise<void> {
   await seedFakeGithub({
     [ARCHITECTURE_REPO]: { contents: "read", files: ARCHITECTURE_MODEL, installation_id: 311 },
     [repository]: {
-      // `STRAY_SHA` is a commit the repository holds and neither a pull request nor the default
-      // branch heads: while this repository is installed a result recorded at it reads `older`
-      // (`wantedState`), and once the App is installed on nothing, as `seedWholeIssue` leaves it,
-      // it reads `unmarked`, drawn `Cannot tell`. A commit the repository holds nowhere at all is
-      // refused `400 RESULT_COMMIT_UNKNOWN`, so it is named here. The merged pull request makes
-      // HEAD_SHA both the final head for before-merge checks and the merge after-merge checks hold.
       branch_commits: { main: [HEAD_SHA] },
       commit_pulls: { [HEAD_SHA]: [PULL_NUMBER] },
       commits: [STRAY_SHA],
@@ -177,8 +139,6 @@ async function seedLandedRepository(issueKey: string, repository: string): Promi
   });
 }
 
-/** The imported component model, the repository and the pull request the results are measured
- *  against, whose title attributes it to `issueKey`. */
 async function seedProjectSurroundings(issueKey: string, repository: string): Promise<void> {
   await seedLandedRepository(issueKey, repository);
   await putArchitectureSource(PROJECT, { branch: "main", repo: ARCHITECTURE_REPO });
@@ -188,26 +148,14 @@ async function seedProjectSurroundings(issueKey: string, repository: string): Pr
   }
 }
 
-/** The address of the seeded pull request of `repository`, which an issue links as its own and
- *  the fake GitHub answers as merged at `HEAD_SHA` (`seedLandedRepository`). */
 function pullRequestUrl(repository: string): string {
   return `https://github.com/${repository}/pull/${PULL_NUMBER}`;
 }
 
-/** `name` suffixed with a name of its own, for a seed's repository. The server keeps what it last
- *  read of a repository - its default branch, or that the App cannot read it - for five minutes,
- *  across rows, and the after-merge checks stand on that answer once the App is gone. A
- *  repository of a seed's own is read afresh, while the App is installed, so no answer an earlier
- *  row left behind decides them. */
 function freshRepository(name: string): string {
   return `${name}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-/** The landed merge alone, for a row that reads an issue's after-merge checks and nothing else of
- *  the whole issue: `seedLandedRepository` in a repository of the issue's own
- *  (`freshRepository`), and the issue linked to that repository and its pull request, so an
- *  after-merge check compares with the default branch, which holds the merge at `HEAD_SHA`.
- *  Answers the repository. */
 export async function seedLandedMerge(issueKey: string): Promise<string> {
   const repository = freshRepository(WHOLE_REPO);
   await seedLandedRepository(issueKey, repository);
@@ -218,8 +166,6 @@ export async function seedLandedMerge(issueKey: string): Promise<string> {
   return repository;
 }
 
-/** The sessions a seeded issue routes to, is claimed by and is subscribed by. A subscriber is a
- *  fake Envoy interest, because Dispatch stores none. */
 export async function seedSessions(
   issueKey: string,
   subscribers: readonly string[]
@@ -237,17 +183,6 @@ export async function seedSessions(
   );
 }
 
-/** One result per check, in the state `checkStateOf` names: a pass and a fail at the pull
- *  request's head, nothing at all for the check nobody ran, a pass whose check is then reworded,
- *  a pass at a commit no pull request names, and a pass recording no negative control.
- *
- *  The last two are `after_merge` checks (`verificationDocument`), compared with the default
- *  branch, and the order of the writes is what seeds their states. The pass stands once a read
- *  with the App installed has named that branch and found its commit there, an answer the
- *  server keeps, so it stands with the App installed on nothing too. The result at a commit no
- *  branch holds is recorded after that read, since the server keeps an answer of "not there"
- *  as well: no read with the App installed compares it, and once the App is gone nothing can
- *  say where it stands. */
 async function recordSeededResults(
   issueKey: string,
   checks: number,
@@ -260,8 +195,7 @@ async function recordSeededResults(
         check: checkBlockId(index),
         commit: state === "unmarked" ? STRAY_SHA : HEAD_SHA,
         failed: state === "failed" ? 2 : 0,
-        negative_control:
-          state === "no-control" ? "" : "Removed the row's state and the run failed.",
+        negative_control: "Removed the row's state and the run failed.",
         observed: state === "failed" ? "2 failed" : "1 passed",
         role: "tester",
         run: "bun run e2e -- e2e/issue-layout.e2e.ts",
@@ -314,12 +248,8 @@ export interface SeededSkeleton {
   readonly verificationArtifactId: string;
 }
 
-/** One whole issue: a parent, every property the identity block draws, its children with one
- *  blocked and one done, its spec with the planner's decisions in its `## Decisions` part, its
- *  Verification and plan documents, one result per check, its comment threads and two handoffs. */
 export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededSkeleton> {
   await createProject({ key: PROJECT, name: "Issue layout" });
-  // `force` past the possible-duplicate guard: these titles are deliberately close to each other.
   const parent = await createIssue({
     force: true,
     project: PROJECT,
@@ -385,8 +315,6 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     asPlanner
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "All of them." });
-  // The planner's decisions, each a `decision` block of the spec's `## Decisions` part: Dispatch
-  // refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
   await editArtifact(
     specArtifactId,
     {

@@ -35,6 +35,7 @@ func TestTheCacheRejectsOversizedContentLengthsWithoutChangingTheAnswer(t *testi
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCacheStreamsAndReusesSmallAnswersWithoutAllocatingTheLimit(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("x", 64<<10)

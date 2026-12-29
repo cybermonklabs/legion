@@ -12,10 +12,9 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -25,12 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A send whose publish went out and was never acknowledged may be stored: the send route answers
-// 503 with the code that says so (listenerwire.CodeMaybeStored), and Dispatch's client reads it as
-// dispatchenvoy.ErrStoreUnconfirmed, a send that may have landed, and not as one that stored
-// nothing. The relay sees the publish leave the listener's NATS connection but withholds it,
-// so no acknowledgement can arrive. The control disconnects that connection before the send:
-// the client waits to reconnect and never publishes. The send budget ends both waits.
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
@@ -63,9 +56,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}); err != nil {
 			t.Fatalf("subscribe %s's relay subject: %v", target, err)
 		}
-		ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-		defer cancel()
-		if err := plugin.FlushWithContext(ctx); err != nil {
+		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
 		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
@@ -119,10 +110,6 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-// sendThroughDispatch sends one message to target with Dispatch's own client through mux, d's
-// routes, behind the API auth of a listener that names Dispatch's principal, on Dispatch's own
-// identity (dispatchsListener), and returns the route's status and body as the client met them,
-// and the client's error. drive advances the listener while the client's own clock stays still.
 func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
 	t.Helper()
 	routes, tokenFile := dispatchsListener(t, d, mux)
@@ -157,23 +144,11 @@ func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target
 	return got.status, got.body, err
 }
 
-// A publish whose first send went unanswered and whose resend the full stream refused is both
-// bus.ErrUnacknowledged and bus.ErrStreamFull (bus.sendStored), and a kept role-route send whose
-// keep's publish went unacknowledged reaches the 503 wrapped (keepRoleSend): either may have stored
-// the message, so its 503 carries listenerwire.CodeMaybeStored. So does a send or a topic publish
-// the stream refused as in process under an earlier publish until its request ended, which
-// publishHeld publishes again past each refusal (publishPastInProcess), since the stream may store
-// that earlier publish yet, and one whose resend the stream answered a duplicate
-// (bus.StoredAck.Resent) whose copy could not be read back: that copy may be this request's own,
-// stored by the first send. The controls are a full stream that sent nothing, a keep that stored
-// nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
 	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	// inProcessUntilEnded is the error publishHeld answers a publish the stream refuses as in
-	// process on every send until the request's context ends.
 	inProcessUntilEnded := func() error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", bus.PublishDedupePrefix+uuid.NewString())
 		var err error
@@ -191,8 +166,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		})
 		return err
 	}
-	// unread is the error publishHeld answers a duplicate verdict at sequence 7, a resend's where
-	// resent is set, whose read finds the subject's next message at 8 and so no copy at 7.
+	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
@@ -207,11 +181,15 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		maybe bool
 	}{
 		{"an unacknowledged send whose resend met a full stream", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)), true},
-		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("the kept lane of role r did not store the message: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
+		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
 		{"a publish refused in process until its request ended", inProcessUntilEnded(), true},
 		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), true},
+		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), true},
+		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), true},
 		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), false},
-		{"control: a keep that stored nothing", fmt.Errorf("the kept lane of role r did not store the message: %w", errors.New("nats: no responders")), false},
+		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), false},
+		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), false},
+		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), true},
 		{"control: a first send's duplicate whose copy could not be read", unread(false), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

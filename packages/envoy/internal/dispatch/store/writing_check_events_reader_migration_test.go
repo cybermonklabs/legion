@@ -10,11 +10,6 @@ const (
 	writingCheckEventsReaderVersion = 20261119050002
 )
 
-// 20261119050002 adds writing_check_events.reader and admits the outcome exempt_no_reader. A row
-// written before it keeps its outcome and records no reader, and after
-// it a row names its reader and a write with no person as its reader is recorded as such; an
-// outcome the check does not name, the refused and forced outcomes of a check that refused writes
-// and a model reader's fail-open outcomes, which nothing writes, among them, is still refused.
 func TestMigrationGivesTheWritingCheckEventsAReaderAndTheNoReaderOutcome(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

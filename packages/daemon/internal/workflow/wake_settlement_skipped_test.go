@@ -8,22 +8,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// With graph-only CI a pull_request run skips a job that a dispatched run of the same head ran and
-// failed, and GitHub can give the skipped run the higher id. A worker woken by the settlement that
-// reports the skipped run is told the check failed: its task names the checks failing as the record
-// reads them once the settlement applied, which the CI message names too, and not the settlement's
-// own lists, which name no check failed and the check skipped. That holds where the daemon took
-// the failure from an earlier settlement of the head, and where the listener's record kept the
-// failed run beside the skipped one and the settlement names it in concluded_runs.
-//
-// Negative control: before the wake read the record's lists, the task of both rows said
-// `head1 had no failed or cancelled check; skipped "daemon-go": a skipped check ran nothing on
-// this head`.
-func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) {
+func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -49,16 +37,19 @@ func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) 
 			fact.CheckRuns = []record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("daemon-go", 20)}
 			fact.Concluded = tc.older
 			rig.apply("settled", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1 failed daemon-go")
-			task := wakeStarts(t, rig.pool)[0].Task
-			if strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
-				t.Fatalf("the woken role's task = %q, want daemon-go named failed and not skipped: its skipped run ran nothing", task)
+			implementer := string(wakeToken(t, claim.RoleImplementer))
+			var told []string
+			for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+				if message.Role == implementer {
+					told = append(told, message.Body)
+				}
 			}
-			// The list names the run that failed, whose log holds the failure, and not the newer
-			// skipped run, which ran nothing.
-			checks, _, _, _ := readListed(t, task)
+			if len(told) != 1 || !strings.Contains(told[0], `"daemon-go" failed`) || strings.Contains(told[0], `"daemon-go" skipped`) {
+				t.Fatalf("the implementer is told %q, want one line naming daemon-go failed and not skipped: its skipped run ran nothing", told)
+			}
+			checks, _, _, _ := readListed(t, told[0])
 			if i := slices.IndexFunc(checks, func(c listedCheck) bool { return c.name == "daemon-go" }); i < 0 || checks[i].run != 10 {
-				t.Fatalf("the task lists the checks %+v, want daemon-go with its failed run 10", checks)
+				t.Fatalf("the implementer's CI message lists the checks %+v, want daemon-go with its failed run 10", checks)
 			}
 			if got := recordedPR(t, rig.pool, "LEGION-208"); !slices.Equal(got.Failing, []string{"daemon-go"}) {
 				t.Fatalf("the record reads %q failing, want daemon-go", got.Failing)
@@ -67,13 +58,6 @@ func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) 
 	}
 }
 
-// The engine reads the pull request from the store for each settlement and writes it back, so the
-// verdict of a check whose newest run GitHub skipped (record.AttemptRun.Verdict) must survive the
-// pull request's row: after a failure at run 200 and a skipped run at 300, an older run at 100 that
-// passed, reported by a settlement newer for another check, leaves the check failing in the record
-// the roles' lines are read from; so does an older concluded pass after a concluded failure.
-//
-// Negative control: at e772cc04 the older pass cleared the failure in both rows.
 func TestTheStoredRecordKeepsAFailureAnOlderPassReportsAfter(t *testing.T) {
 	t.Parallel()
 	lint := wordedRun("lint", 11, "success")

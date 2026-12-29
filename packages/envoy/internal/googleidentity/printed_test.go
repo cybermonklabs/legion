@@ -1,7 +1,3 @@
-// packages/envoy/internal/googleidentity/printed_test.go
-//
-// What the metadata reader prints of GCE_METADATA_HOST: the host as written when it is a plain
-// host, and no part of a value that is not one.
 package googleidentity
 
 import (
@@ -15,17 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestNoCallPrintsAPartOfAHostThatCarriesACredential: GCE_METADATA_HOST is a host, so a value with
-// a user name, a password, a query, a path or an escape in it is not one, and no refusal of
-// Token, Probe or AccessTokenSource prints any part of it - net/url's parse error quotes the whole
-// value, and net/http's *url.Error leaves a user name and a query in clear. Each refusal still
-// names the variable, and Probe still answers ErrNoMetadataServer where nothing answered. A plain
-// host is named as written with the failure's class: the control, which shows the check can see
-// a host where one prints.
 func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 	const secret = "hunter2pwMETA"
-	// A port held refused for the whole test (testport.Refused), not a closed listener's freed
-	// port, which another process on the machine can take and answer on.
 	closed := testport.Refused(t)
 	calls := map[string]func() error{
 		"Token": func() error { _, err := Token(context.Background(), "example-audience"); return err },
@@ -35,15 +22,16 @@ func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 			return err
 		},
 	}
-	for _, host := range []string{
-		"tokuser9f3:" + secret + "@" + closed,
-		secret + "@" + closed,
-		closed + "/?token=" + secret,
-		closed + "/" + secret,
-		closed + "/%zz" + secret,
-		secret + "%zz",
+	for _, row := range []struct{ name, host string }{
+		{"a user and password in the host", "tokuser9f3:" + secret + "@" + closed},
+		{"a password alone in the host", secret + "@" + closed},
+		{"a token in the host's query", closed + "/?token=" + secret},
+		{"a secret in the host's path", closed + "/" + secret},
+		{"an invalid escape in the host's path", closed + "/%zz" + secret},
+		{"a host that is only a secret and an escape", secret + "%zz"},
 	} {
-		t.Run(host, func(t *testing.T) {
+		host := row.host
+		t.Run(row.name, func(t *testing.T) {
 			t.Setenv(MetadataHostVar, host)
 			for name, call := range calls {
 				err := call()
@@ -73,10 +61,6 @@ func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 	})
 }
 
-// TestAServerThatIsNotGooglesPrintsNoPartOfTheHost: a server that answers at GCE_METADATA_HOST
-// without Metadata-Flavor: Google is no metadata server, and Probe and AccessTokenSource say so,
-// as ErrNoMetadataServer, without the URL they asked: a host that carries a user name, a password
-// or a path still connects, and the URL repeats it. A plain host is named as written (the control).
 func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 	const secret = "hunter2pwFLAVOR"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -91,8 +75,12 @@ func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 			return err
 		},
 	}
-	for _, host := range []string{"tokuser9f3:" + secret + "@" + plain, plain + "/" + secret} {
-		t.Run(host, func(t *testing.T) {
+	for _, row := range []struct{ name, host string }{
+		{"a user and password in the host", "tokuser9f3:" + secret + "@" + plain},
+		{"a secret in the host's path", plain + "/" + secret},
+	} {
+		host := row.host
+		t.Run(row.name, func(t *testing.T) {
 			t.Setenv(MetadataHostVar, host)
 			for name, call := range calls {
 				err := call()
@@ -117,6 +105,4 @@ func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 	})
 }
 
-// accessField is the JSON field a token service names its access token in, built from parts so no
-// line of this file reads as a token assigned a value.
 const accessField = "access" + "_token"

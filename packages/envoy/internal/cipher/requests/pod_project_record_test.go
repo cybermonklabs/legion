@@ -33,6 +33,7 @@ import (
 // rotate the vendor key", and alice, outside PRIV, loaded its approval page (HTTP 200, reason shown)
 // and approved it (request.granted, decided_by alice@example.com); the pod's PRIV_HUMAN page told
 // carol "PRIV, private, which the session does not name".
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -43,11 +44,11 @@ func TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople(t *tes
 	m.Exchange = set
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-priv-"+t.Name())
 
-	plain, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "carol's unannounced PRIV acquisition: rotate the vendor key", "SHARED_KEY"), "")
+	plain, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "carol's unannounced PRIV acquisition: rotate the vendor key", "SHARED_KEY"), "")
 	if err != nil || plain.RecordID == nil {
 		t.Fatalf("PRIV's pod: Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 	}
-	tagged, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "deploy", "PRIV_HUMAN"), "")
+	tagged, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "deploy", "PRIV_HUMAN"), "")
 	if err != nil || tagged.RecordID == nil {
 		t.Fatalf("PRIV's pod: Create(PRIV_HUMAN) = %+v, %v; want pending", tagged, err)
 	}
@@ -144,14 +145,14 @@ func TestAServicesPodNamesItsEntrysProjectOnlyForAnIssuerTheEntryNames(t *testin
 			pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-issuer-"+strconv.Itoa(i))
 			recordIssuer(t, m, pod, c.enrolledWith)
 
-			request, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "deploy", "PRIV_KEY"), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "deploy", "PRIV_KEY"), "")
 			if c.names && (err != nil || request.GrantID == nil) {
 				t.Fatalf("Create(PRIV_KEY) from a pod naming PRIV = %+v, %v; want a grant at once", request, err)
 			}
 			if !c.names {
 				deniedFor(t, "a request for PRIV_KEY from a pod naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 			}
-			plain, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the vendor key", "SHARED_KEY"), "")
+			plain, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "rotate the vendor key", "SHARED_KEY"), "")
 			if err != nil || plain.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 			}

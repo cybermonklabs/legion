@@ -8,13 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A file upload to a project under the name of a retired project document is refused as the
-// project upload route's words say, 409 DOCUMENT_RETIRED ("An upload under the name or slug of a
-// retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing", POST
-// /api/v1/projects/{key}/artifacts in api/routes_table.go), whether its bytes go to a row or to a
-// file store, and the refused upload leaves no object in the store. The check before the object
 // (refuseUploadBeforeItsObject) reads a project's documents as it reads an issue's, so it reads the
-// retirement before the kind on this route too.
 func TestAProjectFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, database *store.Store, _ string, memory *filestest.Memory) {

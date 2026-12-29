@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// namedPartiesText is an answer's text that names an agent and a role, as the dashboard writes
-// their mentions.
 const namedPartiesText = "REST first. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it."
 
-// answeredEvent is one ask.answered event of an ask as the event log holds it: whether it is a
-// restore, the answer's text, and the parties it records (model.AskAnsweredEventPayload's
-// named_targets), present false where the payload carries no such field.
 type answeredEvent struct {
 	restored bool
 	text     string
@@ -29,7 +24,6 @@ type answeredEvent struct {
 	present  bool
 }
 
-// answeredEvents is every ask.answered event of askID, oldest first.
 func answeredEvents(t *testing.T, database *store.Store, askID string) []answeredEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -62,14 +56,6 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 	return found
 }
 
-// A person's edit that brings back the block of an answered ask a settlement retracted
-// restores the answer, and the ask.answered that restore appends (restoreRetractedAsk, marked
-// restored) records no party: the answer route recorded the agent and the role its text names
-// with the answer, which the outbox sent it to then, and the restore tells no party again. The
-// answer is written as the answer route writes it, its event recording those parties. Settlement
-// leaves an answered row as it is when its block leaves, so the retraction is the one a release
-// before that rule wrote, whose answer survives only in events, seeded as api's
-// TestListMyAnswersCollapsesRestoredAnswerEvents seeds it.
 func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -169,10 +155,6 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	}
 }
 
-// A carried approval answers the open approval request in its reviewer's name
-// (answerApprovalAsk), with the carry's reason as the answer's text, and records no party that
-// text names: only the answer route reads the parties of an answer. The reason here names an agent
-// and a role, which no reason the carry writes does, so the row holds for any text.
 func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

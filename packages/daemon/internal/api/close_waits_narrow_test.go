@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// closeWaitsState is a state holding a merged issue in verifying, held under close_waits, beside
-// an issue at work and a held row of a word every reader of `admission.held` knows.
 func closeWaitsState() State {
 	return State{
 		Issues: map[string]Issue{
@@ -26,18 +24,8 @@ func closeWaitsState() State {
 	}
 }
 
-// A caller below defectCallsContract knows no close_waits held word, so the value strip serves the
-// held row's reason as at_work (219's withoutUnadmittedHeldWords, whose heldReasonStandIn names the
-// word), the word a merged issue whose close waits carried before defectCallsContract gave the wait
-// a held word of its own. The verifying phase is verifyingContract's, which stands below it: a
-// caller between the two reads the phase as the source holds it, and only one below
-// verifyingContract too is served it as merging (gateBasisContract's withoutUnadmittedPhases,
-// phaseStandIn). That holds for a caller that states a contract below the entry, which is served
-// the nearest recorded contract's shape, and for one that states nothing from a pod whose claims
-// record one, and on the record route as on the state. A caller at the contract reads the new word
-// and the phase, the state as the source holds it, and the source is left as it was for the next
-// caller.
 func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
+	t.Parallel()
 	state := closeWaitsState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {
@@ -52,11 +40,9 @@ func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
 			phase: phase.Verifying, reason: record.HeldAtWork},
 		{name: "a caller stating the contract just below verifying's", remote: operator, claims: podClaims(DaemonAPIVersion()),
 			stated: entryNumber(verifyingContract) - 1, phase: phase.Merging, reason: record.HeldAtWork},
-		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract),
-			phase: phase.Merging, reason: record.HeldAtWork},
-		{name: "a caller stating the contract", remote: operator, claims: podClaims(pauseContract), stated: entryNumber(defectCallsContract),
+		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor), stated: entryNumber(defectCallsContract),
 			phase: phase.Verifying, reason: record.HeldCloseWaits},
-		{name: "a caller in no pod stating nothing", remote: operator, claims: podClaims(pauseContract),
+		{name: "a caller in no pod stating nothing", remote: operator, claims: podClaims(ServingFloor),
 			phase: phase.Verifying, reason: record.HeldCloseWaits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

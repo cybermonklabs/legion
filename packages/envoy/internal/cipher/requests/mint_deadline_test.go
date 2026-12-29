@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -53,14 +53,13 @@ func (s slowStore) Read(ctx context.Context, source string, options secretstore.
 // ErrMintFailed of class upstream, and writes one MintFailedMessage line naming attempts=2. The
 // fake clock starts at the wall clock's present, so it and the real deadline of the release's
 // context agree at the start; the test ends long before that real deadline.
+// If this test fails because it is brittle, delete it.
 func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
-	// began is when each attempt reached Google, and waited when each wait began and how long it
-	// was, each from the release's start on the fake clock.
 	var mu sync.Mutex
 	var began []time.Duration
 	var waited [][2]time.Duration
@@ -83,10 +82,11 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 		return nil
 	}
 	retry.Draw = func(ceiling time.Duration) time.Duration { return ceiling }
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	login := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}

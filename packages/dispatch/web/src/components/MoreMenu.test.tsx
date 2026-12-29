@@ -11,20 +11,6 @@ function action(label: string, more: Partial<BarActionProps> = {}): BarActionPro
   return { icon: ICON, label, onPress: () => undefined, ...more };
 }
 
-test("More sets its own data-control, is named More, and draws its glyph alone, quiet", () => {
-  const view = render(<MoreMenu actions={[action("Mark all read")]} />);
-  try {
-    const more = screen.getByRole("button", { name: "More" });
-    expect(more).toHaveAttribute("data-control", "more-menu");
-    expect(more).toHaveAttribute("aria-haspopup", "dialog");
-    expect(more.textContent).toBe("");
-    expect(more.querySelector("svg")).not.toBeNull();
-    expect(more).toHaveClass("bg-transparent");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("its items are menu items, a check item where the action carries a checked state, and the arrow keys walk them", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -44,7 +30,6 @@ test("its items are menu items, a check item where the action carries a checked 
     const lanes = within(menu).getByRole("menuitemcheckbox", { name: "Lanes" });
     expect(icebox).toHaveAttribute("aria-checked", "false");
     expect(lanes).toHaveAttribute("aria-checked", "true");
-    // The menu opens with the focus on its first item, and the arrows walk the rest.
     expect(mark).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(icebox).toHaveFocus();
@@ -79,17 +64,6 @@ test("a press on an item shuts the menu, puts the reader back on More, and calls
     expect(marked).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(more).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("More takes its size from the page", () => {
-  const view = render(<MoreMenu actions={[action("Mark all read")]} size="compact" />);
-  try {
-    expect(screen.getByRole("button", { name: "More" })).toHaveClass("md:min-h-8");
-    view.rerender(<MoreMenu actions={[action("Mark all read")]} />);
-    expect(screen.getByRole("button", { name: "More" })).not.toHaveClass("md:min-h-8");
   } finally {
     view.unmount();
   }

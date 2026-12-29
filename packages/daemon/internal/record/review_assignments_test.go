@@ -11,14 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// reviewAssignmentFixture is an assignment of pull request number of acme/widgets at head to the
-// reviewer of issue, written by its tree's architect at the generation of issueFixture.
 func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
 	return ReviewAssignment{Issue: issue, Generation: 3, TreeGeneration: 3, Repo: "acme/widgets", Number: number, Head: head,
 		AssignedBy: "legion-LEGION-301-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)}
 }
 
-// readReviewAssignment is issue's assignment as the store reads it back, nil where it holds none.
 func readReviewAssignment(t *testing.T, records *Postgres, tx pgx.Tx, issue string) *ReviewAssignment {
 	t.Helper()
 	assigned, err := records.ReviewAssignmentOf(context.Background(), tx, issue)
@@ -26,9 +23,8 @@ func readReviewAssignment(t *testing.T, records *Postgres, tx pgx.Tx, issue stri
 	return assigned
 }
 
-// An issue holds one assignment: the newest replaces the one before it, and the assignment of
-// another issue is that issue's alone. An issue with none reads none.
 func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -65,10 +61,8 @@ func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
 	}
 }
 
-// An assignment is of the run it was written in: each clear of a generation that covers its issue
-// deletes it, the clear of a next change among them, and leaves another issue's assignment as it
-// stands.
 func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
@@ -111,11 +105,8 @@ func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
 	}
 }
 
-// An assignment is bound to the generation it was authorized at: a write for a generation the issue
-// no longer stands at records nothing (ErrReviewAssignmentStale), and an assignment whose issue
-// moved to another generation without a clear reads none. The control reads the assignment at the
-// generation it names.
 func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -144,11 +135,8 @@ func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
 	})
 }
 
-// An assignment is bound to the run of its issue's tree as well: a write for a run the tree's root
-// no longer runs records nothing (ErrReviewAssignmentStale), and an assignment whose tree's root
-// took a new run, as a re-admission gives it, reads none while the issue keeps its own generation.
-// The control reads the assignment at the run it names.
 func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -177,11 +165,8 @@ func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
 	})
 }
 
-// A repository's rename writes its new name over the repository of each assignment of the issue
-// it renames (RenameIssueRepository), as over the issue's pull requests and links, and counts it
-// among the rows that name the old name (RenameCandidates, RenameTableReviewAssignments). The
-// control is another issue's assignment on the old name, which the rename of this one leaves.
 func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -218,21 +203,18 @@ func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
 	})
 }
 
-// An assignment of a pull request that a record names once it was written, another issue's own
-// (pull_requests) or a link of another issue (pull_request_links), reads none: that pull request's
-// review is its issue's. The control, a record of another number, leaves the assignment read.
-func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
+func TestAReviewAssignmentSurvivesARecordOfItsPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
 		name   string
 		number int
 		link   bool
-		names  bool
 	}{
-		{name: "control: another issue's pull request of another number", number: 99},
-		{name: "another issue's own pull request", number: 42, names: true},
-		{name: "a pull request another issue links", number: 42, link: true, names: true},
+		{name: "another issue's pull request of another number", number: 99},
+		{name: "another issue's own pull request", number: 42},
+		{name: "a pull request another issue links", number: 42, link: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -253,20 +235,17 @@ func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				got := readReviewAssignment(t, records, tx, issue.Key)
-				if tc.names && got != nil {
-					t.Fatalf("the assignment of %s once %s records acme/widgets#42 = %+v, want none", issue.Key, other.Key, got)
-				}
-				if !tc.names && (got == nil || !reflect.DeepEqual(*got, assigned)) {
-					t.Fatalf("control: the assignment of %s = %+v, want %+v", issue.Key, got, assigned)
+				if got == nil || !reflect.DeepEqual(*got, assigned) {
+					t.Fatalf("the assignment of %s after %s records acme/widgets#%d = %+v, want %+v",
+						issue.Key, other.Key, tc.number, got, assigned)
 				}
 			})
 		})
 	}
 }
 
-// An assignment that names no issue, repository, pull request, full head, architect or moment is
-// refused before anything is written, so the issue's assignment stands as it was.
 func TestAnIncompleteReviewAssignmentIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

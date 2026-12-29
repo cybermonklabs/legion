@@ -31,7 +31,6 @@ function session(sessionId: string, host: string, place?: TmuxPlace): Agent {
     open_asks: 0,
     roles: [],
     session_id: sessionId,
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: `Agent ${sessionId}`,
     tmux_place: place,
@@ -76,7 +75,6 @@ test("every machine the agent list names is a row with its counts and a link to 
     ]);
     expect(within(devbox).getByText("3 sessions · 2 in a pane")).toBeDefined();
     expect(within(devbox).getByRole("link").getAttribute("href")).toBe("/machines/sand-devbox");
-    // The one shared registry read, through the one poller every page reads behind.
     expect(agents).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();

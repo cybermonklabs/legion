@@ -14,9 +14,7 @@ import { AnchoringHold } from "../shell/native-anchoring";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { onQuote } from "../threads/quote-reply";
 
-/** Quote's pending landing accepts only acts that continue its Retry, without renewing it.
- *  See the module doc of `components/focus-place.ts`. */
-export function useQuoteLanding() {
+function useQuoteLanding() {
   const pending = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => pending.current?.abort(), []);
   return useMemo(
@@ -61,8 +59,6 @@ interface PendingQuote {
   readonly take: () => boolean;
 }
 
-/** A quote's words wait independently of its landing, including through its thread's retry.
- *  See the module doc of `components/focus-place.ts`. */
 export function useQuoteRecovery({
   quoteName,
   retry,
@@ -99,7 +95,6 @@ export function useQuoteRecovery({
         touch = undefined;
       };
       stopTouch = endTouch;
-      // A removal, disable or hide can leave no focus event for the watch.
       const lost = () =>
         source !== null &&
         source !== document.body &&
@@ -130,7 +125,6 @@ export function useQuoteRecovery({
               signal: watch.signal,
             });
             const options = { capture: true, passive: true, signal: watch.signal };
-            // The browser decides activation at click; movement alone can still end in a tap.
             for (const type of ["touchcancel", "pointercancel", "scroll", "contextmenu"]) {
               window.addEventListener(type, quoteFocus.take, options);
             }
@@ -153,8 +147,6 @@ export function useQuoteRecovery({
           return true;
         }
       );
-      // A focus on an element that holds the turn - `<main>`, where a mouse press in the thread
-      // or a page change puts it - is no move of the reader's away from the turn (`focusIsLoose`).
       const quiet = () =>
         landing.aborted ||
         touch !== undefined ||
@@ -168,13 +160,10 @@ export function useQuoteRecovery({
         retried: () => {
           if (lost() || (touch !== undefined && !touch.ended)) quoteFocus.take();
           endTouch();
-          // Retry's own removal belongs to this read, even when Safari focuses no button.
           source = retry.current;
           retriedSource = source ?? undefined;
         },
         take: () => {
-          // A touch only continues the landing once its native click activates this Retry.
-          // See the module doc of components/focus-place.ts.
           const blocked = quiet();
           endTouch();
           return quoteFocus.take() && !blocked;
@@ -196,7 +185,6 @@ export function useQuoteRecovery({
   };
 }
 
-/** Retry's activation keys and primary press, or a single touch awaiting its native activation. */
 function continuesQuoteRetry(event: Event, retry: HTMLButtonElement | null): boolean {
   if (retry === null || !(event.target instanceof Node) || !retry.contains(event.target)) {
     return false;
@@ -223,10 +211,6 @@ interface QuoteRecoveryPlaceProps {
   readonly region: HTMLElement | null;
 }
 
-/** Holds only the recovering ask's existing turn list through a quiet quote's draw and intake.
- *  The hold starts before DOM mutations, reads its style back, and ends two rendering frames
- *  after intake. It never moves a scroll offset or changes the document's anchoring policy.
- *  See components/focus-place.ts's module doc. */
 export class QuoteRecoveryPlace extends Component<QuoteRecoveryPlaceProps, object, null> {
   private readonly anchoring = new AnchoringHold();
 
@@ -246,7 +230,6 @@ export class QuoteRecoveryPlace extends Component<QuoteRecoveryPlaceProps, objec
     this.anchoring.release();
   }
 
-  /** Intake has committed the quote's text, including when its focus permission expired. */
   quoteTaken(): void {
     this.anchoring.releaseAfterRendering();
   }

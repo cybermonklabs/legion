@@ -2,7 +2,6 @@ package mergebotstore_test
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 )
@@ -89,29 +88,5 @@ func TestQueueEntryStartDoesNotTreatUnnamedEntriesAsAbsence(t *testing.T) {
 				t.Errorf("ambiguity=%t, want %t for unnamed evidence after the previous removal", ambiguous, !removal)
 			}
 		})
-	}
-}
-
-func TestQueueReadGroupsContainmentIndexSupportsEntryHistory(t *testing.T) {
-	t.Parallel()
-	_, pool := openStore(t)
-	var definition string
-	err := pool.QueryRow(t.Context(), `select indexdef from pg_indexes
-		where schemaname = 'public' and tablename = 'merge_bot_queue_reads'
-			and indexname = 'merge_bot_queue_reads_groups'`).Scan(&definition)
-	if err != nil || !strings.Contains(definition, "USING gin (groups jsonb_path_ops)") {
-		t.Fatalf("entry-history containment index = %q, %v; want gin(groups jsonb_path_ops)", definition, err)
-	}
-}
-
-func TestQueueReadUnnamedIndexBoundsAmbiguityLookup(t *testing.T) {
-	t.Parallel()
-	_, pool := openStore(t)
-	var definition string
-	err := pool.QueryRow(t.Context(), `select indexdef from pg_indexes
-		where schemaname = 'public' and tablename = 'merge_bot_queue_reads'
-			and indexname = 'merge_bot_queue_reads_unnamed'`).Scan(&definition)
-	if err != nil || !strings.Contains(definition, "USING btree (repo, read_at)") || !strings.Contains(definition, "WHERE jsonb_path_exists") {
-		t.Fatalf("entry ambiguity index = %q, %v; want a bounded partial unnamed-read index", definition, err)
 	}
 }

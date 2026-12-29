@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-// Writes dispatch/reference/limits.md from the operating limits envoy-dispatch prints.
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
 

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "fileerr_test",
+    size = "small",
     srcs = ["fileerr_test.go"],
     embed = [":fileerr"],
 )

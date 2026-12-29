@@ -1,18 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2034 # the leg that sources this file sets what it reads, and reads what it sets
-# The deployed pins and the build Dispatch serves (rows pins and pins-end): outside-agent-tailnet.sh
-# sources this file from beside it, after outside-agent-lib.sh. It defines functions alone. They
-# read the leg's `work`, `newline`, `checkout`, `pin_names` (the deployments whose pins are read:
-# `broker dispatch edge-listener`, or `broker dispatch` for the browser gate) and the inputs
-# OUTSIDE_PINS, OUTSIDE_PINS_REPO, OUTSIDE_IMAGE_REVISION_COMMAND and OUTSIDE_TAILNET_DISPATCH_URL,
-# and set `pins_text`, `pins_problem`, `serving_commit`, `serving_fleet` and `serving_problem`.
-#
-# What each service says of the build it serves: Dispatch's /healthz names `commit`, the legion
-# commit its binary was built from, and `fleet_commit`, the commit every live server process serves
-# (each null when unknown); the broker's and the edge listener's /healthz name a status alone.
 
-# pin_file FILE OUT: the pin file FILE into OUT: FILE at OUTSIDE_PINS_REPO's main, read with
-# `gh api`, or a local file; false when it could not be read.
 pin_file() {
   if [ -n "${OUTSIDE_PINS_REPO:-}" ]; then
     command -v gh >/dev/null 2>&1 || return 1
@@ -22,8 +10,6 @@ pin_file() {
     [ -r "$1" ] && cp "$1" "$2"
   fi
 }
-# read_pins: sets pins_text, the `name image revision` lines of each name pin_names holds, or
-# pins_problem. A line of another name is not read.
 read_pins() {
   local line name file key value image revision found copy
   pins_text=''
@@ -37,7 +23,6 @@ read_pins() {
       set -- $line
       set +f
       [ "$#" -eq 3 ] && [ "$1" = "$name" ] || continue
-      # One line a name: a second could name another image than the first, and only one is held.
       if [ -n "$found" ]; then
         pins_problem="${pins_problem:+$pins_problem; }$OUTSIDE_PINS has more than one $name line"
         continue
@@ -77,9 +62,6 @@ read_pins() {
     [ -n "$found" ] || pins_problem="${pins_problem:+$pins_problem; }$OUTSIDE_PINS has no $name line"
   done
 }
-# read_serving: Dispatch's /healthz at its private origin, the build it serves: sets
-# serving_commit (`commit`, the commit this process was built from) and serving_fleet
-# (`fleet_commit`, the commit every live server process serves), or serving_problem.
 read_serving() {
   local answer
   serving_commit=''
@@ -95,14 +77,10 @@ read_serving() {
       serving_commit=''
       ;;
   esac
-  # Every live process must serve that build: a half rollout holds the gate at the start and at
-  # the end alike.
   if [ -n "$serving_commit" ] && [ "$serving_fleet" != "$serving_commit" ]; then
     serving_problem="not every Dispatch process serves $serving_commit: fleet_commit is ${serving_fleet:-none}"
   fi
 }
-# holds BUILD COMMIT: whether the build made from commit BUILD holds COMMIT: yes, no, or what could
-# not be read.
 holds() {
   local sha
   for sha in "$2" "$1"; do

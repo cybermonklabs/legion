@@ -1,0 +1,14 @@
+# summary-drifts: a model reply leaves the summary's unseen flag as it was, where A1's log
+# reading counts the reply as seeing every input before it: refutes Agrees, which the deep stage
+# checks in the agentsession module.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -263,7 +263,7 @@
+         turnOver' = if (calls == Set()) true else turnOver,
+       },
+     },
+-    unseen' = false, inputs' = inputs,
++    unseen' = unseen, inputs' = inputs,
+     turns' = turns, cancelAsked' = cancelAsked, cancelledTurns' = cancelledTurns,
+     noteWrite(drvEpoch.get(d)),
+     keepStarted, keepResults, keepCheckpoint,

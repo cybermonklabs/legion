@@ -16,13 +16,10 @@ go_binary(
 
 go_test(
     name = "natsfloor_test",
-    srcs = [
-        "main_test.go",
-        "parallel_rule_test.go",
-    ],
+    size = "small",
+    srcs = ["main_test.go"],
     embed = [":natsfloor_lib"],
     deps = [
         "//packages/envoy/natsversion",
-        "//packages/envoy/testparallel",
     ],
 )

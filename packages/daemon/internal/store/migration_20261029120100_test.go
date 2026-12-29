@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// 20261029120100 records the turn each claim last started and the one it last ended. A claim written before
-// it recorded neither, and nothing in the row says when its agent last worked, so both columns
-// stay null rather than taking a time the migration would have to invent: a reader tells "no turn
-// is recorded" from a turn that happened by the null.
 func TestAClaimRecordedBefore20261029120100HasNoTurnTimes(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

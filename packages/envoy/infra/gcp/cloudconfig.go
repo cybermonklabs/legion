@@ -10,34 +10,22 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// Where the VM keeps what its units read. Container-Optimized OS mounts / read-only; /etc and
-// /mnt/disks are writable, executable and stateless, and so is cloud-init's own directory, so
-// cloud-init runs every module again at every boot and writes these files anew
-// (https://cloud.google.com/container-optimized-os/docs/concepts/disks-and-filesystem).
 const (
-	dataDevice   = "/dev/disk/by-id/google-" + dataDeviceName
-	dataMount    = "/mnt/disks/data"
-	natsConfPath = "/etc/nats/nats-server.conf"
-	fetchPath    = "/etc/envoy/fetch-secret"
-	joinedPath   = "/etc/envoy/tailnet-joined"
-	seedEnvPath  = "/etc/envoy/listener-seed-env"
-	// serveDir holds Tailscale Serve's configuration alone: containerboot watches the directory
-	// of TS_SERVE_CONFIG, and exits when it cannot (tailscale v1.104.1
-	// cmd/containerboot/serve.go:50-53).
-	serveDir  = "/etc/tailscale-serve"
-	servePath = serveDir + "/serve.json"
-	// joinedMarker is written on the data disk once the hub's node has joined the tailnet: from
-	// then on no boot fetches the tailnet auth key.
-	joinedMarker = dataMount + "/tailnet-joined"
-	keyDir       = "/run/envoy"
-	keyPath      = keyDir + "/tailnet-auth-key"
-	// listenerEnvPath is the listener's seed, as docker run --env-file reads it.
-	listenerEnvPath = keyDir + "/listener.env"
-	unitDir         = "/etc/systemd/system/"
-	// tailnetInterface is the interface tailscaled's kernel networking (TS_USERSPACE=false) makes.
+	dataDevice       = "/dev/disk/by-id/google-" + dataDeviceName
+	dataMount        = "/mnt/disks/data"
+	natsConfPath     = "/etc/nats/nats-server.conf"
+	fetchPath        = "/etc/envoy/fetch-secret"
+	joinedPath       = "/etc/envoy/tailnet-joined"
+	seedEnvPath      = "/etc/envoy/listener-seed-env"
+	serveDir         = "/etc/tailscale-serve"
+	servePath        = serveDir + "/serve.json"
+	joinedMarker     = dataMount + "/tailnet-joined"
+	keyDir           = "/run/envoy"
+	keyPath          = keyDir + "/tailnet-auth-key"
+	listenerEnvPath  = keyDir + "/listener.env"
+	unitDir          = "/etc/systemd/system/"
 	tailnetInterface = "tailscale0"
-	// localNATS is NATS as a process on the VM's host network reaches it.
-	localNATS = "nats://127.0.0.1:4222"
+	localNATS        = "nats://127.0.0.1:4222"
 
 	fetchKeyService   = "fetch-tailnet-key.service"
 	tailscaledService = "tailscaled.service"
@@ -47,52 +35,34 @@ const (
 	listenerService   = "envoy-listener.service"
 )
 
-// vm is what the hub VM's cloud-config is built from. Every field comes from a plain input, so
-// the cloud-config is known at preview, and none holds a secret: the VM fetches the tailnet auth
-// key at boot.
 type vm struct {
 	hostname       string
-	keySecret      string // the secret id of the tailnet auth key, which the VM fetches at boot
+	keySecret      string
 	tags           []string
 	natsImage      string
 	tailscaleImage string
-	natsConf       string    // the rendered authorization, public keys only
-	listener       *listener // the hub's own Envoy listener, when the hub runs one
+	natsConf       string
+	listener       *listener
 }
 
-// listener is the hub's Envoy listener: its image, the secret id of its NATS seed, which the VM
-// fetches whenever the listener starts, and its environment but the seed (core.ListenerConfig.Env).
 type listener struct {
 	image      string
 	seedSecret string
 	env        []string
 }
 
-// cloudConfig is the document cloud-init reads from the VM's user data.
 type cloudConfig struct {
 	Bootcmd    []string    `yaml:"bootcmd"`
 	WriteFiles []writeFile `yaml:"write_files"`
 	Runcmd     []string    `yaml:"runcmd"`
 }
 
-// writeFile is one entry of write_files.
 type writeFile struct {
 	Path        string `yaml:"path"`
 	Permissions string `yaml:"permissions"`
 	Content     string `yaml:"content"`
 }
 
-// document returns the VM's cloud-config.
-//
-// bootcmd runs first at every boot. It loads the tun module unless the kernel already has the
-// device, then formats and mounts the data disk with dataDiskEntry. It makes the directories the
-// two containers keep their state in, and leaves the key file empty and readable by root alone, so
-// that tailscaled's bind mount is always of a file.
-//
-// write_files holds the NATS configuration, the secret fetcher and the units; runcmd loads the
-// units and starts them in order. Every hub gets a Tailscale Serve configuration, empty without a
-// listener; a hub with a listener also gets its seed script. They are started, never enabled: /etc
-// does not outlive the boot.
 func (v vm) document() cloudConfig {
 	files := []writeFile{
 		{Path: natsConfPath, Permissions: "0644", Content: v.natsConf},
@@ -122,21 +92,6 @@ func (v vm) document() cloudConfig {
 	}
 }
 
-// dataDiskEntry formats the data disk only when it is proven empty end to end: blkid finds no
-// filesystem on it (exit status 2) and cmp reads the whole device, blockdev's size of it, against
-// /dev/zero, stopping at the first byte that is not zero. Container-Optimized OS ships GNU cmp
-// (diffutils), which takes a length over 4 GiB, as busybox's does not. A disk blkid finds a
-// filesystem on is not read: it is checked with fsck.ext4 -p, as Container-Optimized OS's
-// documentation does before a mount
-// (https://cloud.google.com/container-optimized-os/docs/concepts/disks-and-filesystem), and mounted,
-// with the options Compute Engine documents for a persistent disk
-// (https://cloud.google.com/compute/docs/disks/format-mount-disk-linux), when fsck left no error it
-// could not fix (exit status below 4). Every other disk is left unmounted and unwritten, among them
-// a filesystem whose first MiB or primary superblock was zeroed, which still holds its files'
-// blocks for mkfs.ext4's discard to destroy (a damaged superblock alone, e2fsck repairs from a
-// backup). The entry then prints one line naming the device and the reason and nothing the disk
-// holds, at every boot that refuses it; an unmounted disk keeps every container down, since their
-// units refuse to start without it.
 const dataDiskEntry = `d=` + dataDevice + `
 data_disk() {
   blkid -p "$d" >/dev/null; s=$?
@@ -155,12 +110,8 @@ data_disk() {
 }
 data_disk || echo "envoy-hub: data disk $d left unmounted: $why; see docs/nats-hub.md, \"Repairing the data disk\"" >&2`
 
-// unitFile is one of the VM's systemd units: its file name under unitDir, and its text.
 type unitFile struct{ name, text string }
 
-// units are the VM's units, in the order runcmd starts them: the key is fetched before tailscaled
-// starts, tailnet-joined watches tailscaled once it has, the host firewall is opened before NATS
-// starts, and the listener, when the hub runs one, starts after NATS.
 func (v vm) units() []unitFile {
 	units := []unitFile{
 		{fetchKeyService, v.fetchKeyUnit()},
@@ -175,8 +126,6 @@ func (v vm) units() []unitFile {
 	return units
 }
 
-// userData returns the document as the VM's user data: YAML after the #cloud-config line that
-// marks it as a cloud-config.
 func (v vm) userData() (string, error) {
 	var b bytes.Buffer
 	b.WriteString("#cloud-config\n")
@@ -191,12 +140,6 @@ func (v vm) userData() (string, error) {
 	return b.String(), nil
 }
 
-// fetchScript is the secret fetcher, run by /bin/sh with curl, jq, base64 and coreutils, which
-// Container-Optimized OS ships (cos-tools/<build>/lakitu/cos-package-info.json for M125 and M133).
-// It fetches the tailnet auth key and the listener's seed. It retries itself, rather than leaving
-// that to systemd, so that its unit's start job ends only once the value is written or every
-// attempt failed, and tailscaled, ordered after the key's fetch, never starts on the empty key file
-// between two attempts.
 const fetchScript = `#!/bin/sh
 # fetch-secret OUT SECRET writes the latest version of the Secret Manager secret SECRET, in this
 # VM's project, to the file OUT, readable by root alone. It authenticates as the VM's service
@@ -238,11 +181,6 @@ until fetch; do
 done
 `
 
-// seedEnvScript writes the listener's NATS seed as docker run --env-file reads it, run by /bin/sh
-// before every start of the listener's container. The listener's image runs as an unprivileged
-// user, who cannot read a file readable by root alone, and docker reads an env file as root, so
-// the seed reaches the container's environment and no file inside it. A seed of more than one line
-// is refused, since each further line would be another variable of the listener's environment.
 const seedEnvScript = `#!/bin/sh
 # listener-seed-env ENV_FILE SECRET writes the latest version of the Secret Manager secret SECRET,
 # an nkey seed, to ENV_FILE as the one line ` + core.EnvNATSSeed + `=<seed>, readable by root alone. It
@@ -271,8 +209,6 @@ rm -f "$tmp"
 exit 1
 `
 
-// serveConfig is Tailscale Serve's configuration. With no listener it is an empty object, so
-// containerboot clears a prior Serve configuration held on the data disk.
 func serveConfig(withListener bool) string {
 	if !withListener {
 		return "{}\n"
@@ -281,9 +217,6 @@ func serveConfig(withListener bool) string {
 	return `{"TCP":{"` + port + `":{"TCPForward":"127.0.0.1:` + port + `"}}}` + "\n"
 }
 
-// fetchKeyUnit runs the secret fetcher for the tailnet auth key once per boot, on a mounted data
-// disk that holds no joined marker: once the node has joined, the key is never fetched again. It
-// stays active after it exits, so that a later start of tailscaled does not fetch the key again.
 func (v vm) fetchKeyUnit() string {
 	return unit(
 		"[Unit]",
@@ -301,30 +234,6 @@ func (v vm) fetchKeyUnit() string {
 	)
 }
 
-// joinedScript waits, by /bin/sh, until the Tailscale container reports the node Running, asking
-// every 5 seconds through containerboot's socket (TS_SOCKET's default, tailscale v1.104.1
-// cmd/containerboot/settings.go:125), then empties the key file, keeping the file itself, which
-// tailscaled's container binds, and only once that has succeeded writes the marker it is given. A
-// node that has joined logs in from its state on the data disk at every later boot (TS_AUTH_ONCE),
-// so the key is on the VM no longer than the first login needs. A drop that fails writes no marker
-// and exits non-zero: its unit runs the script again, and every later boot fetches and drops the
-// key again until a drop succeeds. tailscaled writes its state file before it logs in (tailscale
-// v1.104.1 ipn/ipnlocal/local.go:3185-3190, 4496-4526), so the file's existence does not mean the
-// node has joined: hence the marker. jq reads every JSON value of the answer into one array
-// (-s), and the predicate is true only when that array holds exactly one value and that value's
-// BackendState is Running. Every other answer makes it exit non-zero, and any non-zero status
-// keeps the loop waiting, whatever reads the JSON. No answer at all, which docker exec gives while
-// the container is not up, is the empty array; two or more values, the first Running among them,
-// are an array of two or more: both are false, exit 1 under jq 1.6, 1.7.1 and 1.8.2 and under
-// jaq 3.1.1. An answer that is not JSON throughout, a Running value with text after it among
-// them, is a parse error: exit 4 under jq 1.6, 5 under jq 1.7.1, jq 1.8.2 and jaq 3.1.1. `jq -e`
-// on the value alone would end the wait on no answer at all under jq 1.6, which exits 0 there,
-// and would take a Running value with text after it, which this one refuses.
-//
-// The predicate's own errors go to /dev/null with docker's, so a wait prints nothing while it
-// waits. That would hide a machine with no jq, whose wait can never end, so the script looks for
-// jq once before the loop and exits non-zero saying so: its unit runs it again 10 seconds later,
-// and the journal names the cause rather than showing a silent wait.
 const joinedScript = `#!/bin/sh
 # tailnet-joined MARKER KEY_FILE
 set -u
@@ -339,10 +248,6 @@ done
 : >"$key" && touch "$marker"
 `
 
-// joinedUnit runs the joined script once tailscaled has started, until the node has joined, on a
-// mounted data disk that holds no marker yet. It is a simple service, so its start returns at once
-// and runcmd goes on to NATS, and it stays active once the script exits. A run that fails, as one
-// whose key drop fails does, is run again 10 seconds later.
 func joinedUnit() string {
 	return unit(
 		"[Unit]",
@@ -361,12 +266,6 @@ func joinedUnit() string {
 	)
 }
 
-// tailscaledUnit runs Tailscale's container with its state on the data disk. It wants the key
-// fetched, and starts after the fetch ends, but does not require it: a node whose tailnet state
-// is on the disk never reads the key (TS_AUTH_ONCE), so a failed fetch must not keep it down.
-// containerboot hands the key file's path to the tailscale CLI, which reads it (tailscale v1.104.1
-// cmd/containerboot/tailscaled.go:120-121). Every hub gives containerboot a Serve configuration:
-// the empty one clears a prior forward, while the listener's forwards its port.
 func (v vm) tailscaledUnit() string {
 	run := []string{
 		"--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
@@ -384,13 +283,6 @@ func (v vm) tailscaledUnit() string {
 	return containerUnit("Tailscale, which joins this hub to the tailnet", fetchKeyService, "tailscaled", run)
 }
 
-// firewallUnit opens Container-Optimized OS's host firewall, which accepts incoming connections for
-// SSH alone (https://cloud.google.com/container-optimized-os/docs/how-to/firewall), to Google's
-// health checks on the monitoring port, the sources the VPC firewall rule admits, and to the
-// tailnet's interface on the client port. Each rule is added only when it is not there yet, with
-// the host's own /sbin/iptables. The tailnet's rule is needed because COS filters with nf_tables and
-// drops INPUT by default, while Tailscale's image writes its accept rule for tailscale0 with
-// iptables-legacy, which does not admit what nf_tables drops.
 func firewallUnit() string {
 	healthChecks := "INPUT -p tcp -s " + strings.Join(healthCheckRanges, ",") + " --dport " + strconv.Itoa(monitorPort) + " -j ACCEPT"
 	tailnet := "INPUT -i " + tailnetInterface + " -p tcp --dport " + strconv.Itoa(natsPort) + " -j ACCEPT"
@@ -406,9 +298,6 @@ func firewallUnit() string {
 	)
 }
 
-// natsUnit runs nats-server with JetStream's store on the data disk, once the host firewall lets
-// the health checks in. The configuration file holds the authorization alone; the server's other
-// options are its arguments.
 func (v vm) natsUnit() string {
 	return containerUnit("NATS with JetStream", firewallService, "nats", []string{
 		"-v", dataMount + "/nats:/data",
@@ -418,12 +307,6 @@ func (v vm) natsUnit() string {
 	}, "ExecStop=/usr/bin/docker stop -t 30 nats")
 }
 
-// listenerUnit runs the hub's Envoy listener on the host's network, after NATS, with its seed
-// fetched before every start: a fetch that fails fails the start, and the unit's restart fetches
-// again 10 seconds later. It listens on the VM's loopback, where Tailscale Serve forwards the
-// tailnet's connections to its port, and reaches NATS there too. It is stopped with
-// docker stop -t 30, since the listener's own shutdown takes up to 28 seconds (stopBudget in
-// packages/envoy/cmd/listener/main.go).
 func (v vm) listenerUnit() string {
 	run := []string{"--env-file", listenerEnvPath}
 	for _, e := range v.listener.env {
@@ -436,11 +319,6 @@ func (v vm) listenerUnit() string {
 		"ExecStop=/usr/bin/docker stop -t 30 envoy-listener")
 }
 
-// containerUnit is a unit that runs one container, name, on the host's network, with run its
-// docker run arguments after --name and --network, and service any [Service] lines between its
-// ExecStart and its restart policy. It requires docker and wants, and starts after, the network and
-// after. It refuses to start unless the data disk is mounted, rather than keep its container's
-// state on the tmpfs beneath, and is restarted 10 seconds after its container exits.
 func containerUnit(description, after, name string, run []string, service ...string) string {
 	exec := append([]string{"/usr/bin/docker", "run", "--rm", "--name", name, "--network", "host"}, run...)
 	lines := []string{
@@ -459,7 +337,6 @@ func containerUnit(description, after, name string, run []string, service ...str
 	return unit(append(lines, "Restart=always", "RestartSec=10")...)
 }
 
-// unit joins a unit file's lines, each ending in a newline.
 func unit(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }

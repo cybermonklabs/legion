@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -17,10 +18,6 @@ import (
 	"google.golang.org/api/option"
 )
 
-// One alert is one JSON log entry at WARN whose message is Message, with the project, the kind,
-// the issue, the role, the key and the whole text as fields. A role the alert names none of
-// writes no field. The control is a logger that drops WARN, which writes nothing, so the test
-// reads nothing it did not write.
 func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	t.Parallel()
 	text := "the model answered 529 six turns in a row: " + strings.Repeat("x", 4000)
@@ -40,7 +37,7 @@ func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	}
 	written.Reset()
 	Log(context.Background(), slog.New(slog.NewJSONHandler(&written, nil)),
-		Alert{Project: "LEGION", Kind: "workflow-run-failed", Issue: "LEGION", Key: "run/acme/gadgets/1/1", Text: "nightly failed"})
+		Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION", Key: "outbox/8", Text: "the session store could not be asked"})
 	if strings.Contains(written.String(), `"role"`) {
 		t.Errorf("an alert of no role wrote %s, want no role field", written.String())
 	}
@@ -52,8 +49,6 @@ func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	}
 }
 
-// fakeTopics is a stand-in for Pub/Sub's REST API that keeps each message a publish to one topic
-// carries, decoded, and answers each publish with status (200 by default).
 type fakeTopics struct {
 	mu       sync.Mutex
 	status   int
@@ -97,7 +92,6 @@ func (f *fakeTopics) published() ([]string, [][]byte) {
 	return append([]string(nil), f.paths...), append([][]byte(nil), f.messages...)
 }
 
-// routeTo is a route of project LEGION whose topic is topic on server, with no credential.
 func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic string) *Route {
 	t.Helper()
 	route, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION", topic,
@@ -108,23 +102,15 @@ func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic 
 	return route
 }
 
-// A route with a topic writes the alert line and publishes the alert to the topic once, in the
-// shape agent-infra's alert sink reads from a program (origin agent-infra, level notification, a
-// subject and a link, which the sink needs before it posts a line), with the daemon as the program,
-// the key under the project, state firing, the kind, issue, role and detail as the summary, and
-// the whole text as the instructions. An alert with a URL uses it as the link; one without uses
-// alertsPage. An alert of no role names none.
 func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{}
 	server := httptest.NewServer(topics)
 	defer server.Close()
 	var logged bytes.Buffer
-	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
-	const runURL = "https://github.com/acme/gadgets/actions/runs/41"
-	text := "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: " + runURL
-	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "workflow-run-failed", Issue: "LEGION",
-		Detail: "acme/gadgets/nightly.yaml", URL: runURL, Key: "run/acme/gadgets/41/1", Text: text}); err != nil {
+	route := routeTo(t, &logged, server, "projects/scratch-project/topics/legion-alerts")
+	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION",
+		Key: "outbox/8", Text: "the session store could not be asked"}); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
 	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "provider-errors", Issue: "LEGION-208",
@@ -132,20 +118,31 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 		t.Fatalf("Deliver: %v", err)
 	}
 	paths, messages := topics.published()
-	if want := "POST /v1/projects/scratch-project/topics/alerts-to-slack:publish"; len(paths) != 2 || paths[0] != want || paths[1] != want {
+	if want := "POST /v1/projects/scratch-project/topics/legion-alerts:publish"; len(paths) != 2 || paths[0] != want || paths[1] != want {
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
+	if len(messages) != 2 {
+		t.Fatalf("the topic took %d messages, want one per alert", len(messages))
+	}
 	for i, want := range []map[string]string{
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
-			"url": runURL, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
-			"state": "firing", "summary": "workflow-run-failed on LEGION: acme/gadgets/nightly.yaml", "instructions": text},
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
-			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
+		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: session-store-fault on LEGION",
+			"program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/8",
+			"state": "firing", "summary": "session-store-fault on LEGION", "instructions": "the session store could not be asked"},
+		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
+			"program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
 	} {
 		var got map[string]string
 		if err := json.Unmarshal(messages[i], &got); err != nil {
 			t.Fatalf("message %d is %q, want one JSON object of strings: %v", i, messages[i], err)
+		}
+		if _, hasRun := want["url"]; !hasRun {
+			link, err := url.Parse(got["url"])
+			if err != nil || link.Scheme != "https" || link.Host != "cybermonklabs.github.io" || link.User != nil ||
+				link.RequestURI() != "/legion/legion/running-legion/" || link.EscapedFragment() != "alerts" || link.String() != got["url"] {
+				t.Errorf("alert without a run link points to %q, want the Alerts section of the Legion operator guide", got["url"])
+			}
+			delete(got, "url")
 		}
 		if len(got) != len(want) {
 			t.Errorf("message %d is %v, want exactly %v", i, got, want)
@@ -156,24 +153,21 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 			}
 		}
 	}
-	if lines := strings.Count(logged.String(), `"msg":"`+Message+`"`); lines != 2 {
+	if lines := strings.Count(logged.String(), `"msg":"legion alert"`); lines != 2 {
 		t.Errorf("the route wrote %d alert lines, want one for each alert: %s", lines, logged.String())
 	}
 }
 
-// A publish the topic refuses is the route's error, naming the topic, so the caller tries the
-// alert again rather than lose it; the alert line is written all the same. The control is the
-// same route on a topic that takes it, which answers no error.
 func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{status: http.StatusForbidden}
 	server := httptest.NewServer(topics)
 	defer server.Close()
 	var logged bytes.Buffer
-	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
+	route := routeTo(t, &logged, server, "projects/scratch-project/topics/legion-alerts")
 	alert := Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION-9", Key: "outbox/9", Text: "the session store could not be asked"}
 	err := route.Deliver(context.Background(), alert)
-	if err == nil || !strings.Contains(err.Error(), "projects/scratch-project/topics/alerts-to-slack") {
+	if err == nil || !strings.Contains(err.Error(), "projects/scratch-project/topics/legion-alerts") {
 		t.Fatalf("Deliver on a refusing topic = %v, want an error naming the topic", err)
 	}
 	if !strings.Contains(logged.String(), `"msg":"`+Message+`"`) {
@@ -187,11 +181,6 @@ func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	}
 }
 
-// A route with no topic, a deployment that names none, writes the alert line and publishes
-// nothing, so the alert reaches no person: Deliver answers ErrNoTopic, never success, and writes a
-// line at ERROR after the alert line that names the alert and TopicVariable. A nil route answers
-// the same. The control is the route with a topic
-// (TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification), which answers nil.
 func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
@@ -230,12 +219,9 @@ func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *tes
 	}
 }
 
-// A topic that is not a Pub/Sub topic's full name, projects/<project>/topics/<topic>, is refused
-// when the route is made, so a daemon given a wrong value stops at boot rather than lose every
-// alert to a publish that cannot succeed.
 func TestATopicThatIsNoTopicsFullNameIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, topic := range []string{"alerts-to-slack", "projects/scratch-project/topics/", "projects//topics/alerts",
+	for _, topic := range []string{"legion-alerts", "projects/scratch-project/topics/", "projects//topics/alerts",
 		"projects/scratch-project/subscriptions/alerts", " projects/scratch-project/topics/alerts"} {
 		if _, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(io.Discard, nil)), "LEGION", topic); err == nil ||
 			!strings.Contains(err.Error(), TopicVariable) {

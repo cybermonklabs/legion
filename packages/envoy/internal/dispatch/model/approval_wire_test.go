@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// wireMembers is the members of v's JSON object, in the order encoding/json writes them.
 func wireMembers(t *testing.T, v any) []string {
 	t.Helper()
 	encoded, err := json.Marshal(v)
@@ -34,21 +33,6 @@ func wireMembers(t *testing.T, v any) []string {
 	return members
 }
 
-// The three shapes every reader of a document's approval reads (G1, G10 and G11 of the approval
-// reader inventory, packages/contracts/src/approval-readers.test.ts) are written as exactly these
-// members, in this order, with these omissions: a review always writes its kind, carries_version,
-// reason, ask and both content-hash members (null where it has none), and never its event sequence;
-// an approval always writes its state, latest version and carries_version, every other member only
-// where it holds one, and never DocumentsUnknown; the artifact.approved and
-// artifact.changes_requested payload, one type for both, always writes its carries_version, reason
-// and ask, and its content-hash members only where it holds them. No list holds
-// carried_from_version, current_sha256 or digest_owed: the change that emits them changes these
-// projections, and the strict contract declarations
-// (packages/contracts/src/dispatch-api-documents.ts) and generated OpenAPI documents with them.
-// A carried review keeps the original review's kind and actor, and names its original approved
-// version in carries_version; other reviews write null, whatever their reason says.
-// packages/contracts/fixtures/approval-readers holds what the routes built on these shapes answer
-// (api's TestTheApprovalReaderFixturesAreThisBuildsAnswers).
 func TestApprovalWireProjections(t *testing.T) {
 	at := time.Date(2026, 12, 7, 2, 3, 4, 500, time.UTC)
 	alice := Actor{Kind: "user", ID: "alice", Proven: true}
@@ -104,8 +88,29 @@ func TestApprovalWireProjections(t *testing.T) {
 		})
 	}
 
-	// A document's own JSON carries its approval only where it has one: a file or an image
-	// writes no approval member at all.
+	t.Run("parent approval", func(t *testing.T) {
+		parent := "ACME-1"
+		architect := Actor{Kind: "session", ID: session.ID, Proven: true}
+		for _, projection := range []any{
+			ArtifactReview{ID: "r5", ArtifactID: "a5", Version: 1, State: "approved", Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, CreatedAt: at, ContentSHA256: &digest, ContentSHA256Source: &source},
+			ArtifactReviewEventPayload{ArtifactID: "a5", Name: "spec.md", Version: 1, Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, ContentSHA256: &digest, ContentSHA256Source: &source},
+		} {
+			encoded, err := json.Marshal(projection)
+			if err != nil {
+				t.Fatalf("encode %T: %v", projection, err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("decode %T: %v", projection, err)
+			}
+			if kind, key := string(fields["kind"]), string(fields["parent_issue_key"]); kind != `"parent_owner"` || key != `"ACME-1"` {
+				t.Errorf("%T writes kind %q and parent_issue_key %q, want parent_owner and ACME-1: %s", projection, kind, key, encoded)
+			}
+		}
+	})
+
 	file := Artifact{ID: "a5", Slug: "diagram-png", Name: "diagram.png", Kind: "image", CreatedBy: alice, CreatedAt: at, Versions: []Version{}}
 	if members := wireMembers(t, file); slices.Contains(members, "approval") {
 		t.Fatalf("an image writes %v, want no approval member", members)

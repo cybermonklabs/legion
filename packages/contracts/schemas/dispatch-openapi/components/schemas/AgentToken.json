@@ -4,6 +4,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
@@ -19,6 +23,15 @@
     },
     "prefix": {
       "type": "string"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "revoked_at": {
       "format": "date-time",
@@ -45,9 +58,11 @@
     "name",
     "prefix",
     "scopes",
+    "projects",
     "created_at",
     "last_used_at",
-    "revoked_at"
+    "revoked_at",
+    "expires_at"
   ],
   "type": "object"
 }

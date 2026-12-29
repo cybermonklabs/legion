@@ -1,6 +1,3 @@
-// Start either local stack with scripts/e2e/envoy-session-delivery.sh --serve. Set SEND_ROW_ORIGIN
-// and SEND_ROW_OMP from its printed Dispatch URL and Oh My Pi session ID. From packages/dispatch:
-//   bunx playwright test e2e/acceptance/command-report-once.spec.ts --workers=1
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
@@ -100,8 +97,6 @@ async function seed(browser: Browser): Promise<ShellFixture> {
   }
 }
 
-/** Delay the conversation, not the connection. Forward the real bytes in order, through the
- * report replay first, then later frames once the replay's DOM effects have been measured. */
 async function holdReplay(page: Page, fixture: ShellFixture) {
   const held: (() => void)[] = [];
   const earlierIds = new Set<string>();
@@ -198,8 +193,6 @@ interface ReportProbe {
 
 type ProbeWindow = Window & { commandReportProbe?: ReportProbe };
 
-// Runs in the page before its scripts, so the observer can see even a row that disappears before
-// the first assertion. Keep DOM references here, not HTML or text snapshots in the test process.
 function installReportProbe({
   command,
   commandId,
@@ -233,7 +226,6 @@ function installReportProbe({
     if (element.tagName !== "P") return undefined;
     if (text === command) return "line";
     if (text === exit) {
-      // Polling would miss an exit paragraph that replay removes between samples.
       const rowId = row.getAttribute("data-message-id");
       if (rowId === commandKey || rowId === replyKey || row.textContent?.includes(output)) {
         return "exit";
@@ -244,7 +236,6 @@ function installReportProbe({
 
   function rememberReply(row: Element | null): void {
     if (!row?.matches(replySelector)) return;
-    // Polling would miss a reply row that replay removes between samples.
     const rowId = row.getAttribute("data-message-id");
     if (rowId === replyKey || row.textContent?.includes(output)) {
       replyRows.add(row);
@@ -388,7 +379,6 @@ async function withHeldReportReplay(
         return verdict;
       },
     });
-    // Keep later frames held until the case asserts its measurements.
     if (applyReplay) replay.releaseRest();
   } finally {
     await context.close();
@@ -413,8 +403,6 @@ async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): 
         .and(page.locator(`[data-message-id="dispatch:${fixture.ordinaryReplyId}"]`))
         .getByText(replyLabel, { exact: true });
 
-      // Capture the first painted report wherever it appears. The verdict checks which row
-      // contains it and whether replay draws it again.
       await expect(reportRow.locator(output).first()).toBeVisible({ timeout });
       await expect(reportRow.getByText(fixture.exit, { exact: true }).first()).toBeVisible({
         timeout,
@@ -490,9 +478,7 @@ async function seedWithInterveningSend(browser: Browser) {
       .poll(() => heldResponse !== undefined, { message: "curl reached the report gate", timeout })
       .toBe(true);
     if (heldResponse === undefined) throw new Error("No request from the running command");
-    // /model makes a real stored Send without starting another streamed turn.
     const interveningId = await send(page, "/model");
-    // Send has its stored ID before curl prints anything or the shell can report completion.
     heldResponse.end(output);
 
     const [reportReplyId, ordinaryReplyId] = await Promise.all([

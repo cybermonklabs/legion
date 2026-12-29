@@ -4,12 +4,14 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdAsks = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Open a question ask on a project document, a " +
 			"bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high " +
 			"or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. " +
+			limitedAssigneeDescription + limitedLinkMentionDescription +
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write " +
 			"commits, a related-item check searches the document's project for the question and waits at most 5 seconds; " +
 			"the advice's suggestions say whether it found related items (outcome, with the reason in missing when not " +
@@ -26,5 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Refusals: askOpenRefusals(projectDocumentRefusals()...),
+
+		DecisionBlockExempt: askExemption,
 	}
 })

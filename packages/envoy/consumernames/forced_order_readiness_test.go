@@ -26,7 +26,7 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	}
 	r := &protocolRig{Servers: servers, live: newLiveStoreAt(t, servers.URL, &StoreState{Cutover: CutoverDone}, 1)}
 	cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
-	stream, err := r.live.js.Stream(context.Background(), testStream)
+	stream, err := r.live.js.Stream(testwait.Context(t), testStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	const name = "withheld-pull"
 	pull := "$JS.API.CONSUMER.MSG.NEXT.NAMES.withheld-pull"
 	withheld := testnats.WithholdRoutedSubscription(t, r.live.conn, pull)
-	if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+	if _, err := r.live.js.CreateConsumer(testwait.Context(t), testStream, jetstream.ConsumerConfig{
 		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.withheld",
 	}); err != nil {
 		t.Fatal(err)
@@ -110,10 +110,6 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	t.Logf("after release, heldConsumer delivered all %d messages and applied its held acknowledgement", protocolMessages)
 }
 
-// ledReadCounter counts the consumer reads answered with a leader. The withheld-subscription row
-// holds the first read sent after one: a read the server leaves unanswered is sent again
-// (readConsumer), so a count of reads sent would take that second send for the wait's next
-// attempt and release the subscription before the wait had read the consumer led without it.
 type ledReadCounter struct {
 	jetstream.JetStream
 	conn     *natsgo.Conn
@@ -128,22 +124,15 @@ func (c *ledReadCounter) Consumer(ctx context.Context, stream, name string) (jet
 	return consumer, err
 }
 
-// awaitLed's first read of the consumer is dropped before it reaches the server, as nats-server
-// v2.15.1 answers a CONSUMER.INFO from no member while a new consumer's group elects its leader
-// (testnats.ReadWithin). The wait sends the read again rather than wait for its answer until the
-// test binary's deadline less its margin. The control: the relay counted the dropped read and a
-// read after it.
 func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[0])
 	const name = "unanswered-read"
-	if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+	if _, err := r.live.js.CreateConsumer(testwait.Context(t), testStream, jetstream.ConsumerConfig{
 		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.unanswered",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, r.URL, fmt.Sprintf("$JS.API.CONSUMER.INFO.%s.%s", testStream, name))
-	// The reads go through the relay; the subscription check reads the server behind it, which
-	// testnats finds only by the address it started that server at.
 	r.live = &liveStore{conn: r.live.conn, js: reconnectLiveStore(t, relay.URL()).js}
 	relay.Arm(1)
 	r.awaitLed(t, name)

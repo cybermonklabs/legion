@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
+
+const serverVisibility = `{"all":true}`
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
@@ -25,6 +29,7 @@ import (
 // pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
@@ -52,7 +57,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, "reader-"+state, time.Now().Add(-time.Hour), false)
+			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
@@ -61,6 +66,134 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			}
 			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
 				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			}
+		})
+	}
+}
+
+func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "An issue from a seed", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
+			// The import keeps older post history; the document row itself has the import time.
+			document := f.document(nil, "imported", "Imported notes", answersReader)
+			doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+			const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			f.send()
+
+			cut := asof.CutAt(at.Add(2 * time.Second))
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
+					map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
+			}
+			f.exec(`update events set published_at = $1 where type = 'ask.answered' and payload->>'id' in ($2, $3)`,
+				cut.Time().Add(time.Second), issue.ID, doc.ID)
+			f.send()
+			for _, viewer := range []struct {
+				person string
+				sees   []string
+				want   error
+			}{
+				{"alice", []string{"AN"}, ErrPublicationAtCutUnknown},
+				{"bob", nil, nil},
+			} {
+				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
+					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
+					answersReader, at.Add(-time.Minute), false)
+				if !errors.Is(err, viewer.want) {
+					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
+				}
+			}
+		})
+	}
+}
+
+// The read at the present shows the caller's viewer only the items it sees, whether they reached
+// the session on its topic or only on Dispatch's form of its copy: a member of the private project
+// lists the answers on its issue, on its document and on the session's conversation file, and the
+// message on its issue, and a viewer outside the project lists only the conversation file's
+// answer, which names no project.
+func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "The queue's database", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "Which database backs the queue?", at)
+			document := f.document(nil, "queue-notes", "Queue notes", answersReader)
+			doc := f.ask(document.owner(), alice, "Should the notes list each queue?", at)
+			const fileID = "8d0b5f0e-7c1a-4b8e-9f43-2a6d1c5e7b90"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'queue-png', 'queue.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What does the screenshot show?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", at: at.Add(2 * time.Second)})
+			f.messageCreated(message, topic)
+			f.send()
+
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}, map[string]string{
+					issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report.",
+					message.ID: "A private message.",
+				}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
 			}
 		})
 	}
@@ -85,6 +218,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	toReader, toAsker, toRole := "session:"+answersReader, "session:"+answersAsker, "role:reviewer"
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
 	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
 	// that state for a read at a cut (asof's messageDeliveriesShadow).
 	deliver := func(m *writtenMessage, session, state string) {
@@ -145,7 +279,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			items, err := List(read.ctx, f.database.Pool, read.session, read.since, false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +473,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +543,7 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		})
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +589,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, answersReader, tc.at.Add(-72*time.Hour), true)
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -470,10 +604,68 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 	}
 }
 
+// An agent's answers at a cut list a post whose attempt to the agent had been sent by the cut: one
+// whose attempt failed after it, which the present read leaves out, and one whose attempt began
+// less than an hour before the window, on a comment written inside it. They leave out a post sent
+// to another agent.
+func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "What reached the session", nil, nil)
+	cut := f.now.Add(-time.Hour)
+	since := cut.Add(-72 * time.Hour)
+	mention := func(session, state string, at, attempted time.Time) *writtenComment {
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + session + ", look at this.", at: at})
+		f.commentCreated(comment)
+		f.commentDelivery(comment, session, state, attempted)
+		f.commentReceipt(comment, session, "sent", attempted)
+		return comment
+	}
+	sent := cut.Add(-10 * time.Minute)
+	failedMention := mention(answersReader, "failed", sent, sent)
+	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
+	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
+	mention(answersAsker, "sent", sent, sent)
+	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
+	f.messageCreated(failedMessage)
+	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
+	for state, at := range map[string]time.Time{"sent": sent, "failed": cut.Add(5 * time.Minute)} {
+		f.event(failedMessage.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+			MessageID: failedMessage.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: state,
+		}, at)
+	}
+	f.send()
+
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
+		{"at the present", t.Context(), []string{early.ID}},
+	} {
+		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		if err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		var listed []string
+		for _, item := range items {
+			listed = append(listed, item.ID)
+		}
+		slices.Sort(listed)
+		slices.Sort(read.want)
+		if !slices.Equal(listed, read.want) {
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+		}
+	}
+}
+
 // Each statement of the read at a cut can use the same destination index as the present read, but
 // with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
-// the read of the items (cutQuery). The evidence reads events alone, so where it leaves the items
-// unknown, List answers ErrPublicationAtCutUnknown with no item lookups, even when the log is busy.
+// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
+// evidence needs no owner lookups for such a viewer.
 func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -483,31 +675,50 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
 	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
+	// other sessions' events. Only one unconfirmed event matches both index keys, and every other
+	// event is published, as in a deployment's log: with none published, an index on published_at
+	// would be empty, and the cheapest read of any statement that bounds published_at.
 	if _, err := database.Pool.Exec(ctx, `
-		insert into events (type, actor, payload, notify, created_at, published_destinations, seq)
-		select 'message.created', '{"kind":"user","id":"alice"}', '{}', false,
-		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		            else $1::timestamptz end,
-		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end], 0
-		from generate_series(0, 17999) n
+		with project as (
+			insert into projects (key, name, default_assignee, visibility)
+			values ('PLAN', 'Plan checks', 'alice', 'private') returning key
+		), issue as (
+			insert into issues (key, project_key, number, title, created_by, rank, created_at)
+			select 'PLAN-1', key, 1, 'Publication plan', '{"kind":"user","id":"alice"}', 'U1',
+				$1::timestamptz - interval '1 hour' from project returning *
+		), issue_event as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', created_by, to_jsonb(issue), false, created_at from issue
+		), message as (
+			insert into messages (issue_key, author, body, created_at)
+			select key, created_by, 'The private publication.', $1 from issue returning *
+		)
+		insert into events (issue_key, type, actor, payload, notify, created_at, published_at, published_destinations, seq)
+		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
+		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false, at.created,
+		       case when n <> 6000 then at.created end,
+		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
+		       case when n = 6000 then 2 else 0 end
+		from generate_series(0, 17999) n cross join message
+		cross join lateral (select case when n < 3000 then $1::timestamptz - interval '1 microsecond'
+		                                when n < 6000 then $2::timestamptz + interval '1 microsecond'
+		                                else $1::timestamptz end as created) at
 	`, since, cut.Time(), topic); err != nil {
 		t.Fatalf("seed the window and surrounding events: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	const index = "events_person_words_destinations"
 	for _, statement := range []struct {
-		name, sql string
-		args      []any
-		// evidence is whether the statement is the read of the publication evidence, which
-		// reads no relation but events.
-		evidence bool
+		name, sql                      string
+		args                           []any
+		serverEvidence, memberEvidence bool
 	}{
-		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time()}, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time()}, false},
+		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
+		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
+			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
+		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
@@ -515,6 +726,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		}
 		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
 		scans := 0
+		ownerRead := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Index == index && node.Loops > 0 {
 				scans++
@@ -525,7 +737,8 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
 				}
 			}
-			if statement.evidence && node.Relation != "" && node.Relation != "events" {
+			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
+			if statement.serverEvidence && node.Relation != "" && node.Relation != "events" {
 				t.Errorf("the publication evidence read %s (%g loops)", node.Relation, node.Loops)
 			}
 		}
@@ -533,8 +746,11 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			t.Fatalf("%s should scan %s once, got %d:\n%s",
 				statement.name, index, scans, explaintest.Outline(t, plan))
 		}
+		if statement.memberEvidence && !ownerRead {
+			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))
+		}
 	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
+	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
 	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
@@ -546,7 +762,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	`, since, topic); err != nil {
 		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
 	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
+	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
 	if err != nil || items == nil || len(items) != 0 {
 		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
 	}
@@ -608,7 +824,7 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze message_deliveries`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
 		return fmt.Errorf("vacuum deliveries: %w", err)
 	}
 	return nil
@@ -653,8 +869,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session, topic = "session-1", "notifications.agent.session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic), "capable custom plan")
+	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -666,21 +882,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, topic)
+	broad := explain(control, session, since, topic, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"capable generic plan")
 }
 

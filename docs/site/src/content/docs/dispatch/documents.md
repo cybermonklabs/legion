@@ -112,6 +112,12 @@ ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a cl
 document. This Dispatch does not restore documents: a restore is refused with
 `409 RESTORE_NOT_AVAILABLE`.
 
+A delete that waits more than 5 seconds behind another write is stopped before it is saved and
+answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose
+5 seconds end while Dispatch saves it is answered `503 TRANSACTION_OUTCOME_UNKNOWN`: it may have
+gone through, and a look at the document shows whether it did. Sending it again is safe either
+way: a second delete changes nothing.
+
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
 refuses a read or a write of such a document, and an upload under its name, with
@@ -125,16 +131,28 @@ Only a person removes a document: an agent's `dispatch artifact-delete` is refus
 
 Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
 a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
-or deleted, or the edit was typed against a version of the document that was rebuilt since. Your
-browser keeps those too, until you discard them.
+or deleted, the edit was typed before the document's last delete, or it was typed against a
+version of the document that was rebuilt since. Your browser keeps those too, until you discard
+or apply them.
 
 While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
 lists each document they belong to; a document that was removed reads **A removed document** when
-the edits do not name it. Each entry shows when the edits were saved and **Discard**. An entry
-whose edits typed text shows that text as **Position unknown**, with **Copy text**; an entry that
-holds only deletions or formatting changes says so, and has no text to copy. **Discard** removes
-that entry alone, and is the only way an entry goes. Signing in or out removes none. A document
-whose page you have open shows the same line beside its connection.
+the edits do not name it. Each entry shows when the edits were saved, says whether they insert
+text, delete text or change formatting, and offers **Discard**. Where the document is still there
+and the entry's edits still fit it, your browser compares the document as it is with the document
+after the entry, so the entry says exactly what it changes: a split or a join of a paragraph
+changes neither text nor formatting, a change of a block's type or of how blocks group, such as
+two list items merged into one, changes formatting, and the editor's own marks, block ids and
+default attributes count as none of these. Where the document already holds every edit of an
+entry, the entry says so. Otherwise (the document is gone, the edits no longer fit it, or the
+comparison would be too large) your browser reads the saved edits alone, and the entry says so
+and that the exact effect shows only against the live document. An entry whose edits insert text
+shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
+document and add to it, the entry also offers **Apply to this document**: your browser saves the
+edits again as edits of the document as it is now, and sends them. **Discard** removes
+that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+signing in or out removes none. A document whose page you have open shows the same line beside its
+connection.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -179,6 +197,8 @@ Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. T
 also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
 under **Closed**.
 
+A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
+
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:
@@ -221,7 +241,7 @@ with the approval state:
 
 | Chip | Meaning |
 | --- | --- |
-| `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
+| `Awaiting approval` | A request for a person's approval is open. A parent approval does not clear it. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
 | `Approved v12 · changed since` | Version 12 was approved, then a later version changed the document, and Dispatch did not carry the approval to it (below). |
 | `Changes requested` | A reviewer asked for changes. |
@@ -239,9 +259,9 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Dispatch carries it forward to a later version when
-that version's text is the text approved, such as an edit undone exactly, or when every change
-since that version is one of these, none of which changes a decision:
+An approval stands at the version it names. Except for a parent architect's approval, Dispatch
+carries it forward to a later version when that version restores the approved text or when every
+change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -273,6 +293,26 @@ answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.
+
+Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
+You can approve requirements that divide work already approved for the parent.
+You can approve a test plan that keeps every agreed check at least as strong.
+The test plan can add checks or add a missing subject or program mark to an agreed check.
+Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
+Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
+
+Dispatch records the parent issue, the architect, and the exact approved versions in review
+history. A newer draft does not inherit this approval. The standing approval read excludes
+a review from a former parent.
+Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
+A person must also approve changes to term definitions in the child's spec or Verification.
+An issue whose parent belongs to another project also needs a person's approval.
+If a person requests changes, that decision stands until a person approves the document.
+Dispatch records no new approval on refusal and reports the document, version, and reason.
+Dispatch prints a notice instead of recording an approval if a document is missing, unreadable or at a different version.
+A refusal that needs a person takes priority over a notice.
+A parent approval leaves a person's open approval request unchanged.
+The architect can use `dispatch request-approval` to ask the person to approve that version, even after the parent approves.
 
 ## Block links
 

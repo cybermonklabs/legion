@@ -1,16 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's agent-secrets checks: two role processes of one verified pod each enroll
-// with the production broker at a distinct role-generation slot and cannot cross-use grants; a
-// copied projected token for another pod, an old pod UID, and a self-enrollment from inside a pod
-// all fail; the daemon's revocation ends an old pod's access when the pod is gone. The harness
-// plays the daemon's part exactly as supervise.Machine does: enroll on the hello's identity with
-// its recorded PodUID and role-generation slot, hand the id to the shim over the stream, revoke on
-// Gone. The rig is live_test.go.
-//
-// secretsBlocked and shellJoin's real logic live in live_secrets_pure_test.go, which carries no
-// e2e build tag so ordinary `go test ./...` exercises it directly (live_secrets_unit_test.go);
-// secretsBlocked here is the thin e2e-tagged wrapper liveChecks' `blocked` field needs.
 package sandbox
 
 import (
@@ -27,10 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// secretsBlocked reports r.secretsBlockReason first — the broker refused the token login newLiveRig
-// ran — and falls back to agentSecretsBlockReason for a run whose inputs never attempted one at all.
 func secretsBlocked(r *liveRig) string {
 	if r.secretsBlockReason != "" {
 		return r.secretsBlockReason
@@ -38,10 +27,6 @@ func secretsBlocked(r *liveRig) string {
 	return agentSecretsBlockReason(r.env.agentSecretsURL, r.env.agentSecretsAutoSHA, r.env.agentSecretsBin, r.env.agentSecretsTokenFile)
 }
 
-// ensureEnrolled enrolls c's running role process unless the harness already did for this
-// incarnation — what the daemon's machine does on the role's hello. Every check that needs an
-// enrollment starts here, so the suspend, resume and kill checks between them, which relaunch
-// processes the harness does not enroll, leave nothing stale behind.
 func (r *liveRig) ensureEnrolled(c *liveClaim) (string, error) {
 	if e, ok := r.enrollments[c.token]; ok && e.incarnation == c.loc.Incarnation {
 		return e.id, nil
@@ -54,15 +39,9 @@ func (r *liveRig) ensureEnrolled(c *liveClaim) (string, error) {
 }
 
 func agentSecretsSlot(c *liveClaim) string {
-	return fmt.Sprintf("%s-g%d", c.role, c.loc.Sandbox.Generation)
+	return fmt.Sprintf("%s-g%d", supervise.Claim{Token: c.token, Role: c.role}.Slot(), c.loc.Sandbox.Generation)
 }
 
-// enroll is the daemon's enrollment of c's role process: the identity its hello carried, the
-// actual pod UID separate from its composed process incarnation, the role-generation slot and a
-// session id the harness mints (the stub agent registers none). It carries no issue: each secret's
-// owner and tier tags pick a request's approver at request time, never at enrollment. The id goes
-// to the shim over the claim's connection. An enrollment the harness holds for an earlier
-// incarnation of the claim is revoked first, as letGo would have when that process went.
 func (r *liveRig) enroll(c *liveClaim, reg registration) (string, error) {
 	if reg.identity == nil {
 		return "", fmt.Errorf("the hello of %s at generation %d carried no agent-secrets identity", c.token, reg.gen)
@@ -91,7 +70,6 @@ func (r *liveRig) enroll(c *liveClaim, reg registration) (string, error) {
 	return enrolled.ID, nil
 }
 
-// revoke is the daemon's letGo for c's enrollment; nothing to do when the harness holds none.
 func (r *liveRig) revoke(c *liveClaim) error {
 	e, ok := r.enrollments[c.token]
 	if !ok {
@@ -107,27 +85,18 @@ func (r *liveRig) revoke(c *liveClaim) error {
 	return nil
 }
 
-// agentSecrets runs `agent-secrets <args>` in c's role as the agent would, under the agent's own
-// environment (asAgent), so with the AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR the launch told
-// it, and returns stdout, the exit code, and stderr. kubectl exec answers exit 1 for any non-zero
-// code, so the command's own code is echoed.
 func (r *liveRig) agentSecrets(c *liveClaim, args ...string) (stdout string, code int, stderr string, err error) {
 	script := "/opt/legion/bin/agent-secrets " + shellJoin(args) + " 2>/tmp/agent-secrets.err; code=$?; printf '\\n---exit %d---\\n' $code; cat /tmp/agent-secrets.err"
 	out, err := r.asAgent(c, script)
 	if err != nil && !strings.Contains(out, "---exit ") {
 		return "", -1, "", err
 	}
-	// exec trims the output, so with nothing on stdout it begins with the marker itself.
 	head, tail, _ := strings.Cut("\n"+out, "\n---exit ")
 	codeText, rest, _ := strings.Cut(tail, "---\n")
 	fmt.Sscanf(codeText, "%d", &code)
 	return strings.TrimSpace(head), code, strings.TrimSpace(rest), nil
 }
 
-// secrets-two-roles-enrolled: the root and the worker share one pod and ServiceAccount, yet each
-// is enrolled from its own hello under a distinct role-generation slot, holds a private key (0600)
-// and enrollment id, and `agent-secrets self` answers each own id. The pod's projected token for
-// the broker's audience is alone in its volume, and the middleman token is untouched beside it.
 func (r *liveRig) checkSecretsTwoRolesEnrolled() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	for _, c := range []*liveClaim{root, worker} {
@@ -193,9 +162,6 @@ func (r *liveRig) checkSecretsTwoRolesEnrolled() error {
 	return nil
 }
 
-// secrets-automatic-grant: the root requests LEGION_E2E_AUTO, an automatic rule for pods, and its
-// command runs with the value — proven by the value's sha256, never the value — while the worker,
-// asking for the same secret, gets a grant of its own with a different id.
 func (r *liveRig) checkSecretsAutomaticGrant() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	out, code, stderr, err := r.agentSecrets(root, "LEGION_E2E_AUTO", "--", "sh", "-c", `printf %s "$LEGION_E2E_AUTO" | sha256sum | cut -d' ' -f1`)
@@ -231,10 +197,6 @@ func (r *liveRig) checkSecretsAutomaticGrant() error {
 	return nil
 }
 
-// secrets-cross-pod-negative: the worker cannot touch the root's request or grant — reading the
-// request (GET /v1/requests/{id}) or revoking the grant (POST /v1/grants/{id}/revoke) is 403
-// NOT_YOURS, and the root's grant still works after the attempt — nor use its own key beside the
-// root's enrollment id (401 PROOF_INVALID: the proof's thumbprint is not the enrollment's).
 func (r *liveRig) checkSecretsCrossPodNegative() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	for _, attempt := range [][]string{{"status", r.requests[root.token]}, {"revoke", r.grants[root.token]}} {
@@ -265,8 +227,6 @@ func (r *liveRig) checkSecretsCrossPodNegative() error {
 	return nil
 }
 
-// secrets-copied-token-negative: a projected token copied from the shared issue pod does not prove
-// another pod. The broker refuses an enrollment whose requested pod UID is not that token's pod.
 func (r *liveRig) checkSecretsCopiedTokenNegative() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	rootRegs, workerRegs := r.reg.registrations(root.token), r.reg.registrations(worker.token)
@@ -284,9 +244,6 @@ func (r *liveRig) checkSecretsCopiedTokenNegative() error {
 	return nil
 }
 
-// secrets-self-enroll-negative: a pod cannot mint another enrollment through the agent-secrets
-// CLI. The only CLI enrollment route is a helper-backed box enrollment; pod enrollment is the
-// daemon's launcher-proof path, so the CLI refuses before it could present a credential.
 func (r *liveRig) checkSecretsSelfEnrollNegative() error {
 	root := r.claim("root")
 	script := `mkdir -p /tmp/second && tp=$(/opt/legion/bin/agent-secrets keygen --out /tmp/second) && /opt/legion/bin/agent-secrets enroll --runtime-id "$POD_UID" --thumbprint "$tp" 2>&1; echo "---exit $?---"`
@@ -305,22 +262,8 @@ func (r *liveRig) checkSecretsSelfEnrollNegative() error {
 	return nil
 }
 
-// anyoneApprover is the approver of a credential record anyone signed in to Dispatch may decide —
-// a request for a shared human-tier secret. It is record.AnyoneApprover
-// (packages/envoy/internal/cipher/record/record.go), which this module cannot import: that package
-// lives under github.com/sjawhar/envoy/internal/..., and Go's internal rule refuses this module
-// any import under it (internal/cipher/contract_test.go says the same of the broker's test
-// rig, which is why the public ciphertest facade exists). So this compares against the same
-// literal the broker writes into the wire field it is read from, "approver": "anyone".
 const anyoneApprover = "anyone"
 
-// secrets-approval-ask: a request for the approval-gated secret comes back pending with a
-// credential-request record id (decision 16: the secret's owner and tier pick the approver at
-// request time, naming no issue), and the approver that pick produced is a single owner, not
-// anyoneApprover — LEGION_E2E_APPROVAL is human tier under one owner no person holds, so its card
-// sits on that owner's page alone and on no signed-in person's. The step then cancels the request
-// it made and reads it back cancelled, and a failing assertion cancels it too: it waits for
-// nobody, prompts nobody, and leaves no pending card behind on the production broker.
 func (r *liveRig) checkSecretsApprovalAsk() (rerr error) {
 	worker := r.claim("worker")
 	if err := r.ensureRunning(worker); err != nil {
@@ -333,9 +276,6 @@ func (r *liveRig) checkSecretsApprovalAsk() (rerr error) {
 	if err != nil || code != 75 {
 		return fmt.Errorf("the worker's approval request: exit %d (want 75, pending): %s (%v)", code, stderr, err)
 	}
-	// POST /v1/requests's body verbatim, which --json prints as it came: approver is a nullable
-	// JSON string — a login, or the shared marker — never an object
-	// (packages/envoy/internal/cipher/api/handlers_requests.go, createRequestResponse).
 	var pending struct {
 		RequestID string  `json:"request_id"`
 		State     string  `json:"state"`
@@ -345,10 +285,6 @@ func (r *liveRig) checkSecretsApprovalAsk() (rerr error) {
 	if err := json.Unmarshal([]byte(out), &pending); err != nil || pending.State != "pending" || pending.RecordID == nil || *pending.RecordID == "" {
 		return fmt.Errorf("pending request %q, want state pending with a non-empty record_id", out)
 	}
-	// From here the request exists, so every path settles it: the assertions below are the very
-	// regressions this step exists to catch, and a request left pending puts a card on a person's
-	// page until it expires. The success path cancels and reads the request back cancelled, which
-	// clears this fallback.
 	settledByCheck := false
 	defer func() {
 		if settledByCheck {
@@ -390,12 +326,6 @@ func (r *liveRig) checkSecretsApprovalAsk() (rerr error) {
 	return nil
 }
 
-// secrets-old-uid-negative and secrets-revoke-on-death: a separate issue pod is deleted and its
-// claim resumed with a new pod UID. The old pod's enrollment is revoked; a key copied before its
-// deletion then fails, and a new pod's identity cannot enroll under the old UID. The deleted pod
-// took its disk with it, so the replacement pod's is a claim of its own under the same name, with
-// a new uid and the new pod as its owner, and the claim comes back from the session the table
-// holds (recordSession) rather than from anything that pod's disk kept.
 func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	worker := r.claim("orphan")
 	if err := r.ensureRunning(worker); err != nil {
@@ -489,11 +419,8 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	return nil
 }
 
-// runAgentSecretsOnDevbox runs the checkout's agent-secrets against the broker with a copied key
-// directory, as a process of the harness's own: the pod's environment is reproduced from the run's
-// inputs.
 func runAgentSecretsOnDevbox(r *liveRig, keyDir string, args ...string) (string, int) {
-	cmd := exec.CommandContext(r.ctx, r.env.agentSecretsBin, args...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.env.agentSecretsBin, args...)
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
 	out, err := cmd.CombinedOutput()
 	code := 0

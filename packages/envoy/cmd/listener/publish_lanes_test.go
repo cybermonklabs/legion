@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Security[untrusted-input]: the publish route refuses Dispatch's lane and GitHub's lane by name.
-// The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane. A grant refuses a direct publish on either lane
-// to every user but the lane's own publisher (packages/envoy/natsgrant). No grant can refuse a
-// caller of this route on the listener beside envoy-dispatch, whose user holds Dispatch's lane, or
-// on the webhook listener, whose user holds GitHub's lane. So the route answers 400 naming the lane
-// and publishes nothing, and a subscriber on each lane sees nothing. A team topic and a role topic
-// still publish on the same route.
 func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -44,25 +36,21 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	// Both lanes share one channel, so a message on either fails the row that reads it.
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
-	subscribe(bus.DispatchTopicPrefix+">", onLanes)
-	subscribe(contracts.GithubTopicPrefix+">", onLanes)
+	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, bus.ListTopicPrefix}
+	for _, lane := range lanes {
+		subscribe(lane+">", onLanes)
+	}
 	subscribe(team, onTeam)
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
+	addStreamSubject(t, harness.client.JS(), bus.ListTopicPrefix+">")
 	d := harness.publishDeps(t)
-	// noLaneMessage fails when what reached either lane. what is one or more publishes the route
-	// has answered, so the route has published all it publishes for them, on harness.client, the
-	// connection both lane subscriptions are on. A marker published on that connection to each
-	// lane reaches its subscription after anything published there before it, so the probe must
-	// be handed the two markers, in either order, before any other message: the proof is a later
-	// action's effect rather than a window.
 	noLaneMessage := func(t *testing.T, what string) {
 		t.Helper()
 		markers := map[string]bool{}
-		for _, lane := range []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix} {
+		for _, lane := range lanes {
 			subject := lane + "test-marker." + id.New()
 			if err := harness.client.Conn.Publish(subject, []byte("marker")); err != nil {
 				t.Fatalf("publish the marker to %s: %v", subject, err)
@@ -78,13 +66,12 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		}
 	}
 
-	// Each lane row publishes under source agent, so its refusal is the lane's: a publish under
-	// the lane's own publisher's source is refused for that source first, on every topic
-	// (TestThePublishRouteRefusesAnotherSystemsSource). The rows are subtests on the parent's bus,
-	// so a row that fails leaves the next one to run.
 	for _, row := range []struct{ lane, topic string }{
 		{bus.DispatchTopicPrefix, bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created"},
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
+		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
+		{contracts.GithubRateTopicPrefix, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")},
+		{bus.ListTopicPrefix, bus.ListTopicPrefix + holder},
 	} {
 		t.Run("refuses "+row.lane, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)
@@ -95,12 +82,24 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 				t.Fatalf("decode the refusal of %s %s: %v", row.topic, recorder.Body.String(), err)
 			}
-			if !strings.Contains(refusal.Error, row.lane) || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
-				t.Fatalf("publish to %s: refusal %+v, want it to name the lane %s and the topic field", row.topic, refusal, row.lane)
+			if !strings.Contains(refusal.Error, "cannot publish to "+row.lane+" topics") || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: refusal %+v, want the refusal that names the lane %s and the topic field", row.topic, refusal, row.lane)
 			}
 		})
 	}
-	t.Run("publishes nothing on either lane", func(t *testing.T) {
+	for _, topic := range []string{contracts.RoleTopicPrefix + "PRIV.*", contracts.RoleTopicPrefix + ">", contracts.RoleTopicPrefix + "PRIV."} {
+		t.Run("refuses "+topic, func(t *testing.T) {
+			recorder, _ := publishThrough(d, `{"topic":"`+topic+`","source":"agent","source_session":"ses_lane_refusal_sender","message":"for no one role"}`)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the answer to %s %s: %v", topic, recorder.Body.String(), err)
+			}
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(refusal.Error, "cannot publish to "+topic+": a role topic names one role") || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 naming the topic and why", topic, recorder.Code, refusal)
+			}
+		})
+	}
+	t.Run("publishes nothing on any lane", func(t *testing.T) {
 		noLaneMessage(t, "a refused publish")
 	})
 
@@ -129,7 +128,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		if frame := expectFrames(t, frames, 1)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
 			t.Fatalf("the holder received event %s on %s, want the answered event %s on %s", frame.EventID, frame.Topic, answer.EventID, roleTopic)
 		}
-		// The route has answered, so it has made every forward it makes.
 		noFurtherFrame(t, harness.client.Conn, holder, frames)
 		noLaneMessage(t, "the team or role publish")
 	})

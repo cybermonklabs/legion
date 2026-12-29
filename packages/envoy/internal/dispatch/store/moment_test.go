@@ -4,13 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// MomentOn hands a statement no moment where it is given no clock, as production gives it none,
-// so the statement's own now() stamps and judges and no process's clock moves what it writes. A
-// MomentOn that read the process's clock there would pass every row that hands it a fake. Given a
-// clock, it hands that clock's reading cut to the microsecond the database keeps.
 func TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne(t *testing.T) {
 	t.Parallel()
 	if at := MomentOn(nil); at != nil {

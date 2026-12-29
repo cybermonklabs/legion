@@ -1,74 +1,19 @@
 #!/usr/bin/env bash
-# Runs check-private-names.sh over a pull request's title, body, branch name and commits (each
-# commit's message), and over every issue comment, review and review comment on it that a trusted
-# author posted (see "Who counts" below).
-# A commit's author and committer identify who made it (an account or an App), not text the change
-# adds, so their names and emails are not read.
-# The first four are as public as the tree: with this
-# repository's squash settings (the pull request title, then a blank message), the title becomes
-# main's commit subject; the release workflows' generated notes list merged titles; the branch
-# name keeps showing on the pull request's page after the branch is deleted; and each commit's
-# message stays public on the pull request's page. A comment, review or review comment is public
-# on the pull request's page from the moment it is posted. A hit is reported as
-# `title:<line>`, `body:<line>`, `branch:<line>`, `commits:<line>`, `comment:<id>:<line>`,
-# `review:<id>:<line>` or `review-comment:<id>:<line>` (the id GitHub gives that issue comment,
-# review or review comment), never its text. That run reads the third rule's form for a pull
-# request's own text too (PRIVATE_NAME_BARE_HOSTS=yes): a host that ends in `.internal`, which a
-# run over the tree passes (check-private-names.sh's header says why).
+# Check the title rule and all four rules in check-private-names.sh for edits admitted by the
+# trusted Private names workflow. The deployment's term list is required.
 #
-# It also requires the title to be a conventional commit subject (`type(scope): summary`, the
-# scope and a `!` optional): squash merges use the title as main's commit subject, and the release
-# workflows version from conventional subjects; this repository's squash merges write an empty
-# body, so the title is the only text they read. That failure prints no title text
-# either.
+# GITHUB_EVENT_PATH supplies the pull request number and the head to use for commit messages.
+# GitHub supplies the current title, body and branch. The check also reads issue comments, reviews
+# and review comments from trusted authors (see "Who counts" below). The checks report locations,
+# never the matched text. If GitHub's commit list is short, git reads the commits as
+# data in a bare clone and never checks out or executes code from the pull request.
 #
-# It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
-# which the runner prints in the job log. A pull_request payload carries
-# the pull request: its number, and the head sha the run checks, which is the head the event names
-# rather than whatever head the pull request has by the time GitHub is read, since a push can land
-# while the job runs and gets a run of its own. A payload without one is refused.
-# The rest it reads with gh (GH_TOKEN, GITHUB_REPOSITORY) through GitHub's GraphQL API, whose
-# budget is its own, apart from the REST budget the rest of CI spends (THE READ below says what it
-# asks for and how it reads every page), each call through gh-read.sh's gh_wait_reset, which waits
-# out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
-# this script set, and fails by name past it. A commit list GraphQL lists short (past 1000
-# commits) it reads with git, never through GitHub's REST API, from a clone of the base branch's
-# commits and the pull request's head, refs/pull/<number>/head, read anonymously from
-# GITHUB_SERVER_URL; git fetches and reads those commits as data, and nothing it fetches runs. A
-# run over no more than 1000 commits clones nothing. A git read that fails is UNKNOWN, refused
-# with exit 2. The title, body and branch name are the pull request's
-# as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
-# long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
-# the push's own text would report a pass over the edit's refusal. The commits are those from the
-# base branch to the event's head, and the issue comments, reviews and review comments every one
-# the pull request holds. GitHub reports a total for each list, and its count and its items can
-# disagree for a moment while an item lands, or when the list changes between two pages of one
-# read: such a list (the commits aside: THE READ below) is read again, whole, up to twice
-# (READ AGAIN below), and one whose last read still disagrees is refused loudly here, naming the
-# list, instead of silently scanning part of it; the next push or edit run and
-# `.github/workflows/ci.yaml#pr-title` job's next run (ci.yaml says when it runs) read it again,
-# and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
-# `grep -I` treat the file as binary and skip it, is stripped first.
+# A completed scan emits one PR_TEXT_RECEIPT containing its rules, pull request number, event
+# head and the updatedAt of the text GitHub returned. An incomplete scan or a missing term list
+# fails without a receipt.
 #
-# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> [GITHUB_SERVER_URL=<url>]
-#   .github/scripts/check-pr-text.sh
-# GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
-# <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when a git read is UNKNOWN or check-private-names.sh exits 2.
-# CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
-# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
-# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why it runs on no
-# other); its tests are in check-private-names.test.sh, and those of the term list in
-# check-private-names-terms.test.sh.
-# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
-# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
-# a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
-# .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
+# Run with GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN and PRIVATE_NAME_TERMS.
+# The edit cases are in check-private-names-terms.test.sh.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -122,6 +67,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $fu
       body @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
+      updatedAt @include(if: $full)
       baseRef {
         compare(headRef: $head) @include(if: $commits) {
           commits(first: 100, after: $commitsAfter) {
@@ -285,11 +231,10 @@ jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
+# The receipt names the answer the text was read from; it is printed once the check has run.
+updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
-if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
-  title_status=1
-fi
+bash "$script_dir/check-pr-title.sh" "$text/title" || title_status=1
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
@@ -320,13 +265,17 @@ else
   # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
   # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
   # read that met a missing object would fetch it by itself, the event's head with every tree of
-  # its history, and the fetch by id would never run. A read that fails, or a list whose records
-  # do not all parse or do not add up to `git rev-list --count`, is UNKNOWN: refused with exit 2,
-  # never passed.
+  # its history, and the fetch by id would never run. The clone runs no automatic maintenance
+  # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
+  # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
+  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
+  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
+  # UNKNOWN: refused with exit 2, never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
+    -c maintenance.auto=false \
     "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
     git_unknown "$base_ref's history"
   fi
@@ -462,21 +411,68 @@ done
 # The guard scans these by their absolute names; the log names each by the part after the
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
-status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+# Each command's exit is kept apart (pipefail alone gives sed's when sed fails too): a sed that
+# failed lost the check's report, so the run has no verdict, which exit 2 says.
+pipe=(0 0)
+PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_PUBLIC_ONLY=no PRIVATE_NAME_RULES=all \
+  "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-  > "$work/report" || status=$?
-cat "$work/report"
+  > "$work/report" || pipe=("${PIPESTATUS[@]}")
+status=${pipe[0]}
+if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
+# no_receipt <why>: the run has no verdict. The status is set before anything is written, so a
+# write that returns a failure too still leaves exit 2. A write to a closed pipe can end the shell
+# by SIGPIPE first (exit 141): still red, and still no receipt.
+no_receipt() {
+  status=2
+  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
+}
+if ! cat "$work/report"; then no_receipt "the check's report could not be printed"; fi
+# A receipt needs both the closing verdict and a positive count of terms read. No requested
+# mode or successful exit by itself proves that the scan applied the entire rule set.
+# report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
+report_has() {
+  local found=0
+  grep -qE "$1" "$work/report" || found=$?
+  if [ "$found" -gt 1 ]; then found=2; fi
+  return "$found"
+}
+if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
+  verdict=0
+  report_has '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' || verdict=$?
+  if [ "$verdict" -eq 2 ]; then
+    no_receipt "the check's report could not be read"
+  elif [ "$verdict" -eq 1 ]; then
+    if [ "$status" -eq 0 ]; then
+      no_receipt "the check's report has no closing verdict"
+    fi
+  else
+    read_terms=0
+    report_has '^check-private-names: PRIVATE_NAME_TERMS: [1-9][0-9]* terms? read$' || read_terms=$?
+    if [ "$read_terms" -eq 2 ]; then
+      no_receipt "the check's report could not be read"
+    elif [ "$read_terms" -eq 1 ]; then
+      no_receipt "the check did not read the private term list"
+    elif receipt=$(jq -cn --argjson number "$number" --arg head "$head" --argjson updated_at "$updated_at" \
+      '{mode: "with-list", rules: ["title","1","2","3","4"],
+        pull_request: $number, head_sha: $head, updated_at: $updated_at}') && [ -n "$receipt" ]; then
+      if ! printf 'PR_TEXT_RECEIPT %s\n' "$receipt"; then
+        no_receipt "the receipt could not be printed"
+      fi
+    else
+      no_receipt "the receipt could not be written"
+    fi
+  fi
+fi
+# The footer is advice: a write of it that fails changes no exit (|| true keeps set -e from
+# replacing the status with the write's).
 if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
-  echo "  - a comment, review or review comment reported above is public on the pull request's page"
-  echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
-  echo "    edit history, which anyone who can read the repository can open; a submitted review"
-  echo "    cannot be deleted, so edit its body and delete the old revision from that history."
-  echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    ci.yaml's pr-title job, which posts the push's pr-title, and pr-title.yaml's run once for"
-  echo "    each other event that is red (\`gh run rerun <run-id> --failed\`)."
-  echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
-  echo "    its check lands on that head, not the current one."
+  {
+    echo "  - a comment, review or review comment reported above is public on the pull request's page"
+    echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
+    echo "    edit history, which anyone who can read the repository can open; a submitted review"
+    echo "    cannot be deleted, so edit its body and delete the old revision from that history."
+  } || true
 fi
 
 if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then

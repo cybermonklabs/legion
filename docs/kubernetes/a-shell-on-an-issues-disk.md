@@ -12,15 +12,23 @@ Each refusal is in the failing pod's `workspace-init` log (`kubectl -n legion lo
 Nothing is registered before a refusal, so the pod's next attempt refuses again.
 The clone is only on the issue's disk, and a pod whose `workspace-init` refuses runs no `roles` container to exec into, so those commands are run nowhere:
 the remedy is the replacement pod (below).
-A shell reaches a running pod's disk from the operator's context only: the daemon's identity creates no pod and has no exec ([RBAC](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+Open a shell from the controller pod with its Kubernetes identity.
+The daemon's identity has no exec permission ([RBAC](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 
 **The issue's pod is running.**
-Its `roles` container mounts the disk at `/legion`:
+Read the namespace, name and container from the claim's `locator.sandbox`.
+The `roles` container mounts the disk at `/legion`.
 
 ```sh
-kubectl -n legion get pods -l legion.dev/issue=<KEY> --field-selector=status.phase=Running
-kubectl -n legion exec -it <pod> -c roles -- sh
+legion controller exec --namespace "<namespace>" --pod "<name>" --container roles -- sh
 ls /legion/workspaces/<owner>/<repo>/<issue key lowercased>   # read files; start nothing
+```
+
+An operator outside the cluster can run the same command through the controller pod.
+
+```sh
+kubectl -n "<controller-namespace>" exec -i "<controller-pod>" -c controller -- \
+  legion controller exec --namespace "<namespace>" --pod "<name>" --container roles -- sh
 ```
 
 The shell runs as the issue's agents do, user 1000 under gVisor, but it carries the container's environment, not any agent's:
@@ -31,7 +39,7 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-Every issue role, including the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in this workspace.
+Every issue role, including the reviewer and each role of type `review` that the issue's plan defines, starts in this workspace.
 Every role can write the issue's shared clone and workspace, so a role can plant configuration there that starts a program
 — for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
@@ -45,9 +53,10 @@ The issue's disk was its pod's own and went with the pod ([The disk dies with it
 A kept volume is the exception: its claim stays with the issue's Sandbox, and the issue's next pod mounts it with everything on it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A refusal above is worked in the pod that raised it or not at all:
 a pod whose `workspace-init` is failing has no running `roles` container to exec into, and the remedy there is to let the pod be replaced.
-The runtime reads a failed init container as the end of every role of that pod (`InitFailed`, `internal/runtime/sandbox/observe.go`) and the next launch replaces the pod outright instead of waiting on its launchers (`relaunch.go`);
-the replacement provisions a fresh clone and workspace from the issue's pushed branch, on a disk of its own.
-On a kept volume, the launch first resets the volume for a failure local to it, so the replacement provisions on a new, empty volume too (the reset in [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+The runtime reads a failed init container as the end of every role of that pod (`InitFailed`, `internal/runtime/sandbox/observe.go`) and the next launch, when a replacement can start, replaces the pod outright instead of waiting on its launchers (`relaunch.go`);
+on an ephemeral volume the replacement provisions a fresh clone and workspace from the issue's pushed branch, on a disk of its own.
+On a kept volume, the launch that can reset the volume first resets it for a failure local to it, so the replacement provisions on a new, empty volume too (the reset in [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+An issue admitted under `codex_issues` keeps its volume, and its replacement mounts that volume again.
 Nothing is saved first, because a shell on the old disk could carry nothing over.
 
 **The one stopped disk still worth mounting: a tree volume of the release before issue pods.**

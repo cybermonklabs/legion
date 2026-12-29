@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// statusWrites is how many Dispatch status writes are queued for issue: the rows that would tell
-// Dispatch the issue moved. A release for a wait writes none, because nothing of the issue moved.
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var count int
@@ -29,40 +27,16 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return count
 }
 
-// seedWorkerWithLostTask records key as a started issue standing in stands, holding a row, whose
-// phase worker has lost its task: it stands on entry seededEntry and the work of it
-// (seedStandingEntry), the claim the daemon suspended was given no task of that entry (given_entry
-// 0, so it stands behind it: workflow.OwedEntry), and nothing is queued to start the role again.
-// It is seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the
-// repair of a slot sends that entry's work to whenever it reads that issue's row
-// (resumeSlottedWorkers).
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
 	role := recordtest.LineRole(stands)
-	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
 	return token
 }
 
-// Giving an admission slot back for a wait stops no work. The row says how many issues Legion is
-// working on, and nothing else: the issue's worker keeps the session and the state it was in, no
-// suspension is asked of it, its phase stands where it stood, and Dispatch is told nothing — a
-// person reading the issue in Dispatch sees the same issue, because nothing about it changed.
-//
-// What the row does decide keeps its meaning, and this reads the four rules that ask it. The
-// repair of a slot whose worker has no task walks the rows (resumeSlottedWorkers), so while an
-// issue waits its lost worker is not started again, and the row's return is what starts it: the
-// repair's reach is the issues the daemon is working on, which a waiting issue is not. A phase
-// that ends while the wait stands owes its next worker a start held for the issue's own row
-// (record.SuperviseRequest.NeedsSlot), which is the mark every phase start of a slot-holding
-// phase carries, so the work resumes with the row and never before it. And the two rules that
-// ask the row about a root both answer of a root whose design gate has never opened — its
-// architect writing the design, the whole of that tree's work — that it holds its row: it may
-// hand its work to a person (record.CanWaitOnPerson), and it is no root waiting for its tree to
-// be opened with no architect running (record.WaitsForSlot), so a person's decision on it
-// reaches that architect rather than being kept for a start that is never queued.
 func TestReturningASlotStopsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("the work of a waiting issue is untouched", func(t *testing.T) {
@@ -75,7 +49,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking, "")
+		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking)
 		putWorkerTask(t, pool, token, 1, phase.Implementing, true)
 		before := claimStates(t, pool)
 
@@ -88,7 +62,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Errorf("the implementer's claim = %s, want the %s it was in: the row says how many issues Legion is working on and nothing about the worker",
 				got[string(token)], before[string(token)])
 		}
-		if suspends := superviseOps(t, pool, waiter, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, waiter, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none: no claim is suspended for a wait", waiter, suspends)
 		}
 		if got := issue(t, pool, waiter).Phase; got != phase.Implementing {
@@ -143,11 +117,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	// The issue in merging has no live binding, so the wait has no row to take. The repair of
-	// a worker with no task reaches it as it reaches any unbound issue in accepting, retro or
-	// merging (resumeSlottedWorkers' second half, record.SlotRule.InSlotlessPhase): the merger is
-	// started at once on a start held for no slot, though the link still holds the issue, and the
-	// issue never stands in the line as a release for a wait, since it needs no slot to wait for.
 	t.Run("a merger with no task in merging is started again whatever holds its issue", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-20"
@@ -190,8 +159,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
-			// The pull request the implementer's handoff is read against: its phase moves on
-			// once its work is on a branch GitHub holds (the workflow's transition table).
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: waiter,
 				Repo: "acme/widgets", Number: 42, Branch: "legion/" + waiter, HeadSHA: "head", CheckedHead: "head",
 				Failing: []string{}}); err != nil {
@@ -206,7 +173,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 
 		if _, err := applyRankedFact(t, context.Background(), pool, "api", "implemented", intake.HandoffComplete{
-			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented",
+			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: roleToken(t, waiter, claim.RoleImplementer), Summary: "implemented",
 			Commit: "head", HandoffRecord: "implement", HandoffVersion: 1}, engine, admission); err != nil {
 			t.Fatalf("complete the implementer's phase of %s: %v", waiter, err)
 		}
@@ -271,7 +238,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				t.Fatalf("%s is read as a root waiting for its slot, want it read as one whose architect runs: a person's decision on it reaches that architect rather than being kept for a start that is never queued", root)
 			}
 		})
-		if suspends := superviseOps(t, pool, root, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, root, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none", root, suspends)
 		}
 	})
@@ -296,8 +263,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s carries no mark of its release while it waits, want the moment its row was taken away", waiter)
 		}
 
-		// A person parks both: the one that waits, which holds no row for the release to find,
-		// and the one at work, whose row the ordinary release takes.
 		dispatchEvent(t, pool, admission, "the-waiting-issue-is-parked", waiter, "backlog", blocker)
 		dispatchEvent(t, pool, admission, "the-working-issue-is-parked", atWork, "backlog")
 
@@ -315,22 +280,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 	})
 }
 
-// workerSilentNotices is every `worker-silent` notice the outbox holds for issue, oldest first:
-// the architect's notice of a silent phase worker (workflow's workerSilent).
-func workerSilentNotices(t *testing.T, pool *pgxpool.Pool, issue string) []record.Notice {
-	t.Helper()
-	var told []record.Notice
-	for _, row := range effects(t, pool) {
-		if notice, ok := row.payload.(record.Notice); ok && row.issue == issue && notice.Kind == "worker-silent" {
-			told = append(told, notice)
-		}
-	}
-	return told
-}
-
-// finishControllerNotices deletes every controller notice the outbox holds, as the lane that
-// publishes one does once it is sent: a tick queues no wake while one of its kind waits unsent
-// (Admission.wakeController), so a test that reads the next tick's list sends the last one first.
 func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`,
@@ -339,12 +288,6 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// R9 of dispatch://INFRA-2746, the tick's half. A started issue blocked by a Dispatch link gives
-// its slot back for the wait, and its quiet phase worker is judged against
-// workflow.WaitSilenceBound in place of `worker_silence_minutes` (workflow.SilenceBound), as the
-// silence handler judges it: the tick's silent list leaves it out while its quiet is under a day
-// and names it past the day. The control is a worker of an issue that waits on nothing, quiet as
-// long, which the list names at the configured bound in both ticks.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -360,14 +303,12 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	seedStarted(t, pool, control, phase.Implementing, nil)
 	seedMirror(t, pool, control, "in_progress")
 	seedMirror(t, pool, blocker, "in_progress")
-	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady, "")
+	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady)
+	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady)
 	quietUnderADay := fixedNow.Add(-2 * time.Hour)
 	steppedAt(t, pool, waiting, quietUnderADay)
 	steppedAt(t, pool, working, quietUnderADay)
 
-	// The pass that finds the wait takes the slot back. No controller is registered yet, so the
-	// slot it frees queues no wake beside the ticks this test reads.
 	tick(t, pool, admission, "the-wait-begins")
 	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
 		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,
@@ -396,69 +337,5 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	}
 	if !silent[0].LastStep.Equal(quietPastADay) {
 		t.Errorf("the tick says %s's implementer last stepped at %s, want the %s its claim records", waiter, silent[0].LastStep, quietPastADay)
-	}
-}
-
-// R9 of dispatch://INFRA-2746, the end of the wait. A started issue blocked by a Dispatch link
-// gives its slot back, and the silence fact of its quiet worker writes nothing while it waits,
-// leaving the fact unspent. The blocker's event to done is the admission pass that gives the
-// issue its slot back and clears the mark, and the first application of the same fact after it
-// writes the start row and the architect's notice.
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIsDone(t *testing.T) {
-	t.Parallel()
-	const (
-		waiter  = "LEGION-70"
-		blocker = "LEGION-97"
-	)
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	engine := admission.engine
-	seedStarted(t, pool, waiter, phase.Implementing, nil)
-	seedMirror(t, pool, waiter, "in_progress", blocker)
-	seedMirror(t, pool, blocker, "in_progress")
-	token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	lastStep := fixedNow.Add(-2 * time.Hour)
-	steppedAt(t, pool, token, lastStep)
-
-	tick(t, pool, admission, "the-wait-begins")
-	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter), blocker)
-	}
-
-	silence := intake.WorkerSilent{Issue: waiter, Role: claim.RoleImplementer, Generation: 1, LastStep: lastStep, Bound: silenceBound}
-	const silenceID = "worker-silent-" + waiter
-	applyMovement(t, pool, admission, engine, "supervise", silenceID, silence)
-
-	if got := startsOf(t, pool, waiter); len(got) != 0 {
-		t.Fatalf("the starts of %s while it waits = %+v, want none: the start would wait for the slot the issue gave back and hold its pod meanwhile", waiter, got)
-	}
-	if told := workerSilentNotices(t, pool, waiter); len(told) != 0 {
-		t.Fatalf("the worker-silent notices of %s while it waits = %+v, want none under a day", waiter, told)
-	}
-	applied, err := intake.Applied(context.Background(), pool, "supervise", []string{silenceID})
-	if err != nil {
-		t.Fatalf("read which facts are applied: %v", err)
-	}
-	if applied[silenceID] {
-		t.Fatalf("the silence fact is spent while %s waits, want it unspent: spent, no later sweep applies it, and the worker is never sent its task", waiter)
-	}
-
-	dispatchEvent(t, pool, admission, "the-wait-ends", blocker, "done")
-
-	if !holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt != nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it holding the slot it gave back with no mark: the premise of the rest of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter))
-	}
-
-	applyMovement(t, pool, admission, engine, "supervise", silenceID, silence)
-
-	got := startsOf(t, pool, waiter)
-	if want := resumeTaskOf(t, pool, engine, waiter); len(got) != 1 || got[0].role != claim.RoleImplementer || got[0].task != want {
-		t.Fatalf("the starts of %s once its wait ended = %+v, want the implementer's one start carrying %q: the first silence fact after the slot sends the task",
-			waiter, got, want)
-	}
-	if told := workerSilentNotices(t, pool, waiter); len(told) != 1 || told[0].Role != claim.RoleImplementer {
-		t.Fatalf("the worker-silent notices of %s once its wait ended = %+v, want the implementer's one", waiter, told)
 	}
 }

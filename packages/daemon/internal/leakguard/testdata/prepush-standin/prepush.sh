@@ -5,7 +5,7 @@
 # `bash <copy> <commit> <ref>` from the root of the pushing repository's working tree, with the
 # environment the step's contract names (packages/daemon/docker/githooks/prepush-check states that
 # contract), and it does only what that contract lets such a script do:
-#   - it reads the merge base of <commit> and <ref> under a 10-second timeout: a timeout prints
+#   - it reads the merge base of <commit> and <ref> under a 4-second timeout: a timeout prints
 #     `prepush: INCOMPLETE: merge-base preparation exited 124` and exits 3, and no common history
 #     prints `prepush: no B: <why>` and makes a run whose checks pass incomplete (status 3);
 #   - it makes a private detached worktree of <commit> at
@@ -27,7 +27,7 @@
 set -u
 commit=$1 ref=$2
 
-base=$(timeout 10 git merge-base "$commit" "$ref")
+base=$(timeout 4 git merge-base "$commit" "$ref")
 status=$?
 case $status in
   0) ;;

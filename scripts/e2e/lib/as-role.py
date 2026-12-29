@@ -93,7 +93,7 @@ def parent_of(proc_root, pid):
 
 def pids_of(proc_root):
     try:
-        return [entry for entry in os.listdir(proc_root) if entry.isdigit()]
+        return [entry for entry in dict.fromkeys(os.listdir(proc_root)) if entry.isdigit()]
     except OSError as error:
         fail("could not list %s: %s" % (proc_root, error))
 
@@ -268,8 +268,8 @@ def main():
     argv = argv_of(cmdline)
     environ = environment_of(proc_root, pid)
 
-    # What the agent was told, compared with what the image fixes. A difference fails the check:
-    # either the pod is not the shape the check is about, or the agent rewrote its environment.
+
+
     env_match = (
         environ.get("LEGION_GH_OWNERS_DIR") == OWNERS_DIR
         and environ.get("GH_CONFIG_DIR") == OWNERS_DIR + "/" + o_owner

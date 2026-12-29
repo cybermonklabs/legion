@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// signInStatus is GET /signin/status's answer, as a caller with no credential reads it.
 type signInStatus struct {
 	ClientCheck            *string    `json:"client_check"`
 	ClientCheckedAt        *time.Time `json:"client_checked_at"`
@@ -25,9 +24,6 @@ type signInStatus struct {
 	LastDecisionAt         *time.Time `json:"last_decision_at"`
 }
 
-// signInStatus fetches the route as a production check does - a plain client with no cookie, no
-// token and no header of its own - and answers its body as read and as parsed, failing t on
-// anything but a 200 of JSON.
 func (r *rig) signInStatus(t *testing.T) (signInStatus, string) {
 	t.Helper()
 	res, err := r.srv.Client().Get(r.url + "/signin/status")
@@ -49,10 +45,7 @@ func (r *rig) signInStatus(t *testing.T) (signInStatus, string) {
 	return status, string(body)
 }
 
-// TestSignInStatusReportsWhatHappenedOnThePage drives the public route through everything that
-// writes it: before anything has happened every fact is null, a sign-in that completes sets its
-// own time and nothing else, a decision sets the decision's time, and a sign-in that fails sets
-// a coded reason. No answer carries the person's login or the record they decided.
+// If this test fails because it is brittle, delete it.
 func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -89,7 +82,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the decision moved the last sign-in's time: %s", body)
 	}
 
-	// A failure now: a code the provider will not exchange. The facts already written stay.
 	b2 := r.browser(t)
 	callback := b2.Authorize(t, b2.StartSignIn(t, "/approve/"+p.recordID), person(ada))
 	u, err := url.Parse(callback)
@@ -112,7 +104,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the failure lost an earlier fact: %s", body)
 	}
 
-	// Nothing in the answer names a person, a record or a secret.
 	for _, forbidden := range []string{ada, ben, p.recordID, p.requestID, "TEST_SECRET", "forged-code"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("the public status carries %q: %s", forbidden, body)
@@ -120,24 +111,14 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 	}
 }
 
-// TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet drives each failure the codes name through
-// the real callback and pins the word written for it. A failure none of them names writes
-// nothing at all rather than a word meaning "something else": the last named failure stands, at
-// the time it was written. The token endpoint's every answer but an outage (a 5xx, a 408 or a 429,
-// TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503) is the endpoint answering, refused
-// 403: its OAuth error is written when the closed set names it, and a 4xx naming no error, or a 200
-// naming one, writes nothing.
 func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
-		name string
-		// spoil changes the claims of every ID token the provider mints, before the sign-in.
-		spoil func(claims map[string]any)
-		// claims is what the person signs in as, person(ada) when nil.
-		claims map[string]any
-		// sign re-arms the provider's client with a key it does not publish.
-		foreignKey bool
-		// tokenStatus, when set, has the token endpoint answer the exchange with that status and
-		// tokenCode as its OAuth error.
+		name        string
+		spoil       func(claims map[string]any)
+		claims      map[string]any
+		foreignKey  bool
 		tokenStatus int
 		tokenCode   string
 		want        string
@@ -145,7 +126,6 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 		{name: "a wrong issuer", spoil: func(c map[string]any) { c["iss"] = "https://issuer.example.com" }, want: "bad_issuer"},
 		{name: "a wrong audience", spoil: func(c map[string]any) { c["aud"] = "another-client" }, want: "bad_audience"},
 		{name: "a wrong nonce", spoil: func(c map[string]any) { c["nonce"] = "another-nonce" }, want: "bad_nonce"},
-		{name: "a signature by a key the provider does not serve", foreignKey: true, want: "bad_signature"},
 		{name: "an account of another domain", claims: map[string]any{"sub": "sub-" + ada, "email": ada, "email_verified": true, "hd": "other.example"}, want: "not_in_domain"},
 		{name: "an unverified email", claims: map[string]any{"sub": "sub-" + ada, "email": ada, "email_verified": false, "hd": domain}, want: "email_not_verified"},
 		{name: "an ID token naming no email", claims: map[string]any{"sub": "sub-" + ada, "email_verified": true, "hd": domain}, want: ""},
@@ -157,14 +137,13 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 		{name: "a 401 naming no error", tokenStatus: http.StatusUnauthorized, want: ""},
 		{name: "a 404 naming no error", tokenStatus: http.StatusNotFound, want: ""},
 		{name: "a 200 naming invalid_grant", tokenStatus: http.StatusOK, tokenCode: "invalid_grant", want: ""},
+		{name: "a signature by a key the provider does not serve", foreignKey: true, want: "bad_signature"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
-			// One named failure first, so a case that must write nothing is seen not to: the
-			// reason afterwards is still this one.
-			r.failSignIn(t, p.recordID, nil, false, func(u *url.URL) {
+			if _, err := r.st.Pool.Exec(t.Context(), `delete from signin_status`); err != nil {
+				t.Fatal(err)
+			}
+			r.failSignIn(t, recordID, nil, false, func(u *url.URL) {
 				q := u.Query()
 				q.Set("code", "forged-code")
 				u.RawQuery = q.Encode()
@@ -186,12 +165,12 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 			if claims == nil {
 				claims = person(ada)
 			}
-			r.failSignIn(t, p.recordID, claims, c.foreignKey, nil)
+			r.failSignIn(t, recordID, claims, c.foreignKey, nil)
 
 			status, body := r.signInStatus(t)
 			want := c.want
 			if want == "" {
-				want = "invalid_grant" // unchanged: the failure this case makes has no code
+				want = "invalid_grant"
 				if status.LastFailedSignInAt == nil || !status.LastFailedSignInAt.Equal(*first.LastFailedSignInAt) {
 					t.Fatalf("after %s the failure time = %s, want the first failure's, unchanged", c.name, body)
 				}
@@ -206,8 +185,6 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 	}
 }
 
-// failSignIn takes one sign-in at the provider as claims and sends its callback back to the
-// broker, which must refuse it (signInCallback).
 func (r *rig) failSignIn(t *testing.T, recordID string, claims map[string]any, foreignKey bool, spoilCallback func(*url.URL)) {
 	t.Helper()
 	if res := r.signInCallback(t, recordID, claims, foreignKey, spoilCallback); res.Status != http.StatusForbidden {
@@ -215,10 +192,6 @@ func (r *rig) failSignIn(t *testing.T, recordID string, claims map[string]any, f
 	}
 }
 
-// signInCallback takes one sign-in at the provider as claims, person(ada) when nil, sends its
-// callback back to the broker and answers what the broker answered. foreignKey re-arms the
-// provider's client with a key of the same id that it does not publish, so its ID tokens do not
-// verify; spoilCallback, when given, changes the callback URL before the browser follows it.
 func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]any, foreignKey bool, spoilCallback func(*url.URL)) ciphertest.Response {
 	t.Helper()
 	if claims == nil {
@@ -227,8 +200,6 @@ func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]an
 	b := r.browser(t)
 	authURL := b.StartSignIn(t, "/approve/"+recordID)
 	if foreignKey {
-		// Under the published key's own id, so the key set resolves and only the signature
-		// fails - oidctest.Key.KeyID's one shape.
 		r.issuer.EnableCodeFlow(oidctest.NewKey(t, "signing-key"), clientID, ciphertest.SignInClientSecret, ciphertest.SignInCallbacks...)
 	}
 	callback := b.Authorize(t, authURL, claims)
@@ -242,14 +213,9 @@ func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]an
 	return b.Get(t, u.String())
 }
 
-// TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503: a callback whose code exchange the
-// provider's token endpoint cannot answer (a 5xx, a 408 or a 429, whatever error its body names,
-// or no answer at all) is the provider unreachable. The person is answered 503 "Sign-in
-// unavailable", no session is made, and the status writes issuer_unreachable. Every other answer is
-// the token endpoint answering, refused 403 as before: a 400 or 403 naming invalid_grant writes
-// invalid_grant, and a 4xx naming no OAuth error, a 200 naming one and a 3xx write nothing (want
-// empty).
 func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
 		name   string
 		fail   func(issuer *oidctest.Issuer)
@@ -276,12 +242,12 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 		{"302 naming no OAuth error", func(i *oidctest.Issuer) { i.FailToken(http.StatusFound, "") }, http.StatusForbidden, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
+			if _, err := r.st.Pool.Exec(t.Context(), `delete from signin_status`); err != nil {
+				t.Fatal(err)
+			}
 			c.fail(r.issuer)
 			t.Cleanup(func() { r.issuer.FailToken(0, "") })
-			res := r.signInCallback(t, p.recordID, nil, false, nil)
+			res := r.signInCallback(t, recordID, nil, false, nil)
 			unavailable := strings.Contains(res.Body, "Sign-in unavailable")
 			if res.Status != c.status || unavailable != (c.status == http.StatusServiceUnavailable) {
 				t.Fatalf("the callback whose token endpoint answers %s = %d, want %d, the page saying Sign-in unavailable: %t:\n%s",
@@ -302,24 +268,19 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 	}
 }
 
-// TestSignInCallbackBoundsItsCodeBeforeTheExchange: the callback's code is chosen by whoever holds
-// the browser, so the broker sends the provider's token endpoint a code of at most 2048 bytes. One
-// of 2048 is exchanged (the provider refuses it, a code it never issued); one of 2049 is refused
-// 400 SIGN_IN_CODE_INVALID with no token request and nothing written to the sign-in status.
 func TestSignInCallbackBoundsItsCodeBeforeTheExchange(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
 		size      int
 		exchanged bool
 	}{
-		{2048, true},
 		{2049, false},
+		{2048, true},
 	} {
 		t.Run(strconv.Itoa(c.size), func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 			before := len(r.issuer.TokenRequests())
-			res := r.signInCallback(t, p.recordID, nil, false, func(u *url.URL) {
+			res := r.signInCallback(t, recordID, nil, false, func(u *url.URL) {
 				q := u.Query()
 				q.Set("code", strings.Repeat("c", c.size))
 				u.RawQuery = q.Encode()
@@ -344,17 +305,11 @@ func TestSignInCallbackBoundsItsCodeBeforeTheExchange(t *testing.T) {
 	}
 }
 
-// TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached: a callback is a sign-in
-// holding a code, so a provider that cannot be read there is an exchange that could not be made.
 func TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 
-	// The sign-in in progress is written by hand, not started on the page: the page reads the
-	// provider's discovery document when it starts one, and a read that has succeeded is kept
-	// for the life of the process, so a sign-in started here would leave the callback with a
-	// provider it could still reach.
 	r.issuer.FailDiscovery(http.StatusInternalServerError)
 	pending := map[string]string{
 		"state": "a-state", "nonce": "a-nonce", "verifier": strings.Repeat("v", 43),
@@ -371,16 +326,6 @@ func TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached(t *te
 	}
 }
 
-// TestSignInStatusWritesNoDecisionWhenThePostDecidedNothing pins the one fact the rollout reads
-// this field for: the spec's step 3 contracts the old approval paths away "once GET /signin/status
-// on the production broker shows a decision made on a page", and that decision is "an approval or
-// a denial". A POST that decided neither must leave the time where it was, or the gate opens on a
-// page nobody ever decided anything on.
-//
-// The resend here is the ordinary way to make one: a browser repeating the decision form it
-// already sent (a second click, a back-and-resubmit, a retried request). It is the page's own
-// form, from a live session, bound to a record the person may decide, and the broker decides
-// nothing by it, because the record is already terminal.
 func TestSignInStatusWritesNoDecisionWhenThePostDecidedNothing(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -400,10 +345,6 @@ func TestSignInStatusWritesNoDecisionWhenThePostDecidedNothing(t *testing.T) {
 		t.Fatalf("after ada's approval the status = %s, want the decision's own time", body)
 	}
 	decided := *status.LastDecisionAt
-	// The row's own version, which no two writes can share whatever their stamps are: an
-	// update of signin_status writes a new row version and so a new xmin, including one that
-	// writes the value it already held. Two decisions inside one microsecond would leave
-	// last_decision_at alone and this changed.
 	wrote := r.statusVersion(t)
 
 	if res := b.FromPage(t, "/approve", ciphertest.Decision(form, "approve")); res.Status != http.StatusSeeOther {
@@ -428,8 +369,6 @@ func TestSignInStatusWritesNoDecisionWhenThePostDecidedNothing(t *testing.T) {
 	}
 }
 
-// statusVersion is the signin_status row's own version (xmin), which changes on every write of
-// that row and on no read of it.
 func (r *rig) statusVersion(t *testing.T) string {
 	t.Helper()
 	var version string

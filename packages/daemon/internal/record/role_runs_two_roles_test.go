@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim read for two roles in one RoleRuns call, the claim of an agent whose key names a tester's
-// step and a reviewer's step running at one time, holds the queued rows of both roles, and its
-// claim reads its own role and the entries it records of the other.
 func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -36,8 +34,8 @@ func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
 			must(t, records.Enqueue(ctx, tx, row))
 		}
 	})
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateIdle, GivenEntry: 4}))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateIdle, GivenEntry: 4})))
 
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{

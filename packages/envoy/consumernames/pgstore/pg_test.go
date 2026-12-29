@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTestDatabase is an empty database of this test's own, holding the intake_consumers table as
-// the families' migrations create it, on the Postgres server DISPATCH_TEST_DATABASE_URL names: the
-// variable the envoy module's Postgres-backed tests read (internal/dispatch/store,
-// internal/pgmigrate), which pgstore_test's postgres service sets (services, BUILD.bazel). A test
-// that calls it skips when the variable is unset.
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if server == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, testdb.DatabaseOn(t, server, "", "consumernames"))
@@ -41,7 +36,6 @@ func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// tableKeys is every key of the intake_consumers table, in order.
 func tableKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select logical from `+table)
@@ -52,19 +46,10 @@ func tableKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Go's string order: the server's collation may order '_' otherwise.
 	slices.Sort(keys)
 	return keys
 }
 
-// On a real Postgres, several families' stores share one database: two daemons whose projects
-// differ only where one holds a '_' (daemon/a_b and daemon/aXb, which a like prefix would confuse)
-// and Dispatch. Each reads and writes only its own sentinel and records, under its own keys, and
-// lists only its own records; p's convert writing done to p's sentinel leaves q's fixed reader at
-// "not done". The control is the single sentinel row every store shared before, written and read
-// with the statements the store ran then: q's sentinel cannot be written beside p's, q's fixed
-// reader reads p's sentinel as another family's, which it can never get past, and p's list holds
-// every family's records.
 func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 	ctx := context.Background()
 	p, q := daemonFamily(t, "a_b"), daemonFamily(t, "aXb")
@@ -83,7 +68,6 @@ func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 				t.Fatalf("write %s in the %s store = %v", logicals[family], family, err)
 			}
 		}
-		// p's convert marks p's store converted.
 		if _, err := stores[p].WriteSentinel(ctx, consumernames.StoreState{Family: p, Cutover: consumernames.CutoverDone}, 1); err != nil {
 			t.Fatalf("p's convert writing done to p's sentinel = %v", err)
 		}
@@ -120,8 +104,6 @@ func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 	t.Run("control: the single sentinel row before", func(t *testing.T) {
 		pool := pgTestDatabase(t)
 		const sentinel = "envoy.sentinel"
-		// The statements the store ran before each family had keys of its own: its write at
-		// revision 0, its sentinel read, and its list.
 		insert := func(key string, value any) error {
 			data, err := json.Marshal(value)
 			if err != nil {

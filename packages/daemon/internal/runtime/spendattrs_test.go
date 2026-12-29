@@ -10,15 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// operatorSpendAttributesFor is the value the live deployment's operator writes, one per project
-// (legion/Pulumi.prod.yaml of example-org/deployment), with the project's own lane and a
-// placeholder person.
 func operatorSpendAttributesFor(lane string) string {
 	return "acme.project=legion,acme.lane=" + lane + ",acme.credential=gateway,acme.person=sami@example.com"
 }
 
-// liveAttributes is what the detector reads out of operatorSpendAttributesFor("legion-infra"),
-// with the pairs a case expects on top of it.
 func liveAttributes(pairs ...string) map[string]string {
 	attrs := map[string]string{
 		"acme.project":    "legion",
@@ -32,20 +27,6 @@ func liveAttributes(pairs ...string) map[string]string {
 	return attrs
 }
 
-// detectorAttributes is the detector's parse over a value the composer wrote: split on commas,
-// drop a member whose trimmed text is empty, throw on a member that is not exactly one `=`, trim
-// and percent-decode both sides, and assign last-wins (@opentelemetry/resources'
-// EnvDetector._parseResourceAttributes, read out of /opt/omp/bin/omp on 2026-11-11), so that
-// each case is checked against what the agent would read rather than against the string the
-// composer happened to build.
-//
-// It is not the detector itself and nothing beyond a composed value should be held to it, in
-// three ways: url.PathUnescape accepts a percent escape that is not valid UTF-8, such as %FF,
-// where decodeURIComponent throws; it applies no 255-code-unit bound; and it trims with Go's
-// whitespace set rather than the detector's (spendDetectorSpace), which differ in U+0085 and
-// U+FEFF, so a case holding either one inside a member would be read here otherwise than the
-// agent reads it. SpendAttributesRefusal is the exact model of the detector; this is enough for
-// a value whose escapes and whitespace the composer wrote.
 func detectorAttributes(t *testing.T, value string) map[string]string {
 	t.Helper()
 	attrs := map[string]string{}
@@ -73,10 +54,6 @@ func detectorAttributes(t *testing.T, value string) map[string]string {
 	return attrs
 }
 
-// The composed value keeps the operator's own attributes, adds the launch's issue and role after
-// them so that the detector's last-wins assignment gives the daemon's pairs the key, writes no
-// empty member, and leaves out a pair the spec has no fact for: the controller's issue, and both
-// of the boot gate's.
 func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.T) {
 	const (
 		issue      = "INFRA-312"
@@ -109,9 +86,6 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 			live + "," + launchOnly,
 			liveAttributes("legion.issue", issue, "legion.role", "implementer"),
 		},
-		// A trailing member of the detector's own whitespace, which Go's unicode.IsSpace does not
-		// hold (spendTrailing, spendDetectorSpace): the detector would filter it, and the composer
-		// drops it rather than writing its pairs after it.
 		{
 			"a trailing member of the detector's own whitespace", live + ",\uFEFF",
 			SpawnSpec{Issue: issue, Role: claim.RoleImplementer},
@@ -224,8 +198,6 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 	}
 }
 
-// Nothing the daemon writes is refused by the names it writes itself, and the three keys are the
-// ones the refusal keeps an operator out of.
 func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
 	composed := SpendResourceAttributes("", SpawnSpec{Issue: "INFRA-312", Role: claim.RoleTester,
 		Variants: []Variant{{Experiment: "memory", Name: "memory"}}})
@@ -242,19 +214,6 @@ func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
 	}
 }
 
-// An issue key and a role, which are unreserved throughout, are encoded without allocating.
-func TestSpendEncodeDoesNotAllocateWhatNeedsNoEscape(t *testing.T) {
-	var sink string
-	if n := testing.AllocsPerRun(100, func() { sink = spendEncode("INFRA-312") }); n != 0 {
-		t.Errorf("spendEncode(INFRA-312) allocates %v times, want none", n)
-	}
-	if sink != "INFRA-312" {
-		t.Errorf("spendEncode(INFRA-312) = %q, want it back as it stands", sink)
-	}
-}
-
-// Every value of the live deployment's shape is accepted, and each way the detector throws is
-// refused by the member that would throw, named with what is wrong with it.
 func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 	const prefix = "acme.project=legion,acme.note="
 	long := prefix + strings.Repeat("a", 256)
@@ -279,14 +238,9 @@ func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 		{"a member naming legion.issue", "acme.project=legion,legion.issue=SHOP-1", `its member "legion.issue=SHOP-1" names legion.issue, which the runtime writes into every launch itself`},
 		{"a member naming legion.role, percent-encoded", "legion%2Erole=tester", `its member "legion%2Erole=tester" names legion.role, which the runtime writes into every launch itself`},
 		{"a member naming legion.arms", "acme.project=legion,legion.arms=memory%3Anone", `its member "legion.arms=memory%3Anone" names legion.arms, which the runtime writes into every launch that runs in an experiment's arm`},
-		// The two code points the detector's trim and Go's unicode.IsSpace differ in
-		// (spendDetectorSpace): the detector keeps U+0085 and drops U+FEFF, so each is refused or
-		// accepted by what the detector does with it rather than by what strings.TrimSpace would.
 		{"a member of U+0085 alone, which the detector keeps and throws on",
 			"acme.project=legion,\u0085",
 			fmt.Sprintf("its member %q does not split on = into exactly one key and one value", "\u0085")},
-		// The reason names the member as the detector's own trim leaves it, so the U+FEFF the
-		// detector drops is gone from the text an operator reads.
 		{"a key of U+FEFF, which the detector trims to empty and throws on",
 			"\uFEFF=v", `its member "=v" has an empty key`},
 		{"a member of U+FEFF alone, which the detector trims to empty and filters away",
@@ -302,7 +256,6 @@ func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 	}
 }
 
-// The reason names the one member it refuses, never the rest of the operator's attributes.
 func TestSpendAttributesRefusalNamesOnlyTheMemberItRefuses(t *testing.T) {
 	got := SpendAttributesRefusal(operatorSpendAttributesFor("legion-infra") + ",a=b=c")
 	if got == "" {

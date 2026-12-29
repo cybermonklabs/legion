@@ -2,8 +2,10 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   createInboxNotifier,
   paneCardText,
@@ -13,11 +15,6 @@ import {
 } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
-// Each inbox's unix socket stands in for the bridge's, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
 const prefix = "claude-inbox"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("legion-inbox.test.ts's inbox", (root) =>
@@ -30,7 +27,7 @@ afterEach(() => {
   for (const socket of sockets) socket.destroy()
   sockets.clear()
   for (const server of servers.splice(0)) server.close()
-})
+}, 150_000)
 
 interface InboxLine {
   readonly id: string
@@ -41,8 +38,6 @@ interface InboxLine {
   readonly turn?: string
 }
 
-/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line and answers
- * it with `answer`. */
 async function inbox(answer: (line: InboxLine, socket: Socket) => object | undefined) {
   const dir = scratch()
   const socketPath = join(dir, "inbox.sock")
@@ -120,9 +115,6 @@ test("a person's message names its Dispatch message on its line", async () => {
   ])
 })
 
-// A card that delivers a person's Send names its Dispatch message for the live view alone
-// (`trackPaneCards`): the bridge reads a line's `message` as a person's own turn, one a Stop may
-// withdraw, and the card is no such turn. Its line is the card's text and blocks, as before.
 test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const cards = trackPaneCards(createInboxNotifier(socketPath), "ses_pane")
@@ -154,14 +146,14 @@ test("a stop goes on a connection of its own and resolves with the bridge's outc
     return undefined
   })
   const pending = createInboxNotifier(socketPath).notification(notification("waiting", "evt-held"))
-  const deliverySocket = await delivery.promise
+  const deliverySocket = await settled("the held delivery's socket at the bridge", delivery.promise)
   const result = stopTurn(socketPath, "bridge-turn")
-  const stopSocket = await stopped.promise
+  const stopSocket = await settled("the Stop on its own connection at the bridge", stopped.promise)
   const closed = once(stopSocket, "close")
   expect(stopSocket).not.toBe(deliverySocket)
   expect(lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
   expect(await result).toEqual({ outcome: "stopped", withdrawn: ["dispatch-person"] })
-  await closed
+  await settled("the close of the Stop's connection after its result", closed)
   send(deliverySocket, { id: "evt-held", ok: true })
   expect(await pending).toBe("taken")
 })
@@ -190,7 +182,7 @@ test("the turns watch reports each turn the bridge names", async () => {
     updates.push(update)
   })
   try {
-    const socket = await connected.promise
+    const socket = await settled("the turns watch's request at the bridge", connected.promise)
     const id = lines[0]?.id
     expect(lines).toEqual([{ id: expect.any(String), kind: "turns" }])
     send(socket, { id, running: true, turn: "first" })
@@ -205,7 +197,7 @@ test("the turns watch reports each turn the bridge names", async () => {
     ])
     const closed = once(socket, "close")
     unwatch()
-    await closed
+    await settled("unwatch() destroying the watch's socket", closed)
   } finally {
     unwatch()
   }
@@ -258,7 +250,10 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   const updates: unknown[] = []
   const unwatch = watchTurns(socketPath, (update) => updates.push(update))
   try {
-    const socket = await connected.promise
+    const socket = await settledInRealTime(
+      "the silent watch's request at the bridge",
+      connected.promise,
+    )
     let closed = false
     const ended = once(socket, "close").then(() => {
       closed = true
@@ -266,7 +261,7 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     jest.advanceTimersByTime(3_499)
     expect(closed).toBe(false)
     jest.advanceTimersByTime(1)
-    await ended
+    await settledInRealTime("the silent watch's close at its first-answer deadline", ended)
     unwatch()
     jest.advanceTimersByTime(1_000)
     expect(lines).toHaveLength(1)
@@ -277,10 +272,7 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   }
 })
 
-// A pane card reaches Claude Code as the two text blocks the card writer split it into
-// (`trackPaneCards`), and both the inbox's claim and the transcript reader join them again. The
-// join reads each prompt row of that shape, live and at each history read, so its time grows with
-// the row's length and no faster.
+// If this test fails because it is brittle, delete it.
 test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
   const text = (value: string) => ({ text: value, type: "text" })
   const head = "envoy:\n  from: Alice"
@@ -291,8 +283,6 @@ test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,
 
   expect(joined).toBe(`${head}\n${tail}`)
   expect(took).toBeLessThan(1_000)
-  // A person's one block of the same words, a last block of two lines, a first block that opens
-  // no card, an empty last block and a picture are each no card.
   expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
   expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
   expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()

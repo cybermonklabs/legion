@@ -14,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// SourceWitness records what pgx was asked to send while Meter measures it. It also records the
-// call stack, so a measurement can require the production method rather than a test's own SQL.
 type SourceWitness struct {
 	Meter *Meter
 	mu    sync.Mutex
@@ -61,9 +59,6 @@ func (w *SourceWitness) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data 
 	}
 }
 
-// Require compares every measured statement with the actual pgx send and requires its production
-// caller. It independently plans the traced SQL and arguments on oracle, then compares relations in
-// each plan form. The oracle's executions run in transactions that are rolled back by MeasureWith.
 func (w *SourceWitness) Require(t testing.TB, caller string, oracle *pgxpool.Pool) {
 	t.Helper()
 	w.mu.Lock()

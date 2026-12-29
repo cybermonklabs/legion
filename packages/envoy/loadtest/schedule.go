@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// scheduleSegment is one segment of a -schedule: a load factor held for a duration. The factor
-// multiplies the step's -events and -requests.
 type scheduleSegment struct {
 	Factor    float64 `json:"factor"`
 	DurationS float64 `json:"duration_s"`
@@ -112,9 +110,6 @@ type rateSegment struct {
 	rate float64
 }
 
-// ratePlan is the open loop's rate plan for a base (1x) rate: the warm-up at 1x from start, then
-// each schedule segment from the window start on at its factor. With no schedule it is the base
-// rate from start on, so the generator draws the arrivals it draws without -schedule.
 func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment {
 	plan := []rateSegment{{from: start, rate: base}}
 	at := winStart
@@ -125,10 +120,51 @@ func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment
 	return plan
 }
 
-// nextArrival is the arrival after t of an inhomogeneous Poisson process whose rate the plan
-// gives, from e, an exponential draw of mean 1: the time at which the plan's integrated rate from
-// t reaches e. In a single segment of rate r it is t + e/r, the homogeneous schedule's step.
-// The second result is false when no arrival comes (every rate from t on is 0).
+type groupSpan struct {
+	Group           int
+	Start, From, To time.Time
+}
+
+func groupJudged(groups int, window, warmup time.Duration) time.Duration {
+	return (window - time.Duration(groups-1)*warmup) / time.Duration(groups)
+}
+
+func groupSpans(groups int, from, to time.Time, warmup time.Duration) []groupSpan {
+	if groups == 0 {
+		return nil
+	}
+	judged := groupJudged(groups, to.Sub(from), warmup)
+	spans := make([]groupSpan, groups)
+	for k := range spans {
+		at := from.Add(time.Duration(k) * (judged + warmup))
+		spans[k] = groupSpan{Group: k + 1, Start: at.Add(-warmup), From: at, To: at.Add(judged)}
+	}
+	spans[groups-1].To = to
+	return spans
+}
+
+func scalePlan(plan, factors []rateSegment) []rateSegment {
+	var out []rateSegment
+	for i, j := 0, 0; ; {
+		from := plan[i].from
+		if factors[j].from.After(from) {
+			from = factors[j].from
+		}
+		out = append(out, rateSegment{from: from, rate: plan[i].rate * factors[j].rate})
+		moreI, moreJ := i+1 < len(plan), j+1 < len(factors)
+		switch {
+		case moreI && moreJ && plan[i+1].from.Equal(factors[j+1].from):
+			i, j = i+1, j+1
+		case moreI && (!moreJ || plan[i+1].from.Before(factors[j+1].from)):
+			i++
+		case moreJ:
+			j++
+		default:
+			return out
+		}
+	}
+}
+
 func nextArrival(plan []rateSegment, t time.Time, e float64) (time.Time, bool) {
 	i := 0
 	for i+1 < len(plan) && !plan[i+1].from.After(t) {

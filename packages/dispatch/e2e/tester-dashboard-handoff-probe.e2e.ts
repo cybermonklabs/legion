@@ -43,7 +43,6 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
     const destination = await answer.evaluate((field) => {
       const form = field.closest("form");
       if (form === null) throw new Error("the answer field has no form");
-      // The hand-off looks past the ask body, which takes the card-in-hand focus itself.
       const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
       const stop = card.parentElement?.closest("[tabindex]");
       return { tag: stop?.tagName, id: stop?.id };
@@ -97,9 +96,7 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
         window: [window.scrollX, window.scrollY],
       };
     });
-    console.log(
-      "TESTER-DASHBOARD-HANDOFF " + testInfo.project.name + " " + JSON.stringify(observed)
-    );
+    console.log(`TESTER-DASHBOARD-HANDOFF ${testInfo.project.name} ${JSON.stringify(observed)}`);
     await expectStillOnBody(page, offsets, before, "another session withdrew the Dashboard answer");
   } finally {
     await alice.close();

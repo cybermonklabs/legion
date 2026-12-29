@@ -7,13 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// TestEnrollHelperRetriesADrainingHelper: `enroll --helper` against a helper that answers
-// DRAINING (an install is about to restart it) retries, as register does, and enrolls with the
-// restarted helper rather than exiting 1.
 func TestEnrollHelperRetriesADrainingHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at enroll_draining_test.go:21).
 	sock, calls := drainingHelper(t, 2)
@@ -29,8 +26,6 @@ func TestEnrollHelperRetriesADrainingHelper(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperStopsRetryingDrainingAtItsWait: a helper still draining once the wait budget
-// has passed (none here) is reported with its DRAINING code, exit 1, after that one call.
 func TestEnrollHelperStopsRetryingDrainingAtItsWait(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at enroll_draining_test.go:37); it sets a package variable the package's other tests read (enrollDrainWait set at enroll_draining_test.go:40).
 	sock, calls := drainingHelper(t, 1<<30)

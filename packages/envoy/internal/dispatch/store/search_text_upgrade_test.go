@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// searchRowShapes writes one row of every shape the five search columns index, under the suffix,
-// and returns a label and the query reading each row's vector as text (NULL reads as "<null>").
-// Shapes: an issue; a markdown document version, a binary version (markdown NULL) and an empty
-// markdown version; a comment; an ask with no options or answer, and one answered with options
-// and a selection; a message.
 func searchRowShapes(t *testing.T, ctx context.Context, store *Store, suffix string) map[string]string {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
@@ -59,25 +54,15 @@ func readVectors(t *testing.T, ctx context.Context, store *Store, queries map[st
 	return vectors
 }
 
-// 0056-0062 on a database that already holds rows: every stored vector of every row shape survives
-// the conversion from a generated column to a trigger-filled one (a binary version's stays NULL, as
-// 0019's expression left it), rows written after the migration are indexed by the triggers
-// exactly as the generated columns indexed the same shapes before it, and the one row whose text
-// holds a run of sixteen underscore-joined segments is re-indexed by the new expression.
 func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
 	generated := searchRowShapes(t, ctx, store, "a")
 	before := readVectors(t, ctx, store, generated)
-	// What the generated columns gave each shape on main: a binary version's vector is NULL (0019
-	// dropped 0010's coalesce; every function in the expression is STRICT), an empty markdown's is
-	// the empty vector, and the trigger reproduces both.
 	if before["binary version"] != "<null>" || before["empty markdown version"] != "" {
 		t.Fatalf("the generated column gave a binary version %q and an empty markdown %q; the test expects NULL and the empty vector", before["binary version"], before["empty markdown version"])
 	}
-	// Sixteen underscore-joined segments inside a path the parser keeps whole as one lexeme: the
-	// one shape whose vector the new expression changes, so 0062 must re-index it.
 	const candidate = "see /srv/a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_q_r.txt today"
 	if _, err := store.Pool.Exec(ctx, `insert into messages (issue_key, author, body) values ('CORE-a', '{"kind":"user","id":"alice"}', $1)`, candidate); err != nil {
 		t.Fatalf("insert candidate: %v", err)
@@ -100,7 +85,6 @@ func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 	}
 	triggered := readVectors(t, ctx, store, searchRowShapes(t, ctx, store, "bb"))
 	for shape, vector := range before {
-		// The second seed's issue title and rank carry the suffix; everything else is the same text.
 		if shape == "issue" {
 			continue
 		}

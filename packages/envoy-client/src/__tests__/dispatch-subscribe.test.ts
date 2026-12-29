@@ -7,7 +7,6 @@ import {
   subscriptionRemovedTopics,
 } from "../dispatch-subscribe";
 
-/** The follow notice for `details`, which must follow an ask, given the session's `topics`. */
 function notice(details: unknown, topics: readonly string[] | null): string {
   const followed = followedAsk(details);
   if (followed === null) throw new Error("details follow no ask");
@@ -33,7 +32,6 @@ describe("subscriptionCovers", () => {
       "notifications.dispatch.issue.DSP.>",
       "notifications.dispatch.issue.*.DSP-42.>",
       "notifications.dispatch.issue.DSP.*.>",
-      // An event type can span tokens (`ask.answered`), which `*` stops short of.
       "notifications.dispatch.issue.DSP-42.*",
       "notifications.dispatch.issue.DSP-42.ask.>",
       "notifications.dispatch.issue.DSP-4.>",
@@ -55,6 +53,7 @@ describe("subscriptionCovers", () => {
 });
 
 describe("the follow notice", () => {
+  // If this test fails because it is brittle, delete it.
   test("names the ask, its issue, and the subscribe line only when no subscription covers the issue", () => {
     const details = { issue: "DSP-42", ask: "ask-1", follows: { ask: "ask-1" } };
     const follows =
@@ -69,7 +68,6 @@ describe("the follow notice", () => {
       "envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
     expect(notice(details, ["notifications.dispatch.>"])).toBe(follows);
-    // Subscriptions that could not be read say nothing about what the session receives.
     expect(notice(details, null)).toBe(follows);
   });
 
@@ -77,6 +75,7 @@ describe("the follow notice", () => {
     expect(issueTopic("unqualified").topic).toBe("notifications.dispatch.issue.unqualified.>");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names a project document by project/slug with the document topic", () => {
     const details = {
       project: "CORE",

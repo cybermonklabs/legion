@@ -9,22 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
-// TestARetitledFilingSessionMovesItsFilingToTheProjectItsNewTitleNamesInOnePass: a filing is the
-// project's whose Legion session filed it, by that session's newest title, as metrics reads it
-// (legion.SessionTitle's OfProject). A session titled for an issue of LEGION files an issue, and
-// later writes on an issue of OTHER under a title that names it: from then on metrics counts the
-// filing for OTHER and not for LEGION. The one pass that reads the retitling event takes the
-// filing out of LEGION's issue_filings and writes it into OTHER's, classified by the rule
-// metrics classifies it by, while neither project is read whole.
 func TestARetitledFilingSessionMovesItsFilingToTheProjectItsNewTitleNamesInOnePass(t *testing.T) {
 	run := newConsumer(t, 2)
 	project := run.fixture.Project
 	other := legiontest.Seed(t, run.database.Pool, legiontest.Spec{Project: "OTHER", Trees: 1, Now: run.now})
 	run.pass(t)
 
-	// Tree 0 of each project starts 60 hours before the end of the history: LEGION's reviewed
-	// child is reviewing from hour 26 to hour 28, and OTHER's root is accepting from hour 20 to
-	// hour 30.
 	treeStart := run.fixture.To.Add(-60 * time.Hour)
 	at := func(hours float64) time.Time { return treeStart.Add(time.Duration(hours * float64(time.Hour))) }
 	reviewed, otherRoot := run.fixture.Keys[2], other.Roots[0]

@@ -33,12 +33,9 @@ def _go_srcs_impl(ctx):
         for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
-                    # A package the host go fetches from its proxy or its module cache.
                     continue
                 found[package.importpath] = True
 
-            # _embedsrcs is rules_go 0.65.0's own field of GoArchiveData (actions/archive.bzl):
-            # the files a package's //go:embed lines name.
             files.extend([f for f in package.srcs + package._embedsrcs if f.is_source])
     missing = [importpath for importpath in ctx.attr.external_importpaths if importpath not in found]
     if missing:
@@ -60,4 +57,49 @@ go_srcs = rule(
     },
     doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
           "other modules external_importpaths names, compiling nothing.",
+)
+
+_TREE_COMMAND = """
+set -euo pipefail
+out=$1
+while IFS=$'\\t' read -r from to; do
+  case $to in */*) mkdir -p "$out/${to%/*}" ;; esac
+  cp -- "$from" "$out/$to"
+done < "$2"
+"""
+
+def _go_source_tree_impl(ctx):
+    files = depset(transitive = [src[DefaultInfo].files for src in ctx.attr.srcs]).to_list()
+    for file in files:
+        if file.owner.workspace_name:
+            fail("%s: %s is a file of the repository @%s, which a host go reads from its module proxy" % (ctx.label, file.short_path, file.owner.workspace_name))
+    tree = ctx.actions.declare_directory(ctx.label.name)
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join(["%s\t%s\n" % (file.path, file.short_path) for file in files]))
+    ctx.actions.run_shell(
+        command = _TREE_COMMAND,
+        arguments = [tree.path, listing.path],
+        inputs = files + [listing],
+        outputs = [tree],
+        mnemonic = "GoSourceTree",
+        progress_message = "Laying out the Go sources of %{label}",
+    )
+    return [DefaultInfo(files = depset([tree]), runfiles = ctx.runfiles(files = [tree]))]
+
+go_source_tree = rule(
+    implementation = _go_source_tree_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "The files of the tree: a go_srcs, and //:go_work for the workspace and module files.",
+        ),
+    },
+    doc = """One directory holding srcs at their paths from the repository's root.
+
+A build action that runs go on this repository's sources takes it as one input
+(dispatch_next_release_build, packages/envoy/scripts/defs.bzl, which builds release N+1 of
+envoy-dispatch with migrations edited) and builds in a copy of it in real files: go:embed refuses a
+link, and the files a sandbox stages are links. One directory, so the action holds these files alone.
+""",
 )

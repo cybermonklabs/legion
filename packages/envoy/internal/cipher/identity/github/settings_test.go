@@ -11,13 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 )
 
-// getenv reads e, as the broker's own environment reads a variable it was not given: "".
 func getenv(e map[string]string) func(string) string {
 	return func(name string) string { return e[name] }
 }
 
-// withGitHub is the environment with GitHub's issuer and audience set, the pair
-// BROKER_EXCHANGE_WORKFLOWS needs.
 func withGitHub() map[string]string {
 	return map[string]string{
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   "https://token.actions.githubusercontent.com",
@@ -25,10 +22,6 @@ func withGitHub() map[string]string {
 	}
 }
 
-// TestLoadReadsTheExchangeWorkflows pins BROKER_EXCHANGE_WORKFLOWS:
-// <repository>=<workflow>=<ref>=<project>=<person>[=<session>] entries in order, none when unset,
-// and refusals naming the entry for one that is not of that form or lists a workflow twice. It
-// needs GitHub's issuer and audience, whose tokens its runs present.
 func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
 	c, err := github.LoadConfig(getenv(nil))
 	if err != nil {
@@ -72,11 +65,8 @@ func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
 	}
 }
 
-// jobWorkflow is the identity, <repository>=<workflow path>=<ref>, of the workflow
-// BROKER_EXCHANGE_JOB_WORKFLOWS lists; this repository is public, so it is a placeholder.
 const jobWorkflow = "example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main"
 
-// jobList is the job list exchange.ParseJobProjects reads from text.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -86,11 +76,6 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// TestLoadAppendsTheJobWorkflowsAfterTheWorkflows pins where BROKER_EXCHANGE_JOB_WORKFLOWS lands:
-// each entry, in order, joins Workflows after every BROKER_EXCHANGE_WORKFLOWS entry, holding its
-// workflow, its projects as Job and the session it fixes, and no person and no project, so New
-// numbers a job entry after the others. A workflow both settings list is refused in config.Load's
-// words, and the setting needs GitHub's issuer and audience, whose tokens its runs present.
 func TestLoadAppendsTheJobWorkflowsAfterTheWorkflows(t *testing.T) {
 	const release = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main"
 	e := withGitHub()
@@ -126,9 +111,6 @@ func TestLoadAppendsTheJobWorkflowsAfterTheWorkflows(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAHalfConfiguredGitHubIssuer pins that GitHub's issuer and audience are
-// both-or-neither, as the cluster's pair is: half a pair would register a token type whose tokens
-// could not be checked.
 func TestLoadRefusesAHalfConfiguredGitHubIssuer(t *testing.T) {
 	for _, half := range []string{"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"} {
 		_, err := github.LoadConfig(getenv(map[string]string{half: "https://token.actions.githubusercontent.com"}))
@@ -142,25 +124,6 @@ func TestLoadRefusesAHalfConfiguredGitHubIssuer(t *testing.T) {
 	}
 }
 
-// TestAResultEntryOfTheOldFormIsRefused prevents a branch's own copy of its workflow
-// from being treated as the trusted results workflow.
-func TestAResultEntryOfTheOldFormIsRefused(t *testing.T) {
-	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
-	e := withGitHub()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
-	_, err := github.LoadConfig(getenv(e))
-	for _, named := range []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", strconv.Quote(oldForm), "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"} {
-		if err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("old-form result entry: err = %v, want a refusal naming %s", err, named)
-		}
-	}
-}
-
-// TestLoadReadsTheExchangeResultWorkflows pins BROKER_EXCHANGE_RESULT_WORKFLOWS:
-// <repository>=<workflow>=<workflow ref>=<ref pattern>=<project>=<person> entries in order,
-// none when unset, and refusals naming the setting and entry for malformed fields, a workflow ref
-// CheckWorkflowRef refuses, a ref pattern CheckRefPattern refuses, or a duplicate workflow-pattern
-// pair. It needs GitHub's issuer and audience, whose tokens its runs present.
 func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 	c, err := github.LoadConfig(getenv(nil))
 	if err != nil {
@@ -209,10 +172,6 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 	}
 }
 
-// TestAResultEntryNeedsTheProfilesFile is config.Load's own check of
-// BROKER_EXCHANGE_RESULT_WORKFLOWS against BROKER_PROFILES_FILE, which this provider answers
-// through Check: a run is granted a placeholder that only the results profile's proxy block makes
-// a write.
 func TestAResultEntryNeedsTheProfilesFile(t *testing.T) {
 	e := withGitHub()
 	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com"

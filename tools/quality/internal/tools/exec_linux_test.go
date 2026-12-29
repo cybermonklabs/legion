@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 func TestCommandSessionHelper(t *testing.T) {
@@ -35,12 +36,12 @@ func startSessionCommand(t *testing.T) *sessionCommand {
 	c := &sessionCommand{cancel: cancel, done: make(chan struct{})}
 	dir := t.TempDir()
 	go func() {
-		_, c.err = command(ctx, dir, nil, exe, fixture.Args("TestCommandSessionHelper", "group")...)
+		_, c.err = command(ctx, run.Work{Step: "test"}, dir, nil, exe, fixture.Args("TestCommandSessionHelper", "group")...)
 		close(c.done)
 	}()
 	t.Cleanup(func() {
 		cancel()
-		fixture.Close() // Also releases a leaked descendant's descriptors on a failing implementation.
+		fixture.Close()
 		select {
 		case <-c.done:
 		case <-time.After(10 * time.Second):
@@ -75,8 +76,6 @@ func TestCommandCancellationStopsItsSessionAcrossProcessGroups(t *testing.T) {
 	target.cancel()
 	awaitSessionCommand(t, target)
 	processtest.WaitExited(t, target.parent)
-	// The descendant outlives its parent with process-group-only cancellation. Keep its readiness
-	// connection open here, so test teardown cannot make that implementation appear to work.
 	processtest.WaitExited(t, target.child)
 	if !processtest.Alive(t, sibling.parent) || !processtest.Alive(t, sibling.child) {
 		t.Fatal("cancelling one adapter stopped another adapter's session")

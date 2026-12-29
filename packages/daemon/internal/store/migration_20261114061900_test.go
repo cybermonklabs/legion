@@ -5,17 +5,8 @@ import (
 	"testing"
 )
 
-// phaseEntryVerbatimVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseEntryVerbatimVersion = 20261114061900
 
-// 20261114061900 adds the mark that the sweep's send of a root architect's entry again sends the
-// entry's task as written. Every row the table holds before it reads back unmarked, which that
-// send derives again: here the architect row of a root the architect upgrade settled at entry 1
-// with no task, and a phase worker's row of the same root, whose task is sent as written whatever
-// the mark says. The rows are read as that release reads them, by the column's name: the record
-// of this release reads the wait that replaced the mark (20261118073048_phase_entry_awaiting,
-// whose own test reads what the mark becomes, and how a resume's entry round-trips).
 func TestThePhaseEntryVerbatimMigrationLeavesEveryRowUnmarked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

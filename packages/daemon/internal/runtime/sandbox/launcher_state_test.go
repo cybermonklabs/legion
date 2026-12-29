@@ -52,7 +52,7 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-7", OK: true, RunningGeneration: 7}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-started; err != nil {
+	if err := testwait.Receive(t, "the start", started); err != nil {
 		t.Fatal(err)
 	}
 	state, connected := launchers.state(workerToken, "pod")
@@ -61,11 +61,6 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	}
 }
 
-// A launcher that never connects is the launch's own failure, not a leak-check refusal: the claim
-// carries no leakCheckCause, on a deployment that names no check as on one that names one, and the
-// error is still the deadline it ran out on, which relaunch's boundRanOut notes as the try's bound.
-// No digest or record is prepared before the exact launcher session that will receive the first
-// slice exists: a caller that decided one before that session connected fails the configured row.
 func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -98,11 +93,6 @@ func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	}
 }
 
-// A replacement launcher cannot receive a start that was prepared for its predecessor. This is
-// the restart control for serveLeakCheck: the predecessor's served checker was either installed
-// before it died, or the launch refuses and the next attempt prepares and pushes for the new
-// session. The replacement is connected and ready, so a start routed by token rather than by the
-// prepared session would reach it; the row fails if it receives any frame.
 func TestStartPreparedForAReplacedLauncherSessionRefuses(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -203,14 +193,6 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 	}
 }
 
-// A launcher of an earlier release reports, unasked, the restore of a released pod's saved work
-// it ran, on every connection until one carries it, and such a launcher goes on running in a pod
-// an earlier daemon started. This daemon keeps no saved work, and a frame its launcher loop has
-// no case for closes the connection (ServeLauncher's `default: return`), so each report is read,
-// logged in one line — a failed restore's at WARN — and dropped, and the connection stays open:
-// the state frame after the reports is read and the session answers as connected. The negative
-// control is ServeLauncher with no launcher_restored case, where the first report falls to the
-// default and the state read below finds nothing connected.
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}

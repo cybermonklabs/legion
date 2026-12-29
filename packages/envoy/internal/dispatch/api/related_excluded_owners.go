@@ -6,20 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// relatedExcludedOwners is the exclusion filter the check's statements carry in their kinds CTE
-// (searchKindsCTE): true of an arm's row whose owner the check leaves out. Parameter $owners
-// holds those owners as relatedInput.excluded writes them, so a statement drops exactly what
-// relatedInput.excludes drops - but before the page takes its suggestionSearchDepth rows rather
-// than after, which is the whole point of filtering here (INFRA-1160). Those two forms of the
-// one rule, the SQL here and the Go below, are in this file together for that reason: the
-// statement drops an excluded owner's rows before the page takes its suggestionSearchDepth, and
-// excludes applies the same rule again in Go to whatever rows come back (fillRelatedItems).
-//
-// A row's owner is the issue it belongs to when it carries no owner document and that document
-// otherwise, as scanSearchRows reads the same two columns; an ask and a document are named by
-// themselves besides, as a source's own ask and own document are. The coalesce leaves a row
-// whose owner key is null - an ask on neither an issue nor a document - in the results rather
-// than making the whole predicate null, which `where not` would read as a row to leave out.
 func relatedExcludedOwners(owners int) string {
 	return fmt.Sprintf(`coalesce(case when owner_artifact_id is null then 'issue:' || issue_key
                      else 'document:' || owner_artifact_id end, '') = any($%[1]d::text[])
@@ -27,11 +13,6 @@ func relatedExcludedOwners(owners int) string {
       or (kind = 'ask' and 'ask:' || id = any($%[1]d::text[]))`, owners)
 }
 
-// owns reports whether result is the source itself or anything its owner holds: the new issue, or
-// the issue or project document the new ask sits on, and everything inside that owner (its spec,
-// its other asks, comments and messages). Each is the best match for the source's own words, so
-// suggesting one says nothing, and acting on it (a reply on the ask's own issue) must never count
-// as acting on a suggestion.
 func (source suggestionSource) owns(result displaymodel.SearchResult) bool {
 	if source.askID != "" && result.Kind == "ask" && result.ID == source.askID {
 		return true
@@ -46,13 +27,10 @@ func (source suggestionSource) owns(result displaymodel.SearchResult) bool {
 	return false
 }
 
-// ownedByIssue reports whether result is the issue key or anything that issue owns.
 func ownedByIssue(result displaymodel.SearchResult, key string) bool {
 	return (result.Kind == "issue" && result.ID == key) || (result.Owner.Kind == "issue" && result.Owner.Key == key)
 }
 
-// excludes reports whether result is left out of the check's items: the source's own, the
-// excluded issue's, or any issue's on the exclusion list.
 func (input relatedInput) excludes(result displaymodel.SearchResult) bool {
 	if input.source.owns(result) {
 		return true
@@ -68,10 +46,6 @@ func (input relatedInput) excludes(result displaymodel.SearchResult) bool {
 	return false
 }
 
-// excluded is those same owners as the check's statements read them (relatedExcludedOwners):
-// the source's own ask, issue or document, the excluded issue and every issue on the exclusion
-// list, each written as the kind of owner it is. It is nil when the check leaves nothing out,
-// and the check then runs the statement without the filter.
 func (input relatedInput) excluded() []string {
 	owners := make([]string, 0, len(input.excludeIssues)+3)
 	if input.source.askID != "" {

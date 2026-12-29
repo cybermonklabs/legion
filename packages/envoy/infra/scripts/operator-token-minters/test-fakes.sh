@@ -1,24 +1,5 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # fake_bin is the test's; each single-quoted $name is jq's or a fake's own, not this shell's
-# operator-token-minters/test-fakes.sh: the fake kubectl, gcloud, agent-secrets and curl that
-# operator-token-minters.test.sh puts first on PATH, each answering from the world directory a run
-# names. Sourced by the test, whose header says what each fake models.
-# fake writes the fake command $1 from the body on stdin, after the header every fake shares: the
-# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD; world_input for the
-# three fakes that use it (gcloud, kubectl and curl); and the branch directory $fake_dir for the two
-# fakes whose commands are split into one sourced file per branch (gcloud and kubectl). A fake
-# starts the bash this test runs under ($BASH) by its path: a run calls the fakes about 56 times,
-# and an `env bash` line would start env for each.
-# branches splits one heredoc into per-command sourced files under $fake_dir ($fake_bin/.d, a
-# dot-directory so "$fake_bin"/* still lists the four fakes alone and nothing in it is on PATH), in
-# one awk: `@@ <name>` starts a file and `@@` ends it, so comments between them stay in
-# test-fakes.sh and are not written into the branch file. Bash parses a whole `case ... esac` before
-# it runs one branch; keeping each gcloud and kubectl branch in a small file of its own lets each
-# call parse only the short dispatcher and its own command. curl and agent-secrets stay whole (curl
-# has two short branches and agent-secrets one).
-# world_input FILE DEFAULT: the fake's stdin becomes the world's FILE, or DEFAULT where the world
-# holds none, for the jq that answers next, which reads it on its stdin; no process starts for
-# either.
 fake_dir="$fake_bin/.d"
 mkdir -p "$fake_dir"
 fake() {
@@ -42,8 +23,6 @@ branches() {
   '
 }
 
-# --- Fake gcloud. Every flag the check passes is --name=value or a bare --name, and the words
-# before the first flag are the command. ---
 fake gcloud <<'EOF'
 read -r project <"$world/project"
 read -r number <"$world/number"
@@ -297,15 +276,6 @@ exec jq -n --arg scope "$scope" --arg res "${flag[full-resource-name]:-}" --arg 
 @@
 EOF
 
-# --- Fake kubectl: the cluster is the one the kubeconfig get-credentials wrote names.
-# shaped_answer NAME: when the world holds garbage-NAME, empty-NAME, object-NAME or emptylist-NAME,
-# answers the call with exit 0 but not as kubectl writes the API server's answer (a List or an
-# object, or for the reviews one document per review): an error page, an empty body, `{}`, or a
-# List with no item, as a proxy between kubectl and the API server can (row cu). jq reads an empty
-# body as no value and `{}` as an object whose .items[]? is nothing, so a program over either
-# prints nothing or an empty list and exits 0; only a check of the answer's shape tells them from
-# an empty list, and only a witness that every cluster holds tells an empty List from a whole one.
-# Each branch it serves calls it first, so its command is matched once. ---
 fake kubectl <<'EOF'
 kubeconfig=""
 args=()
@@ -329,6 +299,14 @@ shaped_answer() {
   [ ! -e "$dir/empty-$1" ] || exit 0
   [ ! -e "$dir/object-$1" ] || { echo '{}'; exit 0; }
   [ ! -e "$dir/emptylist-$1" ] || { echo '{"apiVersion":"v1","kind":"List","items":[]}'; exit 0; }
+}
+list_input() {
+  if [ -e "$1" ]; then
+    exec <"$1"
+  else
+    printf '{\n  "apiVersion": "v1",\n  "kind": "List",\n  "items": []\n}\n'
+    exit 0
+  fi
 }
 case "${args[*]}" in
   "create -f - -o json") . "$fake_dir/kubectl-create-reviews" ;;
@@ -533,6 +511,8 @@ jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "v1", kind: "Ser
 # is an empty items. A world marked refuse-serviceaccount-read refuses it.
 @@ kubectl-get-serviceaccounts-one
 shaped_answer serviceaccount
+[ ! -e "$dir/other-serviceaccount" ] || { jq -n --arg ns "${args[3]}" --rawfile uid "$dir/other-serviceaccount" '{apiVersion: "v1", kind: "List", metadata: {resourceVersion: ""},
+  items: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "other", namespace: $ns, uid: ($uid | rtrimstr("\n"))}}]}'; exit 0; }
 [ ! -e "$dir/refuse-serviceaccount-read" ] || forbidden serviceaccounts 'list resource "serviceaccounts" in API group ""' container.serviceAccounts.list
 jq --arg ns "${args[3]}" --arg n "${args[5]#metadata.name=}" '{apiVersion: "v1", kind: "List", metadata: {resourceVersion: ""},
   items: [.[] | select(.namespace == $ns and .name == $n) | {apiVersion: "v1", kind: "ServiceAccount",
@@ -650,40 +630,40 @@ jq --arg key "${args[3]}/${args[4]}" --arg name "${args[4]}" \
 @@ kubectl-get-webhooks
 shaped_answer webhooks
 [ ! -e "$dir/refuse-webhooks" ] || forbidden mutatingwebhookconfigurations.admissionregistration.k8s.io 'list resource "mutatingwebhookconfigurations" in API group "admissionregistration.k8s.io"' container.mutatingWebhookConfigurations.list
-world_input "$dir/webhooks.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/webhooks.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # The cluster's CRDs: the world's crds.json (each a CustomResourceDefinition), or none.
 @@ kubectl-get-crds
 shaped_answer crds
 [ ! -e "$dir/refuse-crds" ] || forbidden customresourcedefinitions.apiextensions.k8s.io 'list resource "customresourcedefinitions" in API group "apiextensions.k8s.io"' container.customResourceDefinitions.list
-world_input "$dir/crds.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/crds.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # Autopilot's installed workload allowlists: the world's allowlists.json (names), or none.
 @@ kubectl-get-allowlists
 shaped_answer allowlists
 [ ! -e "$dir/refuse-allowlists" ] || forbidden workloadallowlists.auto.gke.io 'list resource "workloadallowlists" in API group "auto.gke.io"' container.thirdPartyObjects.list
-world_input "$dir/allowlists.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "auto.gke.io/v1", kind: "WorkloadAllowlist", metadata: {name: .}}]}'
+list_input "$dir/allowlists.json"
+exec jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "auto.gke.io/v1", kind: "WorkloadAllowlist", metadata: {name: .}}]}'
 @@
 
 # The cluster's admission policies and their bindings: the world's admission-policies.json, or none.
 @@ kubectl-get-policies
 shaped_answer policies
 [ ! -e "$dir/refuse-policies" ] || forbidden validatingadmissionpolicies.admissionregistration.k8s.io 'list resource "validatingadmissionpolicies" in API group "admissionregistration.k8s.io"' container.thirdPartyObjects.list
-world_input "$dir/admission-policies.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/admission-policies.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # A namespace's pods: the world's pods.json entries (each a Pod) there, or none.
 @@ kubectl-get-pods
 shaped_answer pods
 [ ! -e "$dir/refuse-pods" ] || forbidden pods 'list resource "pods" in API group ""' container.pods.list
-world_input "$dir/pods.json" '[]'
-jq --arg ns "${args[3]}" '{apiVersion: "v1", kind: "List", items: [.[] | select(.metadata.namespace == $ns)]}'
+list_input "$dir/pods.json"
+exec jq --arg ns "${args[3]}" '{apiVersion: "v1", kind: "List", items: [.[] | select(.metadata.namespace == $ns)]}'
 @@
 
 # The API server's metrics, the seats of global-default among them: 40, as on the operator's
@@ -797,10 +777,6 @@ fi
 @@
 EOF
 
-# --- Fake agent-secrets: `secret show NAME --json`, as its failures print on stderr: a line naming
-# the sign-in first, then the refusal (read from legion-envoy-v30.43.0 on 2026-11-21, which words a
-# missing secret as gRPC's own `rpc error: code = NotFound` where the current source writes
-# `GetSecret answered NotFound`; old-words picks the first wording). ---
 fake agent-secrets <<'EOF'
 [ "$#" -eq 4 ] && [ "$1 $2 $4" = "secret show --json" ] || { echo "fake agent-secrets: unexpected call: agent-secrets $*" >&2; exit 2; }
 signed_in="agent-secrets secret show: using the active gcloud account (gcloud configuration example): reader@example-project.iam.gserviceaccount.com"
@@ -819,14 +795,6 @@ fi
 cat "$world/secrets/$3.json"
 EOF
 
-# --- Fake curl: the GKE Hub API's GET projects/<p>/locations/-/memberships, as v1 answers it
-# (ListMembershipsResponse: resources, nextPageToken, unreachable), one membership a page, the
-# unreachable locations on the first page alone; and GET projects/<p>/locations/-/scopes
-# (ListScopesResponse: scopes, nextPageToken) from the world's scopes.json, one scope a page. The
-# bearer token and the page token must come in through the configuration curl reads on stdin
-# (-K -), never on the command line. Each page token holds a backslash and then a double quote,
-# so a script that writes it into that configuration unescaped reads back another token, which
-# this fake refuses. ---
 fake curl <<'EOF'
 # The configuration, read whole by the shell with no process; its trailing line breaks are kept, and
 # no test below reads them.

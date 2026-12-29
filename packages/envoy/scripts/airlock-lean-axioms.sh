@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/airlock-lean-axioms.sh
-#
-# Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the one copy
-# of that check: the airlock model's run (the axioms_script of tests/models/manifest.json), which
-# //packages/envoy/internal/cipher/proxyrules:formal_model_airlock runs in a test leg of ci.yaml and
-# ci-results.yaml's formal-models job runs too, runs it, and so does check k15 of airlock-check.sh,
-# so what the model must rest on is written here once.
-#
-# `#print axioms` names, per theorem, the axioms its proof rests on. propext, Classical.choice
-# and Quot.sound are Lean's own three, which its kernel admits; any other name is an assumption
-# this model added, and a `sorry` prints sorryAx. Fewer theorems printed than Axioms.lean names
-# means one was renamed, dropped or no longer compiles, which would otherwise leave the caller
-# printing nothing and passing.
-#
-# It runs `lake env lean Axioms.lean` in the Lean project directory it is given and writes what
-# that printed to its standard output, so that a reader of either log sees the axioms. What is
-# wrong goes to standard error and exits 1: an axiom outside the three, a sorryAx, a count of
-# printed theorems other than the number of `#print axioms` lines in Axioms.lean, or a
-# `lake env lean` that failed. --axioms-file keeps a copy of the axiom text for a caller that
-# reads it back, which is what k15 does for its result block.
-#
-# Usage: airlock-lean-axioms.sh <lean project directory> [--axioms-file <path>]
-#        --help prints this usage. A usage error exits 2. It needs lake from the Lean toolchain
-#        this environment names.
 set -uo pipefail
 
 usage() {
@@ -86,10 +62,6 @@ if [ ! -f "$LEAN_DIR/Axioms.lean" ]; then
 	exit 2
 fi
 
-# How many theorems to expect: one per `#print axioms` line of Axioms.lean, counted rather than
-# written down, so the theorems are named in one place and a theorem added there is one this
-# check holds the model to. A file naming none would pass every check below without a theorem
-# ever being read, so it is refused instead.
 EXPECTED_THEOREMS="$(grep -c '^#print axioms ' "$LEAN_DIR/Axioms.lean")"
 if [ "$EXPECTED_THEOREMS" = 0 ]; then
 	echo "airlock-lean-axioms: $LEAN_DIR/Axioms.lean names no theorem to print the axioms of" >&2
@@ -111,7 +83,6 @@ if [ "$LAKE_STATUS" -ne 0 ]; then
 	echo "lake env lean Axioms.lean exited $LAKE_STATUS" >&2
 	BAD=1
 fi
-# One line per theorem, opening with its name in quotes, and the axioms between the brackets.
 if ! awk -F'[][]' -v expected="$EXPECTED_THEOREMS" '
 	/^.Airlock\./ {
 		printed++

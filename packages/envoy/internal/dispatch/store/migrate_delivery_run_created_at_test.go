@@ -5,15 +5,8 @@ import (
 	"testing"
 )
 
-// deliveryRunCreatedAtVersion is the migration that adds delivery_runs.created_at and the index
-// over a run's creation time (LEGION-730).
 const deliveryRunCreatedAtVersion = 108
 
-// TestMigrationAddsRunCreatedAt runs the shipped migration files, never a constant copy of them:
-// a database at the version before, holding one stored run, migrates to this one and reads the
-// run back with created_at null and nothing else rewritten, with the creation-time index in place
-// and the head-commit index gone, and the change log records nothing for a migration that rewrote
-// no row.
 func TestMigrationAddsRunCreatedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

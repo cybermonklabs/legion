@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checkLookWayBackSQL is the procedure's executable artifact, shared with operators.
 const checkLookWayBackSQL = "check_look_way_back.sql"
 
-// This exercises the operator's SQL and its scope, not the previous daemon's route. That
-// route needs the previous binary; this tree only holds the new explicit-field route.
 func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
@@ -32,7 +29,7 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 		c := tmuxClaim(claim.Token("claim-" + fixture.key))
 		c.Issue, c.Tree, c.Project = fixture.key, fixture.key, fixture.project
 		c.ServingCheckLook = supervise.CheckLook{Look: 2, OpenedAt: time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)}
-		if err := s.PutClaim(t.Context(), c); err != nil {
+		if _, err := s.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 	}

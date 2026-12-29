@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// ListInstallations reads every page GitHub lists an App's installations on, a hundred to a page,
-// and keeps each installation GitHub lists, a suspended one marked so, with the permissions the
-// list names it granted: here 101 installations come on two pages, the 58th suspended, each
-// granted a permission that names it.
 func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testing.T) {
 	_, key := testAppKey(t)
 	const suspended = 57
@@ -72,8 +68,6 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 	}
 }
 
-// listingManager is a key-mode Manager whose GitHub lists the App's installations as listing, one
-// page of them, and answers nothing else.
 func listingManager(t *testing.T, listing string) *Manager {
 	t.Helper()
 	_, key := testAppKey(t)
@@ -89,10 +83,6 @@ func listingManager(t *testing.T, listing string) *Manager {
 	return tokens
 }
 
-// A suspended installation never fails the listing, whatever GitHub lists of it: one with no
-// account is listed with no owner, for the rate reading to write its line, and one with no id,
-// which no line could name, is left out alone. Discovery keeps every suspended installation out,
-// as it did before, so the owners installed are acme's alone.
 func TestASuspendedInstallationWithNoAccountOrNoIdFailsNoListing(t *testing.T) {
 	tokens := listingManager(t, fmt.Sprintf(`[
 		{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"contents":"read"},"suspended_at":null},
@@ -119,9 +109,6 @@ func TestASuspendedInstallationWithNoAccountOrNoIdFailsNoListing(t *testing.T) {
 	}
 }
 
-// An installation listed with a permission whose value is not a string, one GitHub does not
-// document today, keeps the listing and its other permissions: the value no access names is left
-// out, rather than every installation of the App with it.
 func TestAPermissionThatIsNoStringFailsNoListing(t *testing.T) {
 	tokens := listingManager(t, `[{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"contents":"read","some_future_flag":true},"suspended_at":null}]`)
 
@@ -137,8 +124,6 @@ func TestAPermissionThatIsNoStringFailsNoListing(t *testing.T) {
 	}
 }
 
-// grantOf is the contents access the listing test's nth installation is granted, read or write by
-// turns, so each installation's permissions are its own.
 func grantOf(n int) string {
 	if n%2 == 0 {
 		return "read"
@@ -146,9 +131,6 @@ func grantOf(n int) string {
 	return "write"
 }
 
-// The slug ListInstallations names is the one GitHub lists each installation with (app_slug), so
-// an App renamed while the daemon runs is named by its new slug at the next list, and GET /app is
-// read only for a list that names none: one listing no installation among them.
 func TestListInstallationsNamesTheSlugTheListCarriesAndReadsGETAppOnlyWhenItCarriesNone(t *testing.T) {
 	_, key := testAppKey(t)
 	for _, tc := range []struct {
@@ -190,11 +172,6 @@ func TestListInstallationsNamesTheSlugTheListCarriesAndReadsGETAppOnlyWhenItCarr
 	}
 }
 
-// A lease a token_command's release gives names the installation the release names it of, and
-// the Manager tells its Counter of that token, so the calls made with it count on that
-// installation: here the checks a release's token is held to (tokenIdentity), the App read and the
-// bot user's on the core counter and the GraphQL viewer on the GraphQL one, each counted as
-// token_identity.
 func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIdentity(t *testing.T) {
 	broker := newFakeBroker(t, []string{"acme"}, time.Now().Add(time.Hour))
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -221,10 +198,10 @@ func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIden
 	}})
 	counter := githubrate.NewCounter()
 	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: broker.command}},
-		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(nil)}, Counter: counter, Stderr: io.Discard})
+		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(server.URL, nil)}, Counter: counter, Stderr: io.Discard})
 	defer tokens.Close()
 
-	lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "acme")
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}

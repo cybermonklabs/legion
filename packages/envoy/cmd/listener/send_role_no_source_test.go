@@ -1,59 +1,31 @@
-// What the send route does with a send Dispatch marks with its role whose role moved before it
-// arrived, when the send names no source session: it keeps such a send only for a session that
-// holds the role live.
-
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// noSourceSessionSendRefusal is the words the 404 of a marked send that names no source session
-// ends with, after the role holder refusal's own (roleHolderRefusal).
 const noSourceSessionSendRefusal = "; nothing was kept, because the send names no source_session: " +
 	"a kept copy that no session took within its hour would expire with no notice to its sender"
 
-// A send Dispatch marks with its role names no source session, so a copy kept for the role ends at
-// its hour with no dead letter and no expiry notice: nobody would hear that it was never read. So
-// when the role's claim names another session than the target, or none, no session holds the role
-// live and no Legion daemon takes the message, the send route keeps nothing and answers the 404 a
-// role publish that names no source session gets (handOffOrKeepRoleSend,
-// requestRecord.refuseRoleSendNoSourceSession): the role holder refusal's reason and holder fields,
-// its error saying that nothing was kept and why, the code role_not_kept that Dispatch sends the
-// attempt again on (listenerwire.CodeRoleNotKept), the request line's outcome
-// role_no_source_session, and the role's wake report still raised, since only the wake brings back
-// a released pod for the sender's next attempt. That holds for a role nobody claims and for a
-// claim whose holder's session has gone.
-//
-// The preserved rows: a role publish that names no source session is refused 404 as before, with
-// no code; a marked send whose role another session holds live is kept for that holder, 202 kept,
-// and the keep hands it to that holder at once, on the holder's own agent subject; and a marked
-// send that names a source session is kept for the role's next holder, 202 kept, since its sender
-// gets the copy's dead letter when its hour ends.
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, answeredPublishes(t))
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
 	wakes := reportWakes(t, rig.deps)
 	client := rig.harness.client
 	const target = "ses_no_source_target"
 	rig.register(t, target, nil)
-	// sendRefused sends message to target marked with role and fails the test unless the answer is
-	// the 404 that keeps nothing for role, for the reason want, naming holder, the send wrote
-	// exactly one request line, a WARN with the outcome role_no_source_session and status 404, and
-	// nothing is on role's kept lane.
 	sendRefused := func(t *testing.T, role, message, want, holder string) {
 		t.Helper()
 		requestLines := func() []map[string]any {
@@ -61,8 +33,6 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		}
 		before := len(requestLines())
 		answer := sendMarkedByDispatch(t, rig.mux, principal, target, role, message)
-		// The code is spelled here, not read from listenerwire, so the row also runs against a
-		// listener that predates it and fails there on the code alone.
 		var refusal struct {
 			listenerwire.RoleRefusal
 			Code string `json:"code"`
@@ -95,9 +65,7 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		role := "no-source-lapsed-" + id.New()
 		holder := "ses_no_source_gone_" + id.New()
 		claimRole(t, rig.deps, holder, role)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := rig.deps.sessions.Delete(ctx, holder); err != nil {
+		if err := rig.deps.sessions.Delete(testwait.Context(t), holder); err != nil {
 			t.Fatalf("end %s's session: %v", holder, err)
 		}
 		sendRefused(t, role, "are you there?", "holder_lapsed", holder)
@@ -140,6 +108,16 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 			}
 			return false
 		})
+	})
+
+	t.Run("changed: a send to a target that is no session id is refused 400 before its live role is looked up", func(t *testing.T) {
+		role := "no-source-target-" + id.New()
+		claimRole(t, rig.deps, "ses_no_source_target_live_"+id.New(), role)
+		for _, malformed := range []string{"PRIV.ses_*", "PRIV.ses_target", "ses_*", "ses_>", "ses target"} {
+			answer := sendMarkedByDispatch(t, rig.mux, principal, malformed, role, "for the holder of the role")
+			requireRefusalNaming(t, "a send to "+malformed, answer.status, answer.raw, http.StatusBadRequest, "target_session")
+		}
+		assertNothingKept(t, client, role)
 	})
 
 	t.Run("preserved: a send that names a source session is kept for the role's next holder, 202 kept", func(t *testing.T) {

@@ -2,8 +2,7 @@
 
 A wrapped go_test (bazel/go/defs.bzl) is named by its public label, whose data directly holds the
 inner Go test <name>_inner. A rule whose deps carry the inner_archive aspect reads that test's
-GoArchive with go_archive, as it reads a direct Go dependency's: bazel/go/srcs.bzl's go_srcs and
-bazel/go/export_data.bzl's go_export_data.
+GoArchive with go_archive, as it reads a direct Go dependency's: bazel/go/srcs.bzl's go_srcs.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")

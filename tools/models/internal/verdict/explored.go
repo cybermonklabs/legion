@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// Exploration distinguishes an unreported count from a reported zero.
 type Exploration struct {
 	Unit     string
 	Explored *uint64
@@ -32,8 +31,6 @@ var (
 	simSamples = regexp.MustCompile(`\bout of ([0-9]+) explored\b`)
 )
 
-// QuintExplored retains the last reported count, even after a timed-out search.
-// Only a complete non-stopping simulation can use the configured sample bound.
 func QuintExplored(out checker.Output, tlc bool, samples json.Number) Exploration {
 	e := Exploration{Unit: "samples"}
 	pattern := simSamples

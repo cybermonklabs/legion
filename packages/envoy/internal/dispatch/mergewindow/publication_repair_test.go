@@ -2,12 +2,14 @@ package mergewindow_test
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -149,6 +151,14 @@ func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	})
 }
 
+// logJSON points e's log at a buffer of JSON lines and answers the buffer, which the goroutines of
+// a pass may write while the test reads it.
+func logJSON(e *mergewindow.Evaluator) *logtest.Buffer {
+	logged := &logtest.Buffer{}
+	e.Log = slog.New(slog.NewJSONHandler(logged, nil))
+	return logged
+}
+
 func requireLoggedErrorOnce(t *testing.T, logged *logtest.Buffer, msg, errSubstr string) {
 	t.Helper()
 	var count int
@@ -171,7 +181,7 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	h.Pass()
 	first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	before := h.GitHub.Attempts()
-	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Settle(2, x.q, "ci-ok")

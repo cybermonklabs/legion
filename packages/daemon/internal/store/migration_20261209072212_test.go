@@ -11,26 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// childrenWaitOwnerVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it.
 const childrenWaitOwnerVersion = 20261209072212
 
-// childrenWaitOwnerRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const childrenWaitOwnerRelease = "the release that names the owner of a wait on open children"
 
-// ownerWaits is the wait of each issue that holds one, and its owner where the column stands, by
-// key.
 const ownerWaits = `select concat_ws(' ', key, phase, children_wait_start, children_wait_task, children_wait_reason,
 	children_wait_since::text, children_wait_children::text) from issues where children_wait_start is not null order by key`
 
-// ownerColumn reads whether issues.children_wait_owner stands.
 const ownerColumn = `select count(*)::text from information_schema.columns where table_schema = current_schema()
 	and table_name = 'issues' and column_name = 'children_wait_owner'`
 
-// waitingIssueSQL is plain SQL, not a write of the daemon: an issue of the release before this
-// migration standing at phase with a wait on its open child that holds the start of start, as that
-// release's write of a wait leaves its row.
 func waitingIssueSQL(key, phase, start string) string {
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at)
@@ -38,8 +28,6 @@ func waitingIssueSQL(key, phase, start string) string {
 		'a child of %[1]s is open', '2026-12-08T12:00:00Z', '{%[1]s-C}', '2026-12-08T12:00:00Z')`, key, phase, start)
 }
 
-// planSQL is plain SQL: the plan of key at generation 1, version 1 of its owner's document, holding
-// each of tasks, each `task:state:kind:position`.
 func planSQL(key string, tasks ...string) []string {
 	statements := []string{fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ('%[1]s', 1, 1, 'owner', 'doc-%[1]s', 'legion-legion-%[2]s-architect', now())`, key, strings.ToLower(key))}
@@ -51,8 +39,6 @@ func planSQL(key string, tasks ...string) []string {
 	return statements
 }
 
-// defaultPlanSQL is plain SQL: the plan of one task, default, that 20261207052831_step_runs wrote
-// for key's run with no plan rows, its task running at its reviewer's step.
 func defaultPlanSQL(key string) []string {
 	return []string{
 		fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -62,10 +48,6 @@ func defaultPlanSQL(key string) []string {
 	}
 }
 
-// provableWaits is the store of the release before this migration holding plain-SQL waits each of
-// whose owner the store proves: one with its plan of one task a, waiting holding reviewing; one
-// with the task default 20261207052831_step_runs wrote, waiting holding reviewing; and one
-// implementing with no wait.
 func provableWaits() []string {
 	statements := []string{waitingIssueSQL("LEGION-801", "awaiting_children", "reviewing"),
 		waitingIssueSQL("LEGION-802", "awaiting_children", "reviewing"),
@@ -75,8 +57,6 @@ func provableWaits() []string {
 	return append(statements, defaultPlanSQL("LEGION-802")...)
 }
 
-// ownerStore is a store of every migration before this one, holding the plain-SQL rows statements
-// write.
 func ownerStore(t *testing.T, statements ...string) *Store {
 	t.Helper()
 	store := emptyStore(t)
@@ -85,8 +65,6 @@ func ownerStore(t *testing.T, statements ...string) *Store {
 	return store
 }
 
-// migrateChildrenWaitOwner is Migrate over the embedded migrations through this one alone
-// (Store.migrate), the set the release that ships it deploys, and answers how many it applied.
 func migrateChildrenWaitOwner(t *testing.T, store *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()
@@ -100,21 +78,10 @@ func migrateChildrenWaitOwner(t *testing.T, store *Store) (int, error) {
 	return store.migrate(context.Background(), all[:through])
 }
 
-// refusedByCheck says whether err is the refusal of the check named constraint.
 func refusedByCheck(err error, constraint string) bool {
 	return err != nil && strings.Contains(err.Error(), constraint)
 }
 
-// 20261209072212 names the owner of each wait on open children the store holds, the one task of its
-// issue's generation, finished tasks counted, and copies nothing of the wait: its start, task,
-// reason, moment and children stay as they stood. Its new check holds a wait whole, the owner among
-// it, lets a wait stand beside another phase, and holds awaiting_children to a wait. A wait whose
-// generation holds two tasks, or none, names no owner the store can prove: the migration stops,
-// naming the issue, and leaves the store as it stood, the column, the old check and the version
-// row among it. Each case runs on a store of its own.
-//
-// The fault it catches is an ambiguous wait given the first task as its owner rather than refused
-// (control 4(c)): the ambiguous case migrates.
 func TestTheChildrenWaitOwnerMigrationBackfillsOnlyAProvableOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("a provable owner", func(t *testing.T) {
@@ -173,18 +140,6 @@ func TestTheChildrenWaitOwnerMigrationBackfillsOnlyAProvableOwner(t *testing.T) 
 	}
 }
 
-// The way back of 20261209072212, the last paragraph of its header (migrations.WayBack), checks
-// every wait before it changes anything: each must stand in awaiting_children, as the release
-// before reads a wait, with its issue's generation holding exactly one task, finished tasks
-// counted, which is the wait's owner. A store that passes gets the check
-// 20261114232555_awaiting_children wrote back, word for word, loses the column and the version row,
-// and keeps every wait whole; run twice, the second run changes nothing; and the roll forward names
-// each owner again. A wait beside an active free sibling, and a wait of a plan of several tasks
-// whose free siblings already finished, stop the way back before it writes anything, naming the
-// issue, each case on a store of its own, so neither refusal can roll back the safe case.
-//
-// The fault it catches is a way back that runs over an unsafe wait, freezing the free sibling's
-// work or losing the owner (control 4(d)): the refusal cases change the store.
 func TestTheChildrenWaitOwnerMigrationWayBackRestoresTheOldShape(t *testing.T) {
 	t.Parallel()
 	t.Run("a safe way back and its roll forward", func(t *testing.T) {

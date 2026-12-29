@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,23 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// resultFloorVersion is the version of the migration this file tests, so the test can migrate
-// through everything but it whatever lands beside it.
 const resultFloorVersion = 20261208114023
 
-// resultFloorRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const resultFloorRelease = "the release that fences a closing report's earlier results by its Dispatch prefix"
 
-// 20261208114023 adds production_checks.result_floor at its default, 0 (unknown), on every check
-// the table holds, and the release before's upsert, which names none of it, still lands at 0 on a
-// check it inserts and leaves a floor this release wrote as it stands. The release before holds
-// every other migration, a later stamp among them, since stamps do not give release order: this
-// release's record store reads each of them. The record store reads the floor into its own field,
-// apart from relook_seq and generation, each held at a value of its own so a swap of two reads back
-// wrong. A negative floor is refused. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), drops the column and deletes the migration's version row, so the release
-// before's upsert still lands and the roll-forward adds the column again at 0 on every check.
 func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,13 +26,11 @@ func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, migration := range all {
-		if migration.Version == resultFloorVersion {
-			continue
-		}
-		if _, err := st.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s without the result-floor migration: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == resultFloorVersion
+	})
+	if _, err := st.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without the result-floor migration: %v", err)
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -57,7 +43,6 @@ func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 			values ($1, 'LEGION-208', 'LEGION', 'done', 'done', 1, 'done', 'A', 1)`, key)
 	}
 	opened := time.Date(2026, 12, 8, 6, 0, 0, 0, time.UTC)
-	// The release before's upsert names these columns and no other (record's PutProductionCheck).
 	const releaseBeforesUpsert = `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, last_wake_kind, last_wake_detail, last, relook_seq, generation, task)
 		values ($1, 'LEGION', 'LEGION-208', 'acme/widgets', 42, 'merge', $2::timestamptz, $2::timestamptz + interval '14 days',
@@ -87,7 +72,6 @@ func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `update production_checks set result_floor = -1 where issue = 'LEGION-209'`); err == nil {
 		t.Fatal("a negative result floor was stored, want the column's check to refuse it")
 	}
-	// This release's record store reads each of the three into its own field.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		check, err := record.NewStore().ProductionCheckAt(ctx, tx, "LEGION-208", opened)
 		if err != nil {

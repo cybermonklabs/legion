@@ -1,5 +1,3 @@
-// Package tools holds one adapter for each linter of the quality report: how it is installed,
-// which files or units it reads, the command it runs and how its output becomes findings.
 package tools
 
 import (
@@ -11,25 +9,18 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/legion/tools/quality/internal/process"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// output is what a finished command printed, and its exit status.
 type output struct {
 	Stdout, Stderr []byte
 	Exit           int
 }
 
-// command runs name with args in dir, with env added to this process's environment. A command
-// that exits with any status is a result; one that cannot start is an error. One that the context
-// ends is an error that wraps the error Run returned and names the command, its directory and the
-// last lines of its standard error and non-empty standard output (ended).
-//
-// The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
-// has not flushed to a pipe when a script exits, so a pipe can return an exact prefix of tsc's
-// file list or diagnostics with exit 0. A write to a regular file completes before it returns.
-func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
+func command(ctx context.Context, work run.Work, dir string, env []string, name string, args ...string) (output, error) {
 	stdout, err := os.CreateTemp("", "quality-stdout-*")
 	if err != nil {
 		return output{}, err
@@ -47,10 +38,14 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	trace := run.TraceCommand(ctx, work, dir)
 	err = cmd.Run()
-	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+	ctxErr := ctx.Err()
+	if ctxErr != nil && errors.Is(err, ctxErr) {
+		trace.End(commandEnd(cmd.Cmd, ctxErr))
 		return output{}, ended(cmd.Cmd, err, stdout, stderr)
 	}
+	trace.End(commandEnd(cmd.Cmd, nil))
 	var exitErr *exec.ExitError
 	exit := 0
 	switch {
@@ -70,8 +65,17 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	return out, nil
 }
 
-// ended wraps runErr and names the command, its directory and the last 20 lines available in each
-// output capture. Empty standard output adds no text to the error.
+func commandEnd(cmd *exec.Cmd, ctxErr error) run.CommandEnd {
+	end := run.CommandEnd{Started: cmd.Process != nil, Exit: -1, ContextErr: ctxErr}
+	if state := cmd.ProcessState; state != nil {
+		end.Exit = state.ExitCode()
+		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			end.Signal = int(status.Signal())
+		}
+	}
+	return end
+}
+
 func ended(cmd *exec.Cmd, runErr error, stdout, stderr *os.File) error {
 	if cmd.Process == nil {
 		return fmt.Errorf("%s in %s did not start: %w", cmd, cmd.Dir, runErr)
@@ -96,9 +100,6 @@ func ended(cmd *exec.Cmd, runErr error, stdout, stderr *os.File) error {
 	return fmt.Errorf("%w; the last lines of its standard output: %s", failure, tail)
 }
 
-// readCaptureTail applies lastLines to the capture at its size when read, for positive n.
-// It scans backward to find the suffix, with no byte cap on a line. ReadAt leaves the shared
-// file position unchanged: a surviving descendant can still write after the command ends.
 func readCaptureTail(f *os.File, n int) (string, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -142,7 +143,6 @@ func readCaptureTail(f *os.File, n int) (string, error) {
 	return lastLines(text, n), nil
 }
 
-// readCapture reads a capture file from its start.
 func readCapture(f *os.File) ([]byte, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -150,8 +150,6 @@ func readCapture(f *os.File) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-// removeCapture closes and removes a capture file; a failure to remove it changes no result, and
-// is logged.
 func removeCapture(f *os.File) {
 	if err := f.Close(); err != nil {
 		log.Printf("quality: close %s: %v", f.Name(), err)
@@ -161,8 +159,6 @@ func removeCapture(f *os.File) {
 	}
 }
 
-// lastLines returns the last n lines of text, without trailing newlines: the part of a tool's
-// output a failure names.
 func lastLines(text []byte, n int) string {
 	lines := strings.Split(strings.TrimRight(string(text), "\n"), "\n")
 	if len(lines) > n {
@@ -171,15 +167,11 @@ func lastLines(text []byte, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// onPath reports whether a program named name is on PATH.
 func onPath(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
 }
 
-// DockerMount is the value of `docker run --mount` that binds the host directory src at dst. Where
-// `-v src:dst` splits src at its first colon, --mount reads named CSV fields, so a path holding a
-// colon binds as written and one holding a comma or a quote is quoted, its quotes doubled.
 func DockerMount(src, dst string) string {
 	return "type=bind," + csvField("src="+src) + "," + csvField("dst="+dst)
 }

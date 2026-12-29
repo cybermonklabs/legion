@@ -25,21 +25,11 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// commentBodyAnswer is a 200 of GET /api/v2/comments/{id}/body, its ETag and the revision that
-// tag names. It holds the answer to what the comment's body and its block index decide: the
-// members id, body, indexed and blocks and no other, each block's id, from, to and text and no
-// other - no embedding, graph node, ref or changed time - and each block's text the body's from
-// to to, in UTF-16 code units; and the ETag to the answer's own strong tag,
-// "<revision>-<digest>", the revision it was read at and the SHA-256 of what it answers
-// (commentBodyV2.etag), so the tag covers every member of the body the answer holds.
 func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
 	return commentBodyAnswerFor(t, step, response, false)
 }
 
-// commentBodyWriteAnswer is a 200 of PUT /api/v2/comments/{id}/body, read as commentBodyAnswer
-// reads a GET, with one more member: the write's recipients, which every write whose answer is an
-// object carries (write_recipients). The ETag covers the body's members alone, as a GET's does.
 func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
 	return commentBodyAnswerFor(t, step, response, true)
@@ -83,8 +73,6 @@ func commentBodyAnswerFor(t *testing.T, step string, response *httptest.Response
 	return answer, etag, revision
 }
 
-// describeBodyBlocks reads a comment body answer's blocks as one line: each block as
-// <id>:<from>-<to>:<text>.
 func describeBodyBlocks(blocks []commentBodyBlockV2) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -93,7 +81,6 @@ func describeBodyBlocks(blocks []commentBodyBlockV2) string {
 	return strings.Join(parts, " | ")
 }
 
-// commentBodyRead is GET /api/v2/comments/{id}/body as alice, and the ETag it carries.
 func commentBodyRead(t *testing.T, handler http.Handler, id string) (commentBodyV2, string) {
 	t.Helper()
 	target := "/api/v2/comments/" + id + "/body"
@@ -101,8 +88,6 @@ func commentBodyRead(t *testing.T, handler http.Handler, id string) (commentBody
 	return answer, etag
 }
 
-// commentBodyGet is GET /api/v2/comments/{id}/body as alice, naming ifNoneMatch in If-None-Match
-// where it is not empty, and under gzip where gzip is true.
 func commentBodyGet(t *testing.T, handler http.Handler, id, ifNoneMatch string, gzip bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, "/api/v2/comments/"+id+"/body", nil, "alice")
@@ -117,9 +102,6 @@ func commentBodyGet(t *testing.T, handler http.Handler, id, ifNoneMatch string, 
 	return response
 }
 
-// commentBodyPutRequest is PUT /api/v2/comments/{id}/body as login with input, one If-Match line
-// for each of ifMatch, none where it is empty. A test that serves on a goroutine of its own builds
-// it here, on the test's goroutine.
 func commentBodyPutRequest(t *testing.T, id, login string, ifMatch []string, input map[string]any) *http.Request {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPut, "/api/v2/comments/"+id+"/body", input, login)
@@ -129,7 +111,6 @@ func commentBodyPutRequest(t *testing.T, id, login string, ifMatch []string, inp
 	return request
 }
 
-// putCommentBody serves commentBodyPutRequest as alice.
 func putCommentBody(t *testing.T, handler http.Handler, id string, ifMatch []string, input map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -137,7 +118,6 @@ func putCommentBody(t *testing.T, handler http.Handler, id string, ifMatch []str
 	return response
 }
 
-// requireBodyRefusal fails unless response is code at its /api/v2 status, and answers its message.
 func requireBodyRefusal(t *testing.T, step string, response *httptest.ResponseRecorder, code apicode.Code) string {
 	t.Helper()
 	got, text := refusalOf(t, response)
@@ -147,9 +127,6 @@ func requireBodyRefusal(t *testing.T, step string, response *httptest.ResponseRe
 	return text
 }
 
-// commentBodyState is what a PUT of a comment's body that writes nothing leaves as it found it,
-// as one line: the body and edited_at the comment's read gives, its blocks and revision, the
-// bodies its history keeps, and the comment.edited events of its issue's log.
 func commentBodyState(t *testing.T, handler http.Handler, database *store.Store, issueKey, id string) string {
 	t.Helper()
 	stored := readThreadComment(t, handler, id)
@@ -169,12 +146,6 @@ func commentBodyState(t *testing.T, handler http.Handler, database *store.Store,
 		stored.Body, deref(stored.EditedAt), layout, revision, replaced, edits)
 }
 
-// A save at the ETag its editor read is written, and the ids the editor carried stand where it
-// sent them: a reworded block moved to the end keeps its id, where ids that followed the text
-// would mint a new one for it, so a link to that block reads the block's new words. The read
-// answers the body and its blocks at their offsets under a strong ETag of that answer at the
-// comment's revision; the save answers the body it wrote under the ETag of the next revision's
-// answer, as the read after it does.
 func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -190,9 +161,8 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	if beta := read.Blocks[1]; beta != (commentBodyBlockV2{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
 		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]commentBodyBlockV2{beta}))
 	}
-	// The link to b2, as the comment's read with its blocks names it.
 	withBlocks := decodeBody[struct {
-		Blocks *model.ItemBlocks `json:"blocks"`
+		Blocks *displaymodel.ItemBlocks `json:"blocks"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice"))
 	if withBlocks.Blocks == nil || len(withBlocks.Blocks.Blocks) != 3 || withBlocks.Blocks.Blocks[1].ID != "b2" || withBlocks.Blocks.Blocks[1].Ref == "" {
 		t.Fatalf("the comment's read with its blocks names no ref of b2: %+v", withBlocks.Blocks)
@@ -228,11 +198,6 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	}
 }
 
-// The body's read is its own validator, under a strong tag of its answer, one for every content
-// coding: two reads of one answer send the same bytes under the same tag, plain and under gzip,
-// and a read whose If-None-Match names the tag, strong or weak (RFC 9110 13.1.2), is answered 304
-// with no body under that tag. Once a save changes the body, a read naming the old tag is
-// answered 200 with the new body under the new one.
 func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -271,12 +236,6 @@ func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	}
 }
 
-// An editor reads the body at one ETag, and another save - the author's other tab - changes the
-// comment before the editor saves. The editor's save at the ETag it read is refused 409
-// PRECONDITION_FAILED, naming the ETag the body holds now, with blocks carried or without, and so
-// is one whose If-Match is the current ETag written weak, which names no body. None writes
-// anything: the body, edited_at, blocks and revision, the history and the issue's log stand as
-// the other save left them.
 func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -316,8 +275,6 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-// indexOwedComment indexes comment id, owed its block index (oweCommentIndex), as the block-index
-// reconciliation indexes each item it finds owed (refs.IndexOwedItemBlocks).
 func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
@@ -326,14 +283,6 @@ func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// The body's ETag covers its block index, which moves while the revision stands. rebuild-refs
-// marks a comment owed its block index without moving its revision (refs.RebuildAll), and while
-// the comment is owed the read answers indexed false with no blocks; the reconciliation's index of
-// the body, which has not changed, keeps the revision and gives the blocks back
-// (refs.IndexOwedItemBlocks). So the owed read and the indexed read of one body at one revision
-// answer two tags. While the comment is owed, a read naming the owed tag is answered 304; once the
-// index runs, it is answered 200 with the blocks under the indexed read's tag, never 304, which
-// would leave the editor with no block ids to carry.
 func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -355,8 +304,6 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	if owedETag == indexedETag {
 		t.Fatalf("the read while owed answers ETag %s, the indexed read's, though it holds no block ids", owedETag)
 	}
-	// The control: while the comment is owed, the owed tag is the one the read gives, so the 200
-	// below is the index's doing and not a tag that never matched.
 	if response := commentBodyGet(t, handler, comment.ID, owedETag, false); response.Code != http.StatusNotModified {
 		t.Fatalf("the read naming %s while the comment is owed: status=%d body=%s, want 304", owedETag, response.Code, response.Body.String())
 	}
@@ -378,13 +325,6 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	}
 }
 
-// An editor that opened a comment while it was owed its block index read no block ids, under that
-// answer's ETag. The reconciliation then indexes the body, which has not changed, so the revision
-// stands and the blocks come back (refs.IndexOwedItemBlocks). The editor's save at the ETag it
-// read carries no ids, and its blocks would take ids by their text, so a link to a block it
-// reworded could move: it is refused 409 PRECONDITION_FAILED, naming the ETag the body holds now,
-// and writes nothing - the body, edited_at, blocks and revision, the history and the issue's log
-// stand as the index left them.
 func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -418,9 +358,6 @@ func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing
 	}
 }
 
-// A save that names no ETag to hold it to - no If-Match, an empty one, or *, which any body
-// matches - is refused 400 PRECONDITION_REQUIRED and writes nothing, so no client of this route
-// writes over a body it did not read.
 func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -444,12 +381,6 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-// Two saves made at one ETag - two tabs of the author saving at once - are not both written. The
-// test holds the comment's owner lock until both saves wait on it, so whichever takes it first,
-// neither has read the comment's body since the other's write. The save reads the body and its
-// ETag after it takes that lock, so the one that takes it second reads the body the first one
-// wrote and is refused 409 PRECONDITION_FAILED, and the comment reads the first one's body, with
-// one replaced body in its history and one comment.edited.
 func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -518,26 +449,13 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	}
 }
 
-// Each read an editor takes the body and its revision from answers both from one snapshot: GET
-// /api/v2/comments/{id}/body, and GET /api/v2/comments/{id}?include=blocks. The test holds a save
-// open across the read: a transaction that takes the comment's owner lock, as every writer of a
-// comment does, locks comment_block_state, and writes what an edit writes of the body - the row at
-// the new body, edited now, and the block index of that body (refs.IndexItem), which moves the
-// revision. The read is sent while the save is open and waits on the lock at its blocks statement,
-// and the save commits while it waits (lockwaittest), so no clock decides where the save falls.
-// Read on two snapshots, the answer paired the body from before the save with the revision the
-// save wrote, and a save at that revision was taken over the saved body its editor never read.
-// Read on one, the answer is the comment as a read before the save answers it, and the editor's
-// save at the ETag GET /api/v2/comments/{id}/body answered for that comment is refused 409
-// PRECONDITION_FAILED, the saved body standing.
 func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A read beside a save", "before")
 	for _, row := range []struct {
-		name   string
-		target func(id string) string
-		// describe is one answer of the read as one line, with the revision it gives.
+		name     string
+		target   func(id string) string
 		describe func(t *testing.T, step string, response *httptest.ResponseRecorder) (string, int)
 	}{
 		{
@@ -559,9 +477,9 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 					t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 				}
 				read := decodeBody[struct {
-					Body     string            `json:"body"`
-					EditedAt *string           `json:"edited_at"`
-					Blocks   *model.ItemBlocks `json:"blocks"`
+					Body     string                   `json:"body"`
+					EditedAt *string                  `json:"edited_at"`
+					Blocks   *displaymodel.ItemBlocks `json:"blocks"`
 				}](t, response)
 				if read.Blocks == nil || read.Blocks.Revision == nil {
 					t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())
@@ -577,7 +495,6 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 			comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words.\n\nThe second words."}, "alice")
 			path := row.target(comment.ID)
 			before, _ := row.describe(t, "the read before the save", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
-			// The ETag of the comment as that read found it, which an editor that read it holds.
 			_, held := commentBodyRead(t, handler, comment.ID)
 
 			ctx := context.Background()
@@ -646,12 +563,6 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 	}
 }
 
-// PATCH /api/v1/comments/{id} and PATCH /api/v2/comments/{id} keep the answer the clients already
-// deployed rely on: no ETag guards them. At the comment's current base_revision the carried ids
-// stand; at a base_revision another save moved past, the edit is still written, its carried list
-// unchecked - it names an id the comment never had - and the ids follow the text; an edit with no
-// base_revision is written; blocks without base_revision are 400 INVALID_COMMENT. Each written
-// edit answers the comment, with no ETag.
 func TestCommentBodyLeavesBothPATCHRoutesAsTheyWere(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -695,9 +606,6 @@ func TestCommentBodyLeavesBothPATCHRoutesAsTheyWere(t *testing.T) {
 	}
 }
 
-// A PUT of the body the comment stores, with no blocks or with its current blocks where they
-// start, is the no-op of a /api/v2 PUT: it answers the body under the ETag it holds and writes
-// nothing - no edited_at, no history, no comment.edited, no revision.
 func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -724,9 +632,6 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 	}
 }
 
-// The body's write keeps the edit's rules: a caller who is not the author is 403 NOT_AUTHOR and a
-// deleted comment is 409 POST_DELETED, each at the ETag the body holds and writing nothing, and
-// the read of a deleted comment's body gives no part of the deleted text.
 func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

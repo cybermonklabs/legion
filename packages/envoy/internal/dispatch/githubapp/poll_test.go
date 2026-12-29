@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pollRequest is one request the conditional reads sent, as the stand-in GitHub saw it: sent
-// says whether an If-None-Match header was there at all, which is not the same as an empty one.
 type pollRequest struct {
 	method      string
 	path        string
@@ -25,8 +24,6 @@ type pollRequest struct {
 	sent        bool
 }
 
-// pollGitHub is a GitHub API stand-in that records every request the conditional reads send and
-// answers each from the handler the test gave it.
 type pollGitHub struct {
 	mu       sync.Mutex
 	requests []pollRequest
@@ -52,7 +49,6 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	return client, fake
 }
 
-// last is the request GitHub was sent most recently.
 func (f *pollGitHub) last(t *testing.T) pollRequest {
 	t.Helper()
 	f.mu.Lock()
@@ -63,8 +59,6 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-// checkObjects is a page of check objects as GitHub answers it, under the key its endpoint
-// carries them under.
 func checkObjects(field string, objects []map[string]any) string {
 	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
 	if err != nil {
@@ -73,7 +67,6 @@ func checkObjects(field string, objects []map[string]any) string {
 	return string(body)
 }
 
-// manyObjects is a page of exactly n check objects, enough of each for the page to be decoded.
 func manyObjects(n int) []map[string]any {
 	objects := make([]map[string]any, n)
 	for i := range objects {
@@ -82,9 +75,19 @@ func manyObjects(n int) []map[string]any {
 	return objects
 }
 
-// A conditional read sends the caller's ETag as If-None-Match and hands GitHub's 304 back as
-// that status, with no body and no error; the same read with no ETag sends no such header, so
-// GitHub answers the whole thing.
+func commitStatusPage(n, describe int) string {
+	statuses := make([]map[string]any, n)
+	for i := range statuses {
+		statuses[i] = map[string]any{"id": i + 1, "context": "ci/check-" + strconv.Itoa(i+1), "state": "success",
+			"description": strings.Repeat("y", describe)}
+	}
+	body, err := json.Marshal(statuses)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
 func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"v1"`)
@@ -119,11 +122,10 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
-// The listing asks for all attempts (not just GitHub's default latest) and
-// reads typed runs unconditionally. The raw read above still supports ETags.
 func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
 			{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
 			{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
 		}))
@@ -142,8 +144,9 @@ func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
 }
 
 func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
 	})
 	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
 	if err != nil {
@@ -157,8 +160,9 @@ func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
 }
 
 func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
+		_, _ = fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
 			{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
 		}))
 	})
@@ -175,11 +179,10 @@ func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
 	}
 }
 
-// CommitStatuses reads the statuses, not the combined state. It reads
-// unconditionally and preserves the repository refusal and missing-key errors.
 func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
+		_, _ = fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
 			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},`+
 			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`)
 	})
@@ -200,7 +203,7 @@ func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 		})
 		if _, err := refusing.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil); !errors.Is(err, ErrRepositoryUnreadable) {
 			t.Fatalf("a status read GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
@@ -213,43 +216,70 @@ func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
 	}
 }
 
-// The polled reads are bounded by PollResponseLimit, not by responseLimit: an answer past it is
-// the typed error, never a partial page.
+func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
+			{"id": 48668131083, "name": "Pull request", "check_suite_id": 131569176232, "event": "pull_request", "status": "completed",
+				"conclusion": "success", "head_sha": "c0ffee", "path": ".github/workflows/pull-request.yaml", "run_attempt": 1,
+				"run_number": 562, "run_started_at": "2026-12-11T05:00:00Z", "workflow_id": 159038},
+			{"id": 48668178799, "name": "Run required jobs", "check_suite_id": 131569297724, "event": "workflow_dispatch", "status": "in_progress",
+				"conclusion": nil, "head_sha": "c0ffee", "path": ".github/workflows/run-required-jobs.yaml", "run_attempt": 2,
+				"run_number": 77, "run_started_at": "2026-12-11T06:30:00Z", "workflow_id": 159040},
+		}))
+	})
+
+	runs, err := client.HeadWorkflowRuns(t.Context(), "installation-token", "acme", "widgets", "c0ffee", 10, nil)
+	if err != nil {
+		t.Fatalf("HeadWorkflowRuns: %v", err)
+	}
+	sent := fake.last(t)
+	if sent.method != http.MethodGet || sent.path != "/repos/acme/widgets/actions/runs" || sent.query != "head_sha=c0ffee&page=1&per_page=100" || sent.sent {
+		t.Fatalf("HeadWorkflowRuns request = %+v, want GET of the repository's runs at head c0ffee, 100 a page, page 1 and no ETag", sent)
+	}
+	want := []HeadWorkflowRun{
+		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z"},
+		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z"},
+	}
+	if !slices.Equal(runs, want) {
+		t.Fatalf("HeadWorkflowRuns = %+v, want %+v", runs, want)
+	}
+
+	refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	})
+	if _, err := refusing.HeadWorkflowRuns(t.Context(), "installation-token", "acme", "widgets", "c0ffee", 10, nil); !errors.Is(err, ErrRepositoryUnreadable) {
+		t.Fatalf("a listing GitHub answered 403: %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
 func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, strings.Repeat("x", PollResponseLimit+1))
 	})
 
-	_, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	_, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != PollResponseLimit {
-		t.Fatalf("a check-runs answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
+		t.Fatalf("a status list answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
 	}
 }
 
-// An answer of a megabyte, which responseLimit would refuse, is read whole: a head with many
-// check runs is what this bound exists for.
 func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
-	objects := manyObjects(10)
-	for _, run := range objects {
-		run["output"] = map[string]any{"text": strings.Repeat("y", 1<<17)}
-	}
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", objects))
+		fmt.Fprint(w, commitStatusPage(10, 1<<17))
 	})
 
-	runs, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	statuses, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	if err != nil {
-		t.Fatalf("CommitCheckRuns of a commit with large outputs: %v", err)
+		t.Fatalf("the status list of a commit with long statuses: %v", err)
 	}
-	if len(runs) != len(objects) {
-		t.Fatalf("read %d runs, want %d", len(runs), len(objects))
+	if len(statuses) != 10 {
+		t.Fatalf("read %d statuses, want 10", len(statuses))
 	}
 }
 
-// A rate limit GitHub answers one of these reads with is the typed *RateLimitError, and is
-// recorded under the token's installation in the limits every process shares, so no process asks
-// GitHub again inside it.
 func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
@@ -260,12 +290,12 @@ func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}
-	fake.limit("/repos/acme/web/commits/c0ffee/check-runs")
+	fake.limit("/repos/acme/web/commits/c0ffee/statuses")
 
-	_, err = client.CommitCheckRuns(ctx, token, "acme", "web", "c0ffee", 100, nil)
+	_, _, err = client.CommitStatusList(ctx, token, "acme", "web", "c0ffee", nil, 10, nil)
 	var limited *RateLimitError
 	if !errors.As(err, &limited) {
-		t.Fatalf("a rate-limited check-runs read: %v, want a *RateLimitError", err)
+		t.Fatalf("a rate-limited status list read: %v, want a *RateLimitError", err)
 	}
 	if limited.Held || limited.Status != http.StatusForbidden {
 		t.Fatalf("the limit = %+v, want GitHub's own 403, not one held before the request", limited)
@@ -279,8 +309,6 @@ func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	}
 }
 
-// A call's shared rate-limit scope is its installation's when this client minted the token, and
-// none when it did not: nothing then says whose budget the call spends.
 func TestInstallationScopeNamesTheInstallationATokenWasMintedFor(t *testing.T) {
 	if got := InstallationScope(7); got != "installation:7" {
 		t.Fatalf("InstallationScope(7) = %q, want %q", got, "installation:7")

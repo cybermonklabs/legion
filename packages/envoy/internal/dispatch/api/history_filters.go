@@ -9,23 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// myHistoryQuery is the v1 answer and direct-review query. It is separate from
-// myAnswersQuery: the person's nodes read still takes only a page.
 type myHistoryQuery struct {
-	// Limit is the page size, 1 to 200, default 50.
-	Limit int `query:"limit"`
-	// Offset is where the page starts.
-	Offset int `query:"offset"`
-	// Project is a repeatable project key; any named project matches.
-	Project []string `query:"project"`
-	// Root is an issue key; that issue and its descendants match, including their documents.
-	Root string `query:"root"`
-	// ThroughToken is yes for an agent act, no for the person directly, or a recorded token name.
-	ThroughToken string `query:"through_token"`
-	// Since is an inclusive RFC 3339 lower bound on the recorded write's time.
-	Since string `query:"since"`
-	// Until is an inclusive RFC 3339 upper bound on the recorded write's time.
-	Until string `query:"until"`
+	Limit        int      `query:"limit"`
+	Offset       int      `query:"offset"`
+	Project      []string `query:"project"`
+	Root         string   `query:"root"`
+	ThroughToken string   `query:"through_token"`
+	Since        string   `query:"since"`
+	Until        string   `query:"until"`
 }
 
 type historyFilters struct {
@@ -63,8 +54,6 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	return filters, nil
 }
 
-// historyWhere binds values, never SQL supplied by a caller. The expressions are
-// the columns of the two history statements; filtering precedes counting/paging.
 func (filters historyFilters) where(args *[]any, project, issue, act, at string) string {
 	var predicates []string
 	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
@@ -86,8 +75,6 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 	default:
 		predicates = append(predicates, act+"->>'token_name' = "+bind(filters.token))
 	}
-	// Postgres stores microseconds. Round an inclusive lower bound up and an
-	// upper bound down, rather than let the driver truncate a lower bound.
 	if filters.since != nil {
 		lower := filters.since.Truncate(time.Microsecond)
 		if lower.Before(*filters.since) {
@@ -104,8 +91,6 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 	return " and " + strings.Join(predicates, " and ")
 }
 
-// historyRoot reads the authoritative parent links, not Legion's eventual facts.
-// It is a select-list expression: only rows of the returned page need this walk.
 func historyRoot(issue string) string {
 	return `(with recursive ancestors as (
   select key, parent_key from issues where key = ` + issue + `

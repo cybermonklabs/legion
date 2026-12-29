@@ -11,13 +11,15 @@ package legion
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
@@ -150,20 +152,36 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 	if err != nil || read == nil {
 		return result, err
 	}
-	if blocked, err := in.startBlocked(ctx, read.reason); err != nil || blocked {
-		if blocked && attempt.cursor.heldBy(attempt.seq) {
-			err = owe(ctx, in.pool, attempt.message.Project, readAnswer{release: true}, attempt.seq)
-		}
+	blocked, err := in.startBlocked(ctx, read.reason)
+	if err != nil {
 		return outcomeEarlierBuild, err
 	}
-	return in.makeRead(ctx, attempt, *read)
+	if !blocked {
+		return in.makeRead(ctx, attempt, *read)
+	}
+	if !attempt.cursor.heldBy(attempt.seq) {
+		return outcomeEarlierBuild, nil
+	}
+	project := attempt.message.Project
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	if err != nil {
+		return outcomeEarlierBuild, fmt.Errorf("open the release of the whole read %s owes: %w", project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := owe(ctx, tx, project, readAnswer{release: true}, attempt.seq); err != nil {
+		return outcomeEarlierBuild, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return outcomeEarlierBuild, fmt.Errorf("commit the release of the whole read %s owes: %w", project, err)
+	}
+	return outcomeEarlierBuild, nil
 }
 
 // readRefused is the whole read a message the database refused for good calls for
 // (ReadReasonRefused): the read's rows then hold the daemon's state, the refused message's events
 // among it, since the daemon commits each event before it publishes it. The read rule decides it as
 // it decides every read a message calls for (answerRead), and what the rule owes is recorded
-// through the pool, since no batch is open. A read that is due is made (makeRead), and readRefused
+// under the fence, since no batch is open. A read that is due is made (makeRead), and readRefused
 // then decides again on the cursor the read left, the message calling for no read of its own once
 // one was made for it (ownRead). A read that is not due is recorded owed, and once that is written
 // the message goes back to the stream where it holds the owed read, and is acknowledged otherwise
@@ -172,8 +190,8 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // finishes the message unapplied (cursor.finishesUnapplied); a holder of a store the cursor drops
 // calls for no reason (cursor.drops). Nothing is read either where the database refuses for good
 // the read's record as well, the record of the owed read, or the project's position itself (a key
-// it does not take): the message is acknowledged all the same. Any other failure of the database
-// is tried again in place, as every database step is.
+// it does not take): the message is acknowledged all the same. A fence refusal ends the handling
+// and returns the message to the stream. Any other database failure is retried in place.
 func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	setting, current, found, err := in.position(ctx, attempt.message.Project)
 	finishes, dropped := current.finishesUnapplied(attempt.message, setting.StateURL, attempt.seq)
@@ -187,7 +205,12 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	if dropped {
 		attempt.reason = ""
 	}
-	answer, err := in.answerRead(ctx, in.pool, attempt, current, attempt.reason)
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	if err != nil {
+		return outcomeDone, fmt.Errorf("open the transaction of the whole read %s owes: %w", setting.Project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	answer, err := in.answerRead(ctx, tx, attempt, current, attempt.reason)
 	if err != nil {
 		if refusedForGood(err) != nil {
 			err = nil
@@ -195,8 +218,14 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 		return outcomeDone, err
 	}
 	if !answer.read {
+		if err := tx.Commit(ctx); err != nil {
+			return outcomeDone, fmt.Errorf("commit the whole read %s owes: %w", setting.Project, err)
+		}
 		attempt.answered(answer)
 		return outcomeDone, nil
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		return outcomeDone, fmt.Errorf("end the transaction before the whole read of %s: %w", setting.Project, err)
 	}
 	result, err := in.makeRead(ctx, attempt, answer.of(setting))
 	if refusedForGood(err) != nil {
@@ -210,9 +239,9 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 // integrity constraint violation. nil for every other error, a lost connection, a lock timeout
 // or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
-	var refusal *pgconn.PgError
-	if errors.As(err, &refusal) && (strings.HasPrefix(refusal.Code, "22") || strings.HasPrefix(refusal.Code, "23")) {
-		return refusal
+	s := store.ReadSQLState(err)
+	if s.DataException() || s.IntegrityConstraintViolation() {
+		return s.PgError()
 	}
 	return nil
 }
@@ -221,7 +250,7 @@ func refusedForGood(err error) *pgconn.PgError {
 // attempt's message calls for, and answers what the rule decides. A read made now for a message of
 // another store carries that message's store (readAnswer.store). Where the rule makes no read now,
 // answerRead first records what the rule owes (owe) through db: the batch's transaction
-// (applyBatch), or the pool (readRefused). The caller sets the message's answer from it afterwards
+// (applyBatch), or one of its own (readRefused). The caller sets the message's answer from it after
 // (messageAttempt.answered).
 func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAttempt, current cursor, reason string) (readAnswer, error) {
 	answer := current.readFor(reason, in.clock.Now(), attempt.seq, attempt.readMade, nil)
@@ -330,11 +359,12 @@ func ownRead(reason string, readMade bool) string {
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
 // own (judge) and is never applied (cursor.drops).
-// Where the rule makes a read now, the batch writes nothing and answers that read: the caller makes
-// it outside the transaction (makeRead) and tries again. Otherwise the transaction records what the
-// rule owes (answerRead, owe), and the message comes to judge's outcome: it is acknowledged once
-// its batch commits, or goes back to the stream where it holds the owed read, which is set once the
-// commit succeeds (messageAttempt.answered). A message judge leaves unapplied writes nothing else
+// A new boot can change which generations the daemon reports without changing its schema. Its
+// old generation observations cannot authorize a dependent while the whole read is outstanding.
+// Where the rule makes a read now, it runs outside the transaction (makeRead), then the batch is
+// tried again. Otherwise the transaction records any owed read (answerRead, owe). Once it
+// commits, the message is acknowledged or goes back to the stream if it holds that read
+// (messageAttempt.answered). A message judge leaves unapplied writes nothing else
 // (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one whose
 // project has no setting (outcomeDropped), one at or below the position, or one with more of its
 // transaction to come, which is held (holdPart).
@@ -348,7 +378,7 @@ func ownRead(reason string, readMade bool) string {
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
-	tx, err := in.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return outcomeDone, nil, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
@@ -375,11 +405,28 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		in.callRead(project, current)
 		return result, nil, nil
 	}
+	var refreshGenerations bool
+	if !attempt.readMade && (result == outcomeDone || result == outcomeUnfollowed) &&
+		(current.run == nil || *current.run != message.Run) && message.boots() {
+		refreshGenerations, err = clearBootGenerations(ctx, tx, project, message.At)
+		if err != nil {
+			return outcomeDone, nil, err
+		}
+		if refreshGenerations && reason == "" {
+			reason = ReadReasonBoot
+			attempt.reason = reason
+		}
+	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
 	if answer.read {
+		if refreshGenerations {
+			if err := tx.Commit(ctx); err != nil {
+				return outcomeDone, nil, fmt.Errorf("commit the generation reset of %s: %w", project, err)
+			}
+		}
 		read := answer.of(Settings{Project: project, StateURL: stateURL})
 		return outcomeDone, &read, nil
 	}

@@ -70,6 +70,13 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 			fmt.Fprint(w, metricsText)
 		case strings.HasPrefix(r.URL.Path, "/other/"):
 			fmt.Fprint(w, "go_goroutines 3\n")
+		case strings.HasPrefix(r.URL.Path, "/cut/"):
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("cut response: %v", err)
+				return
+			}
+			_ = conn.Close()
 		default:
 			http.NotFound(w, r)
 		}
@@ -78,7 +85,7 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || len(m) != 7 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
 	}
-	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", "http://127.0.0.1:1"} {
+	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", srv.URL + "/cut"} {
 		if _, err := scrapeMetrics(base); err == nil {
 			t.Errorf("scrapeMetrics(%s) found no dispatch series and no error", base)
 		}

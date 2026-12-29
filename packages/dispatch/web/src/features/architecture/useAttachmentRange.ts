@@ -16,13 +16,6 @@ function isMeasurable(rect: DOMRectReadOnly): boolean {
   );
 }
 
-/**
- * Holds the list's measured room from just before an accepted unsolicited row removal that owes
- * no focus landing, so the removal clamps no scroll (point 6 of "Layout", `web/src/AGENTS.md`,
- * under the no-scroll rule of `components/focus-place.ts`). It measures the natural-height child
- * without clearing the floor, and releases the room once every current offset stays in range
- * without it, by `useFootInset`'s `standsInRoom` arithmetic.
- */
 export function useAttachmentRange(list: string) {
   const { key: entry } = useHistoryEntry();
   const live = useRef<AttachmentRange | null>(null);
@@ -46,8 +39,6 @@ export function useAttachmentRange(list: string) {
       const floor = new HeldFloor({
         watchedElements: (box) => {
           const next = new Set<Element>([content]);
-          // A sibling's growth can make room unnecessary even inside a fixed-height scroller.
-          // Watch the blocks along the list's ancestry, not the whole page's descendants.
           for (let parent = box.parentElement; parent !== null; parent = parent.parentElement) {
             next.add(parent);
             for (const child of parent.children) next.add(child);
@@ -60,7 +51,6 @@ export function useAttachmentRange(list: string) {
           records.some((record) => {
             if (record.type !== "childList" || !(record.target instanceof Element)) return false;
             if (record.target !== box && record.target.contains(box)) return true;
-            // A former parent no longer contains a removed or reparented box.
             for (const removed of record.removedNodes) {
               if (removed.contains(box)) return true;
             }
@@ -115,7 +105,6 @@ export function useAttachmentRange(list: string) {
   });
   const retain = useCallback(() => {
     const range = live.current;
-    // A write can finish after navigation reused this ListSection for another list or entry.
     if (range?.entry === entry && range.list === list) range.retain();
   }, [entry, list]);
   return { ref, retain };

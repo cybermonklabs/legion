@@ -13,13 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child carried in reviewing out of its finished tree (readmit's orphan carry) becomes the root
-// of a tree of its own at a new generation, and the carry clears no generation. The assignment the
-// old tree's architect recorded for its reviewer is of the generation it was written at, so the new
-// tree's reviewer, whose architect never assigned it, reads none. The control carries a child with
-// no assignment, which reads none either, so the case's answer comes from the assignment.
 func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 	t.Parallel()
 	for _, withAssignment := range []bool{false, true} {
@@ -28,9 +24,9 @@ func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
+			until := fixedNow.Add(-time.Minute)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := context.Background(), record.NewStore()

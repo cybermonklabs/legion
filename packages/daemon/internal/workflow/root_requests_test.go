@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// readmitRoot leaves key done and writes its re-admission as admit's readmit writes it: the next
-// generation at admitted with the status todo, its linger and hold cleared, and the facts of its
-// tree's generation cleared (Engine.ClearTreeGeneration), its design gates among them.
 func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	leaveAs(t, pool, engine, key, "done")
@@ -32,7 +29,6 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	})
 }
 
-// gateRows is the number of design gates key records.
 func gateRows(t *testing.T, pool *pgxpool.Pool, key string) int {
 	t.Helper()
 	var rows int
@@ -42,18 +38,11 @@ func gateRows(t *testing.T, pool *pgxpool.Pool, key string) int {
 	return rows
 }
 
-// close_root and register_gate are the tree root's architect's requests on its root: each route
-// judges the architect and reads the root before the fact lock (api's rootArchitectOf), and the
-// root can leave and be admitted again at its next generation before the fact applies. The fact
-// judges the generation its route read again (Engine.Apply): a close or a registration of the run
-// that is over is refused, unspent, and closes or registers nothing of the run that stands. Each
-// control is the same request with no re-admission between, and it acts.
 func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, request := range []struct {
-		name string
-		fact func(by claim.Token, read record.Issue) intake.Fact
-		// acted says whether the request did its work on the root that stands.
+		name  string
+		fact  func(by claim.Token, read record.Issue) intake.Fact
 		acted func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) bool
 	}{
 		{"close_root", func(by claim.Token, read record.Issue) intake.Fact {

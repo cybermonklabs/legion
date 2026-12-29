@@ -14,8 +14,9 @@ import (
 // other tag; --judge none and --guidance none each remove their tag, as every other none removes
 // its own, and a removal beside another change is refused before anything is written, since it is
 // a retag of its own.
+//
+//nolint:paralleltest // t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its create changes the process's signal handling and sets onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
-	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its create changes the process's signal handling and sets onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
 		if _, stderr, code := runSecretOn(t, store.stores(), "create", "JUDGED_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "900", "--guidance", "grant k14-grant"); code != 0 {
@@ -66,7 +67,7 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 				args   []string
 				flag   string
 				reason string
-				quoted string // a value the refusal must not print
+				quoted string
 			}{
 				{[]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "1800"}, "--judge", policy.ReasonJudgeOutOfRange, "1800"},
 				{[]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "0"}, "--judge", policy.ReasonJudgeOutOfRange, ""},

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// The bound refuses a directory that holds a spec file of notes.MaxFileSize + 1 bytes before any
-// file is parsed, as the importer refuses the set: the file beside it is YAML that yaml.v3 does not
-// read, and no subcommand names that problem. tree prints the bound's one refusal and a count line
-// of no node, exit 1; changes, checks and print print the refusal alone, exit 2, and print writes
-// nothing.
 func TestTheBoundRefusesTheTreeBeforeAnyFileIsParsed(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

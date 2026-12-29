@@ -6,15 +6,8 @@ import (
 	"time"
 )
 
-// pullRequestHeadsOpenUnreadVersion is the migration that leaves every open pull request's head
-// row unread once, so the delivery reconcile, which from its release reads an open row only while
-// it is unread, reads each open row once more (delivery.ListStalePullRequestHeads).
 const pullRequestHeadsOpenUnreadVersion = 20261129203708
 
-// TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread: after the
-// migration every open row is unread, an open row that was unread stays so, and a merged or a
-// closed row keeps the time its read stamped, so the merged arm offers no merged row it did not
-// offer before and no closed row is read at all.
 func TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

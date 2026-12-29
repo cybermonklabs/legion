@@ -6,21 +6,28 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
+func sessionCookie(t *testing.T, setCookie string) *http.Cookie {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(setCookie)
+	if err != nil || cookie.Name != "dsession" {
+		t.Fatalf("Set-Cookie = %q, %v; want dsession", setCookie, err)
+	}
+	return cookie
+}
+
 func cookieValue(t *testing.T, setCookie string) string {
 	t.Helper()
-	parts := strings.SplitN(setCookie, ";", 2)
-	if !strings.HasPrefix(parts[0], "dsession=") {
-		t.Fatalf("expected dsession= prefix, got %q", parts[0])
-	}
-	return strings.TrimPrefix(parts[0], "dsession=")
+	return sessionCookie(t, setCookie).Value
 }
 
 func sign256(payload, key string) string {
@@ -38,15 +45,35 @@ func signedCookie(email string, generation, expiry int64, key string) string {
 var testKeys = SingleSigningKey("signing-key")
 
 func TestIssueAndVerifySessionCookie(t *testing.T) {
-	setCookie := IssueSessionCookie("sami@example.com", 7, testKeys, true)
-	for _, frag := range []string{"dsession=", "HttpOnly", "Path=/", "SameSite=Strict", "Max-Age=2592000", "Secure"} {
-		if !strings.Contains(setCookie, frag) {
-			t.Errorf("set-cookie %q missing fragment %q", setCookie, frag)
-		}
+	t.Parallel()
+	checkSessionCookie(t, 7, true)
+}
+
+func TestIssueSessionCookieInsecureFlag(t *testing.T) {
+	t.Parallel()
+	checkSessionCookie(t, 0, false)
+}
+
+func checkSessionCookie(t *testing.T, generation int64, secure bool) {
+	t.Helper()
+	cookie := sessionCookie(t, IssueSessionCookie("sami@example.com", generation, testKeys, secure))
+	if !cookie.HttpOnly || cookie.Path != "/" || cookie.SameSite != http.SameSiteStrictMode ||
+		cookie.MaxAge != 2_592_000 || cookie.Secure != secure {
+		t.Errorf("Set-Cookie = %#v; want HttpOnly, Path=/, SameSite=Strict, Max-Age=2592000, Secure=%t", cookie, secure)
 	}
-	session, ok := VerifySession(cookieValue(t, setCookie), testKeys)
-	if !ok || session.Login != "sami@example.com" || session.Generation != 7 {
-		t.Errorf("verify: got %#v valid=%t, want sami@example.com generation 7", session, ok)
+	session, ok := VerifySession(cookie.Value, testKeys)
+	if !ok || session.Login != "sami@example.com" || session.Generation != generation {
+		t.Errorf("verify: got %#v valid=%t, want sami@example.com generation %d", session, ok, generation)
+	}
+}
+
+func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
+	t.Parallel()
+	expiry := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	value := signedCookie("sami@example.com", 7, expiry.UnixMilli(), "signing-key")
+	session, ok := VerifySession(value, testKeys)
+	if !ok || !session.Expires.Equal(expiry) {
+		t.Fatalf("verify returned expiry %v, valid %t; want %v", session.Expires, ok, expiry)
 	}
 }
 
@@ -67,13 +94,6 @@ func TestVerifySessionRefusesTheLoginCookieShape(t *testing.T) {
 	payload := fmt.Sprintf("%s.%d.%d", "sjawhar", 0, time.Now().Add(time.Hour).UnixMilli())
 	if session, ok := VerifySession(payload+"."+sign256(payload, "signing-key"), testKeys); ok {
 		t.Errorf("login-shaped cookie verified as %#v", session)
-	}
-}
-
-func TestIssueSessionCookieInsecureFlag(t *testing.T) {
-	setCookie := IssueSessionCookie("sami@example.com", 0, testKeys, false)
-	if strings.Contains(setCookie, "Secure") {
-		t.Errorf("insecure mode should omit Secure: %q", setCookie)
 	}
 }
 
@@ -103,14 +123,22 @@ func TestVerifySessionRejectsTamperedCookie(t *testing.T) {
 }
 
 func TestVerifySessionRejectsExpiredCookie(t *testing.T) {
-	fresh := signedCookie("sami@example.com", 0, time.Now().Add(time.Hour).UnixMilli(), "signing-key")
-	if _, ok := VerifySession(fresh, testKeys); !ok {
-		t.Fatalf("an unexpired cookie built like the issuer's does not verify: %q", fresh)
-	}
-	expired := signedCookie("sami@example.com", 0, time.Now().Add(-time.Hour).UnixMilli(), "signing-key")
-	if _, ok := VerifySession(expired, testKeys); ok {
-		t.Errorf("expired cookie should not verify")
-	}
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		expiry := time.Now().Add(time.Millisecond)
+		value := signedCookie("sami@example.com", 0, expiry.UnixMilli(), "signing-key")
+		check := func(valid bool) {
+			t.Helper()
+			if _, ok := VerifySession(value, testKeys); ok != valid {
+				t.Errorf("VerifySession at offset %v from expiry: valid=%t, want %t", time.Since(expiry), ok, valid)
+			}
+		}
+		check(true)
+		synctest.Sleep(time.Millisecond)
+		check(false)
+		synctest.Sleep(time.Millisecond)
+		check(false)
+	})
 }
 
 // parseKeys is ParseSigningKeys for a setting the test knows is valid.
@@ -188,18 +216,18 @@ func TestACookieSignedWithAKeyOutsideTheSetIsRefused(t *testing.T) {
 // A fingerprint is the first 16 bytes of the key's HMAC-SHA256 of the fixed label, in lowercase
 // hex, one per key in the set's order, so processes holding the same keys in any order can tell.
 func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
-	fingerprint := func(key string) string {
-		mac := hmac.New(sha256.New, []byte(key))
-		mac.Write([]byte("dispatch signing key fingerprint v1"))
-		return hex.EncodeToString(mac.Sum(nil)[:16])
-	}
-	got := parseKeys(t, "K1 K0").Fingerprints()
-	if want := []string{fingerprint("K1"), fingerprint("K0")}; !slices.Equal(got, want) {
-		t.Errorf("fingerprints of \"K1 K0\" = %q, want %q", got, want)
-	}
-	for _, value := range got {
-		if len(value) != 32 || strings.ToLower(value) != value {
-			t.Errorf("fingerprint %q, want 32 lowercase hex characters", value)
+	t.Parallel()
+	const first = "b06efe65282223b6807818e6fc5ecb57"
+	const second = "bd835cc9563c4d6c9d29d628b96d72a7"
+	for _, tc := range []struct {
+		keys string
+		want []string
+	}{
+		{"K1 K0", []string{first, second}},
+		{"K0 K1", []string{second, first}},
+	} {
+		if got := parseKeys(t, tc.keys).Fingerprints(); !slices.Equal(got, tc.want) {
+			t.Errorf("fingerprints of %q = %q; want %q", tc.keys, got, tc.want)
 		}
 	}
 }
@@ -259,14 +287,8 @@ func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 }
 
 func TestNewSigningKeyIsFreshEachCall(t *testing.T) {
-	first, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("first key: %v", err)
-	}
-	second, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("second key: %v", err)
-	}
+	first := NewSigningKey()
+	second := NewSigningKey()
 	if first == second {
 		t.Fatalf("two calls returned the same key %q", first)
 	}

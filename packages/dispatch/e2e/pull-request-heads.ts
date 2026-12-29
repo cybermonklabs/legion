@@ -1,14 +1,7 @@
-/** Test fixtures for pull request heads; part N's row "every colour of the page and of Details
- *  is a page colour" reads them too, so they live here rather than in a browser file. */
-
 import { sql } from "./psql";
 
-/** The repository the pull requests of `c-pull-request-link` are written in. */
 export const PULL_REQUEST_REPOSITORY = "acme/widgets";
 
-/** One `pull_request_heads` row attributed to `issue`, written as the `pull_request` envelope
- *  would have stored it (`e2e/verification.e2e.ts`'s `seedCICheck`), with the address and the
- *  time of the event it reported set by the row. */
 export async function writePullRequestHead(row: {
   readonly event: string;
   readonly issue: string;

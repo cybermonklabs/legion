@@ -15,13 +15,6 @@ func mkdir(t *testing.T, path string) {
 	}
 }
 
-// The profile root is where Oh My Pi, started under the environment, keeps the profile's data:
-// the profile OMP_PROFILE (else PI_PROFILE) names under the config root — OMP_CONFIG_ROOT where it
-// names an absolute directory, else HOME's PI_CONFIG_DIR or .omp — unless an XDG data root already
-// holds that profile's data, and an honoured PI_CODING_AGENT_DIR elsewhere turns the XDG data root
-// off. The state root is the same rule over XDG_STATE_HOME, so each row runs over both, with the
-// data home the row names moved to the state home for the state root. The gate's manifest tests
-// (internal/daemon) hold the full resolution to Oh My Pi's; these hold the root itself.
 func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 	passwdHome := ""
 	if u, err := user.Current(); err == nil {
@@ -95,10 +88,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 			},
 			want: func(home, _ string) string { return filepath.Join(home, ".omp-alt") },
 		},
-		// OMP_CONFIG_ROOT, trimmed, `~` expanded against HOME, and cleaned, is the config root in
-		// place of PI_CONFIG_DIR under HOME where it is absolute; a relative, empty or blank one is
-		// ignored (getConfigRootOverride, resolveAbsoluteDir). The root here lies outside HOME and
-		// is never made: Oh My Pi tests no config root for existence.
 		{
 			name: "an absolute OMP_CONFIG_ROOT is the config root in place of PI_CONFIG_DIR under HOME",
 			env: func(home, xdg string) map[string]string {
@@ -185,9 +174,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
 			want:   func(_, xdg string) string { return filepath.Join(xdg, "omp") },
 		},
-		// Under an OMP_CONFIG_ROOT, the agent directory a profile hands down is that profile's under
-		// the override (isProfileDerivedAgentDir over getProfileAgentDir): that one keeps the XDG
-		// data root, and the same profile's under HOME is an agent directory like any other.
 		{
 			name: "the agent directory PI_PROFILE hands down under OMP_CONFIG_ROOT keeps the XDG data root",
 			env: func(home, xdg string) map[string]string {
@@ -235,9 +221,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 	}
 }
 
-// The data home moves the data root alone and the state home the state root alone, each where its
-// own candidate exists: a pod's shim makes the state root's candidate (StateRootCandidate) and
-// nothing under the data home, so the state root moves while the plugins stay under the config root.
 func TestTheDataAndStateHomesMoveTheirOwnRootsAlone(t *testing.T) {
 	home, data, state := t.TempDir(), t.TempDir(), t.TempDir()
 	env := map[string]string{"HOME": home, "XDG_DATA_HOME": data, "XDG_STATE_HOME": state, "OMP_PROFILE": "legion"}
@@ -275,8 +258,6 @@ func TestTheDataAndStateHomesMoveTheirOwnRootsAlone(t *testing.T) {
 	}
 }
 
-// A profile name Oh My Pi cannot use is refused in its words, naming the name as given, by each root
-// and by the state root's candidate.
 func TestProfileRootRefusesAProfileOhMyPiRefuses(t *testing.T) {
 	for _, name := range []string{"Work", "..", "work.", "-work", "con", "nul.txt"} {
 		_, _, err := ProfileRoot(map[string]string{"HOME": t.TempDir(), "OMP_PROFILE": name}, t.TempDir())

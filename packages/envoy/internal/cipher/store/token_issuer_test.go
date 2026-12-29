@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone: RecordFirstIssuer writes the URL
-// it is given into the issuer of a Kubernetes token login's credential and of a pod's enrollment
-// that record none, and answers one of each written. A credential and an enrollment that record
-// another issuer keep it; a Google machine's credential, a person's sign-in's, a machine login's,
-// which has no subject, and a session's enrollment keep recording none. A second call writes
-// nothing and changes no row.
 func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -29,8 +23,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 		want            *string
 	}
 	var rows []row
-	// credential writes one launcher credential, as the broker writes the row of its kind, recording
-	// issuer (nil for none), and answers its id.
 	credential := func(name string, operator, service, subject, issuer *string, want *string) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -41,7 +33,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 		rows = append(rows, row{name, "launcher_credentials", id, want})
 		return id
 	}
-	// enrollment writes one enrollment of kind under credentialID, recording issuer (nil for none).
 	enrollment := func(name, kind, credentialID string, subject, issuer *string, want *string) {
 		t.Helper()
 		id := uuid.NewString()
@@ -87,7 +78,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 	}
 }
 
-// printed is s quoted, or none for nil.
 func printed(s *string) string {
 	if s == nil {
 		return "none"

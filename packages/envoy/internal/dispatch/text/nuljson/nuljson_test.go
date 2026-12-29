@@ -1,21 +1,11 @@
 package nuljson
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// NulInJSON finds the first string holding U+0000 wherever it stands in a JSON value: a member at
-// the top, a member of a nested object, an element of an array, an element of an array inside an
-// array, a member of an array's object, and a member's name, which it names with the six
-// characters \u0000 so the place carries no U+0000. It reads every string the value writes, not
-// the value a decoder keeps: a repeated member's earlier copy is found whatever the later one
-// holds, since a later null leaves a string field as the earlier copy set it and a later object
-// merges into a struct field's first copy. A bare string stands at prefix, "body" when prefix is
-// empty, and a prefix names every place under it. It answers the string itself, so each caller
-// says where in it the U+0000 stands in its own count. The controls find nothing: the same members
-// with no U+0000, repeated members holding none, a string holding the six characters \u0000 as
-// text, and a value that stops being JSON before its U+0000, which a decoder refuses on its own.
 func TestNulInJSONFindsTheFirstStringHoldingANulWhereverItStands(t *testing.T) {
 	for _, row := range []struct {
 		name, prefix, data, place, value string
@@ -56,5 +46,29 @@ func TestNulInJSONFindsTheFirstStringHoldingANulWhereverItStands(t *testing.T) {
 		if place, value, found := NulInJSON("", []byte(data)); found {
 			t.Errorf("NulInJSON(%s) = %q, %q, true; want nothing found", data, place, value)
 		}
+	}
+}
+
+// Not parallel: it reads the memory that the whole process allocated.
+func TestNulInJSONHoldsEachOpenLevelsOwnNameAlone(t *testing.T) {
+	const depth, maxAllocated = 1000, 1 << 20
+	name := strings.Repeat("k", 16<<10)
+	for _, row := range []struct{ kind, open, shut, step string }{
+		{kind: "arrays", open: "[", shut: "]", step: "[0]"},
+		{kind: "objects", open: `{"m":`, shut: "}", step: ".m"},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			data := []byte(`{"` + name + `":` + strings.Repeat(row.open, depth) + `"a\u0000"` + strings.Repeat(row.shut, depth) + `}`)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			place, value, found := NulInJSON("", data)
+			runtime.ReadMemStats(&after)
+			if want := name + strings.Repeat(row.step, depth); !found || place != want || value != "a\x00" {
+				t.Errorf("NulInJSON found %t, %q at a place of %d bytes; want true, %q at the member's own place of %d bytes", found, value, len(place), "a\x00", len(want))
+			}
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > maxAllocated {
+				t.Errorf("NulInJSON allocated %d bytes for %d bytes of JSON under one long name; want at most %d", allocated, len(data), maxAllocated)
+			}
+		})
 	}
 }

@@ -14,11 +14,11 @@ import { expect, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
-/** The Conversation's activity pages, not the margin's flat read on the same path. */
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
     url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "activity"
+    url.searchParams.get("order") === "activity" &&
+    !url.searchParams.has("artifact")
   );
 }
 
@@ -74,13 +74,9 @@ test("older ask and handoff controls keep their original elements and local stat
     await handoffCard.getByRole("button", { name: "Show fields" }).click();
     const summary = handoffCard.locator('[data-handoff-field="summary"]');
     await expect(summary).toContainText("The reader expanded this handoff.");
-    // This snapshot records the settled ask's original node, whose continued connection is tested.
     const originalAsk = await askCard.elementHandle();
-    // The checked option is settled; this snapshot preserves that original control for identity assertions.
     const originalChoice = await hold.elementHandle();
-    // The expanded handoff is settled; this snapshot must track its original card.
     const originalHandoff = await handoffCard.elementHandle();
-    // The visible summary is settled; its original node must survive the held response.
     const originalSummary = await summary.elementHandle();
     if (!originalAsk || !originalChoice || !originalHandoff || !originalSummary) {
       throw new Error("expected the original ask controls and expanded handoff");
@@ -172,7 +168,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
         if (!finalRefetch) return route.continue();
         finalRefetch = false;
         laterAsked.resolve();
-        // The SQL read must happen after the reply, not merely its delivery to the browser.
         await releaseLaterRead.promise;
         const response = await route.fetch();
         finalCaptured.resolve((await response.json()) as CommentThreadPage);
@@ -192,7 +187,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     const field = card.getByRole("textbox", { name: "Reply", exact: true });
     await field.fill("Keep these words");
     await expect(field).toBeFocused();
-    // The focused field already holds the draft; this snapshot must preserve its original node.
     const original = await field.elementHandle();
     if (original === null) throw new Error("expected the original Reply field");
 
@@ -225,8 +219,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     releaseFinal.resolve();
     const owed = await owedCaptured.promise;
     expect(owed.threads?.some((row) => row.comment.id === oldest.id)).toBe(true);
-    // The trigger's card proves the complete walk was committed; the correcting first page is
-    // still held, so it cannot hide an intervening unmount of the original field.
     await expect(page.locator(`[data-turn="comment:${trigger.id}"]`)).toHaveCount(1);
     expect(
       await original.evaluate((node) => ({

@@ -49,7 +49,7 @@ At the roll forward this release sends a look's task only while the look id its 
 The operator's claim view withholds the look id of each look-id line of a task's text, whatever look id the delivery holds, so a delivery that holds no look id shows none.
 
 Stop every daemon of the database.
-Then run the way back in the header of `20261127171352_production_check_look_id.up.sql`, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), once for each project that rolls back, with `<PROJECT>` replaced by that project's key.
+Then run the way back in the header of `20261127171352_production_check_look_id.up.sql`, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), once for each project that rolls back, with `<PROJECT>` replaced by that project's key.
 Then pin the earlier daemon, with its matching plugin and worker image, for each project that rolls back, and start the daemon of every other project of the database again on this release.
 A rollback past the release whose check report names its check runs this migration's header way back first, then that section's reset.
 

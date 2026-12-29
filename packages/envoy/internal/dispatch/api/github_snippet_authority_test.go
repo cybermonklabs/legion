@@ -14,16 +14,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// This identity models the verified-browser interface, not production header verification.
 type snippetPrincipalIdentity struct{ header identity.HeaderIdentity }
 
 func (i *snippetPrincipalIdentity) Login(r *http.Request) (string, error) { return i.header.Login(r) }
@@ -54,6 +56,8 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case r.URL.Path == "/login/oauth/access_token":
+			fmt.Fprint(w, `{"access_token":"ghu_refreshed","expires_in":28800,"refresh_token":"ghr_rotated","refresh_token_expires_in":15897600,"token_type":"bearer"}`)
 		case r.URL.Path == "/graphql":
 			var query struct {
 				Query     string            `json:"query"`
@@ -73,7 +77,6 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 				arrived, release = nil, nil
 			}
 			g.mu.Unlock()
-			// Capture the provider's answer before a test changes visibility or invalidates state.
 			found := map[string]any{"databaseId": int64(3130)}
 			if visibility != "" {
 				found["visibility"] = visibility
@@ -144,10 +147,12 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
+		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
 	})
 	person.header = headerIdentity(database)
 	other, _, _, second := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
+		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
 	})
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -157,7 +162,6 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	return &snippetAuthorityRig{handlers: []http.Handler{handler, other}, servers: []*server{served, second}, database: database, github: fake}
 }
 
-// The connection fixture writes a real sealed row directly. No OAuth parser or exchange is mocked.
 func (rig *snippetAuthorityRig) connect(t *testing.T, person string, id int64) {
 	t.Helper()
 	issuer := "https://issuer.example"
@@ -298,9 +302,28 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 	}
 }
 
-// One process wins the claim on an expired repository's recheck and the other process waits for
-// its answer. GitHub is held until the other process has met that recheck: it lost the claim, or,
-// where the claim does not hold it, it reached GitHub too and the count below fails.
+func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
+	linkGitHub(t, store.NewGitHubConnections(rig.database.Pool, testSigningKey), "alice", principal, githuboauth.User{ID: 10, Login: "alice"},
+		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: pastTheRun})
+	seedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	connection := func() (state string, generation int64) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(t.Context(), `select state, token_generation from github_connections`).Scan(&state, &generation); err != nil {
+			t.Fatalf("read the connection: %v", err)
+		}
+		return state, generation
+	}
+	_, before := connection()
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if state, after := connection(); state != "connected" || after != before+1 {
+		t.Errorf("after the read the connection is %s at token generation %d, want connected at %d", state, after, before+1)
+	}
+}
+
 func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
@@ -408,5 +431,20 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	}
 	if visibility == string(githubauthority.Public) {
 		t.Fatal("late read restored PUBLIC authority")
+	}
+}
+
+func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string, principal auth.Principal, user githuboauth.User, tokens githuboauth.Tokens) {
+	t.Helper()
+	nonce := uuid.NewString()
+	if err := connections.StartLink(t.Context(), nonce, login, principal, time.Hour); err != nil {
+		t.Fatalf("start the link of %s's GitHub account: %v", login, err)
+	}
+	claim, err := connections.ClaimLink(t.Context(), nonce, login, principal, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link of %s's GitHub account: %v", login, err)
+	}
+	if err := connections.CompleteLink(t.Context(), claim, user, tokens, nil); err != nil {
+		t.Fatalf("complete the link of %s's GitHub account: %v", login, err)
 	}
 }

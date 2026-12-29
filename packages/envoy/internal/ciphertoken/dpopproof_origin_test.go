@@ -1,7 +1,3 @@
-// dpopproof_origin_test.go drives the verifier with a result write that reaches Dispatch at an
-// address other than its public origin, as the broker's airlock proxy sends a CI run's write to
-// Dispatch's in-cluster address: the proof is good when it names Dispatch's own origin, and only
-// then. The rig is brokertoken_test.go's, and the token resultstoken_test.go's.
 package ciphertoken_test
 
 import (
@@ -18,14 +14,10 @@ import (
 )
 
 const (
-	// inClusterResults is where the airlock sends a result write: an address of Dispatch inside
-	// its cluster, which is not the origin Dispatch serves under.
 	inClusterResults = "http://10.0.0.5:8766/api/v1/projects/P/results"
-	// publicResults is the same route under Dispatch's own origin (DISPATCH_SERVER_URL).
-	publicResults = dispatchOrigin + "/api/v1/projects/P/results"
+	publicResults    = dispatchOrigin + "/api/v1/projects/P/results"
 )
 
-// recordingTransport keeps the request a client's transport would send, and sends nothing.
 type recordingTransport struct{ last *http.Request }
 
 func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -33,11 +25,6 @@ func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
 }
 
-// TestAProofForDispatchsOriginIsAcceptedWhereverTheRequestArrives: a results token's write that
-// arrives at the in-cluster address verifies when its proof names Dispatch's own origin plus the
-// path, and the token's hash. A proof naming the in-cluster URL is refused, and so is the proof
-// cipherclient's transport signs for a request it sends to that URL, since it signs the URL it
-// sends to; so is a proof whose ath names another token.
 func TestAProofForDispatchsOriginIsAcceptedWhereverTheRequestArrives(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {

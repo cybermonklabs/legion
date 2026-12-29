@@ -4,15 +4,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
-// architectureSourcesPerRepoVersion is the migration that lets a project hold one architecture
-// source per repository and records which source projects each component (INFRA-391).
 const architectureSourcesPerRepoVersion = 117
 
-// seedSingleSourceProject seeds, at the schema before the migration, project CORE as the earlier
-// release left it: one imported source, its snapshot, components api and store with api depending
-// on store, and CORE-1 attached to api.
 func seedSingleSourceProject(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -33,9 +30,6 @@ func seedSingleSourceProject(t *testing.T, store *Store) {
 	}
 }
 
-// architectureState reads every row the migration must leave as it found it, as text: the source
-// without its new id, each component without its new source_id, the dependency edges, the
-// snapshots, the attachments and the component arms of graph_edges.
 func architectureState(t *testing.T, store *Store) string {
 	t.Helper()
 	var state string
@@ -54,12 +48,6 @@ func architectureState(t *testing.T, store *Store) string {
 	return state
 }
 
-// A project with one source keeps it, its components, their edges, its snapshot and every
-// attachment through the migration, with nothing re-imported: the source reads id 0 with every
-// bookkeeping column as it was (so the next sync takes the unchanged-head shortcut), each component
-// reads source_id 0, and a second repository of the same project becomes a source with an id above
-// 0. A repository is a source of a project once, every component names a source of its project, and
-// deleting a source deletes its components and their edges.
 func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,17 +88,17 @@ func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CORE', 'acme/infra', 'release', 7, '{"kind":"user","id":"alice"}')
-	`); !isSQLState(err, "23505") {
+	`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("acme/infra a second time in CORE: %v, want unique_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id, source_id) values ('CORE', 'ghost', 'Ghost', '', 500, 99)
-	`); !isSQLState(err, "23503") {
+	`); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("a component naming no source of CORE: %v, want foreign_key_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id) values ('CORE', 'unnamed', 'Unnamed', '', 500)
-	`); !isSQLState(err, "23502") {
+	`); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a component naming no source_id: %v, want not_null_violation (no default stands in for it)", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
@@ -133,8 +121,6 @@ func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	}
 }
 
-// A component of a project with no source is refused by the new foreign key, so the migration
-// refuses to apply over it.
 func TestMigrationRefusesAComponentWhoseProjectHasNoSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

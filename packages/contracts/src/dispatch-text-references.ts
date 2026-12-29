@@ -2,7 +2,6 @@ import { PLAIN_ISSUE_TABS } from "./dispatch-issue-tabs";
 import { CODE_CONTEXT } from "./dispatch-text-references-code";
 import { IN_CODE } from "./dispatch-text-references-in-code";
 
-/** The questions the `#id` rows below belong to, each block id to its ask's reference. */
 const QUESTIONS = {
   q2: "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
   q3: "dispatch://CORE-1/ask/55555555-5555-4555-8555-555555555555",
@@ -22,35 +21,18 @@ const ITEMS = {
   "5da04f23-4c71-4d5e-8f60-819a2b3c4d5e": BLOCK,
 };
 
-/** One row of DISPATCH_TEXT_REFERENCES: a markdown body, what a reader of it already knows, and
- *  what it cites. */
 export interface DispatchTextReferenceRow {
   body: string;
   origin?: string;
-  /** The issue keys that name an existing issue; a row without it has none. */
   issues?: readonly string[];
-  /** The question block ids of the text's document, each to its ask's reference. */
   questions?: Readonly<Record<string, string>>;
-  /** The ask, comment, message and document block ids that exist, each to its reference. */
   items?: Readonly<Record<string, string>>;
-  /** What a reader of the text extracts, in order of first appearance. Not what the server
-   *  indexes: a party - an agent's session, a role or a person - is extracted and never stored,
-   *  the graph holding no node for one (Go's `refs.TargetOf`). */
   refs: readonly string[];
-  /** What a renderer links, which is none inside code or a link; omitted, it is `refs`. */
   links?: readonly string[];
-  /** The `refs` of this row that sit in a code context - a fenced code block, an indented code
-   *  block or a code span - in the order `refs` names them; omitted, none of them does. It
-   *  decides delivery and nothing else: a party reference written there names nobody, so no
-   *  agent, role or person is delivered to for it, while the reference is extracted and indexed
-   *  exactly as one outside code is. */
   inCode?: readonly string[];
-  /** Only a reader of the bare key, `#id` and prefix grammar writes this row's `refs`. */
   grammar?: true;
 }
 
-/** The rows written out, which are every row but the code-context ones (`CODE_CONTEXT`) and the
- *  code twins built below from `IN_CODE` (`dispatch-text-references-in-code.ts`). */
 const WRITTEN: readonly DispatchTextReferenceRow[] = [
   { body: "Tied to dispatch://CORE-1 here.", refs: ["dispatch://CORE-1"] },
   { body: "Tied to **dispatch://CORE-1** here.", refs: ["dispatch://CORE-1"] },
@@ -74,16 +56,11 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://CORE-5", "dispatch://CORE-6"],
   },
-  // How a document stores the autolink `<dispatch://CORE-7/spec>`.
   {
     body: "See [dispatch://CORE-7/spec](dispatch://CORE-7/spec).",
     refs: ["dispatch://CORE-7/spec"],
   },
   { body: "See [**dispatch://CORE-8**](dispatch://CORE-8).", refs: ["dispatch://CORE-8"] },
-  // A link whose words its author wrote. Both readers cite the same reference as a bare address
-  // does - nothing here changes what a text holds - and the words stay the author's wherever
-  // the link is painted: an address standing on its own, and the autolink above whose words are
-  // that same address, read as the target's current name; this one reads as what it says.
   {
     body: "See [the rollout plan](dispatch://CORE-22/spec) first.",
     refs: ["dispatch://CORE-22/spec"],
@@ -102,16 +79,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-9/spec"],
   },
   { body: "(see dispatch://CORE-10).", refs: ["dispatch://CORE-10"] },
-  // Every stop a sentence puts after a reference is dropped: the question and exclamation
-  // marks, the semicolon and the colon as well as the full stop and the comma.
   {
     body: "Is it dispatch://CORE-1? Ask dispatch://CORE-2! See dispatch://CORE-3; then dispatch://CORE-4: done.",
     refs: ["dispatch://CORE-1", "dispatch://CORE-2", "dispatch://CORE-3", "dispatch://CORE-4"],
   },
-  // An issue's address with nothing after its trailing slash is the issue, the sentence's stop
-  // after the slash dropped as after any reference. Anything else after the slash that the
-  // grammar does not name - a second slash, a word, an empty `artifact/` or `ask/` - names
-  // nothing, and neither does the issue's page with a trailing slash.
   {
     body: "Filed as dispatch://CORE-40/ and dispatch://CORE-41/.",
     refs: ["dispatch://CORE-40", "dispatch://CORE-41"],
@@ -122,10 +93,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   { body: "See [the notes](<dispatch://CORE-43/a b>) now.", refs: [] },
   { body: "Cut at [the notes](<dispatch://CORE-44/", refs: ["dispatch://CORE-44"] },
-  // A tab of an issue's page whose route is the tab itself (`PLAIN_ISSUE_TABS`) reads as the
-  // issue, as a reference and as the dashboard's page, and so does the conversation, written
-  // `log` in a reference too. One row per tab, so a tab the list gains is read by both readers or
-  // fails here.
   ...PLAIN_ISSUE_TABS.map((tab) => ({
     body: `The ${tab} tab: dispatch://CORE-45/${tab} and https://dispatch.test/issues/CORE-46/${tab}.`,
     refs: ["dispatch://CORE-45", "dispatch://CORE-46"],
@@ -134,8 +101,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "The conversation: dispatch://CORE-47/conversation, dispatch://CORE-48/log and https://dispatch.test/issues/CORE-54/conversation.",
     refs: ["dispatch://CORE-47", "dispatch://CORE-48", "dispatch://CORE-54"],
   },
-  // The Decisions tab reads the issue's decision nodes, so its address reads as the issue, as a
-  // reference and as the dashboard's page alike.
   {
     body: "The decisions: dispatch://CORE-55/decisions and https://dispatch.test/issues/CORE-56/decisions.",
     refs: ["dispatch://CORE-55", "dispatch://CORE-56"],
@@ -144,9 +109,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan and https://dispatch.test/issues/CORE-49/plan/.",
     refs: [],
   },
-  // A document's page at `artifact/<slug>` is its page at `artifacts/<slug>`, which the issue
-  // page opens as the same document: a version, a block and a trailing slash read as they do
-  // there.
   {
     body: "https://dispatch.test/issues/CORE-50/artifact/notes-md, https://dispatch.test/issues/CORE-51/artifact/notes-md?v=2 and https://dispatch.test/issues/CORE-52/artifact/notes-md#b-ship-it",
     refs: [
@@ -167,14 +129,10 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "A no-break space after dispatch://CORE-14\u00a0and an ideographic one after dispatch://CORE-15\u3000end",
     refs: ["dispatch://CORE-14", "dispatch://CORE-15"],
   },
-  // JavaScript's `\s` matches both and Go's neither, which is why the readers spell out their
-  // whitespace; a reference holding either names nothing.
   {
     body: "Neither a vertical tab nor a BOM ends one: dispatch://CORE-18\u000b dispatch://CORE-19\ufeff.",
     refs: [],
   },
-  // A server at an IPv6 literal: the bracket that opens its host belongs to the URL, the one that
-  // opens a link's text does not.
   {
     body: "See http://[::1]:8766/issues/CORE-20 and [http://[::1]:8766/issues/CORE-21/spec](http://[::1]:8766/issues/CORE-21/spec).",
     origin: "http://[::1]:8766",
@@ -190,9 +148,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://CORE-1/comment/44444444-4444-4444-8444-444444444444"],
   },
-  // A query is read as the browser reads it, pairs parted at `&` alone, so an id holding a `;`
-  // keeps it (and is written escaped), a version holding one is no version, and an `ask` holding
-  // one still meets the `comment` beside it, which names nothing.
   {
     body: "Pairs part at & alone: https://dispatch.test/issues/CORE-1/spec?comment=c1;c2, https://dispatch.test/issues/CORE-1/artifacts/notes-md?v=2;3 and https://dispatch.test/issues/CORE-2/spec?ask=a1;x&comment=c1.",
     refs: ["dispatch://CORE-1/comment/c1%3Bc2"],
@@ -201,8 +156,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "A % that two hex digits do not follow stays a %: https://dispatch.test/issues/CORE-3/spec?comment=c%2%34 here",
     refs: ["dispatch://CORE-3/comment/c%24"],
   },
-  // A table cell written without padding ends its reference at the cell's `|`, as the dashboard's
-  // markdown parser reads the cell.
   {
     body: "|ref|state|\n|---|---|\n|dispatch://CORE-1/artifact/plan-md|done|\n|dispatch://CORE-2|open|\n|https://dispatch.test/issues/CORE-3/spec|open|",
     refs: ["dispatch://CORE-1/artifact/plan-md", "dispatch://CORE-2", "dispatch://CORE-3/spec"],
@@ -211,8 +164,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "A control character or a BOM after a slug or an id: dispatch://CORE-1/artifact/notes-md\u000b dispatch://CORE-1/comment/c1\u0001 dispatch://CORE/artifact/handbook-md\u0085 https://dispatch.test/issues/CORE-1/asks/a1\u007f dispatch://CORE-1/ask/a1\ufeff",
     refs: [],
   },
-  // An id that decodes to a NUL names nothing: the decode must not make the control character
-  // that a reference written with one is refused for, and Postgres refuses a NUL in a text bind.
   {
     body: "An id decoding to a NUL: dispatch://CORE-1/comment/%00, https://dispatch.test/issues/CORE-1/comments/%00, https://dispatch.test/issues/CORE-1/spec?comment=%2500, https://dispatch.test/issues/CORE-1/spec?comment=%00 and dispatch://CORE/artifact/handbook-md/comment/%00",
     refs: [],
@@ -233,8 +184,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "Broken: **dispatch://CORE-1x**, dispatch://CORE-1_suffix, `dispatch://core-1`, ~~dispatch://CORE~~ and _dispatch://CORE-0_.",
     refs: [],
   },
-  // An agent's conversation owns the pictures sent in it: its session id, as written, is the
-  // owner, and an id holding a `/` names nothing.
   {
     body: "Pasted: dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png here.",
     refs: ["dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png"],
@@ -252,13 +201,7 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "Pasted: dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png here.",
     refs: ["dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png"],
   },
-  // A page whose session id decodes to a character that ends a reference names nothing: no
-  // reference could carry that id, and Dispatch refuses it as an owner.
   { body: "See https://dispatch.test/agents/a%7Cb/artifacts/shot-png here.", refs: [] },
-  // The three parties a text names: the agent at a session id, the role at its token and the
-  // person at their login. Each is read and shown, and the graph stores none of them, so a
-  // party reference is cited and never indexed. The agent's own address is the session alone;
-  // the longer form under it is still the document its conversation owns.
   {
     body: "Both dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551 and its dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png here.",
     refs: [
@@ -270,20 +213,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "See [the agent](dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551).",
     refs: ["dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551"],
   },
-  // A mention, as the reference picker writes one (`[@<name>](<address>)`), is that same
-  // address: neither reader reads a link's words, which a renderer draws as `@` and the party's
-  // current name. An `@` and a word with no link around it is no reference at all.
   {
     body: "Ask [@Planner](dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551) today.",
     refs: ["dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551"],
   },
   { body: "Ask @Planner and @legion/contracts about it.", refs: [] },
-  // A role is its token, the charset a `role:` delivery route takes (`model.ParseRoute`).
   { body: "Waiting on dispatch://role/reviewer today.", refs: ["dispatch://role/reviewer"] },
   { body: "See [the reviewer](dispatch://role/reviewer).", refs: ["dispatch://role/reviewer"] },
   { body: "Ask [@reviewer](dispatch://role/reviewer).", refs: ["dispatch://role/reviewer"] },
-  // A person is their login, the lowercased email `model.CanonicalLogin` stores. No page shows
-  // a person, so a renderer links none of these forms.
   {
     body: "Asked dispatch://person/alice@example.com today.",
     refs: ["dispatch://person/alice@example.com"],
@@ -299,9 +236,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://person/alice@example.com"],
     links: [],
   },
-  // A party written another way names nobody: a role token or a login holding an upper-case
-  // letter is no token and no login as they are stored, a login is an email, and a party with
-  // no name at all is nothing.
   {
     body: "Neither dispatch://role/Reviewer nor dispatch://role/sre_oncall names a role.",
     refs: [],
@@ -311,13 +245,11 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: [],
   },
   { body: "No party: dispatch://agent, dispatch://role and dispatch://person here.", refs: [] },
-  // A component of a project's architecture, the one node a project owns beside its documents.
   {
     body: "Owned by dispatch://CORE/component/dispatch-server here.",
     refs: ["dispatch://CORE/component/dispatch-server"],
   },
   { body: "No component: dispatch://CORE/component/Dispatch_Server here.", refs: [] },
-  // A picture's address is read through the image syntax that shows it.
   {
     body: "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
@@ -326,11 +258,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
     refs: ["dispatch://LEGION-1/artifact/shot-png@v1"],
   },
-  // A link's or a picture's address ends at the link's own `)`, the first that no `(` in the
-  // address opened, as CommonMark reads it: a word typed straight after the link is the link's
-  // next word, as every renderer draws it, and never more of its address. So a mention followed
-  // by a word names its party, a worded link and a picture name their targets, and a pair of
-  // parentheses the address balances stays in it.
   { body: "[@Bob](dispatch://agent/abc)hello", refs: ["dispatch://agent/abc"] },
   { body: "[w](dispatch://CORE-24)word", refs: ["dispatch://CORE-24"] },
   {
@@ -339,9 +266,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   { body: "[w](dispatch://agent/a(b)c)tail", refs: ["dispatch://agent/a(b)c"] },
   { body: "(see dispatch://CORE-1)", refs: ["dispatch://CORE-1"] },
-  // A `)` that a `(` in the reference opened is the reference's own; the unbalanced one after
-  // it is dropped. A block id is written encoded, so the reference the row names ends in no `)`
-  // for a reader of the row to cut.
   { body: "(see dispatch://CORE-1/spec#b-a(b)).", refs: ["dispatch://CORE-1/spec#b-a%28b%29"] },
   { body: "dispatch://CORE-1)word", refs: [] },
   {
@@ -357,10 +281,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "dispatch://CORE/artifact/handbook-md#b-ship-it",
     refs: ["dispatch://CORE/artifact/handbook-md#b-ship-it"],
   },
-  // A block of an ask, a comment or an issue message, under its item: an ask's part (its
-  // question, an option or its answer) and a comment's (an issue's or a project document's) each
-  // optionally pinned to revision N of the item; a message records no revisions, so a pinned
-  // message block names nothing. The item's dashboard page names the same block.
   {
     body: "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b2",
     refs: ["dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b2"],
@@ -406,11 +326,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "See https://dispatch.test/issues/CORE-1/asks/22222222-2222-4222-8222-222222222222#b-b3 here.",
     refs: ["dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b3"],
   },
-  // A node the store addresses by its own id, with no issue key in the address: an interaction,
-  // a lens, a risk, a constraint and a recorded result by the uuid the store writes, a lens kind
-  // by its slug, and a finding as a block of its lens, which records no revision of it. A result
-  // is a check_results row, not a part_of tuple. The dashboard has no page for any of these nodes.
-  // No renderer links one.
   {
     body: "Ran dispatch://interaction/7c1e0000-0000-4000-8000-000000000001 and dispatch://lens/7c1e0000-0000-4000-8000-000000000002.",
     refs: [
@@ -448,24 +363,16 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://lens/7c1e0000-0000-4000-8000-000000000002"],
   },
-  // None of these: a pinned finding, a uuid in capitals or written short, anything after the
-  // uuid, a lens kind written in capitals or with an underscore, a block of a risk, an issue key
-  // in front of the kind, and no id at all.
   {
     body: "Not one: dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-x@v1, dispatch://lens/7C1E0000-0000-4000-8000-000000000002, dispatch://lens/7c1e0000, dispatch://risk/7c1e0000-0000-4000-8000-000000000003/x, dispatch://lens_kind/Pre-mortem, dispatch://lens_kind/pre_mortem, dispatch://risk/7c1e0000-0000-4000-8000-000000000003#b-x, dispatch://result/7c1e0000-0000-4000-8000-000000000005#b-x, dispatch://CORE-1/lens/7c1e0000-0000-4000-8000-000000000002 and dispatch://interaction/ here.",
     refs: [],
   },
-  // No block: an empty id, another fragment, a versioned document, an issue, an id that is not
-  // UTF-8 or decodes to a control character.
   { body: "dispatch://CORE-1/spec#b-", refs: [] },
   { body: "dispatch://CORE-1/spec#c-x", refs: [] },
   { body: "dispatch://CORE-1/artifact/notes-md@v2#b-x", refs: [] },
   { body: "dispatch://CORE-1#b-x", refs: [] },
   { body: "dispatch://CORE-1/spec#b-%E0%A4", refs: [] },
   { body: "dispatch://CORE-1/spec#b-%0A", refs: [] },
-  // An id of MAX_BLOCK_ID_BYTES (256) bytes is a block; one byte more names nothing, and a
-  // dashboard page whose fragment holds it is the document. The ids are written out, not built,
-  // so a bundle that does not use this table leaves it out.
   {
     body: "dispatch://CORE-1/spec#b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     refs: [
@@ -480,9 +387,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "https://dispatch.test/issues/CORE-1/spec#b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax",
     refs: ["dispatch://CORE-1/spec"],
   },
-  // A block reference whose target id, `<owner>/<slug>#<block id>` as the server stores the edge
-  // to it, is MAX_REFERENCE_TARGET_BYTES (2048) bytes is a block; one byte more names nothing, and
-  // a dashboard page whose fragment names that block is the document. Written out, as above.
   {
     body: "dispatch://CORE-1/artifact/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#b-x",
     refs: [
@@ -499,10 +403,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
       "dispatch://CORE-1/artifact/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     ],
   },
-  // Every reference's target id, as the server stores the edge to it - a document's
-  // `<owner>/<slug>`, a comment's id - is bounded so: at MAX_REFERENCE_TARGET_BYTES (2048) bytes
-  // it names its target, one byte more names nothing, and a dashboard page past it is only a URL,
-  // whatever block its fragment names. Written out, the slug's 2041 bytes counted in groups.
   {
     body: "dispatch://CORE-1/artifact/a0001-a0002-a0003-a0004-a0005-a0006-a0007-a0008-a0009-a0010-a0011-a0012-a0013-a0014-a0015-a0016-a0017-a0018-a0019-a0020-a0021-a0022-a0023-a0024-a0025-a0026-a0027-a0028-a0029-a0030-a0031-a0032-a0033-a0034-a0035-a0036-a0037-a0038-a0039-a0040-a0041-a0042-a0043-a0044-a0045-a0046-a0047-a0048-a0049-a0050-a0051-a0052-a0053-a0054-a0055-a0056-a0057-a0058-a0059-a0060-a0061-a0062-a0063-a0064-a0065-a0066-a0067-a0068-a0069-a0070-a0071-a0072-a0073-a0074-a0075-a0076-a0077-a0078-a0079-a0080-a0081-a0082-a0083-a0084-a0085-a0086-a0087-a0088-a0089-a0090-a0091-a0092-a0093-a0094-a0095-a0096-a0097-a0098-a0099-a0100-a0101-a0102-a0103-a0104-a0105-a0106-a0107-a0108-a0109-a0110-a0111-a0112-a0113-a0114-a0115-a0116-a0117-a0118-a0119-a0120-a0121-a0122-a0123-a0124-a0125-a0126-a0127-a0128-a0129-a0130-a0131-a0132-a0133-a0134-a0135-a0136-a0137-a0138-a0139-a0140-a0141-a0142-a0143-a0144-a0145-a0146-a0147-a0148-a0149-a0150-a0151-a0152-a0153-a0154-a0155-a0156-a0157-a0158-a0159-a0160-a0161-a0162-a0163-a0164-a0165-a0166-a0167-a0168-a0169-a0170-a0171-a0172-a0173-a0174-a0175-a0176-a0177-a0178-a0179-a0180-a0181-a0182-a0183-a0184-a0185-a0186-a0187-a0188-a0189-a0190-a0191-a0192-a0193-a0194-a0195-a0196-a0197-a0198-a0199-a0200-a0201-a0202-a0203-a0204-a0205-a0206-a0207-a0208-a0209-a0210-a0211-a0212-a0213-a0214-a0215-a0216-a0217-a0218-a0219-a0220-a0221-a0222-a0223-a0224-a0225-a0226-a0227-a0228-a0229-a0230-a0231-a0232-a0233-a0234-a0235-a0236-a0237-a0238-a0239-a0240-a0241-a0242-a0243-a0244-a0245-a0246-a0247-a0248-a0249-a0250-a0251-a0252-a0253-a0254-a0255-a0256-a0257-a0258-a0259-a0260-a0261-a0262-a0263-a0264-a0265-a0266-a0267-a0268-a0269-a0270-a0271-a0272-a0273-a0274-a0275-a0276-a0277-a0278-a0279-a0280-a0281-a0282-a0283-a0284-a0285-a0286-a0287-a0288-a0289-a0290-a0291-a0292-a0293-a0294-a0295-a0296-a0297-a0298-a0299-a0300-a0301-a0302-a0303-a0304-a0305-a0306-a0307-a0308-a0309-a0310-a0311-a0312-a0313-a0314-a0315-a0316-a0317-a0318-a0319-a0320-a0321-a0322-a0323-a0324-a0325-a0326-a0327-a0328-a0329-a0330-a0331-a0332-a0333-a0334-a0335-a0336-a0337-a0338-a0339-a0340-a",
     refs: [
@@ -527,11 +427,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "https://dispatch.test/issues/CORE-1/artifacts/a0001-a0002-a0003-a0004-a0005-a0006-a0007-a0008-a0009-a0010-a0011-a0012-a0013-a0014-a0015-a0016-a0017-a0018-a0019-a0020-a0021-a0022-a0023-a0024-a0025-a0026-a0027-a0028-a0029-a0030-a0031-a0032-a0033-a0034-a0035-a0036-a0037-a0038-a0039-a0040-a0041-a0042-a0043-a0044-a0045-a0046-a0047-a0048-a0049-a0050-a0051-a0052-a0053-a0054-a0055-a0056-a0057-a0058-a0059-a0060-a0061-a0062-a0063-a0064-a0065-a0066-a0067-a0068-a0069-a0070-a0071-a0072-a0073-a0074-a0075-a0076-a0077-a0078-a0079-a0080-a0081-a0082-a0083-a0084-a0085-a0086-a0087-a0088-a0089-a0090-a0091-a0092-a0093-a0094-a0095-a0096-a0097-a0098-a0099-a0100-a0101-a0102-a0103-a0104-a0105-a0106-a0107-a0108-a0109-a0110-a0111-a0112-a0113-a0114-a0115-a0116-a0117-a0118-a0119-a0120-a0121-a0122-a0123-a0124-a0125-a0126-a0127-a0128-a0129-a0130-a0131-a0132-a0133-a0134-a0135-a0136-a0137-a0138-a0139-a0140-a0141-a0142-a0143-a0144-a0145-a0146-a0147-a0148-a0149-a0150-a0151-a0152-a0153-a0154-a0155-a0156-a0157-a0158-a0159-a0160-a0161-a0162-a0163-a0164-a0165-a0166-a0167-a0168-a0169-a0170-a0171-a0172-a0173-a0174-a0175-a0176-a0177-a0178-a0179-a0180-a0181-a0182-a0183-a0184-a0185-a0186-a0187-a0188-a0189-a0190-a0191-a0192-a0193-a0194-a0195-a0196-a0197-a0198-a0199-a0200-a0201-a0202-a0203-a0204-a0205-a0206-a0207-a0208-a0209-a0210-a0211-a0212-a0213-a0214-a0215-a0216-a0217-a0218-a0219-a0220-a0221-a0222-a0223-a0224-a0225-a0226-a0227-a0228-a0229-a0230-a0231-a0232-a0233-a0234-a0235-a0236-a0237-a0238-a0239-a0240-a0241-a0242-a0243-a0244-a0245-a0246-a0247-a0248-a0249-a0250-a0251-a0252-a0253-a0254-a0255-a0256-a0257-a0258-a0259-a0260-a0261-a0262-a0263-a0264-a0265-a0266-a0267-a0268-a0269-a0270-a0271-a0272-a0273-a0274-a0275-a0276-a0277-a0278-a0279-a0280-a0281-a0282-a0283-a0284-a0285-a0286-a0287-a0288-a0289-a0290-a0291-a0292-a0293-a0294-a0295-a0296-a0297-a0298-a0299-a0300-a0301-a0302-a0303-a0304-a0305-a0306-a0307-a0308-a0309-a0310-a0311-a0312-a0313-a0314-a0315-a0316-a0317-a0318-a0319-a0320-a0321-a0322-a0323-a0324-a0325-a0326-a0327-a0328-a0329-a0330-a0331-a0332-a0333-a0334-a0335-a0336-a0337-a0338-a0339-a0340-ab#b-x",
     refs: [],
   },
-  // Every other kind of target is bounded the same way, at MAX_REFERENCE_TARGET_BYTES (2048) bytes
-  // and one byte past it: an issue's key (its number counted in groups `9NNNN`), an issue's spec
-  // (`<key>/spec`), a project's document (`<project>/<slug>`), an agent's upload
-  // (`agent/<session id>/<slug>`), an ask's id and a message's. A component's `<project>/<id>`
-  // and a party's own name are bounded so too (Go's `text` tests the lengths).
   {
     body: "dispatch://CORE-190001900029000390004900059000690007900089000990010900119001290013900149001590016900179001890019900209002190022900239002490025900269002790028900299003090031900329003390034900359003690037900389003990040900419004290043900449004590046900479004890049900509005190052900539005490055900569005790058900599006090061900629006390064900659006690067900689006990070900719007290073900749007590076900779007890079900809008190082900839008490085900869008790088900899009090091900929009390094900959009690097900989009990100901019010290103901049010590106901079010890109901109011190112901139011490115901169011790118901199012090121901229012390124901259012690127901289012990130901319013290133901349013590136901379013890139901409014190142901439014490145901469014790148901499015090151901529015390154901559015690157901589015990160901619016290163901649016590166901679016890169901709017190172901739017490175901769017790178901799018090181901829018390184901859018690187901889018990190901919019290193901949019590196901979019890199902009020190202902039020490205902069020790208902099021090211902129021390214902159021690217902189021990220902219022290223902249022590226902279022890229902309023190232902339023490235902369023790238902399024090241902429024390244902459024690247902489024990250902519025290253902549025590256902579025890259902609026190262902639026490265902669026790268902699027090271902729027390274902759027690277902789027990280902819028290283902849028590286902879028890289902909029190292902939029490295902969029790298902999030090301903029030390304903059030690307903089030990310903119031290313903149031590316903179031890319903209032190322903239032490325903269032790328903299033090331903329033390334903359033690337903389033990340903419034290343903449034590346903479034890349903509035190352903539035490355903569035790358903599036090361903629036390364903659036690367903689036990370903719037290373903749037590376903779037890379903809038190382903839038490385903869038790388903899039090391903929039390394903959039690397903989039990400904019040290403904049040590406904079040800",
     refs: [
@@ -608,8 +503,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "see dispatch://CORE-1/artifact/notes-md#b-d%C3%A9cision%3A1@v12.",
     refs: ["dispatch://CORE-1/artifact/notes-md#b-d%C3%A9cision%3A1@v12"],
   },
-  // N up to the largest Go's `int` holds, kept digit for digit past what a JavaScript number holds
-  // exactly; one more names nothing.
   {
     body: "dispatch://CORE-1/spec#b-ship-it@v9223372036854775807",
     refs: ["dispatch://CORE-1/spec#b-ship-it@v9223372036854775807"],
@@ -620,7 +513,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   { body: "dispatch://CORE-1/spec#b-ship-it@v01", refs: [] },
   { body: "dispatch://CORE-1/spec#b-ship-it@vx", refs: [] },
   { body: "dispatch://CORE-1/spec#b-a@b", refs: [] },
-  // A version is `@v` and digits to the end of the reference, a document's and a block's alike.
   {
     body: "No version: dispatch://CORE-1/artifact/notes-md@2, dispatch://CORE-1/artifact/notes-md@v2x and dispatch://CORE-1/spec#b-ship-it@v2x",
     refs: [],
@@ -686,8 +578,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-1"],
     grammar: true,
   },
-  // Stored markdown writes the whitespace at a mark's edge as its numeric reference, decimal or
-  // hex.
   {
     body: "Blocked on&#32;CORE-1 today.",
     issues: ["CORE-1"],
@@ -732,8 +622,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-1"],
     grammar: true,
   },
-  // A link's destination: the server reads the key there, and no renderer links it, the text
-  // around it being a link already.
   {
     body: "See [the blocker](CORE-1).",
     issues: ["CORE-1"],
@@ -789,10 +677,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     questions: QUESTIONS,
     refs: [],
   },
-  // A text that starts with a byte order mark starts past it, as a reader of the whole text drops
-  // the mark: a key or a `#id` right after the mark stands at the text's start. A second mark is
-  // text, so a key or a `#id` right after two marks stands against it and is none, though the issue
-  // and the question it would name exist.
   {
     body: "\uFEFFCORE-1 is next, then #q2.",
     issues: ["CORE-1"],
@@ -985,12 +869,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
 ];
 
-/** The row that writes `written` in code, for a pair of `IN_CODE`: its own facts, its own `refs`,
- *  no links, and every one of those `refs` in code - a twin's whole body is the row's text
- *  inside a code span or a code block, so no reference of it is written outside one. The fields
- *  are written in the order a row writes them, so the JSON copy the Go reader walks
- *  (`testdata/dispatch-text-references.json`) reads the same whether a row was written out or
- *  built here. */
 function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
   const row = WRITTEN.find((candidate) => candidate.body === written);
   if (row === undefined) {
@@ -1009,70 +887,6 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
   };
 }
 
-/**
- * Markdown bodies with the references each one cites, in order of first appearance, as read
- * against the server origin `https://dispatch.test`, or the row's `origin` where it names one.
- * Three readers are tested against it - the dashboard's one reader and resolver for text (what
- * its composer's reference pills, its rendered markdown, its unfurl cards and its document
- * editors share), those renderers (what they link), and the Go reader `mentions.Mentions`,
- * which writes the reference graph, through its JSON copy in
- * `packages/envoy/internal/dispatch/text/testdata` - so neither where a reference ends nor what
- * it names can change on one side only.
- *
- * A reference ends at whitespace (Unicode space separators included, a vertical tab and U+FEFF
- * not), an angle or square bracket, a quote, a backtick or a pipe, and one that stands as a
- * link's or a picture's address, right after `](`, ends at the first `)` in it that no `(` in it
- * opened; the sentence punctuation, emphasis and strikethrough delimiters and unbalanced closing
- * parenthesis after it are dropped. External URLs cite nothing, and neither does a reference whose
- * target id, as the server stores the edge to it, is past MAX_REFERENCE_TARGET_BYTES. A block
- * reference is its document's, ask's, comment's, issue message's or lens's reference, `#b-` and
- * the block id as `encodeBlockId` writes it (readers take any percent-encoding; an id past
- * MAX_BLOCK_ID_BYTES names nothing), optionally pinned to version N of the document, or to
- * revision N of the comment or of the ask's parts, by a trailing `@v<N>` (a message records no
- * revisions and a lens records no revision of its findings, so a pinned block of either names
- * nothing); each `refs` entry for one is written that canonical way. An issue's address reads as
- * the issue with nothing after its key, with a trailing slash and nothing after it, and with a tab
- * of its page whose route is the tab itself after it (`PLAIN_ISSUE_TABS`, and the conversation:
- * `log` or `conversation` in a reference, `conversation` in the dashboard's path), so
- * `dispatch://CORE-1/`, `dispatch://CORE-1/plan` and `https://dispatch.test/issues/CORE-1/plan`
- * each cite `dispatch://CORE-1`; a document's page reads the same at `artifacts/<slug>` and at
- * `artifact/<slug>`. A node the store addresses by its own id carries no issue key:
- * `dispatch://<kind>/<uuid>` for an interaction, a lens, a risk, a constraint and a result, the uuid in
- * lowercase as the store writes it, and `dispatch://lens_kind/<slug>` for a lens kind.
- *
- * A text also cites what it writes bare: an issue key (`CORE-12`) that names an existing issue,
- * as `dispatch://CORE-12`, and `#` with the id of a question block of the text's document, as
- * that question's ask. Either stands alone: at the start of the text, past the one byte order
- * mark (U+FEFF) the text may start with, which a reader of the whole text drops; after whitespace
- * (or a numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
- * mark's edge as); or after one of ( [ " ' * _ > ` ~ |. A second byte order mark is text, so a
- * candidate right after two byte order marks stands alone nowhere. A key ends at the end of the
- * text or at a character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence
- * punctuation and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit
- * follows them. A `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its
- * trailing `_` and `-` where no question holds the whole run; the `{#id …}` an `:::ask` declares
- * its question with is no candidate.
- *
- * The id a reference names may be a prefix of the id it means: a hex digit and seven or more of
- * `[0-9a-f-]` after it, read without case. Where one id of `items` starts with it, the reference
- * is that item's, written with the whole id; where two ids do, or where the text holds a `-` the
- * id does not, it is stored as written, as a reference to a missing target is. A `#id` run of
- * eight or more such characters that no question declares is read the same way, against the
- * question block ids.
- *
- * The server reads a key, a `#id` and a prefix inside a code span, a code block and a link's
- * destination, as it reads a `dispatch://` reference in code today; a renderer links none of
- * them there. A reference a code context holds - a fenced code block, an indented code block or
- * a code span, the three `inCode` names - is read and indexed as every other is and names
- * nobody: a party written there is delivered to no one, where the same party written as a
- * worded link's address is the ordinary mention and is delivered to. Each of the three is read
- * inside the containers the body holds, as CommonMark reads it, and from the text's start past
- * the byte order mark it may start with: a fence or an indented block written in a block quote or
- * a list item, or on the line behind that byte order mark, is code there, and the indentation an
- * ordinary nested item carries is that item's own text. Those rows, and the edges of each of the
- * three rules, are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where
- * code begins and ends are held to them, and to nothing either language keeps on its own.
- */
 export const DISPATCH_TEXT_REFERENCES: readonly DispatchTextReferenceRow[] = [
   ...WRITTEN,
   ...CODE_CONTEXT,

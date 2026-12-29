@@ -107,7 +107,6 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 		})
 	}
 
-	// The task stands at the tester while the reviewer's run and row are at the joined step.
 	joined := *stored
 	joined.Tasks = slices.Clone(stored.Tasks)
 	joined.Steps = map[string][]record.PlanStep{"c": slices.Clone(stored.Steps["c"])}

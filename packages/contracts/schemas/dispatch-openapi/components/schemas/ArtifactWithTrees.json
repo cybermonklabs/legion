@@ -53,6 +53,9 @@
     "slug": {
       "type": "string"
     },
+    "version_count": {
+      "type": "integer"
+    },
     "versions": {
       "items": {
         "$ref": "#/components/schemas/Version"

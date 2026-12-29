@@ -2,6 +2,7 @@
  *  and the anchor the server orphans when another session deletes the quoted words is what the pane
  *  falls back to */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { DOCUMENT_SETTLE_MS } from "../web/src/features/inbox/column-limit";
 import {
   createArtifactComment,
   createComment,
@@ -13,29 +14,14 @@ import {
 } from "./api";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
+import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The reading pane shows a comment on document text inside its document, with the quoted range
- * marked (the in-document pane, R3, check c-quoted-range). A comment on an issue's spec and a
- * comment on a project document each open in their document, at the anchored block, with the
- * thread under that block and the comment's own mark lit and in view. A comment whose words were
- * deleted from the spec draws the thread with its quote and the document page's sentence. The
- * pane reads a document only for a row the reader selected whose thread opens in it.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** The spec's first paragraph. Its second sentence holds the words the third comment is on,
- *  which the test deletes. */
 const ORPHAN_SENTENCE = "The legacy pager rota ends on Friday.";
 const ORPHAN_QUOTE = "legacy pager rota";
 const OPENING = `The canary starts in the east region. ${ORPHAN_SENTENCE}`;
 
-/** The spec's second paragraph: long enough to run far past the pane's foot, with the quoted
- *  words at its end, so the pane must bring the mark into view itself. */
 const SPEC_QUOTE = "the mirror replays one window";
 const LONG_PARAGRAPH = [
   ...Array.from(
@@ -46,13 +32,9 @@ const LONG_PARAGRAPH = [
   `At the end of a cold start, ${SPEC_QUOTE} and then stops.`,
 ].join(" ");
 
-/** The project document's one paragraph. */
 const DOCUMENT_QUOTE = "three attempts per lease";
 const DOCUMENT_LINE = `The replay budget is ${DOCUMENT_QUOTE}, and then the mirror gives up.`;
 
-/** Where the mark stands against the box the pane scrolls in, as the reader sees it: `inside`
- *  says whether it stands wholly inside, and the numbers say where each edge is, for a failure
- *  to show. */
 function markInPaneBox(page: Page, markId: string) {
   return inboxPane(page).evaluate((pane, id) => {
     const scroller = pane.querySelector('[data-testid="inbox-pane-scroller"]');
@@ -69,7 +51,6 @@ function markInPaneBox(page: Page, markId: string) {
   }, markId);
 }
 
-/** Whether the thread's slot is drawn directly after the block it is anchored to. */
 function threadUnderBlock(anchored: Locator, blockId: string): Promise<boolean> {
   return anchored.evaluate((frame, id) => {
     const slot = frame.querySelector(`[data-dispatch-thread-slot="${CSS.escape(id)}"]`);
@@ -78,8 +59,6 @@ function threadUnderBlock(anchored: Locator, blockId: string): Promise<boolean> 
   }, blockId);
 }
 
-/** A thread somebody else started on a range, which the reader replied in and that person
- *  answered. */
 async function seedIssueThread(issueKey: string, quote: string, body: string) {
   const root = await createComment(
     issueKey,
@@ -95,8 +74,6 @@ async function seedIssueThread(issueKey: string, quote: string, body: string) {
   return root;
 }
 
-// SLOW(>=2s): nine comments seeded over a spec and a project document, an edit polled until it
-// orphans one anchor, then three rows read in the pane and a 600 ms wait for no further read.
 test("the reading pane marks the quoted range of a comment on document text", async ({
   browser,
 }) => {
@@ -128,7 +105,6 @@ test("the reading pane marks the quoted range of a comment on document text", as
     { login: "bob" }
   );
 
-  // The third comment's words are deleted from the spec, which orphans its anchor.
   await editArtifact(
     issue.primary_artifact_id,
     { ops: [{ find: ORPHAN_SENTENCE, op: "delete" }], summary: "The pager rota goes" },
@@ -159,9 +135,9 @@ test("the reading pane marks the quoted range of a comment on document text", as
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    // Every document read the page sends, `GET /api/v1/artifacts/{id}`, by the document's id.
     const reads: string[] = [];
     page.on("request", (request) => {
       const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
@@ -169,13 +145,10 @@ test("the reading pane marks the quoted range of a comment on document text", as
     });
     const readsOf = (id: string) => reads.filter((read) => read === id).length;
 
-    // The spec's thread is the one the address selects, so no other row is selected first.
     await page.goto(`/?item=${encodeURIComponent(replyRowId(specRoot.id))}`);
     await expect(inboxList(page).locator('[data-inbox-row^="reply:"]')).toHaveCount(3);
     const pane = inboxPane(page);
 
-    // The spec's thread: the spec drawn in the pane, the comment's mark lit and holding the
-    // quoted words, the mark in the pane's visible box, and the thread under its block.
     const specAnchored = pane.locator(`[data-dispatch-thread-anchor="${specBlock}"]`);
     await expect(specAnchored).toBeVisible();
     await expect(specAnchored.locator(`[data-block-id="${specBlock}"]`)).toContainText(
@@ -187,11 +160,9 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await expect.poll(() => markInPaneBox(page, specMark)).toMatchObject({ inside: true });
     await expect(specAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(specAnchored, specBlock)).toBe(true);
-    // One read of the spec, and none of the project document, whose row is not selected.
     expect(readsOf(issue.primary_artifact_id)).toBe(1);
     expect(readsOf(document.artifact.id)).toBe(0);
 
-    // The project document's thread, drawn the same way, and the spec's mark no longer lit.
     await selectRow(page, replyRowId(documentRoot.id));
     const documentAnchored = pane.locator(`[data-dispatch-thread-anchor="${documentBlock}"]`);
     await expect(documentAnchored).toBeVisible();
@@ -208,7 +179,6 @@ test("the reading pane marks the quoted range of a comment on document text", as
     expect(readsOf(issue.primary_artifact_id)).toBe(1);
     expect(readsOf(document.artifact.id)).toBe(1);
 
-    // The orphaned thread: the thread with its quote, as a card draws it, and the sentence.
     await selectRow(page, replyRowId(orphanRoot.id));
     const fallback = pane.locator("[data-inbox-pane-fallback]");
     await expect(fallback.locator("[data-inbox-thread-quote]")).toHaveText(ORPHAN_QUOTE);
@@ -216,10 +186,13 @@ test("the reading pane marks the quoted range of a comment on document text", as
       "Text changed. The selected range no longer exists in this document."
     );
     await expect(fallback.getByText("The last one before the lease ends.")).toBeVisible();
-    // Longer than the pane waits for the selection to stand still before it reads a document.
-    await page.waitForTimeout(600);
-    // One read for each selected row whose thread opens in its document, and nothing else.
-    expect([...reads].sort()).toEqual([document.artifact.id, issue.primary_artifact_id].sort());
+    await spendPageClock(
+      page,
+      2 * DOCUMENT_SETTLE_MS,
+      () => JSON.stringify([...reads].sort()),
+      JSON.stringify([document.artifact.id, issue.primary_artifact_id].sort()),
+      "the pane read a document of a row whose thread does not open in it"
+    );
   } finally {
     await alice.close();
   }
@@ -236,7 +209,6 @@ async function referenceBoxes(documentArticle: Locator, blockId: string, text: s
 
     const badge = button.getBoundingClientRect();
     const range = document.createRange();
-    // A quote mark can split a line into several text fragments. Read each fragment's box.
     const textNodes = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     const textBoxes = [];
     for (let node = textNodes.nextNode(); node !== null; node = textNodes.nextNode()) {

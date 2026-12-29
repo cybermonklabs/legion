@@ -1,34 +1,21 @@
-// packages/envoy/cmd/dev-proxy-stands/github.go
-//
-// --installation-permissions, the one part of the GitHub stand this command owns: what each
-// installation of the App holds, which the stand-in package's GitHub (proxyrulestest.GitHubStand)
-// lists, cuts a token request to and answers its three permission-sensitive routes by. A GitHub
-// profile's token is cut to what the installation holds, so what a check reads at those routes
-// is whether the cut left a permission in the token or out of it.
 package main
 
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
-// permissionFlags is --installation-permissions: what the App's installation on each owner holds,
-// by owner, which replaces the stand-in package's own map (standInGitHubPermissions) for that
-// owner alone. Each value is <owner>=<permission>:<level>[,<permission>:<level>...], and an owner
-// followed by nothing holds no permission at all.
 type permissionFlags struct {
 	held map[string]map[string]string
 }
 
 func (f permissionFlags) String() string { return "" }
 
-// Set parses one owner's value, refusing an owner named twice, a permission named twice, a name
-// that is no permission's (githubname.ValidPermissionName) and a level GitHub does not give
-// (githubname.LevelRank), each by what it refuses: a stand that quietly held a misspelt map would
-// answer a check's cut with the wrong installation.
 func (f permissionFlags) Set(value string) error {
 	owner, list, ok := strings.Cut(value, "=")
 	if !ok || owner == "" {
@@ -56,5 +43,58 @@ func (f permissionFlags) Set(value string) error {
 		}
 	}
 	f.held[owner] = held
+	return nil
+}
+
+func fullRepositoryName(full string) bool {
+	owner, name, ok := githubname.SplitEntry(full)
+	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
+}
+
+type repositoryFlags struct {
+	ids map[string]int64
+}
+
+func (f repositoryFlags) String() string { return "" }
+
+func (f repositoryFlags) Set(value string) error {
+	full, id, _ := strings.Cut(value, "=")
+	if !fullRepositoryName(full) {
+		return fmt.Errorf("%q is no OWNER/REPO: want <owner>/<repo>=<id>", full)
+	}
+	repository, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || repository <= 0 {
+		return fmt.Errorf("the repository id %q is no positive number", id)
+	}
+	for other, known := range f.ids {
+		switch {
+		case strings.EqualFold(other, full):
+			return fmt.Errorf("--repository names %s twice", full)
+		case known == repository:
+			return fmt.Errorf("--repository gives %s and %s the one id %d", other, full, repository)
+		}
+	}
+	f.ids[full] = repository
+	return nil
+}
+
+type personalTokenFlags struct {
+	tokens map[string][]string
+}
+
+func (f personalTokenFlags) String() string { return "" }
+
+func (f personalTokenFlags) Set(value string) error {
+	full, token, _ := strings.Cut(value, "=")
+	if !fullRepositoryName(full) {
+		return fmt.Errorf("%q is no OWNER/REPO: want <owner>/<repo>=<token>", full)
+	}
+	if token == "" {
+		return errors.New("names no token: want <owner>/<repo>=<token>")
+	}
+	if slices.ContainsFunc(f.tokens[token], func(read string) bool { return strings.EqualFold(read, full) }) {
+		return fmt.Errorf("--personal-token names %s twice for one token", full)
+	}
+	f.tokens[token] = append(f.tokens[token], full)
 	return nil
 }

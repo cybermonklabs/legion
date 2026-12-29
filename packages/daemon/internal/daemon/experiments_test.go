@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// twoExperiments are two experiments declared under the `experiments` key, each with one arm that
-// names an overlay and one control arm that names none.
 func twoExperiments(alpha, beta string) []config.Experiment {
 	return []config.Experiment{
 		{Name: "alpha", Mode: config.ExperimentRandom, Unit: config.ExperimentTree, Variants: []config.Variant{
@@ -31,18 +29,10 @@ func twoExperiments(alpha, beta string) []config.Experiment {
 	}
 }
 
-// The tmux boot gate reads one whole PI_CONFIG_FILES value per role per declared arm, not one
-// value holding two arms' files: the union of two arms is a configuration no launch produces, so
-// composing it would ask Oh My Pi a question no pane ever asks. A deployment that declares its
-// arms under the `experiments` key is gated exactly as one that writes the `memory` block is, and
-// the refusal names the arm's own key. An arm that names no overlay adds no value, since its
-// panes start on the role's own files.
 func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	// The stub refuses two shapes: any value naming both arms' overlays, which no pane is ever
-	// given, and the beta arm's overlay beside the tester's own file.
 	script := "#!/bin/sh\ncase \"$PI_CONFIG_FILES\" in *alpha.yml*beta.yml*)\n" +
 		"  echo \"error: two arms in one value: $PI_CONFIG_FILES\" >&2; exit 1;; esac\n" +
 		"case \"$PI_CONFIG_FILES\" in *tester.yml*beta.yml*)\n" +
@@ -65,13 +55,10 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 			Experiments: twoExperiments(alpha, beta),
 		}},
 	}
-	// Each arm alone passes, and the union the stub refuses is never composed.
 	if err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger()); err != nil {
 		t.Fatalf("checkPaneRoleOverlays = %v, want nil: each arm is read on its own, never two in one value", err)
 	}
 
-	// The beta arm beside the tester's own file, which the stub refuses: the refusal names both
-	// keys, the arm's by its own spelling under the `experiments` key.
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {tester}}
 	err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger())
 	want := "boot gate: role_config_files.tester with projects.test.experiments.beta.variants.on.config_files: the tester's Oh My Pi would not start: "
@@ -83,8 +70,6 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 	}
 }
 
-// The boot read of a declared arm's overlays refuses a file no pane could read, naming the arm's
-// own key under the `experiments` key and the file, as it does for the `memory` block's own.
 func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -101,17 +86,6 @@ func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	}
 }
 
-// The launch reader makes no query for a deployment none of whose declared experiments names a
-// file: there is nothing for a drawn unit to run with, whichever arm it drew, so reading the
-// record could only answer what the launch already knows. That is the deployment this fleet runs
-// — no `memory` block and no experiment of its own, which declares the memory experiment at mode
-// off and nothing else (config.Project.ExperimentsDeclared) — and it is what keeps a worker
-// spawn off the database, the transaction per spawn this guard was written for.
-//
-// The store is nil, so any read of it would panic: the closure's answer is proof it read
-// nothing. The second half declares one arm that does name a file, over the same nil store, and
-// recovers the panic that read makes — without it the first half would pass over a reader that
-// never queries at all.
 func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"
@@ -136,12 +110,6 @@ func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 	}
 }
 
-// An experiment that names its roles reaches the launches of those roles alone: in a tree drawn
-// into its arm, the planner and the implementer launch with the arm's overlays and instructions,
-// and the reviewer, the tester, the architect and the merger launch on the deployment's own
-// settings, so the roles that judge a treated tree's work are the control's. The tree keeps its
-// arm throughout: the same record answers every role. An experiment that names no roles reaches
-// every role, as it did before the key existed.
 func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"
@@ -164,7 +132,7 @@ func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 	wantVariants := func(roles []claim.Role) []runtime.Variant {
 		return []runtime.Variant{{Experiment: "cheaper-model", Name: "open", ConfigFiles: []string{"/etc/legion-experiments/open.yml"}, Roles: roles}}
 	}
-	wantInstructions := []string{"/state/experiments/cheaper-model/open.md"}
+	wantInstructions := []runtime.VariantInstruction{{Experiment: "cheaper-model", Arm: "open", Path: "/state/experiments/cheaper-model/open.md"}}
 
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer}
 	named := declare(roles)
@@ -172,12 +140,12 @@ func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 		spec := spawn(named, role)
 		treated := role == claim.RolePlanner || role == claim.RoleImplementer
 		switch {
-		case treated && (!reflect.DeepEqual(spec.Variants, wantVariants(roles)) || !reflect.DeepEqual(spec.Prompt.VariantInstructionsPaths, wantInstructions)):
-			t.Errorf("the %s of a treated tree: variants = %+v, instructions = %q; want the arm %+v and %q",
-				role, spec.Variants, spec.Prompt.VariantInstructionsPaths, wantVariants(roles), wantInstructions)
-		case !treated && (len(spec.Variants) != 0 || len(spec.Prompt.VariantInstructionsPaths) != 0):
-			t.Errorf("the %s of a treated tree, a role the experiment leaves out: variants = %+v, instructions = %q; want neither",
-				role, spec.Variants, spec.Prompt.VariantInstructionsPaths)
+		case treated && (!reflect.DeepEqual(spec.Variants, wantVariants(roles)) || !reflect.DeepEqual(spec.Prompt.VariantInstructions, wantInstructions)):
+			t.Errorf("the %s of a treated tree: variants = %+v, instructions = %+v; want the arm %+v and %+v",
+				role, spec.Variants, spec.Prompt.VariantInstructions, wantVariants(roles), wantInstructions)
+		case !treated && (len(spec.Variants) != 0 || len(spec.Prompt.VariantInstructions) != 0):
+			t.Errorf("the %s of a treated tree, a role the experiment leaves out: variants = %+v, instructions = %+v; want neither",
+				role, spec.Variants, spec.Prompt.VariantInstructions)
 		}
 	}
 

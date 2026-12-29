@@ -17,7 +17,7 @@ Change it in the same pull request when one of those changes, never for a new fi
 ## Layout
 
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
-Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
+Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
   `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
@@ -33,33 +33,47 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `packages/pi-envoy/` (guide): the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
-- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside it, with the Legion tool and the agents Legion's workers run.
+- `plugins/pi-dispatch/`: the Oh My Pi plugin for Dispatch, with the `dispatch` command and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
 
-- `packages/pi-shared/` (guide): the private package both plugins bundle.
+- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the Legion tool and the agents Legion's workers run.
+
+- `packages/pi-shared/` (guide): the private package pi-envoy and pi-legion bundle.
 
 - `packages/claude-envoy/` (guide): the Claude Code plugin, and the Codex CLI plugin `@sjawhar/codex-envoy` built from the same source.
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` indexes the document for each one.
+- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
+- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+
 ## Pull requests and merging
 
-- `CONTRIBUTING.md` holds the pull request process: the title, the `priority` label, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
+- `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
-- A comment says why, and only where the code cannot show it:
-  it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/`, `docs/superpowers/` and `.github/ci-notes/`, which hold history.
+- For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
+  Put examples or placeholders in the local test rig.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, the operator supply its own account, and the local rig supply an example account.
+  Comments and documentation may refer to deployment resources within the privacy rule above.
+
+- Do not add comments except the ones `tools/uncomment` keeps.
+  It reads Go, TypeScript, JavaScript, Starlark and shell files.
+  In TypeScript and JavaScript, it keeps a JSDoc comment that has an `@internal`, `@deprecated`, `@overload` or `@import` tag, and it removes a JSDoc comment of prose alone, on an exported name too.
+  In JavaScript, it also keeps a JSDoc comment with a tag that TypeScript parses as a kind of its own, such as `@type`, `@param`, `@returns` or `@throws`, but not `@author` or `@see`, and it removes one whose tags are all of other kinds, such as `@example` or `@todo`.
+  In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
+  In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
+  In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/solutions/`, which holds history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 
@@ -84,5 +98,5 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `STRATEGY.md`: what Legion and Dispatch are for.
 
-- `docs/plans/` and `docs/solutions/` are history:
+- `docs/solutions/` is history:
   no Legion role writes there, and a page marked `[HISTORICAL]` describes the code before the TypeScript rewrite.

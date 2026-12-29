@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// What the daemon logs of a pane's doing is bounded, since a pane chooses how much of it there
-// is: what a helper of the pane user's writes on its output carries what a process it starts for
-// its act prints, a process that may trace the helper writes there as it likes, and a pane names
-// every entry it leaves where the boot reads. Each row here is a pane that floods one of those,
-// and reads the daemon's log for the bound and for what it says it left out.
-
-// helperLine is one line of a helper's output, as the switch hands it over.
 func helperLine(t *testing.T, line paneuser.ActLine) string {
 	t.Helper()
 	raw, err := json.Marshal(line)
@@ -37,12 +30,8 @@ func helperLine(t *testing.T, line paneuser.ActLine) string {
 	return string(raw)
 }
 
-// floodMark is in the text of every log line floodedAct writes, so a row picks out the records
-// that relay one.
 const floodMark = "flooded-line-"
 
-// floodedAct is what a process of the pane user's writes on the output of an act's helper: count
-// log lines, each long bytes of text, and then the act's done line.
 func floodedAct(t *testing.T, count, long int) []string {
 	t.Helper()
 	lines := make([]string, 0, count+1)
@@ -53,16 +42,11 @@ func floodedAct(t *testing.T, count, long int) []string {
 	return append(lines, helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}))
 }
 
-// cutBy is the bytes a record says were cut from what a pane wrote, 0 where it says none were.
 func cutBy(record map[string]any) int {
 	cut, _ := record[paneuser.CutBytesKey].(float64)
 	return int(cut)
 }
 
-// A helper that writes more log lines than the daemon relays of one act, each longer than the
-// daemon logs of a line, has the daemon relay the first LinesRelayed of them, each cut to
-// LineKept with the bytes cut named on its record, and, once the act is over, log one line naming
-// how many it dropped: at every act whose lines the daemon relays.
 func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,7 +56,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		act  func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger)
 	}{
 		{"the outbox provisions a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, "")}
+			r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := r.provisionIn(ctx, "DEMO-1", acmeWidgets, "main", false); err != nil {
 				t.Fatalf("the provision whose helper flooded its log: %v", err)
 			}
@@ -80,19 +64,19 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		{"the outbox prepares a reviewer's launch commits", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			r := &outbox{
 				stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""),
-				supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+				supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				now: time.Now,
 			}
 			base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
 			if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, rig.tools["git"], base, head); err != nil {
 				t.Fatalf("the review preparation whose helper flooded its log: %v", err)
 			}
 		}},
-		{"the outbox removes a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			// The removal's own lines are its wait for the shared clone's lock, which a pane may
-			// hold: the outbox hands the act its logger as it does a provision's.
-			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, "")}
-			if err := r.acts.Remove(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
-				t.Fatalf("the removal whose helper flooded its log: %v", err)
+		{"the outbox removes an issue and its task copies", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
+			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := r.acts.RemoveIssue(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
+				t.Fatalf("the issue removal whose helper flooded its log: %v", err)
 			}
 		}},
 		{"the boot gate verifies the plugins", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
@@ -134,15 +118,13 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 	}
 }
 
-// What a helper answers that the daemon logs as a value — why a launch's workspace needs a
-// provision — is cut to LineKept, and the record names the bytes cut.
 func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newPaneUserRig(t)
 	reason := "missing " + strings.Repeat("x", paneuser.LineKept)
 	pane := paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Reason: reason})}})
 	var logs syncBuffer
-	r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: jsonLogger(&logs), acts: newPaneActs(pane, rig.tools, "")}
+	r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: jsonLogger(&logs), acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := r.provisionIn(context.Background(), "DEMO-1", acmeWidgets, "main", true); err != nil {
 		t.Fatalf("the provision of a workspace the helper says is missing: %v", err)
@@ -157,10 +139,6 @@ func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	}
 }
 
-// A helper of the boot's credential fix-up that names more clones it rewrote, and more entries it
-// passed over, than the boot names with a line each has the boot name the first EntriesLogged of
-// each, each path cut to LineKept with the bytes cut named, and count the rest of each in one
-// line, and go on.
 func TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -200,9 +178,6 @@ func TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRe
 	}
 }
 
-// A pane that leaves more entries below the shared clones than the backfill names with a line
-// each has the backfill name the first EntriesLogged, count the rest in one line, and still read
-// the clone beside them.
 func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -235,12 +210,6 @@ func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) 
 	}
 }
 
-// What a helper of the pane user's writes, the daemon reads into an error, or into a log line's
-// error, cut to LineKept bytes with the bytes cut named, at every act and read that quotes it: the
-// error the boot's credential fix-up answered, which the boot logs as it goes on; the kind of a
-// line out of an act's order, which ends the act; why the pane user could not read an overlay,
-// which the boot probe's refusal quotes; and the self-test's answer whose number is a megabyte,
-// which the decode's error quotes whole. Each is a megabyte, as a pane may write it.
 func TestAnErrorAHelperWroteReachesTheDaemonCutToTheBound(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"

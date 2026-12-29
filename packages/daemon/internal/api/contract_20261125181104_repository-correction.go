@@ -11,9 +11,7 @@ package api
 // `bands` row below adds to stateNarrowings), composed with every band of a lower contract,
 // because one built before sjawhar/legion#2788 reads the state with a strict schema and would
 // refuse the whole body for a key it does not name. The record route serves its one issue through
-// the same band. A caller is placed as 193 places every caller: by the contract its
-// `Legion-Plugin-Contract` header states, else by its pod's claims, which count no claim at 193 or
-// above, so a plugin of 193 meets the band by its header alone.
+// the same band. The caller's `Legion-Plugin-Contract` header determines whether this band applies.
 // `packages/contracts/src/legion-api.ts` mirrors the four on `legionIssue`, each optional. A
 // caller at this entry's number is served what one at the contract before it is with the four
 // keys beside it, so this entry's fixture adds the four key paths to the state's records and the
@@ -59,19 +57,19 @@ package api
 // older daemon neither reads nor writes: a row it inserts carries no sequence, no document, no
 // version and its own clock, as before this release, while a decision it keeps over a row this
 // release kept is written beside that row's sequence, document and version, the earlier
-// review's, which is why the rollback docs/kubernetes.md gives under this contract clears the
+// review's, which is why the rollback docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives under this contract clears the
 // three columns first.
 // `20261118073048_phase_entry_awaiting.up.sql` replaces `phases.entry_verbatim` with
 // `phases.entry_awaiting`, the wait a resume answered, so the sweep's send again of a lost resume
 // start is rendered at that send rather than sent as the text written at the raise. A daemon of
 // the release before this one names `entry_verbatim` in its phases reads and writes, so it cannot
-// run on this schema until the block docs/kubernetes.md gives under this contract puts it back.
+// run on this schema until the block docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives under this contract puts it back.
 // `20261122212816_readmitted_approval_artifact.up.sql` adds `readmitted_approvals.artifact`, the
 // document whose approval a root's re-admission kept, so its architect's start asks the kept
 // approval of that document; every row already there takes the empty string. An earlier daemon
 // names the column in no statement, and its keep of an approval over a row this release kept
 // leaves the column as it stood, the document of the earlier approval, which the rollback
-// docs/kubernetes.md gives under this contract clears.
+// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives under this contract clears.
 //
 // This release's image pins Oh My Pi v18.18.6-sami.20261127-055727 (`.omp-pin`), which main's
 // #5813 moved the pin to while this change was open, after #5183's, #5473's, #5577's, #5702's,
@@ -105,9 +103,6 @@ func init() {
 				dropped: "the issues' repoBefore, repoCorrectedAt, repoChangePending and repoChangeReason"},
 		},
 		answers: []Answer{
-			// This change's entry: what a live role's claim owes now (`api.OwedResponse`), which the
-			// end-of-turn reminder renders. The route arrives with the answer at this entry, so no
-			// contract below it records either.
 			{ID: AnswerOwed, Routes: []string{"POST /legion/v1/claims/owed"}, Since: repositoryCorrectionContract},
 		},
 		identityAnswers: []AnswerID{AnswerOwed},

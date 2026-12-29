@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// transition already owns the staging row lock. All push writers take that lock,
-// so these phase facts cannot advance between this read and the ending write.
 func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, expected mergebot.StagingProgress) (bool, error) {
 	var sha string
 	var sent, completed *time.Time

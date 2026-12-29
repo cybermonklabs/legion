@@ -13,7 +13,6 @@ export function markPlacements(
   offsets: ReadonlyMap<string, number>
 ): Map<string, MarkPlacement> {
   const placements = new Map<string, MarkPlacement>();
-  // A mark is placed only where an offset was measured for it, so none measured places none.
   if (offsets.size === 0) return placements;
   doc.descendants((node, pos) => {
     if (!node.isText) {
@@ -36,11 +35,6 @@ export function markPlacements(
   return placements;
 }
 
-/** The top of each block under `root`, by its block ID, from `root`'s top. A block inside a fold
- *  takes its fold's place, the top of the outermost hidden block that holds it (`foldAnchor`),
- *  and each fold's box is read once: reading the box of a block the fold hides would make the
- *  browser lay out the hidden content, and would place the block over the visible blocks below
- *  the fold. */
 export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
   const foldTops = new Map<Element, number>();

@@ -1,0 +1,18 @@
+# nats-read-result-claims-protection: the barrier read's pass returns a value that claims effective protection.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsReturnPrerequisitesOnly/barrier-read
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -211,9 +211,11 @@
+ 	if err := condition3(ctx, src, in, sts, authConf, callout, rolloutEnded); err != nil {
+ 		return Result{}, err
+ 	}
+-	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
++	return Result{Authority: EffectiveProtection, RoleLeaseKeys: keys}, nil
+ }
+ 
++const EffectiveProtection Authority = "effective_protection"
++
+ // StepRead is the step's read of the stack in names.
+ func StepRead(ctx context.Context, src Source, rel Release, in Inputs) (Result, error) {
+ 	if _, err := readHub(ctx, src, in); err != nil {

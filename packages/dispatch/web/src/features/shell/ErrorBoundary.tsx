@@ -1,4 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { documentsWithUnsavedInput, onUnsavedInput } from "@legion/proof-editor/editing-session";
+import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
 import {
   calloutDangerBorder,
@@ -6,12 +7,12 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { UnsavedInput } from "../doc/UnsavedInput";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
-  /** A page identity: navigating to a different page clears an error from the old one. */
   resetKey?: string;
-  /** What stopped rendering, named for the reader: `this page`, `the margin`, `Dispatch`. */
   region: string;
 }
 
@@ -19,11 +20,36 @@ interface ErrorBoundaryState {
   message: string | undefined;
 }
 
-/**
- * React unmounts the whole tree when a render throws and nothing catches it, which is a blank
- * page — no sidebar, no error, nothing to act on. This catches the throw where it happened, so
- * the rest of the shell stays usable and the reader is told which region failed and why.
- */
+function EveryUnsavedInput(): ReactNode {
+  const documents = useSyncExternalStore(onUnsavedInput, documentsWithUnsavedInput);
+  return documents.map((artifactId) => <UnsavedInput artifactId={artifactId} key={artifactId} />);
+}
+
+function ReloadDispatch(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <>
+      {reload.held ? (
+        <>
+          <p className={`mt-2 text-sm ${dangerText}`} role="status">
+            {UNSAVED_HOLD_WORDS}
+          </p>
+          <div className="mt-2">
+            <EveryUnsavedInput />
+          </div>
+        </>
+      ) : null}
+      <button
+        className={`mt-3 text-sm font-medium underline ${dangerText}`}
+        onClick={reload.press}
+        type="button"
+      >
+        Reload Dispatch
+      </button>
+    </>
+  );
+}
+
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { message: undefined };
 
@@ -60,13 +86,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           message below names the failure.
         </p>
         <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
-        <button
-          className={`mt-3 text-sm font-medium underline ${dangerText}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
-          Reload Dispatch
-        </button>
+        <ReloadDispatch />
       </section>
     );
   }

@@ -18,6 +18,7 @@
           "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
           "karpenter.sh/do-not-disrupt": "true",
           "legion.dev/daemon-api-version": "1000",
+          "legion.dev/gateway-class-seq": "0",
           "legion.dev/leak-checker-manifest-sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
           "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"2\",\"ephemeral-storage\":\"80Gi\",\"memory\":\"8Gi\"},\"requests\":{\"cpu\":\"2\",\"ephemeral-storage\":\"6Gi\",\"memory\":\"8Gi\"}},\"disk\":\"20Gi\"}",
           "legion.dev/settings-overlays": "{\"roles\":{\"architect\":{\"operator\":[],\"own\":[]},\"implementer\":{\"operator\":[],\"own\":[]},\"merger\":{\"operator\":[],\"own\":[]},\"planner\":{\"operator\":[],\"own\":[]},\"reviewer\":{\"operator\":[],\"own\":[]},\"tester\":{\"operator\":[],\"own\":[]}},\"arms\":[]}"
@@ -101,116 +102,17 @@
                 "name": "config"
               },
               {
-                "mountPath": "/var/run/legion/roles/architect/launcher",
-                "name": "launcher-architect",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/architect/gh",
-                "name": "gh-architect",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/architect/private",
-                "name": "private-architect"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/architect/state",
-                "name": "state-architect"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/planner/launcher",
-                "name": "launcher-planner",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/planner/gh",
-                "name": "gh-planner",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/planner/private",
-                "name": "private-planner"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/planner/state",
-                "name": "state-planner"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/implementer/launcher",
-                "name": "launcher-implementer",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/implementer/gh",
-                "name": "gh-implementer",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/implementer/private",
-                "name": "private-implementer"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/implementer/state",
-                "name": "state-implementer"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/tester/launcher",
-                "name": "launcher-tester",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/tester/gh",
-                "name": "gh-tester",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/tester/private",
-                "name": "private-tester"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/tester/state",
-                "name": "state-tester"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/reviewer/launcher",
-                "name": "launcher-reviewer",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/reviewer/gh",
-                "name": "gh-reviewer",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/reviewer/private",
-                "name": "private-reviewer"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/reviewer/state",
-                "name": "state-reviewer"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/merger/launcher",
-                "name": "launcher-merger",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/merger/gh",
-                "name": "gh-merger",
-                "readOnly": true
-              },
-              {
-                "mountPath": "/var/run/legion/roles/merger/private",
-                "name": "private-merger"
-              },
-              {
-                "mountPath": "/var/run/legion/roles/merger/state",
-                "name": "state-merger"
+                "mountPath": "/var/run/legion/roles",
+                "name": "role-runtime"
               },
               {
                 "mountPath": "/var/run/legion/roles/.homes",
                 "name": "role-homes"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/.credentials",
+                "name": "role-secrets",
+                "readOnly": true
               },
               {
                 "mountPath": "/var/run/legion/providers",
@@ -385,356 +287,232 @@
             "name": "config"
           },
           {
-            "name": "launcher-architect",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-architect-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-architect"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-architect"
-          },
-          {
-            "name": "gh-architect",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-architect-boot"
-            }
-          },
-          {
-            "name": "launcher-planner",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-planner-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-planner"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-planner"
-          },
-          {
-            "name": "gh-planner",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-planner-boot"
-            }
-          },
-          {
-            "name": "launcher-implementer",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-implementer-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-implementer"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-implementer"
-          },
-          {
-            "name": "gh-implementer",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-implementer-boot"
-            }
-          },
-          {
-            "name": "launcher-tester",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-tester-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-tester"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-tester"
-          },
-          {
-            "name": "gh-tester",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-tester-boot"
-            }
-          },
-          {
-            "name": "launcher-reviewer",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-reviewer-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-reviewer"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-reviewer"
-          },
-          {
-            "name": "gh-reviewer",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-reviewer-boot"
-            }
-          },
-          {
-            "name": "launcher-merger",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "LAUNCHER_TOKEN",
-                  "path": "LAUNCHER_TOKEN"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-merger-boot"
-            }
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "private-merger"
-          },
-          {
-            "emptyDir": {
-              "medium": "Memory"
-            },
-            "name": "state-merger"
-          },
-          {
-            "name": "gh-merger",
-            "secret": {
-              "defaultMode": 288,
-              "items": [
-                {
-                  "key": "github-hosts-acme",
-                  "path": "acme/hosts.yml"
-                },
-                {
-                  "key": "github-config-acme",
-                  "path": "acme/config.yml"
-                },
-                {
-                  "key": "github-hosts-sjawhar",
-                  "path": "sjawhar/hosts.yml"
-                },
-                {
-                  "key": "github-config-sjawhar",
-                  "path": "sjawhar/config.yml"
-                },
-                {
-                  "key": "github-renames",
-                  "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
-                }
-              ],
-              "secretName": "legion-legion-legion-208-merger-boot"
-            }
-          },
-          {
             "emptyDir": {},
             "name": "role-homes"
+          },
+          {
+            "emptyDir": {
+              "medium": "Memory"
+            },
+            "name": "role-runtime"
+          },
+          {
+            "name": "role-secrets",
+            "projected": {
+              "defaultMode": 288,
+              "sources": [
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "architect/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "architect/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "architect/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "architect/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "architect/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "architect/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "architect/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-architect-boot"
+                  }
+                },
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "planner/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "planner/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "planner/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "planner/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "planner/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "planner/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "planner/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-planner-boot"
+                  }
+                },
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "implementer/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "implementer/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "implementer/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "implementer/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "implementer/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "implementer/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "implementer/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-implementer-boot"
+                  }
+                },
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "tester/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "tester/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "tester/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "tester/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "tester/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "tester/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "tester/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-tester-boot"
+                  }
+                },
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "reviewer/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "reviewer/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "reviewer/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "reviewer/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "reviewer/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "reviewer/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "reviewer/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-reviewer-boot"
+                  }
+                },
+                {
+                  "secret": {
+                    "items": [
+                      {
+                        "key": "LAUNCHER_TOKEN",
+                        "path": "merger/launcher/LAUNCHER_TOKEN"
+                      },
+                      {
+                        "key": "github-hosts-acme",
+                        "path": "merger/gh/acme/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-acme",
+                        "path": "merger/gh/acme/config.yml"
+                      },
+                      {
+                        "key": "github-hosts-sjawhar",
+                        "path": "merger/gh/sjawhar/hosts.yml"
+                      },
+                      {
+                        "key": "github-config-sjawhar",
+                        "path": "merger/gh/sjawhar/config.yml"
+                      },
+                      {
+                        "key": "github-renames",
+                        "path": "merger/gh/renames.txt"
+                      },
+                      {
+                        "key": "prepush-repositories",
+                        "path": "merger/gh/prepush-repositories.txt"
+                      }
+                    ],
+                    "name": "legion-legion-legion-208-merger-boot"
+                  }
+                }
+              ]
+            }
           },
           {
             "name": "providers",

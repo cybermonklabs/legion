@@ -5,17 +5,6 @@ import (
 	"time"
 )
 
-// warmUpDrain is what the role's stop grace leaves once the agent's own grace and the stdout drain
-// are spent — with the daemon's defaults (`worker_stop_timeout_seconds` 10 s, which a pod's
-// launcher and its shim both get, and the shim's 5 s grace), 4 s — and never under MinWarmUpDrain,
-// the codegraph child's own kill grace plus the second its reaping and the lease's release take.
-// Two invariants pin it: (i) the floor holds for every input; (ii) the sum the stop can take —
-// DefaultGrace, DrainTimeout, the drain — fits inside the stop grace exactly from MinStopGrace up,
-// and exceeds it one second below, so MinStopGrace is the smallest stop grace the stop fits and a
-// smaller one is the configuration the daemon refuses rather than one the launcher kills the shim
-// through with the warm-up's lease held. A warmUpDrain without `- DrainTimeout` fails (ii):
-// (MinStopGrace, DefaultGrace) returns 4 s and the sum is 10 s, past the 9 s grace. One with 0 for
-// the floor fails (i): (6s, 5s) returns 0.
 func TestWarmUpDrainIsWhatTheStopGraceLeavesAndNeverUnderTheFloor(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stopGrace, grace, want time.Duration

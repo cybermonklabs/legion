@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
@@ -14,7 +16,7 @@ func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 		t.Run(event, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			var body map[string]any
 			if event == "check_run" {
 				body = githubFixture(t, "check-run-first")
@@ -70,20 +72,9 @@ func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 	}
 }
 
-func TestGitHubLogBodyFieldLengthBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name, input, want string
-	}{
-		{"empty", "", ""},
-		{"short", "hello", "hello"},
-		{"255 bytes", strings.Repeat("a", 255), strings.Repeat("a", 255)},
-		{"256 bytes", strings.Repeat("a", 256), strings.Repeat("a", 256)},
-		{"257 bytes", strings.Repeat("a", 256) + "b", strings.Repeat("a", 256)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := githubLogBodyField(tc.input); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
+func setIdentityTestField(body map[string]any, path []string, value any) {
+	for _, key := range path[:len(path)-1] {
+		body = body[key].(map[string]any)
 	}
+	body[path[len(path)-1]] = value
 }

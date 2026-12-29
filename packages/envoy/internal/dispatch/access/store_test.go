@@ -33,11 +33,12 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 }
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
-// appends one project.access_changed on that project, carrying the project and the change alone,
-// with the server's own record of the event (project_access_changes) naming the person or group the
-// change named - for an owner change, the person the project was taken from - and the owner and
-// visibility as the write left them; each write of a group appends one access_group.changed, and a
-// group's delete also takes it off every list that named it, with that list's own event.
+// appends one project.access_changed on that project, carrying the project, the change and the
+// project's visibility as the write left it alone, with the server's own record of the event
+// (project_access_changes) naming the person or group the change named - for an owner change, the
+// person the project was taken from - and the owner and visibility as the write left them; each
+// write of a group appends one access_group.changed, and a group's delete also takes it off every
+// list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -49,7 +50,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 		write  func(tx pgx.Tx) ([]model.Event, error)
 		checks func(t *testing.T, appended []model.Event)
 	}
-	projectChange := func(project, change, principal string, holds func(model.ProjectAccess) bool) func(*testing.T, []model.Event) {
+	projectChange := func(project, change, principal, visibility string, holds func(model.ProjectAccess) bool) func(*testing.T, []model.Event) {
 		return func(t *testing.T, appended []model.Event) {
 			t.Helper()
 			if len(appended) != 1 {
@@ -57,12 +58,12 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 			event := appended[0]
 			payload, ok := event.Payload.(model.ProjectAccessEventPayload)
-			want := model.ProjectAccessEventPayload{Project: project, Change: change}
+			want := model.ProjectAccessEventPayload{Project: project, Change: change, Visibility: visibility}
 			if event.Type != "project.access_changed" || event.ProjectKey == nil || *event.ProjectKey != project || !ok || withoutRankRevision(t, database, payload) != want {
 				t.Fatalf("appended %s on %v payload %+v, want project.access_changed on %s carrying %+v and its rank revision alone", event.Type, event.ProjectKey, event.Payload, project, want)
 			}
 			access, err := ReadProject(ctx, database.Pool, project, viewerArg(t, *model.ServerViewer))
-			if err != nil || !holds(access) {
+			if err != nil || !holds(access) || access.Visibility != visibility {
 				t.Fatalf("%s's access after the write = %+v, %v", project, access, err)
 			}
 			var named, owner, visibility string
@@ -77,23 +78,23 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 		{"the owner gives PUB to carol, and the event names olga, whom PUB was taken from", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := SetOwner(ctx, tx, broker, "PUB", carol, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessOwnerChanged, olga, func(a model.ProjectAccess) bool { return a.Owner == carol })},
+		}, projectChange("PUB", model.AccessOwnerChanged, olga, model.ProjectPublic, func(a model.ProjectAccess) bool { return a.Owner == carol })},
 		{"PUB is made private", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessVisibilityChanged, "", func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessPersonAdded, alice, func(a model.ProjectAccess) bool { return slices.Equal(a.People, []string{alice}) })},
+		}, projectChange("PUB", model.AccessPersonAdded, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return slices.Equal(a.People, []string{alice}) })},
 		{"the group crew is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "crew", olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessGroupAdded, "crew", func(a model.ProjectAccess) bool { return slices.Equal(a.Groups, []string{"crew"}) })},
+		}, projectChange("PUB", model.AccessGroupAdded, "crew", model.ProjectPrivate, func(a model.ProjectAccess) bool { return slices.Equal(a.Groups, []string{"crew"}) })},
 		{"alice is removed from PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
 			return []model.Event{event}, err
-		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
+		}, projectChange("PUB", model.AccessPersonRemoved, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err
@@ -121,7 +122,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 				t.Fatalf("%d events appended, want one per list that named crew and the group's own", len(appended))
 			}
 			for index, project := range []string{"OTHER", "PUB"} {
-				projectChange(project, model.AccessGroupRemoved, "crew", func(a model.ProjectAccess) bool { return len(a.Groups) == 0 })(t, appended[index:index+1])
+				projectChange(project, model.AccessGroupRemoved, "crew", model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.Groups) == 0 })(t, appended[index:index+1])
 			}
 			groupChange(t, appended[2:], "crew", model.AccessGroupDeleted)
 		}},
@@ -173,9 +174,119 @@ func groupChange(t *testing.T, appended []model.Event, name, change string) {
 	}
 }
 
-// Each write refuses what the rule cannot hold, and writes nothing when it does: an owner who is
-// not a full member, a group member who is restricted, a group no row holds, a project no row
-// holds, and a principal that is no email or no group name.
+func TestAGroupWriteTakesALimitedMember(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name, group, change string
+	}{
+		{"create", "mixed", model.AccessGroupCreated},
+		{"update", "crew", model.AccessGroupUpdated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := seedAccess(t)
+			broker := events.NewBroker()
+			by := model.Actor{Kind: "user", ID: olga}
+			if _, err := database.Pool.Exec(ctx, `delete from access_group_members where group_name = 'crew' and person = $1`, bob); err != nil {
+				t.Fatalf("remove the limited member's initial group access: %v", err)
+			}
+			if viewer, err := Resolve(ctx, database.Pool, cookie(bob)); err != nil || !slices.Equal(viewer.Sees, []string{"PRIV"}) {
+				t.Fatalf("before the group write: viewer %+v, %v, want direct access to PRIV alone", viewer, err)
+			}
+			var group model.AccessGroup
+			var event model.Event
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				var err error
+				group, event, err = PutGroup(ctx, tx, broker, test.group, olga, []string{dave, " Bob@Other.Example ", bob}, by)
+				if err != nil {
+					return err
+				}
+				if test.change == model.AccessGroupCreated {
+					_, _, err = AddPrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, test.group, by)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("write a group with a limited member: %v", err)
+			}
+			groupChange(t, []model.Event{event}, test.group, test.change)
+			if group.Name != test.group || group.Owner != olga || !slices.Equal(group.Members, []string{bob, dave}) {
+				t.Errorf("written group = %+v, want owner %s and members %v", group, olga, []string{bob, dave})
+			}
+			stored, err := ReadGroup(ctx, database.Pool, test.group)
+			if err != nil || stored.Owner != olga || !slices.Equal(stored.Members, []string{bob, dave}) {
+				t.Errorf("stored group = %+v, %v, want the written members", stored, err)
+			}
+			var eventType string
+			if err := database.Pool.QueryRow(ctx, `select type from events where id = $1`, event.ID).Scan(&eventType); err != nil || eventType != "access_group.changed" {
+				t.Errorf("stored event = %q, %v, want access_group.changed", eventType, err)
+			}
+			viewer, err := Resolve(ctx, database.Pool, cookie(bob))
+			if err != nil || !viewer.Restricted || !slices.Equal(viewer.Sees, []string{"OTHER", "PRIV"}) {
+				t.Errorf("after the group write: viewer %+v, %v, want limited access to OTHER and PRIV", viewer, err)
+			}
+		})
+	}
+}
+
+func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+	ctx := context.Background()
+	for _, change := range []string{"remove member", "remove principal", "delete group"} {
+		t.Run(change, func(t *testing.T) {
+			database := seedAccess(t)
+			broker := events.NewBroker()
+			by := model.Actor{Kind: "user", ID: olga}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into session_owners (session_id, login) values
+					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
+					('ses_retained', 'carol@example.com');
+				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
+				insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
+			`); err != nil {
+				t.Fatalf("seed sessions and independently retained access: %v", err)
+			}
+			if viewer, err := Resolve(ctx, database.Pool, cookie(bob)); err != nil || !slices.Equal(viewer.Sees, []string{"OTHER", "PRIV"}) {
+				t.Fatalf("before the revocation: viewer %+v, %v, want OTHER and PRIV", viewer, err)
+			}
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				switch change {
+				case "remove member":
+					_, _, err := PutGroup(ctx, tx, broker, "crew", olga, nil, by)
+					return err
+				case "remove principal":
+					_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
+					return err
+				default:
+					_, err := DeleteGroup(ctx, tx, broker, "crew", by)
+					return err
+				}
+			}); err != nil {
+				t.Fatalf("revoke group access: %v", err)
+			}
+			for _, test := range []struct {
+				session, person string
+				want            []string
+			}{
+				{"ses_limited", bob, []string{"OTHER"}},
+				{"ses_full", dave, []string{"OTHER"}},
+				{"ses_retained", carol, []string{}},
+			} {
+				var reached []string
+				if err := database.Pool.QueryRow(ctx, `
+					select array(select project_key from session_reached_projects
+						where session_id = $1 order by project_key)
+				`, test.session).Scan(&reached); err != nil || !slices.Equal(reached, test.want) {
+					t.Errorf("%s reached %v, %v, want %v", test.session, reached, err, test.want)
+				}
+				viewer, err := Resolve(ctx, database.Pool, cookie(test.person))
+				wantAccess := test.person == carol
+				if err != nil || slices.Contains(viewer.Sees, "OTHER") != wantAccess {
+					t.Errorf("%s after revocation: viewer %+v, %v, want OTHER visible %t", test.person, viewer, err, wantAccess)
+				}
+			}
+		})
+	}
+}
+
 func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -190,11 +301,19 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 		{"an owner who is a restricted member", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, broker, "PRIV", bob, by)
 			return err
-		}, ErrOwnerNotAllowed, bob},
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an owner nobody has signed in as", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, broker, "PRIV", newbie, by)
 			return err
-		}, ErrOwnerNotAllowed, newbie},
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
+		{"a group owner who is a restricted member", func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "limited-owner", bob, []string{dave}, by)
+			return err
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
+		{"a group owner nobody has signed in as", func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "unknown-owner", newbie, []string{dave}, by)
+			return err
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an unknown project", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "NOPE", PrincipalPerson, alice, by)
 			return err
@@ -226,10 +345,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			_, _, err := PutGroup(ctx, tx, broker, "accents", olga, []string{dave, "\u00c4@example.com"}, by)
 			return err
 		}, ErrPrincipalInput, "lowercase"},
-		{"a group member who is restricted", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, "mixed", olga, []string{dave, bob}, by)
-			return err
-		}, ErrGroupMemberRestricted, bob},
 		{"a visibility that is neither", func(tx pgx.Tx) error {
 			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by)
 			return err
@@ -245,13 +360,17 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			if !errors.Is(err, refused.want) || !strings.Contains(err.Error(), refused.names) {
 				t.Fatalf("write = %v, want %v naming %q", err, refused.want, refused.names)
 			}
+			// An owner refusal reaches the caller, who named the person: it names nobody.
+			if errors.Is(err, ErrOwnerNotAllowed) && (strings.Contains(err.Error(), bob) || strings.Contains(err.Error(), newbie)) {
+				t.Fatalf("the owner refusal %q names the person", err)
+			}
 			if after := countEvents(t, database); after != before {
 				t.Fatalf("events moved from %d to %d under a refused write", before, after)
 			}
 		})
 	}
-	if group, err := ReadGroup(ctx, database.Pool, "mixed"); !errors.Is(err, ErrGroupNotFound) {
-		t.Fatalf("the refused group was stored: %+v, %v", group, err)
+	if group, err := ReadGroup(ctx, database.Pool, "accents"); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("the group with invalid member input was stored: %+v, %v", group, err)
 	}
 }
 

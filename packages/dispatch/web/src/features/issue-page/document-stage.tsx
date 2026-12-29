@@ -3,33 +3,12 @@ import { createPortal } from "react-dom";
 
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 
-/**
- * Where each document the issue page has open is drawn (R2, R16).
- *
- * One document has one room, so the page mounts one editor for it and never a second: a row
- * that opens a node's own text takes the editor the page already has rather than building one
- * of its own, which would be a second connection (`e2e/doc.e2e.ts`, "tab round-trips keep one
- * document connection"). Each open document is rendered into a *stage* - one element held for
- * the life of the page - and that stage is moved into the host that claims it last: the row the
- * reader is editing in (`useDocumentStage`).
- *
- * The move is `append`, which keeps every node inside the stage: the editor, its socket, its
- * collaborative cursors, its undo history and the marks in it are untouched, and React never
- * sees it, because the portal's container is the stage and the stage is what moves. What the
- * move costs is the focus - the browser drops it as the element leaves the document - and the
- * caller takes it back by focusing the block it moved the stage for.
- */
-
-/** One host's hold on one document's stage. */
 interface StageClaim {
   readonly host: HTMLElement;
 }
 
-/** The page's stages: one element per document, and who is holding each. */
 interface StageBoard {
-  /** The element `artifactId`'s document is drawn into, made on first ask and held after. */
   element(artifactId: string): HTMLElement;
-  /** Draws `artifactId` inside `host` until the returned release is called. */
   claim(artifactId: string, host: HTMLElement): () => void;
 }
 
@@ -41,9 +20,6 @@ function createStageBoard(): StageBoard {
     if (stage === undefined) return;
     const best = claims.get(artifactId)?.at(-1);
     if (best === undefined) {
-      // Nothing is drawing this document. The stage keeps its contents off the page rather
-      // than unmounting them, so the room stays open and the reader's text is where they left
-      // it when a host claims it again.
       stage.remove();
       return;
     }
@@ -67,14 +43,8 @@ function createStageBoard(): StageBoard {
       if (held !== undefined) return held;
       const made = document.createElement("div");
       made.className = "flex min-w-0 flex-col";
-      // Whatever is drawn on a stage is one document as its author wrote it - its blocks, their
-      // attributes and the words inside them - and never the page's own vocabulary, wherever
-      // the stage is placed (R21, `page-structure.ts`).
       made.setAttribute(AUTHOR_TEXT_ATTRIBUTE, "");
       elements.set(artifactId, made);
-      // A host can claim a stage before its document is drawn: a row the reader puts the caret
-      // in claims it in the commit before the page mounts that document's one editor
-      // (`IssuePage`'s `edited`), so a stage made after its claim goes to that host at once.
       place(artifactId);
       return made;
     },
@@ -83,15 +53,11 @@ function createStageBoard(): StageBoard {
 
 const StageContext = createContext<StageBoard | undefined>(undefined);
 
-/** Holds the issue page's stages, above every host that draws one. */
 export function DocumentStages({ children }: { children: ReactNode }): ReactNode {
   const board = useMemo(createStageBoard, []);
   return <StageContext.Provider value={board}>{children}</StageContext.Provider>;
 }
 
-/** Draws `children` - one document's editor - on that document's stage, wherever the stage is.
- *  Outside a `DocumentStages` it draws them where it stands, which is what a unit test that
- *  mounts a panel on its own gets. */
 export function DocumentStage({
   artifactId,
   children,
@@ -104,10 +70,6 @@ export function DocumentStage({
   return stage === undefined ? children : createPortal(children, stage);
 }
 
-/**
- * A ref for the element that draws `artifactId`'s stage while it is mounted. `undefined` claims
- * nothing, so a host with no document of its own passes the ref and draws nothing.
- */
 export function useDocumentStage(
   artifactId: string | undefined
 ): (node: HTMLElement | null) => void {

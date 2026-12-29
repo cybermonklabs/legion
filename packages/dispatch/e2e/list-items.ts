@@ -3,23 +3,8 @@ import type { Locator, Page } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec } from "./editor";
 
-/**
- * The list items of a Proof editor and the selection in them, as a browser row reads them, and
- * the document a row opens on a spec of its own (`openListSpec`).
- */
-
-/** A list item's own words, its parent item's words, and its number in an ordered list. */
 export type Item = [text: string, parent: string | null, number?: number];
 
-/**
- * The document's list items under each root that `editor` matches, in document order, shown or
- * not, each once. `evaluateAll` reads without waiting, so a scope that Tab turned into something
- * else reads `[]` at once. The app draws its own lists into the editor's DOM too, such as a
- * decision footer's record of its options, and every such box is `contenteditable="false"`
- * (`documentTexts`, `placeCaret`): an item is chrome when the nearest element at or above it that
- * says whether it is editable is such a box inside its root. A read-only editor's own
- * `contenteditable="false"` is on the root or above it, so its items stay.
- */
 export function listItems(editor: Locator): Promise<Item[]> {
   return editor.evaluateAll((roots) => {
     const owned = new Set<Element>();

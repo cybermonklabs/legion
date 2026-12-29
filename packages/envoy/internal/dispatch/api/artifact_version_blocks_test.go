@@ -11,27 +11,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// versionBlocksAnswer is what a version read with ?blocks=true answers, as a reader of the plan
-// at a version reads it: the version's markdown and the blocks whose byte ranges index it.
 type versionBlocksAnswer struct {
 	Markdown string                 `json:"markdown"`
 	Number   int                    `json:"number"`
@@ -59,16 +47,12 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	assertPlanTask(t, v2, "a", "planner implementer", "Do it again.")
 	bySlug := readVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
 	assertPlanTask(t, bySlug, "a", "implementer reviewer", "Do the change.")
-	// Only the typed block is listed: the paragraph inside it writes no id into the stored text, so
-	// its id is named from the version's text and its place, and moves with any other change of it.
 	for _, answer := range []versionBlocksAnswer{v1, v2} {
 		if len(*answer.Blocks) != 1 {
 			t.Fatalf("version %d lists %+v, want its one plan task alone", answer.Number, *answer.Blocks)
 		}
 	}
 
-	// A plan task written with no id gets one when it is first stored, and keeps it in each later
-	// version: the stored markdown names it, so every read of every version finds the same one.
 	unnamed := createIssueDocument(t, handler, issue.Key, "unnamed.md", ":::plan_task{steps=\"implementer\"}\nX\n:::\n")
 	first := readVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true")
 	minted := onlyBlock(t, first, "plan_task").ID
@@ -88,8 +72,6 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	assertPlanTask(t, first, minted, "implementer", "X")
 	assertPlanTask(t, second, minted, "implementer reviewer", "X")
 
-	// Control: a read that asks for no blocks has no "blocks" key, whatever else it sends, and the
-	// live text's blocks are version 2's, so the version reads above did not read the live tree.
 	for _, query := range []string{"", "?blocks=false", "?blocks=1", "?blocks="} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1"+query, nil, "alice")
 		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"blocks"`) {
@@ -98,43 +80,6 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	}
 	live := decodeBody[versionBlocksAnswer](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/text?blocks=true", nil, "alice"))
 	assertPlanTask(t, live, "a", "planner implementer", "Do it again.")
-}
-
-// A version written by a build that creates merges lists the attribute when this build reads it.
-func TestAVersionReadListsATaskThatMerges(t *testing.T) {
-	// Not parallel: the writer installs a process-wide manifest at the version that creates merges.
-	merges, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
-	if !declared {
-		t.Fatal("this build's manifest does not declare plan_task's merges")
-	}
-	database := storetest.Open(t)
-	seedPeople(t, database, "alice")
-	next, err := pmdoc.ManifestAsOfForTest(merges.CreatableSince)
-	if err != nil {
-		t.Fatalf("build the manifest at version %d: %v", merges.CreatableSince, err)
-	}
-	restore, err := pmdoc.UseManifestForTest(next)
-	if err != nil {
-		t.Fatalf("install the manifest at version %d: %v", merges.CreatableSince, err)
-	}
-	testcleanup.Add(t, restore)
-	writer, stopWriter := versionBlocksProcess(t, database)
-	issue := createArtifactIssue(t, writer)
-	plan := createIssueDocument(t, writer, issue.Key, "plan.md", ":::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n")
-	stopWriter()
-	restore()
-
-	reader, _ := versionBlocksProcess(t, database)
-	version := readVersionBlocks(t, reader, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
-	block := onlyBlock(t, version, "plan_task")
-	if block.ID != "b" {
-		t.Fatalf("version 1 lists task %q, want b", block.ID)
-	}
-	if !slices.ContainsFunc(block.Attributes, func(attribute model.BlockAttributeValue) bool {
-		return attribute.Name == "merges" && attribute.Value == "true"
-	}) {
-		t.Fatalf("version 1 lists task b with attributes %+v, want merges=\"true\"", block.Attributes)
-	}
 }
 
 // The blocks of a version index the markdown its answer carries. A version an earlier renderer
@@ -146,7 +91,6 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createArtifactIssue(t, handler)
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", "Intro.\n\n:::plan_task{#a steps=\"implementer\"}\nBody.\n:::\n")
-	// The stored text as a renderer that kept the blank lines between blocks would have written it.
 	stored := "Intro.\n\n\n\n:::plan_task{#a steps=\"implementer\"}\nBody.\n:::\n"
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, plan.ID, stored); err != nil {
 		t.Fatalf("store version 1's older rendering: %v", err)
@@ -166,45 +110,6 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 	}
 }
 
-// A plan document can define a role with a plan_role block, and a version read lists it beside the
-// plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
-// byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build reads plan_role from version 13 and creates it only from the version after its own
-// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
-// 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
-// then takes the upload once the process creates what its manifest stages for the next version
-// (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
-// on the version it wrote.
-func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
-	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
-	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
-	handler := newTestHandler(t)
-	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText})
-	expectRefusal(t, "the upload of a plan that defines a role, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
-
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
-	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
-	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
-	listed := onlyBlock(t, answer, "plan_role")
-	if listed.ID != "prober" {
-		t.Fatalf("version 1 lists the plan_role %q, want prober (markdown %q)", listed.ID, answer.Markdown)
-	}
-	if attributes := blockAttributes(listed); attributes["type"] != "testing" || attributes["model"] != "listed-model" {
-		t.Fatalf("the plan_role prober carries attributes %+v, want type testing and model listed-model", listed.Attributes)
-	}
-	if listed.From < 0 || listed.To > len(answer.Markdown) || listed.To < listed.From {
-		t.Fatalf("the plan_role %+v does not index the markdown it came with (%q)", listed, answer.Markdown)
-	}
-	rendering := answer.Markdown[listed.From:listed.To]
-	if !strings.HasPrefix(rendering, ":::plan_role{") || !strings.Contains(rendering, "# Prober") || !strings.Contains(rendering, "- two") || !strings.HasSuffix(rendering, ":::") {
-		t.Fatalf("the plan_role prober spans %q, want its opening line, its prompt with its heading and its list, and its closing fence", rendering)
-	}
-}
-
-// createIssueDocument uploads a markdown document onto an issue as version 1.
 func createIssueDocument(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
@@ -218,7 +123,6 @@ func createIssueDocument(t *testing.T, handler http.Handler, issueKey, name, con
 	}](t, created).Artifact
 }
 
-// editToVersion applies one edit operation to a document and requires that it wrote version.
 func editToVersion(t *testing.T, handler http.Handler, artifactID string, version int, op map[string]any) {
 	t.Helper()
 	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -232,7 +136,6 @@ func editToVersion(t *testing.T, handler http.Handler, artifactID string, versio
 	}
 }
 
-// readVersionBlocks reads a version with its blocks and requires the key.
 func readVersionBlocks(t *testing.T, handler http.Handler, target string) versionBlocksAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -246,7 +149,6 @@ func readVersionBlocks(t *testing.T, handler http.Handler, target string) versio
 	return answer
 }
 
-// onlyBlock is the one block of type typ an answer lists.
 func onlyBlock(t *testing.T, answer versionBlocksAnswer, typ string) model.ArtifactBlock {
 	t.Helper()
 	var found []model.ArtifactBlock
@@ -261,7 +163,6 @@ func onlyBlock(t *testing.T, answer versionBlocksAnswer, typ string) model.Artif
 	return found[0]
 }
 
-// blockAttributes is the value of each attribute block carries, by the attribute's name.
 func blockAttributes(block model.ArtifactBlock) map[string]string {
 	attributes := make(map[string]string, len(block.Attributes))
 	for _, attribute := range block.Attributes {
@@ -270,9 +171,6 @@ func blockAttributes(block model.ArtifactBlock) map[string]string {
 	return attributes
 }
 
-// assertPlanTask requires the answer to list the plan_task block id with that steps attribute,
-// its range to be its rendering in the answer's markdown (the opening line, the body, the closing
-// fence), and its body to be body.
 func assertPlanTask(t *testing.T, answer versionBlocksAnswer, id, steps, body string) {
 	t.Helper()
 	for _, block := range *answer.Blocks {
@@ -332,251 +230,91 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 	}
 }
 
-// versionBlocksFixtures holds, from this package's directory, the answers
-// TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-// commit, which -update (updateFixtures) rewrites: a version read that lists each task block's
-// parent, an older build's refusal of it, and a version read that lists a task block's owner beside
-// the parents of its parts. The daemon's tests read them through its real Dispatch client
-// (packages/daemon/internal/dispatch/client_plan_test.go, and servedVersion in
-// packages/daemon/internal/api/plan_test.go).
-var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
-
-// manifestAsOf is the embedded manifest as the build at version reads it
-// (pmdoc.ManifestAsOfForTest), failing t where it cannot be built.
-func manifestAsOf(t *testing.T, version int) []byte {
-	t.Helper()
-	manifest, err := pmdoc.ManifestAsOfForTest(version)
-	if err != nil {
-		t.Fatal(err)
+func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+		":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n")
+	check := func(version int, want string) {
+		t.Helper()
+		var held string
+		err := database.Pool.QueryRow(testwait.Context(t), `
+			select coalesce(f.task_run_starts::text, 'SQL NULL')
+			from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1 and v.number = $2`, plan.ID, version).Scan(&held)
+		if err != nil {
+			t.Fatalf("read the stored run starts of version %d: %v", version, err)
+		}
+		if held != want {
+			t.Errorf("version %d stored task run starts %s, want %s", version, held, want)
+		}
 	}
-	return manifest
-}
-
-// A plan's task blocks stand under their task by parent, which one release reads and the next one
-// creates. N is the version that first reads parent, read off the manifest, and each build here is
-// the embedded manifest as of its version (pmdoc.ManifestAsOfForTest), so the test holds whether
-// this build is N or later. Three Dispatch processes share one database, one after another, each
-// with a document service of its own, so no service runs while another manifest is installed:
-// pmdoc's readers do not lock the manifest. The build at N+1 writes plan.md of ACME-1, default and
-// t1, t2 and t3 under it. The build at N reads that version and lists each task block with its
-// parent. It writes a later version of the plan, a fourth block under default included, since the
-// plan holds parent already. It refuses a version that puts parent into a plan that holds none,
-// and writes no version of that plan. The build at N-1, whose manifest declares no parent, answers
-// the plan's version 409 DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so
-// it stays serial.
-func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
-	database := storetest.Open(t)
-	seedPeople(t, database, "alice")
-	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
-	under := func(id, text string) string {
-		return ":::plan_task{#" + id + " parent=\"" + parent + "\"}\n" + text + "\n:::\n"
-	}
-	planText := ":::plan_task{#default}\nShip the parser.\n:::\n\n" + under("t1", "Read the grammar.") + "\n" +
-		under("t2", "Write the parser.") + "\n" + under("t3", "Test the parser.")
-	placed := map[string]string{"default": "", "t1": parent, "t2": parent, "t3": parent}
-	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "parent"}.Versions()
-	if !declared || versions.CreatableSince != versions.Since+1 {
-		t.Fatalf("plan_task.parent = %+v, %t; want it declared, created one version after it is read", versions, declared)
-	}
-	n := versions.Since
-
-	restoreNewer, err := pmdoc.UseManifestForTest(manifestAsOf(t, n+1))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
-	}
-	testcleanup.Add(t, restoreNewer)
-	newer, stopNewer := versionBlocksProcess(t, database)
-	if created := dispatchRequest(t, newer, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create project ACME: status=%d body=%s", created.Code, created.Body.String())
-	}
-	filed := dispatchRequest(t, newer, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "A plan under its task"}, "alice")
-	if filed.Code != http.StatusCreated {
-		t.Fatalf("create the issue: status=%d body=%s", filed.Code, filed.Body.String())
-	}
-	issue := decodeBody[model.Issue](t, filed)
-	if issue.Key != "ACME-1" {
-		t.Fatalf("the issue is %s, want ACME-1, which the plan's parents name", issue.Key)
-	}
-	plan := createIssueDocument(t, newer, issue.Key, "plan.md", planText)
-	stopNewer()
-	restoreNewer()
-
-	restoreCurrent, err := pmdoc.UseManifestForTest(manifestAsOf(t, n))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
-	}
-	testcleanup.Add(t, restoreCurrent)
-	current, stopCurrent := versionBlocksProcess(t, database)
-	read := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("this build reading version 1 of the plan the newer build wrote: status=%d body=%s", read.Code, read.Body.String())
-	}
-	requireTaskAttribute(t, "version 1, read by this build", decodeBody[versionBlocksAnswer](t, read), "parent", pmdoc.BlockAttributeBlockList, placed)
-	uploadIssueDocument(t, current, issue.Key, "plan.md", planText+"\n"+under("t4", "Ship it."))
-	placed["t4"] = parent
-	requireTaskAttribute(t, "version 2, which this build wrote beside them", readVersionBlocks(t, current, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true"), "parent", pmdoc.BlockAttributeBlockList, placed)
-
-	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
-	notes := createIssueDocument(t, current, issue.Key, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
-	refused := dispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
-		"name":         "notes.md",
-		"content":      notesText + "\n:::plan_task{#n2 parent=\"dispatch://ACME-1/artifact/notes-md#b-n1\"}\nUnder it.\n:::\n",
-		"precondition": uploadBaseNamed(t, current, artifacts, "notes.md"),
-	}, "alice")
-	expectRefusal(t, "this build putting parent into a plan that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
-		`this Dispatch build reads attribute "parent" of typed block "plan_task" but cannot write it yet`)
-	if second := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); second.Code != http.StatusNotFound {
-		t.Fatalf("the refused write left version 2 of the plan that holds no parent: status=%d body=%s", second.Code, second.Body.String())
-	}
-	stopCurrent()
-	restoreCurrent()
-
-	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, n-1))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
-	}
-	testcleanup.Add(t, restoreOlder)
-	older, _ := versionBlocksProcess(t, database)
-	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "parent")
-
-	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
-	requireCommittedFixture(t, versionBlocksFixtures, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
-		var held, served any
-		return json.Unmarshal(fixture, &held) == nil && json.Unmarshal(answer, &served) == nil && reflect.DeepEqual(held, served)
+	check(1, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 2, map[string]any{
+		"op": "replace", "find": "Review the change.", "with": "Review both changes.",
 	})
-}
-
-// A task names the role of its sub-owner in owner, which one release reads and the next one
-// creates, and each part of that task stands under it by parent. N is the version that first reads
-// owner, read off the manifest, and each build here is the embedded manifest as of its version
-// (pmdoc.ManifestAsOfForTest), so the test holds whether this build is N or later. Three Dispatch
-// processes share one database, one after another, as in
-// TestAVersionsBlocksCarryTheParentOfATaskBlock. The build at N+1 writes plan.md of ACME-1: task f,
-// whose owner is architect, and f1 and f2 under it. The build at N reads that version and lists f
-// with its owner, a string, and f1 and f2 with their parent. It writes a later version of the plan,
-// a task g with an owner of its own included, since the plan holds owner already. It refuses a
-// version that puts owner into a plan that holds none, and writes no version of that plan. The
-// build at N-1, whose manifest declares no owner, answers the plan's version 409
-// DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
-func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
-	database := storetest.Open(t)
-	seedPeople(t, database, "alice")
-	const parent = "dispatch://ACME-1/artifact/plan-md#b-f"
-	under := func(id, text string) string {
-		return ":::plan_task{#" + id + " parent=\"" + parent + "\"}\n" + text + "\n:::\n"
-	}
-	planText := ":::plan_task{#f owner=\"architect\"}\nShip the parser.\n:::\n\n" + under("f1", "Read the grammar.") + "\n" +
-		under("f2", "Write the parser.")
-	owners := map[string]string{"f": "architect", "f1": "", "f2": ""}
-	parents := map[string]string{"f": "", "f1": parent, "f2": parent}
-	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "owner"}.Versions()
-	if !declared || versions.CreatableSince != versions.Since+1 {
-		t.Fatalf("plan_task.owner = %+v, %t; want it declared, created one version after it is read", versions, declared)
-	}
-	n := versions.Since
-
-	restoreNewer, err := pmdoc.UseManifestForTest(manifestAsOf(t, n+1))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
-	}
-	testcleanup.Add(t, restoreNewer)
-	newer, stopNewer := versionBlocksProcess(t, database)
-	issue := createPlainIssue(t, newer, "ACME")
-	if issue != "ACME-1" {
-		t.Fatalf("the issue is %s, want ACME-1, which the plan's parents name", issue)
-	}
-	plan := createIssueDocument(t, newer, issue, "plan.md", planText)
-	stopNewer()
-	restoreNewer()
-
-	restoreCurrent, err := pmdoc.UseManifestForTest(manifestAsOf(t, n))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
-	}
-	testcleanup.Add(t, restoreCurrent)
-	current, stopCurrent := versionBlocksProcess(t, database)
-	read := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("this build reading version 1 of the plan the newer build wrote: status=%d body=%s", read.Code, read.Body.String())
-	}
-	first := decodeBody[versionBlocksAnswer](t, read)
-	requireTaskAttribute(t, "version 1, read by this build", first, "owner", pmdoc.BlockAttributeString, owners)
-	requireTaskAttribute(t, "version 1, read by this build", first, "parent", pmdoc.BlockAttributeBlockList, parents)
-	uploadIssueDocument(t, current, issue, "plan.md", planText+"\n:::plan_task{#g owner=\"implementer\"}\nShip it.\n:::\n")
-	owners["g"], parents["g"] = "implementer", ""
-	second := readVersionBlocks(t, current, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
-	requireTaskAttribute(t, "version 2, which this build wrote beside them", second, "owner", pmdoc.BlockAttributeString, owners)
-	requireTaskAttribute(t, "version 2, which this build wrote beside them", second, "parent", pmdoc.BlockAttributeBlockList, parents)
-
-	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
-	notes := createIssueDocument(t, current, issue, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
-	refused := dispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
-		"name":         "notes.md",
-		"content":      ":::plan_task{#n1 owner=\"architect\"}\nNote it.\n:::\n",
-		"precondition": uploadBaseNamed(t, current, artifacts, "notes.md"),
-	}, "alice")
-	expectRefusal(t, "this build putting owner into a plan that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
-		`this Dispatch build reads attribute "owner" of typed block "plan_task" but cannot write it yet`)
-	if again := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); again.Code != http.StatusNotFound {
-		t.Fatalf("the refused write left version 2 of the plan that holds no owner: status=%d body=%s", again.Code, again.Body.String())
-	}
-	stopCurrent()
-	restoreCurrent()
-
-	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, n-1))
-	if err != nil {
-		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
-	}
-	testcleanup.Add(t, restoreOlder)
-	older, _ := versionBlocksProcess(t, database)
-	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
-
-	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
-}
-
-// versionBlocksProcess is one Dispatch process on database, with a document service of its own,
-// as one build of a release serves. stop ends its routes' background work and shuts its service
-// down, so nothing of it reads the manifest once stop returns, and the caller may install another
-// (pmdoc.UseManifestForTest). The test's end stops a process the test did not.
-func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
-	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	deps, err := NewDeps(DepsInput{
-		Store:       database,
-		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs:        service,
-		ServerURL:   testServerURL,
+	check(2, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 3, map[string]any{"op": "delete", "block": "review"})
+	check(3, `{}`)
+	editToVersion(t, handler, plan.ID, 4, map[string]any{
+		"op": "insert", "after": "end", "markdown": ":::plan_task{#review steps=\"tester\"}\nReview the new change.\n:::\n",
 	})
-	if err != nil {
-		t.Fatalf("new API dependencies: %v", err)
-	}
-	lifetime, end := context.WithCancel(t.Context())
-	mux := http.NewServeMux()
-	background := Register(mux, lifetime, deps)
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			end()
-			background.Wait()
-			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-				t.Errorf("shut down the process's document service: %v", err)
-			}
-		})
-	}
-	testcleanup.Add(t, stop)
-	return mux, stop
+	check(4, `{"review": 4}`)
+	editToVersion(t, handler, plan.ID, 5, map[string]any{
+		"op": "replace", "find": "Review the new change.", "with": "Review the previous publisher's draft.",
+	})
+	check(5, `{"review": 4}`)
+	seedExec(t, database, "leave version 5 with only the text available to the earlier publisher", `
+		delete from artifact_version_forms f using artifact_versions v
+		where v.artifact_id = $1 and v.number = 5 and f.version_id = v.id`, plan.ID)
+	editToVersion(t, handler, plan.ID, 6, map[string]any{
+		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
+	})
+	check(6, `SQL NULL`)
 }
 
-// requireTaskAttribute requires answer to list exactly the task blocks want names, each with the
-// value want gives it of the attribute name, carried as an attribute of kind, and with none where
-// want gives "".
+func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	const tasks = ":::plan_task{#steady steps=\"tester\"}\nReview this change.\n:::\n\n" +
+		":::plan_task{#retyped steps=\"tester\"}\nTest this change.\n:::\n"
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", tasks)
+	retyped := strings.Replace(tasks, `plan_task{#retyped steps="tester"}`, "requirement{#retyped}", 1)
+	seedExec(t, database, "unindexed plan history with a gap", `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4)
+	`, plan.ID, strings.Replace(tasks, "Review this change.", "Review the new diff.", 1), retyped, tasks)
+
+	for _, test := range []struct {
+		path, steady, retyped string
+	}{
+		{"/api/v1/artifacts/%s/versions/2?blocks=true&task-identities=true", "@1", "@1"},
+		{"/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", "@1", ""},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true&task-identities=true", "@1", "@4"},
+		{"/api/v2/artifacts/%s/versions/6?include=blocks&task-identities=true", "@6", "@6"},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true", "", ""},
+	} {
+		target := fmt.Sprintf(test.path, plan.ID)
+		answer := readVersionBlocks(t, handler, target)
+		got := make(map[string]string, len(*answer.Blocks))
+		for _, block := range *answer.Blocks {
+			got[block.ID] = block.BlockID
+		}
+		want := map[string]string{"steady": "", "retyped": ""}
+		if test.steady != "" {
+			want["steady"] = plan.RefKey + "#steady" + test.steady
+		}
+		if test.retyped != "" {
+			want["retyped"] = plan.RefKey + "#retyped" + test.retyped
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("GET %s: block IDs %v, want %v", target, got, want)
+		}
+	}
+}
+
 func requireTaskAttribute(t *testing.T, what string, answer versionBlocksAnswer, name string, kind pmdoc.BlockAttributeKind, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
@@ -600,32 +338,6 @@ func requireTaskAttribute(t *testing.T, what string, answer versionBlocksAnswer,
 	}
 }
 
-// blocksBesideTheirTokens is blocks with no token: what a fixture of a version read holds to
-// this build's answer, beside the markdown.
-func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock {
-	stripped := make([]model.ArtifactBlock, len(blocks))
-	for index, block := range blocks {
-		block.Token = ""
-		stripped[index] = block
-	}
-	return stripped
-}
-
-// sameVersionRead is whether fixture and answer, each a version read with its blocks, are the
-// same answer: the same markdown and the same blocks beside their tokens.
-func sameVersionRead(fixture, answer []byte) bool {
-	var held, served versionBlocksAnswer
-	if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
-		return false
-	}
-	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
-}
-
-// requireCommittedFixture writes answer, a JSON value, to the fixture name in dir under -update
-// (updateFixtures), indented and ending in one line feed, and otherwise requires the committed
-// fixture and that written form to be the same answer by same. The answer's own trailing white
-// space, the line feed a JSON encoder ends a body with, is dropped before the indent, which would
-// keep it.
 func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same func(fixture, answer []byte) bool) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -653,78 +365,27 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
-// sizedPlanLists is the skills and docs attributes of the task of each plan sizedPlanText writes.
 const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
 
-// sizedPlanText is a plan.md whose one task, task, holds size and sizedPlanLists.
 func sizedPlanText(size string) string {
 	return ":::plan_task{#task size=\"" + size + "\"" + sizedPlanLists + "}\nBody.\n:::\n"
 }
 
-// Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
-// minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
-// /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
-// version and document reads with include=blocks. This build, at block schema version 18, reads
-// size from version 16 and creates it in the integer form only from 19 (pmdoc/schema/blocks.json),
-// so it takes an upload of a size as the version-16 build of the release before does, 1h30m among
-// them, and writes it as that build does (size="90m"). The same server, once the process creates
-// what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
-// refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
-// unit form among them, and writes the plain integer.
-func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create size is process-wide.
-	handler := newTestHandler(t)
-	issue := createArtifactIssue(t, handler)
-	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
-	before := createIssueDocument(t, handler, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
-	if live, _ := documentTexts(t, handler, before.ID); !strings.Contains(live, ` size="90m" `) {
-		t.Errorf("the text read of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
-	}
-	for _, target := range []string{
-		"/api/v1/artifacts/" + before.ID + "/blocks",
-		"/api/v1/artifacts/" + before.ID + "/versions/1?blocks=true",
-	} {
-		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
-			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
-		}
-	}
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
-	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
-		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
-		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
-	}
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
-	for _, target := range []string{
-		"/api/v1/artifacts/" + plan.ID + "/blocks",
-		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
-		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
-		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
-	} {
-		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
-			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
-		}
-	}
-}
-
-// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// A plan a build of block schema version 16 to 18 stored, at that build's renderer version, 10,
 // holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
-// This build cannot create size yet, so it writes a size the document holds back in that stored
-// form, and the document's text read spells it so, whether it serves the stored text or renders
-// the document.
+// The text read is no part of this: it answers the document's live room where one is open, which
+// this test's write left holding the size it wrote, so what it spells depends on the room's life
+// (docs' TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger holds the text read).
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
-	// Not parallel: the hook that lets the upload create size is process-wide.
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
-	stamp := pmdoc.RendererVersion
+	stamp := 10
 	for _, count := range []string{"90", "0", "12000"} {
-		// Only a build that creates size writes one; the reads below are this build's.
-		restore := pmdoc.CreateStagedForTest()
-		testcleanup.Add(t, restore)
 		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
-		restore()
 		written := versionText(t, database, plan.ID, 1)
 		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
 		if stored == written {
@@ -740,18 +401,34 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
 			}
 		}
-		if count != "90" {
-			continue
+	}
+}
+
+// A stored version holds a task's size as the plain count this build's rendering writes
+// (size="90"), or as the total minutes followed by one `m` that the version-16 build and
+// legion-envoy-v37.0.0 wrote (size="90m"). A version read lists either spelling as the one JSON
+// number of minutes it counts: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true answers 90 for
+// both. This build creates size, so it writes each plan itself.
+func TestAStoredSizeInEitherSpellingReadsAsOneNumber(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	for _, spelling := range []string{"90", "90m"} {
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+spelling+".md", sizedPlanText("90"))
+		stored := strings.Replace(versionText(t, database, plan.ID, 1), `size="90"`, `size="`+spelling+`"`, 1)
+		if !strings.Contains(stored, ` size="`+spelling+`" `) {
+			t.Fatalf("version 1 of the plan holds no size to store as %q:\n%s", spelling, stored)
 		}
-		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
-			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		target := "/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true"
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s of the version stored with size=%q lists the task's attributes %v, want %v", target, spelling, got, want)
 		}
 	}
 }
 
-// servedTaskAttributes is each attribute of the one plan_task block the answer to GET target
-// lists, by its name, as the raw JSON of its value. The answer is a list of blocks, or an object
-// whose blocks member is one.
 func servedTaskAttributes(t *testing.T, handler http.Handler, target string) map[string]string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,9 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives drives the same
-// parser and directory checks on the pod's captured rows and the planted dead,
-// dying and live processes.
 func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Parallel()
 	live, zombie, leader, exiting, reaped := procFixture(t, "live"), procFixture(t, "zombie"), procFixture(t, "leader"), procFixture(t, "exiting"), procFixture(t, "reaped")
@@ -142,8 +140,32 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Run("probes waits and signals", testProcErrnos)
 }
 
-// procCapture keeps a stat row and the two commands' output, separated from
-// comments that describe how the process reached that state.
+func TestAProcListingThatRepeatsANameGivesEachNameOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"1", "12", "204", "self"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1", "12", "204", "self"}
+	repeated := []os.DirEntry{listed[0], listed[0], listed[1], listed[2], listed[2], listed[2], listed[3]}
+	var got []string
+	for _, entry := range fault.ProcEntries(repeated) {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ProcEntries of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+	if got := fault.ProcNames([]string{"204", "1", "self", "12", "204", "1"}); !slices.Equal(got, want) {
+		t.Errorf("ProcNames of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+}
+
 type procCapture struct{ stat, link, fd string }
 
 func procFixture(t *testing.T, name string) procCapture {
@@ -211,8 +233,6 @@ func testProcScanReads(t *testing.T) {
 	}
 }
 
-// testProcErrnos holds the meanings of an errno for a liveness probe, wait or
-// signal. Permission is not a death verdict, even when the caller skips it.
 func testProcErrnos(t *testing.T) {
 	for _, row := range []struct {
 		op    fault.Op

@@ -18,8 +18,8 @@ go_library(
 
 go_test(
     name = "storetext_test",
+    size = "small",
     srcs = ["storetext_test.go"],
-    deadline = 900,  # keep
     embed = [":storetext"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/redact"],

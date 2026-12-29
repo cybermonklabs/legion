@@ -25,6 +25,12 @@
     "kind": {
       "type": "string"
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "relations": {
       "items": {
         "type": "string"
@@ -46,6 +52,10 @@
     },
     "title": {
       "type": "string"
+    },
+    "title_piece": {
+      "description": "True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1.",
+      "type": "boolean"
     },
     "title_tree": {
       "additionalProperties": true,

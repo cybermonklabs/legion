@@ -11,43 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestsByTaskVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const pullRequestsByTaskVersion = 20261202072700
 
-// pullRequestsByTaskRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const pullRequestsByTaskRelease = "the pull requests by task"
 
-// settledHeadsKeys is the key and the foreign key of pull_request_settled_heads as the database
-// holds them, each as its name and its definition.
 const settledHeadsKeys = `select k.conname || ' ' || pg_get_constraintdef(k.oid) from pg_constraint k
 	where k.conrelid = 'public.pull_request_settled_heads'::regclass and k.contype in ('p', 'f')
 	order by 1`
 
-// releaseBeforesSettledHeadsKeys is settledHeadsKeys as 20261120144241 wrote them: a key of one
-// memory for each issue, kind and head, and a foreign key on pull_requests (issue), which depends
-// on the key of one row for each issue.
 var releaseBeforesSettledHeadsKeys = []string{
 	"pull_request_settled_heads_issue_fkey FOREIGN KEY (issue) REFERENCES pull_requests(issue) ON DELETE CASCADE",
 	"pull_request_settled_heads_pkey PRIMARY KEY (issue, kind, head)",
 }
 
-// 20261202072700 keys pull_requests by the issue and the branch, and the table stores no task. The
-// release before kept one row for each issue, with no task column, and ran plans of one task, on a
-// database that holds the foreign key of pull_request_settled_heads on pull_requests (issue), which
-// the key change would break (SQLSTATE 2BP01) were it not dropped first: each row it wrote, each
-// of an open pull request, keeps every field and reads the task of its issue's plan at the issue's
-// generation whose branch it is on, so the row of the issue's merge (record.MergePullRequest) is
-// that row. At this migration's boundary a row with no current plan reads task ""; the later
-// step-run upgrade backfills default for the working issues that have no current plan.
-// After the migration the table still has no task column, a second branch of an issue keeps a row
-// of its own, and one branch keeps one row. The way back the header gives keeps the row of each
-// issue's merge and deletes the others, keys the table by the issue again, and deletes its version
-// row, so the roll-forward runs the migration again.
-//
-// The control: commit 47d478ca32e, the migration that changes the key of pull_requests with the
-// foreign key still standing, so Migrate fails with 2BP01.
 func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,8 +39,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 			t.Fatalf("record before the migration: %s: %v", sql, err)
 		}
 	}
-	// LEGION-208's plan holds one task, x; LEGION-209 has no plan rows; LEGION-210's plan is of
-	// generation 1, and the issue stands at generation 2.
 	for _, issue := range []struct {
 		key                string
 		generation, number int
@@ -131,8 +105,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	if err := exec(second, "acme/widgets", 2208, "legion/LEGION-208.y"); err != nil {
 		t.Fatalf("record the pull request of a second branch of LEGION-208: %v", err)
 	}
-	// Another spelling of the repository, which 0004's pull_requests_repo_branch keys apart, so only
-	// the key (issue, branch) can refuse it.
 	if err := exec(second, "ACME/widgets", 3208, "legion/LEGION-208.y"); !refusedBy(err, "23505", "pull_requests_pkey") {
 		t.Fatalf("a second row of legion/LEGION-208.y of LEGION-208 = %v, want the key (issue, branch) to refuse it (23505)", err)
 	}
@@ -175,16 +147,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	}
 }
 
-// 20261202072700 keys what a pull request remembers of its settled heads by the issue and the
-// branch, as it keys pull_requests. A row the release before wrote takes the branch of its issue's
-// one pull request and keeps every other field. After the migration a second branch of the issue
-// keeps a memory of its own, of the same kind and head as the first branch's, and a memory of a
-// branch with no pull request is refused by the foreign key on pull_requests (issue, branch). The
-// way back deletes the pull request of the second branch, which takes its memory with it (on
-// delete cascade), before it keys the table by (issue, kind, head) again, so that key is written
-// over rows that hold each of its values once; and it writes the foreign key on pull_requests
-// (issue) again, which refuses a memory of an issue with no pull request. The roll-forward gives
-// the row its branch again.
 func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,7 +162,6 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// LEGION-208 has no plan rows, so the way back keeps its pull request on legion/LEGION-208.
 	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1)`)
 	pullRequest := `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
@@ -264,27 +225,12 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	// The roll-forward applies every migration above this one too, 20261204192929's rekey among them:
-	// the memory of the pull request is keyed by its repository and number from then on.
 	if got, want := rowsAsText(t, store, `select distinct repo || ' ' || number from pull_request_settled_heads order by 1`),
 		[]string{"acme/widgets 1208"}; !slices.Equal(got, want) {
 		t.Fatalf("the pull requests of the settled heads after the roll-forward = %q, want %q", got, want)
 	}
 }
 
-// The way back of 20261202072700 keeps, of an issue whose plan holds several tasks, the row of the
-// task that merges on the branch that task holds, which is not the issue's own branch. LEGION-208's
-// plan holds task a, on legion/LEGION-208, and task b, which needs a and so is the task that
-// merges, on legion/LEGION-208.b, each with its pull request and a remembered head; LEGION-209's
-// plan holds one task, x, with no branch on its row, whose pull request is on legion/LEGION-209.
-// The way back deletes a's row, which takes a's memory with it, keeps b's row and b's memory and
-// x's row. The test migrates through pullRequestsByTaskVersion, runs only that migration's way
-// back, and checks the restored table keys and deleted version row. It does not undo the
-// lower-stamped claim backstop or idle decline migrations. Migrate then applies every missing
-// migration, and b's row is its issue's merge again.
-//
-// The control: a way back that keeps the row on legion/<KEY> of every issue, as an issue of one
-// task holds it, where LEGION-208 keeps a's row and loses b's.
 func TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

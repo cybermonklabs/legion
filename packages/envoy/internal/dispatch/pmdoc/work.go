@@ -28,11 +28,16 @@ func RenderWork() uint64 { return renderWork.Load() }
 // the items counted here from ygo's work.
 func UpdateWork() uint64 { return updateWork.Load() }
 
+// findWork holds the process total of what a search for a quote reads again for its places: the 64-rune words of a text that checks
+// of the quote's marks read, and the bytes that the walk to the surroundings of its candidates passes.
+var findWork atomic.Uint64
+
 // ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
 // The tab scan in readSource counts through the first tab or to the end of the source.
 // tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
 // to become a delimiter. withoutHTMLComments and htmlCommentEnd count each search for an HTML
-// comment opener or closer through its match or to the end if there is none. Coverage does not
+// comment opener or closer through its match or to the end if there is none, and so does
+// headlineTagReader's search for the `-->` that ends a comment (commentCloser). Coverage does not
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 

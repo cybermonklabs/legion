@@ -20,16 +20,6 @@ import (
 	gmtext "github.com/yuin/goldmark/text"
 )
 
-// The budget pays for the cells goldmark's table transformer will pad before it runs, so
-// findTableRows must read the table goldmark reads: whether one forms, where its header is, and how
-// many cells it writes, split where the browser editor's parser ends a cell goldmark does not, and
-// holds once padded. A header that parser reads otherwise than its delimiter row - wider, whose
-// cells past the delimiter row goldmark drops, or narrower, which goldmark pads out - makes no
-// table there, so findTableRows finds none where goldmark would form one. Where that parser reads
-// a table after a pair of rows it refused, which goldmark reads no table in at all, the lines of
-// the refused pair are left a paragraph before the table (textBeforeTable), so the transformer
-// reads the header findTableRows read. Each shape here, and every paragraph of the corpus
-// fixtures, is read by both, the transformer on a copy apart from any document.
 func TestFindTableRowsReadsWhatGoldmarkReads(t *testing.T) {
 	t.Parallel()
 	shapes := []string{
@@ -104,9 +94,6 @@ func assertTableModelMatchesGoldmark(t *testing.T, name string, lines *gmtext.Se
 	trial.SetLines(lines)
 	holder := ast.NewDocument()
 	holder.AppendChild(holder, trial)
-	// Goldmark's transformer, followed by the splits pmdoc makes in the table it forms
-	// (splitAtEvenEscapedPipes), and the paragraph it leaves of the text before a table goldmark
-	// reads none of (textBeforeTable). It reads a copy of lines, which keep their segments.
 	lazyTableRows{table: extension.NewTableParagraphTransformer()}.transform(trial, rows, gmtext.NewReader(source), parser.NewContext())
 	var table *extensionast.Table
 	for child := holder.FirstChild(); child != nil; child = child.NextSibling() {
@@ -119,8 +106,6 @@ func assertTableModelMatchesGoldmark(t *testing.T, name string, lines *gmtext.Se
 		if before, ok := table.PreviousSibling().(*ast.Paragraph); ok {
 			header = before.Lines().Len()
 		}
-		// The browser editor's parser reads a table only where its header row holds as many cells
-		// as its delimiter row (headerCells).
 		written := tabExpandedLine(lines.At(header), source)
 		if cells := headerCells(written, source); cells != len(table.Alignments) {
 			if found {
@@ -152,7 +137,6 @@ func assertTableModelMatchesGoldmark(t *testing.T, name string, lines *gmtext.Se
 	}
 }
 
-// splitLines is source's lines, each a segment holding its line ending, as a paragraph holds them.
 func splitLines(source []byte) *gmtext.Segments {
 	lines := gmtext.NewSegments()
 	for start := 0; start < len(source); {
@@ -166,10 +150,6 @@ func splitLines(source []byte) *gmtext.Segments {
 	return lines
 }
 
-// Every table goldmark reads is paid for before its cells are built, however it is written: body
-// rows narrower than the delimiter row, which goldmark pads with the rest; a setext underline
-// under the table, which goldmark's setext parser asks the table transformer about first; and
-// rows of `=`, each such a question.
 func TestParseChargesEveryTableGoldmarkReads(t *testing.T) {
 	const maximumAllocation = 8 << 20
 	for _, shape := range []struct {
@@ -214,9 +194,6 @@ func TestParseChargesEveryTableGoldmarkReads(t *testing.T) {
 	}
 }
 
-// Goldmark's setext parser asks about every line opening with `=` or `-` under an open paragraph,
-// and each asks whether the paragraph's lines make a table: read once each, a paragraph of such
-// lines costs what its lines do, where reading them all for every question cost their square.
 func TestSetextLookAheadReadsEachLineOnce(t *testing.T) {
 	const maximumAllocation = 32 << 20
 	for _, shape := range []struct {
@@ -243,12 +220,6 @@ func TestSetextLookAheadReadsEachLineOnce(t *testing.T) {
 	}
 }
 
-// A cell ends at every `|` that no odd run of backslashes stands before, inside code and links too,
-// and goldmark drops the cells a body row holds past its delimiter row's, which the browser editor's
-// parser keeps: a row whose code span holds a bare `|` lost the rest of its text when it was stored.
-// Such a row is refused, in a container and after text in its paragraph too, naming what it holds
-// and both ways to write it, as is one a `|` after two backslashes widens; written `\|`, the same
-// row is read whole.
 func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	t.Parallel()
 	const row = "| `runtime.ts` | Hold `x: Promise<void> | undefined`; every caller waits. |\n"
@@ -269,11 +240,9 @@ func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	if _, err := ParseForWrite("| a | b |\n| - | - |\n| x | y \\\\| z |\n", nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "3 cells where its table has 2") {
 		t.Errorf("a row a | after two backslashes splits into three cells under two = %v, want a schema refusal naming its 3 cells", err)
 	}
-	// The refusal quotes the row as its author wrote it, so its backslashes are not doubled.
 	if _, err := ParseForWrite("| a | b |\n| - | - |\n| p | q | z \\|\n", nil); err == nil || !strings.Contains(err.Error(), `written "| p | q | z \|"`) {
 		t.Errorf("a row holding a backslash is refused with %v, want it quoted as written", err)
 	}
-	// Past the table's width goldmark drops only blank cells here, and the text is all kept.
 	blank, err := ParseForWrite("| a | b |\n| - | - |\n| x | y | |\n", nil)
 	if err != nil {
 		t.Fatalf("a row whose third cell is blank = %v, want it read", err)
@@ -290,9 +259,6 @@ func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	}
 }
 
-// Goldmark drops a row's closing pipe whatever stands before it, so `| x | y \|` read `y \`, where
-// the browser editor's parser reads a closing pipe an odd run of backslashes escapes as the last
-// cell's text. After an even run the pipe closes the row in both.
 func TestParseKeepsAnEscapedClosingPipeInTheLastCell(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string][2]string{
@@ -313,10 +279,6 @@ func TestParseKeepsAnEscapedClosingPipeInTheLastCell(t *testing.T) {
 	}
 }
 
-// A `|` after two backslashes splits a cell, and the row's escaped closing pipe then belongs to
-// the last cell the split made. A split at the row's last cell once counted that cell twice, so
-// keepEscapedClosingPipes walked past the row and Parse panicked on untrusted markdown: a row
-// the split widens past its table is the wide-row refusal, and one that fits reads its cells.
 func TestParseReadsASplitRowEndingInAnEscapedPipe(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -350,13 +312,6 @@ func TestParseReadsASplitRowEndingInAnEscapedPipe(t *testing.T) {
 	}
 }
 
-// The browser editor's parser pairs backslashes before a `|` in a table row, so a `|` after an even
-// run of them, two or more, ends the cell and one after an odd run is the cell's text, where
-// goldmark ends a cell only at a `|` with no backslash right before it. Parse reads each row's
-// cells as that parser does: in a body row, in the header, where the row opens, and in a code
-// span, which a `|` ends a cell in as it does anywhere. A header that reads wider than its
-// delimiter row makes no table there, and the lines stay a paragraph. Each table renders as
-// markdown that reads back the same.
 func TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -456,15 +411,6 @@ func TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes(t *testing.T) {
 	}
 }
 
-// unescapeTablePipes leaves the tree goldmark's table AST transformer, which pmdoc no longer
-// registers, leaves: on every corpus fixture, and on seeded random tables of code spans, escaped
-// and doubly escaped pipes, backslashes and marks, in a quote or a list or not, each followed by a
-// paragraph of the same, the two make the same nodes over the same bytes. Goldmark's transformer
-// walks only the cells goldmark's row reader made, so where pmdoc splits one at a `|` after an
-// even run of backslashes (splitAtEvenEscapedPipes) it leaves the escaped pipes of the cells split
-// off as written, where the browser editor's parser, as unescapeTablePipes does, takes their
-// backslash out; such an input is no comparison, and the split cells are tested against the
-// browser editor's reading (TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes).
 func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
 	t.Parallel()
 	read := func(source []byte) (ast.Node, gmtext.Reader, parser.Context) {
@@ -474,8 +420,6 @@ func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
 		return blockReader.md.Parser().Parse(reader, parser.WithContext(pc)), reader, pc
 	}
 	plain := goldmark.New(goldmark.WithExtensions(extension.Table))
-	// splits reports whether goldmark's own row reader makes a cell of source holding a `|` that
-	// pmdoc ends the cell at.
 	splits := func(source []byte) bool {
 		split := false
 		_ = ast.Walk(plain.Parser().Parse(gmtext.NewReader(source)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -531,7 +475,6 @@ func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
 		}
 		return text.String()
 	}
-	// 5,000 random inputs are compared, however many a split takes out.
 	for index, start := 0, compared; compared < start+5000; index++ {
 		prefix := []string{"", "> ", "- "}[random.IntN(3)]
 		var source strings.Builder
@@ -548,7 +491,6 @@ func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
 			}
 			source.WriteString("\n")
 		}
-		// A code span outside any table keeps its backslash.
 		source.WriteString("\n" + cell() + "\n")
 		compare(fmt.Sprintf("random table %d", index), []byte(source.String()))
 	}
@@ -558,8 +500,6 @@ func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
 	t.Logf("%d inputs compared, %d read a table, %d had a pipe unescaped; %d split a cell and were not compared", compared, tables, unescaped, skipped)
 }
 
-// pipeAfterEvenBackslashes reports whether value holds a `|` the browser editor's parser ends a
-// table cell at (escapedByBackslashes).
 func pipeAfterEvenBackslashes(value string) bool {
 	for index := range len(value) {
 		if value[index] == '|' && !escapedByBackslashes(value, index) {
@@ -569,8 +509,6 @@ func pipeAfterEvenBackslashes(value string) bool {
 	return false
 }
 
-// goldmarkTree is root's nodes, one a line, indented by depth: each node's kind, and a text's bytes
-// in source with its segment's bounds.
 func goldmarkTree(root ast.Node, source []byte) string {
 	var tree strings.Builder
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {

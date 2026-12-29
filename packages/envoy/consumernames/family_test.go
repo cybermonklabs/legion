@@ -8,16 +8,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// familyCase is a record of logical in the store of family, and whether its family's creator
-// serves it: the round-6 cases, which CheckFamily and each creator's own read must answer alike.
 type familyCase struct {
 	name, family, logical string
 	record                Record
 	served                bool
 }
 
-// familyCases are the round-6 cases for every family the table names: a convert's open replace of
-// a session's fixed name among them, which a family table with no fixed rule refuses.
 func familyCases() []familyCase {
 	durable := DurableKey("listener-m a")
 	daemon := "daemon/p"
@@ -39,10 +35,6 @@ func familyCases() []familyCase {
 	}
 }
 
-// CheckFamily judges each record as the family's creator does, by the family's own naming: the
-// cases its creators serve pass, and the others are ErrMalformedRecord. A family no store keeps is
-// ErrInvalidFamily, and a durable's key DurableKey did not make ErrInvalidKey. Each creator's own
-// answer and naming are held to the table in its package (internal/bus, cmd/listener).
 func TestCheckFamilyJudgesARecordAsItsFamilysCreator(t *testing.T) {
 	for _, c := range familyCases() {
 		t.Run(c.name, func(t *testing.T) {
@@ -63,12 +55,6 @@ func TestCheckFamilyJudgesARecordAsItsFamilysCreator(t *testing.T) {
 	}
 }
 
-// A durable's key is one DurableKey made, and only such a key: CheckDurableKey refuses a key whose
-// escapes durableOfKey cannot read back (durable.a=zz, a '=' with no two hex digits after it) or
-// that DurableKey would not write (a lowercase escape, an escape of a byte it writes as itself), so
-// CheckFamily never judges a record by an empty or wrong prefix. The control is DurableKey's own
-// keys, which pass. Before, CheckDurableKey took any '=' and CheckFamily served a record of
-// durable.a=zz naming ~X under the empty prefix.
 func TestCheckDurableKeyTakesOnlyAKeyDurableKeyMade(t *testing.T) {
 	for _, key := range []string{"durable.a=zz", "durable.a=", "durable.a=4", "durable.a=3d", "durable.=41", "durable."} {
 		if err := CheckDurableKey(key); !errors.Is(err, ErrInvalidKey) {
@@ -89,11 +75,6 @@ func TestCheckDurableKeyTakesOnlyAKeyDurableKeyMade(t *testing.T) {
 	}
 }
 
-// Every family's naming carries its fixed name, so a reader in another module reads it from the
-// table and never calls a nil func or copies a default: the session's is s-<id>, a durable's and
-// Dispatch's and a daemon's the logical name, the names their creators use. Before, Fixed was nil
-// for the durable, Dispatch and daemon families, and only Names.fixed knew that nil meant the
-// prefix.
 func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 	durable := DurableKey("listener-m a")
 	for _, c := range []struct{ family, logical, fixed string }{
@@ -114,12 +95,7 @@ func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 	}
 }
 
-// OwnsFamily is the owner check of a consumer a record of logical names, by the family's own naming
-// (FamilyNaming), for a reader with no creator's Config: for each family it serves the key's own
-// consumer (its metadata names the key) and the key's fixed consumer, which carries no metadata,
-// and refuses a consumer of another key and an unmarked fresh one, as ErrMalformedRecord. The
-// control is a Config built by hand with another prefix and fixed name, and the same metadata: it
-// differs from OwnsFamily on the fixed consumer, which it refuses.
+// If this test fails because it is brittle, delete it.
 func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}

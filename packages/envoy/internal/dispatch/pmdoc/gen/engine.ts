@@ -12,8 +12,6 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 
-/** The block schema the document service embeds and serves (pmdoc's schema/blocks.json), which a
- *  browser's editor is built with. */
 export function readBlockSchema() {
   return JSON.parse(readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8"));
 }
@@ -41,14 +39,10 @@ export async function createMarkdownReader(readOnly = false) {
 export function decodeUpdate(schema: Schema, update: string) {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, Buffer.from(update, "base64"));
-  // y-prosemirror builds each node with the schema, so an attribute the live document lacks
-  // takes the schema's default.
   const root = yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment("prosemirror"));
   return schema.nodeFromJSON(root).toJSON();
 }
 
-/** `doc` as a Yjs update in base64, through the editor's own tree-to-Yjs conversion, written by
- *  client 1 so the bytes repeat. */
 export function yjsUpdateOf(doc: ProseMirrorNode): string {
   const ydoc = new Y.Doc();
   try {
@@ -63,16 +57,12 @@ export function yjsUpdateOf(doc: ProseMirrorNode): string {
 export function editUpdate(schema: Schema, update: string): Uint8Array {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, Buffer.from(update, "base64"));
-  // The fixture's writer uses client 1. Use a fixed second client so the edited update's bytes
-  // are repeatable. A manually supplied update can already contain client 2.
   ydoc.clientID = 2;
   while (ydoc.store.clients.has(ydoc.clientID)) ydoc.clientID++;
   const fragment = ydoc.getXmlFragment("prosemirror");
   const { doc, meta } = initProseMirrorDoc(fragment, schema);
   const tr = new Transform(doc);
 
-  // The end of the text of the first node of type: a textblock's last position, or a cell's
-  // paragraph's.
   const textEnd = (type: string) => {
     let end = -1;
     tr.doc.descendants((child, position) => {
@@ -105,7 +95,6 @@ export function editUpdate(schema: Schema, update: string): Uint8Array {
 }
 
 export async function entityNames(): Promise<string[]> {
-  // Follow the engine's own dependencies, not the copy this directory would resolve.
   let from = createRequire(import.meta.path).resolve("@legion/proof-editor");
   for (const name of [
     "remark-parse",
@@ -116,7 +105,6 @@ export async function entityNames(): Promise<string[]> {
   ]) {
     from = createRequire(from).resolve(name);
   }
-  // Resolution above picks the module at runtime, so a static import cannot name it.
   const { characterEntities } = (await import(from)) as {
     characterEntities: Record<string, string>;
   };

@@ -12,8 +12,6 @@ export const githubAccountQuery = (principalKey: string | undefined) =>
     enabled: principalKey !== undefined,
   });
 
-/** A change hint only. Each tab reads account state from Dispatch before it uses a new partition.
- * The late-answer browser row changes the link in another tab while this tab retains source. */
 export function useGitHubAccountSharing(
   principalKey: string | undefined,
   account: GitHubAccountStatus | undefined

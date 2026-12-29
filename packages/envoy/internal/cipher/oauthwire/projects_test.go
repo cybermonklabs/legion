@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestParseProjectsRefusesWhatIsNoList: a list is project keys separated by white space, at most
-// MaxProjects of them, each once; anything else is refused before any of it is asked about, and
-// the refusal names the rule. A blank list is no projects at all.
 func TestParseProjectsRefusesWhatIsNoList(t *testing.T) {
 	seventeen := make([]string, oauthwire.MaxProjects+1)
 	for i := range seventeen {
@@ -50,9 +47,6 @@ func TestParseProjectsRefusesWhatIsNoList(t *testing.T) {
 	}
 }
 
-// TestValidProjectsHoldsAListToItsOwnSpelling: ValidProjects takes exactly what ParseProjects
-// answers — keys, sorted, each once, at most MaxProjects — and refuses anything else, which is
-// how a reader of a list it did not parse itself (an introspection answer) holds it to the rule.
 func TestValidProjectsHoldsAListToItsOwnSpelling(t *testing.T) {
 	for _, good := range [][]string{nil, {}, {"PRIV"}, {"PRIV", "PUB"}} {
 		if err := oauthwire.ValidProjects(good); err != nil {
@@ -66,8 +60,6 @@ func TestValidProjectsHoldsAListToItsOwnSpelling(t *testing.T) {
 	}
 }
 
-// TestJoinProjectsRoundTrips: the stored and the wire spelling of a list parses back to the very
-// list, and no list is the empty string.
 func TestJoinProjectsRoundTrips(t *testing.T) {
 	for _, list := range [][]string{nil, {"PRIV"}, {"A1", "PRIV", "PUB"}} {
 		joined := oauthwire.JoinProjects(list)

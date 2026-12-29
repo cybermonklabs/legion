@@ -7,26 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The three tests here are dispatch://INFRA-1077's acceptance A2, which ran the shipped metrics
-// over a copy of production Dispatch's INFRA events (dispatch://INFRA-979's
-// flow979-corpus-tar-gz) beside an independent reading of the Design. Metric 1 agreed to the last
-// digit on all 289 finished issues. Metric 3 did not: the route answered a median of 1 review
-// round and a send-back share of 0.0346 where the corpus's own status history gives 3 and 0.8166,
-// and metric 4 called two filings out of the filer's tree that are in it.
-//
-// Each case below is the smallest fixture that shows the rule, written from the Design.
-
-// TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose: Dispatch's first
-// whole read writes one `phase` observation for every issue the daemon's state names, and the
-// daemon's state names every issue it has recorded, closed ones included — in the A2 corpus all
-// 289 finished issues carry exactly one mark, `"done"`, stamped after they closed. `reviewRounds`
-// gates on whether the issue carries any `phase` observation at all, so that one trailing mark
-// switches the status fallback off for the issue's whole life; `sampledPhases` meanwhile drops
-// the mark (its span runs from the mark to the close, which is already past, so it has no
-// duration) and hands back the event-log fallback, which holds one `reviewing` span at most. The
-// Design's rule is temporal — "entries into `reviewing`, or into status `needs_review` before
-// observations" — so an issue whose observations begin after it closed has none for any hour of
-// its life and its rounds are its status entries.
 func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(8)).
 		statusAt(hour(0), "in_progress").
@@ -36,7 +16,6 @@ func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClos
 		statusAt(hour(6), "in_progress").
 		statusAt(hour(7), "needs_review").
 		statusAt(hour(8), "done").
-		// The one mark Dispatch's first whole read leaves on an issue that closed hours ago.
 		observeString("phase", hour(12), "done")
 
 	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
@@ -51,22 +30,11 @@ func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClos
 	}
 }
 
-// TestASendBackIsCountedFromTheStatusHistoryBeforeObservations: "the share of issues sent back at
-// least once (a move from `testing`, `reviewing`, `accepting` `retro`, `merging` or
-// `awaiting_merge` to `implementing`)". Before observations the Design reads those phases off the
-// status the workflow wrote, as it does for the review rounds beside them — `needs_review` is the
-// status of both reviewing and accepting, `retro` the status of both retro and merging, and
-// `testing` is its own.
-// `sentBackOnce` reads the phase timeline alone, and the event-log
-// fallback places one span per phase in workflow order, so no fallback timeline can hold a
-// send-back: over the A2 corpus 219 of 289 finished issues record a `needs_review` →
-// `in_progress` move while only 10 showed one in the timeline.
 func TestASendBackIsCountedFromTheStatusHistoryBeforeObservations(t *testing.T) {
 	sentBack := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
 		statusAt(hour(3), "needs_review").
-		// The reviewer asked for changes: back to implementing.
 		statusAt(hour(4), "in_progress").
 		statusAt(hour(6), "testing").
 		statusAt(hour(7), "needs_review").
@@ -90,20 +58,11 @@ func TestASendBackIsCountedFromTheStatusHistoryBeforeObservations(t *testing.T) 
 	}
 }
 
-// TestARetroSendBackCountsAsOneAndMarksImplementing: `retro` is the third status a send-back
-// moves out of (the spec's "Review rounds and send-backs before observations"), because the
-// daemon writes `in_progress` over a retro when a backward move (`request_backward_move`, the
-// daemon workflow's TriggerBackward rows) sends the issue back from retro or merging, as it did
-// when the head started conflicting with its base before cybermonklabs/legion#4464, exactly as it
-// does over testing and needs_review. Before observations that write is read off the status
-// history, so it counts the issue as sent back and marks the hours after it as implementing rather
-// than as more of retro.
 func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 	fromRetro := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
 		statusAt(hour(3), "needs_review").
-		// The architect accepted it, and its head started conflicting with its base in retro.
 		statusAt(hour(4), "retro").
 		statusAt(hour(5), "in_progress").
 		statusAt(hour(7), "testing").
@@ -127,8 +86,6 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 	if share := valueOf(w.rework(t).SentBack.Share); share != 0.5 {
 		t.Errorf("sent-back share = %g, want 0.5", share)
 	}
-	// The two hours between that `in_progress` and the next `testing` are implementing, not
-	// retro: an `in_progress` after retro names a phase where an admission's does not.
 	want := []string{
 		"implementing 0-2", "testing 2-3", "reviewing 3-4", "retro 4-5", "implementing 5-7", "testing 7-9",
 	}
@@ -137,21 +94,11 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 	}
 }
 
-// TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations: metric 3's table "adds
-// the hours of implementing and testing after the first review". Those hours are read off the
-// phase timeline, and the pre-observation fallback places one span per phase in workflow order,
-// so implementing and testing both end before reviewing begins and the intersection is empty.
-// The review rounds and the send-back beside them now read the Dispatch status history, which
-// is the spec's third Rule detail; the hours did not move with them, and over the A2 corpus that
-// leaves 50.04 h of testing after a first review across 289 finished issues of which 236 were
-// sent back at least once. The fixture below is one of those issues.
 func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
-		// The first review.
 		statusAt(hour(3), "needs_review").
-		// Sent back: two hours of implementing and one of testing follow it.
 		statusAt(hour(4), "in_progress").
 		statusAt(hour(6), "testing").
 		statusAt(hour(7), "needs_review").
@@ -169,14 +116,6 @@ func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *te
 	}
 }
 
-// TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree: metric 4 classes each filing "by the
-// parent it had at its `issue.created` event", into "a child of the filer's tree" or "any other
-// issue an architect or phase worker filed", and the Design's terms make a tree "a root with the
-// issues under it" at any depth. Dispatch's `issue.created` payload carries `ancestors: []` for
-// an issue filed under a child, so a classification that reads the event's parent and its
-// ancestor list alone cannot see the chain: in the A2 corpus INFRA-566 and INFRA-638, filed by
-// `Legion architect · INFRA-115` under INFRA-242, whose own parent is INFRA-115, were called out
-// of the tree.
 func TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree(t *testing.T) {
 	root := newIssue("INFRA-1").
 		worked("architect", hour(0)).
@@ -186,8 +125,6 @@ func TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree(t *testing.T) {
 	grandchild := newIssue("INFRA-3").under("INFRA-2")
 	population := fixture(hour(-24), hour(48), root, child, grandchild)
 	population.Filed = []Filed{
-		// Filed under the filer's child, after the filer's first implementer event, with the
-		// empty ancestor list Dispatch's own event carries.
 		{Key: "INFRA-3", At: hour(10), Filer: legion.SessionTitle{Role: "architect", Issue: "INFRA-1"}, Parent: "INFRA-2", Ancestors: nil},
 	}
 

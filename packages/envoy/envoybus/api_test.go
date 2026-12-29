@@ -14,19 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTheRoomPackageHandsOutNoRawHandle(t *testing.T) {
+func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	names, leaks := readRoomAPI(t, ".")
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
-		"ConnectRooms", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRepliesDropped", "ErrTooLarge",
+		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "DispatchPostEventID", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge", "KeptAttemptMsgID",
+		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
+		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PublishDedupePrefix",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
+		"RepliesConfirmed", "RepliesNotConnected", "RepliesPending", "RepliesRefused", "ReplyState",
+		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.MaxPayload", "RoleService.ReplyState", "RoleService.Request", "RoleService.WasConfirmed",
+		"RoleServiceAnswer", "RoleServiceAnswer.Body", "RoleServiceAnswer.Headers", "RoleServiceAnswer.ReplySubject", "RoleServiceAnswer.Subject",
+		"RoleServiceOption",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
 		"RoomMessage", "RoomMessage.Data", "RoomMessage.Subject",
 		"RoomPattern", "RoomRetained", "RoomRetained.ChannelMessages", "RoomRetained.QueueBytes", "RoomRetained.QueueMessages",
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
+		"ServerRefusal", "WithRoleServiceClock",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")
@@ -35,8 +42,6 @@ func TestTheRoomPackageHandsOutNoRawHandle(t *testing.T) {
 	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"}, leaks)
 }
 
-// readRoomAPI reads the non-test Go files of dir. It globs *.go, the only files it reads: a Go
-// test's data holds no BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))

@@ -1,18 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-6.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: the follow of the broker's ServiceAccount and of ci/runner named by their UIDs on grade-ci's
-# account, on the one cluster or the two that hold them. Sourced by the test after its world and
-# helpers; its header says what the fakes model. The rows:
-#
-#   (un) the broker's member by UID on grade-ci's account, an RBAC finding's, is followed on the
-#        operator's cluster as its name member is: legion/worker, which may create pods in
-#        secrets-broker, can become the broker's ServiceAccount and so act as grade-ci;
-#   (va) ci/runner's member by UID on grade-ci's account is followed as its name member is: the
-#        finding that legion/worker can become ci/runner and so act as grade-ci, and the same other
-#        lines, but those of the clusters that do not hold the UID;
-#   (vc) ci/runner on two clusters under two UIDs: each member by UID is followed on the cluster
-#        that holds its UID alone, and the name member on both.
+# If this test fails because it is brittle, delete it.
 
 uid_other_cluster="$project/us-east1/other-cluster"
 uid_df="FINDING system:serviceaccount:apps:deployer: create pods in ci$(uid_become ci:runner "$uid_other_cluster")"

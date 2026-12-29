@@ -1,5 +1,3 @@
-// Generate real 1×1 images; Dispatch classifies uploads by their bytes.
-// uv run --with pillow==11.3.0 --no-project python -c 'from base64 import b64encode; from io import BytesIO; from PIL import Image; exec("for name, kind, color in [(\"PNG_RED\", \"PNG\", \"red\"), (\"PNG_BLUE\", \"PNG\", \"blue\"), (\"JPEG\", \"JPEG\", \"green\"), (\"GIF\", \"GIF\", \"yellow\"), (\"WEBP\", \"WEBP\", \"purple\")]:\n    out = BytesIO()\n    Image.new(\"RGB\", (1, 1), color).save(out, kind, optimize=True)\n    print(name, b64encode(out.getvalue()).decode())")'
 export const PNG_RED =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
 export const PNG_BLUE =

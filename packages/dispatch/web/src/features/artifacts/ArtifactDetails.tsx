@@ -1,9 +1,11 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   borderDefault,
@@ -18,17 +20,10 @@ import {
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
-import {
-  artifactVersionUrl,
-  formatArtifactBytes,
-  versionLabel,
-  versionsNewestFirst,
-} from "./ArtifactHeader";
+import { versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
-// A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
-// text diff. A document's compare diffs two texts and nothing else: a side that holds none says
-// it could not be loaded (`ArtifactDetails`).
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
   const identical = before.size === after.size && before.sha256 === after.sha256;
 
@@ -63,9 +58,6 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   );
 }
 
-/** One side of the From/To compare: a list of every version, newest first, whose text box
- *  narrows them. The word over it is for the eye: the trigger is named for the whole side
- *  (`Compare <name> from`), which is what a screen reader hears. */
 function CompareVersionSelect({
   ariaLabel,
   label,
@@ -103,14 +95,8 @@ function CompareVersionSelect({
   );
 }
 
-// Rendered below the document/blob on the artifact page only: the version history, a From/To
-// compare across any two versions, and the artifact's own inbound references. The page's
-// `ArtifactHeader` already offers a version picker plus "Diff vs current" for documents (only
-// current vs. one historical version); this From/To compare covers the arbitrary-pair case
-// (e.g. version 3 vs version 7) that picker can't, for both docs and blobs.
 export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode {
   const [showAllVersions, setShowAllVersions] = useState(false);
-  // A diff is render-heavy and long; it appears only after the reader asks for it.
   const [compareOpen, setCompareOpen] = useState(false);
   const versions = versionsNewestFirst(artifact.versions);
   const namedVersions = versions.filter((version) => version.named);
@@ -138,16 +124,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   return (
     <div className="space-y-4">
       <section aria-label={`Versions for ${artifact.name}`} className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 xl:any-pointer-coarse:min-h-11">
           <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
           {versions.length > namedVersions.length ? (
-            <button
-              className={`min-h-11 text-sm font-medium ${linkText}`}
-              onClick={() => setShowAllVersions((current) => !current)}
-              type="button"
-            >
+            <Button onClick={() => setShowAllVersions((current) => !current)} variant="link">
               {showAllVersions ? "Show named versions" : "Show all versions"}
-            </button>
+            </Button>
           ) : null}
         </div>
         {displayedVersions.length === 0 ? (
@@ -182,14 +164,13 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
         <section aria-label={`Compare versions for ${artifact.name}`} className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Compare versions</h3>
-            <button
+            <Button
               aria-expanded={compareOpen}
-              className={`min-h-11 text-sm font-medium ${linkText}`}
               onClick={() => setCompareOpen((current) => !current)}
-              type="button"
+              variant="link"
             >
               {compareOpen ? "Hide comparison" : "Show comparison"}
-            </button>
+            </Button>
           </div>
           {compareOpen ? (
             <>
@@ -215,7 +196,6 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 ) : compared === "loading" ? (
                   <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
                 ) : (
-                  // The exact characters a change swaps: the reading list's `change-view-diff`.
                   <ChangeView after={compared.after} before={compared.before} />
                 )
               ) : beforeBlob !== undefined && afterBlob !== undefined ? (

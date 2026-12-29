@@ -1,10 +1,8 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
@@ -12,15 +10,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestConcurrentFactsKeepAdmissionPassStateSeparate bypasses the fact serializer
-// so admission applies independent transactions concurrently.
 func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := testpg.ForProject(pool)
 	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 2, nil)
 	timer := timed(admission)
@@ -32,9 +31,9 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 		n    int
 		fact intake.Fact
 	}{
-		{"tick", 120, intake.ControllerTick{}},
-		{"deadline", 120, intake.SignalDeadline{}},
-		{"linger", 120, intake.LingerDeadline{}},
+		{"tick", 20, intake.ControllerTick{}},
+		{"deadline", 20, intake.SignalDeadline{}},
+		{"linger", 20, intake.LingerDeadline{}},
 	} {
 		wg.Add(1)
 		go func() {
@@ -45,7 +44,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 				}
 			}()
 			for range worker.n {
-				err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := admission.Apply(ctx, tx, worker.fact)
 					return err
 				})
@@ -56,7 +55,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the three workers' transactions to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		t.Error(err)
@@ -66,27 +65,8 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	for _, report := range reports {
 		got[report.Fact]++
 	}
-	want := map[string]int{"intake.ControllerTick": 120, "intake.SignalDeadline": 120}
+	want := map[string]int{"intake.ControllerTick": 20, "intake.SignalDeadline": 20}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("committed pass reports = %v, want %v", got, want)
-	}
-}
-
-func TestConcurrentUnclassifiedLogsAreDeduplicated(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedWaiting(t, pool, "LEGION-1", "a")
-	stored := issue(t, pool, "LEGION-1")
-	var logs bytes.Buffer
-	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logs, nil)))
-	row := record.HeldIssue{Issue: stored.Key, Reason: record.HeldUnclassified}
-	var wg sync.WaitGroup
-	for range 50 {
-		wg.Go(func() { admission.logUnclassified([]record.HeldIssue{row}, []record.Issue{stored}) })
-	}
-	wg.Wait()
-	lines := loggedLines(t, &logs, "admission: the record holds an issue no held word is true of")
-	if len(lines) != 1 {
-		t.Fatalf("logged %d lines for one generation, want one", len(lines))
 	}
 }

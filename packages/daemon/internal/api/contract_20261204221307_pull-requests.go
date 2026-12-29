@@ -33,7 +33,7 @@ package api
 // same items. As every member of `closeWait`, the words of `hold` are not enumerated: no plugin
 // code reads them.
 //
-// A caller below this entry, by the contract it states, else its pod's highest, is served each
+// A caller that states a contract below this entry is served each
 // issue without `pullRequests` and its `closeWait` without `pullRequests` (this entry's band,
 // withoutPullRequests): its strict reader refuses a key it does not name, and `pullRequest` is all
 // it reads of an issue's pull requests. The band takes no key another band takes, though the
@@ -62,20 +62,12 @@ func init() {
 			{contract: pullRequestsContract, issue: withoutPullRequests, dropped: "the issues' pullRequests and closeWait.pullRequests"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// `state` and `mergeState` of each pull request of an issue's set
-			// (api.SetPullRequestView; record.PullRequestState and GitHub's own merge state for the
-			// head, as `pullRequest` carries them). Both arrived with `pullRequests`, so no value of
-			// either is served down.
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.state", Values: setPullRequestStates},
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.mergeState", Values: setMergeStates},
 		},
 	})
 }
 
-// setPullRequestStates and setMergeStates are the words of `pullRequest`'s `state` and
-// `mergeState` (answers.go's pullRequestStateWords and mergeStateWords) at this entry, which
-// `pullRequests` arrived at: no pull request of the set is served below it at all
-// (withoutPullRequests).
 var (
 	setPullRequestStates = valuesFrom(pullRequestsContract, pullRequestStateWords...)
 	setMergeStates       = valuesFrom(pullRequestsContract, mergeStateWords...)

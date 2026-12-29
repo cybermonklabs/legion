@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files([
+    "bun.lock",
+    "package.json",
+])
+
 go_library(
     name = "tsbridge",
     srcs = [
@@ -21,20 +26,19 @@ go_library(
 
 go_test(
     name = "tsbridge_test",
+    size = "small",  # keep
     srcs = [
         "export_test.go",
         "resolve_test.go",
         "tsbridge_test.go",
     ],
-    # TestTypeScriptPinIsTheRootLockfiles reads the root lockfile's typescript entry.
-    data = [
-        "//:bun.lock",  # keep
-    ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     embed = [":tsbridge"],
-    # Its tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry into the test's own cache directory.
-    tags = ["requires-network"],  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "carry_typescript_downloads",
+    ],  # keep
     deps = [
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAScanVisitsAListedKeyItsWatchLeftOut checks that both scans recover an omitted live key at
-// its stored revision and read no other key from the leader. A scan that ended at the watch's
-// nil entry would never visit the omitted key.
 func TestAScanVisitsAListedKeyItsWatchLeftOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -61,39 +58,52 @@ func TestAScanVisitsAListedKeyItsWatchLeftOut(t *testing.T) {
 	}
 }
 
-// TestAScanLeavesOutAListedKeyTheLeaderNoLongerHolds checks that a listed key deleted before its
-// leader read is not visited or counted as a put.
-func TestAScanLeavesOutAListedKeyTheLeaderNoLongerHolds(t *testing.T) {
+func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 	t.Parallel()
-	kv := wholeScanBucket(t, "scan_deleted_before_read")
-	want := putScanKeys(t, kv, "a", "c")
 	const omitted = "b"
-	putKeys(t, kv, omitted)
-	handle, leader := scanLeavingOut(kv, omitted, func() error { return kv.Delete(omitted) })
+	for _, row := range []struct {
+		name       string
+		beforeRead func(kv bus.KeyValue) error
+		opts       []kvwatch.ScanOption
+	}{
+		{name: "deleted since the listing", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }},
+		{name: "deleted since the listing, a scan that fails on an unread key", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
+		{name: "still listed", beforeRead: func(bus.KeyValue) error { return natsgo.ErrKeyNotFound }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := wholeScanBucket(t, "scan_not_found_at_read")
+			want := putScanKeys(t, kv, "a", "c")
+			putKeys(t, kv, omitted)
+			handle, leader := scanLeavingOut(kv, omitted, func() error { return row.beforeRead(kv) })
 
-	got := make(scanVisits)
-	scan, err := runWholeScan(testwait.Context(t), handle, nil, "visit surviving keys", got)
-	if err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	if !maps.Equal(got, want) || scan.Puts != 2 {
-		t.Errorf("scan visited %v and counted %d puts, want %v and 2 puts", got, scan.Puts, want)
-	}
-	if !slices.Contains(leader.keys, omitted) {
-		t.Errorf("leader reads = %q, want a read of the omitted key %q", leader.keys, omitted)
+			got := make(scanVisits)
+			scan, err := runWholeScan(testwait.Context(t), handle, nil, "visit surviving keys", got, row.opts...)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if !maps.Equal(got, want) || scan.Puts != 2 {
+				t.Errorf("scan visited %v and counted %d puts, want %v and 2 puts", got, scan.Puts, want)
+			}
+			if !slices.Contains(leader.keys, omitted) {
+				t.Errorf("leader reads = %q, want a read of the omitted key %q", leader.keys, omitted)
+			}
+		})
 	}
 }
 
-// TestAScanWhoseLeaderReadFailsNamesTheKey checks that a failed or refused read names the scan and
-// the omitted key and wraps the read error.
 func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		legacy bool
+		name    string
+		legacy  bool
+		answers error
+		want    error
+		opts    []kvwatch.ScanOption
 	}{
 		{name: "leader read fails"},
 		{name: "legacy key is refused", legacy: true},
+		{name: "leader lists the key and does not find it", answers: natsgo.ErrKeyNotFound, want: bus.ErrUnreadableSubject, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,6 +114,10 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 			key := "b"
 			wantErr := errors.New("the leader did not answer")
 			beforeRead := func() error { return wantErr }
+			if row.answers != nil {
+				wantErr = row.want
+				beforeRead = func() error { return row.answers }
+			}
 			if row.legacy {
 				_, key = testnats.LegacyKeys(bucket, "u")
 				if _, err := kv.Streams().Publish(ctx, testnats.KVSubject(bucket, key), []byte("legacy")); err != nil {
@@ -117,7 +131,7 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 			handle, _ := scanLeavingOut(kv, key, beforeRead)
 
 			got := make(scanVisits)
-			_, err := runWholeScan(ctx, handle, nil, what, got)
+			_, err := runWholeScan(ctx, handle, nil, what, got, row.opts...)
 			if _, visited := got[key]; visited {
 				t.Errorf("scan visited the omitted %d-byte key even though its leader read should fail", len(key))
 			}
@@ -131,8 +145,6 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 	}
 }
 
-// TestAScanKeepsAKeyWrittenAgainDuringIt checks that every scan visits both keys while one is
-// continuously rewritten. A rewrite can move that key past the watch's first delivery.
 func TestAScanKeepsAKeyWrittenAgainDuringIt(t *testing.T) {
 	t.Parallel()
 	const scans = 100
@@ -181,11 +193,6 @@ func TestAScanKeepsAKeyWrittenAgainDuringIt(t *testing.T) {
 	}
 }
 
-// TestAScanVisitsAKeyDeletedAndWrittenAgainDuringIt checks that both scans hand over a listed key
-// that another client deletes after the list and writes again before the watch's first delivery
-// ends, so the bucket holds the key when the scan starts and when it returns. The first delivery
-// carries the key's delete marker, and its new put comes after the nil entry: a scan that takes a
-// delivered marker as the key's newest message leaves the key out.
 func TestAScanVisitsAKeyDeletedAndWrittenAgainDuringIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -219,9 +226,6 @@ func TestAScanVisitsAKeyDeletedAndWrittenAgainDuringIt(t *testing.T) {
 	}
 }
 
-// deleteThenRewrite deletes key when the scan makes its watch, after the scan listed the bucket,
-// and writes key again once the watch's first delivery has ended, before it forwards the nil entry
-// that ends that delivery.
 type deleteThenRewrite struct {
 	jetstream.KeyValue
 	kv  bus.KeyValue
@@ -266,8 +270,6 @@ func (k deleteThenRewrite) forward(watcher jetstream.KeyWatcher, err error) (jet
 	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// TestAScanReadsNoDeletedKeyFromTheLeader checks that both scans count 10,000 delete markers and
-// visit the live keys without reading any key individually.
 func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 	t.Parallel()
 	const bucket = "scan_many_markers"
@@ -291,9 +293,6 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			inbox := scanGetInboxPrefix + row.name
-			// A bus client's connection (bustest.HeldClient), which names its inboxes under inbox
-			// (bus.WithInboxPrefix), so the bus's deadlines on the scan's bucket reads run on that
-			// client's clock, held to the test's give-up.
 			conn := bustest.HeldClient(t, uri, bus.WithInboxPrefix(inbox)).Connection()
 			ctx := testwait.Context(t)
 			kv, err := bus.OpenKeyValue(ctx, conn, jetStream(t, conn), bucket)
@@ -326,9 +325,6 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 	}
 }
 
-// wholeScanBucket ensures the bucket name, in memory, on the connection of a bus client of its own
-// (bustest.HeldClient), closed when the test ends, so the deadlines the bus arms for the bucket
-// calls of the scans run on that client's clock, held to the test's give-up.
 func wholeScanBucket(t *testing.T, name string) bus.KeyValue {
 	t.Helper()
 	conn := bustest.HeldClient(t, testnats.URL(t)).Connection()
@@ -363,15 +359,13 @@ func (v scanVisits) visit(entry kvwatch.Entry) error {
 	return nil
 }
 
-func runWholeScan(ctx context.Context, kv bus.KeyValue, filters []string, what string, visits scanVisits) (kvwatch.KeyScan, error) {
+func runWholeScan(ctx context.Context, kv bus.KeyValue, filters []string, what string, visits scanVisits, opts ...kvwatch.ScanOption) (kvwatch.KeyScan, error) {
 	if len(filters) == 0 {
-		return kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit)
+		return kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit, opts...)
 	}
-	return kvwatch.ScanFilteredKeys(kv, filters, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit)
+	return kvwatch.ScanFilteredKeys(kv, filters, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit, opts...)
 }
 
-// leaveOut drops key only from the watch's initial delivery. The scan can still stop the real
-// watcher and drain all updates that follow the nil entry.
 type leaveOut struct {
 	jetstream.KeyValue
 	key string
@@ -405,8 +399,6 @@ func (k leaveOut) forward(watcher jetstream.KeyWatcher, err error) (jetstream.Ke
 	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// scanLeader records the keys the scan reads and can change the omitted key or fail its read.
-// It forwards reads through the plain handle so they do not reenter the wrapper.
 type scanLeader struct {
 	natsgo.KeyValue
 	plain      bus.KeyValue
@@ -432,8 +424,6 @@ func scanLeavingOut(kv bus.KeyValue, key string, beforeRead func() error) (bus.K
 	return bus.NewKeyValue(leader, leaveOut{KeyValue: kv.WatchHandle(), key: key}, kv.Streams()), leader
 }
 
-// seedScanMarkers sends paired puts and deletes on one connection so the server stores them in
-// order. Each batch is smaller than the async pending limit and is acknowledged before the next.
 func seedScanMarkers(t *testing.T, kv bus.KeyValue, count int) {
 	t.Helper()
 	const batchKeys = 128
@@ -470,10 +460,6 @@ func seedScanMarkers(t *testing.T, kv bus.KeyValue, count int) {
 
 const scanGetInboxPrefix = "_INBOX.scan_many_markers."
 
-// assertNoScanGets counts requests after a sentinel sent on the handle's connection. The server
-// echoes that connection's publishes in order, so when the sentinel arrives nats.go has already
-// queued every matching get the scan sent before it returned. The request's reply inbox identifies
-// the other row's gets on the shared bucket. A request with no recognized inbox still counts.
 func assertNoScanGets(t *testing.T, conn *natsgo.Conn, subs []*natsgo.Subscription, inbox string) {
 	t.Helper()
 	sentinels := make(chan *natsgo.Msg, 1)

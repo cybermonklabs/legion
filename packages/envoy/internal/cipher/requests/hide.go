@@ -1,16 +1,3 @@
-// packages/envoy/internal/cipher/requests/hide.go
-// hide.go is the private-project rule (dispatch://INFRA-3862) that every route taking a record,
-// request or grant id from a caller reads before it answers anything else of the row: the person
-// rule, for a person Dispatch's server relays or a person's own machine login (HideUnseen,
-// ReadRecordFor, hideUnseenGrant), and the session rule, for a session's own routes
-// (HideRequestFromSession, hideGrantFromSession). Each answers a row it hides exactly as an id no
-// row has, pgx.ErrNoRows, and a row Dispatch could not answer for ErrProjectAccessUnavailable,
-// which the route answers 503 having written nothing. What the rule reads of a row comes of one
-// column list (rowFactsColumns, over rowFactsJoins, read by rowFactsRead), keyed by the row it
-// starts from, so a column the rule reads is read for every route that judges a row: by
-// readRowFacts, for the approve path's decision (decisionFacts) too, and by readRecord, the one
-// read of a record for a person (ReadRecordFor), which selects it beside what it answers in one
-// statement, under the key HideUnseen reads (recordKey), so it answers the row it judged.
 package requests
 
 import (
@@ -74,8 +61,8 @@ var (
 // rowFactsColumns is the select list of everything a private-project rule reads of the row key
 // names, in the order rowFactsRead.dest scans it: the record's kind, the approver, the holder's id,
 // the request's reason, its names (every one it asked for, or, released, each it was not denied,
-// sorted), the credential that asked and the one that holds it, and that one's launcher
-// credential's service. It reads through rowFactsJoins.
+// sorted), and the credential that asked and the one that holds it, each with its launcher
+// credential's service (credentialColumnsOf). It reads through rowFactsJoins.
 func rowFactsColumns(key rowKey) string {
 	names := `rs.request_id = ` + key.request + `.id`
 	if key.released {
@@ -83,7 +70,7 @@ func rowFactsColumns(key rowKey) string {
 	}
 	return `coalesce(cr.kind, ''), ` + key.approver + `, coalesce(` + key.held + `::text, ''), coalesce(` + key.request + `.reason, ''),
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where ` + names + `), '{}'),
-		` + credentialColumns + `, ` + currentCredentialColumns + `, c.service`
+		` + credentialColumnsOf("enr") + `, ` + credentialColumnsOf("cur")
 }
 
 // rowFactsJoins are the joins rowFactsColumns reads past key's own tables: the enrollment that
@@ -96,7 +83,10 @@ func rowFactsJoins(key rowKey) string {
 }
 
 // rowFactsRead is one statement's read of rowFactsColumns: dest is where the statement scans
-// them, and done the rowFacts they make once the scan has succeeded.
+// them, and done the rowFacts they make once the scan has succeeded. The statement's rows say who
+// holds the row (facts.holder.ID) before done reads anything else, so a caller that has its answer
+// from that alone (HideRequestFromSession, hideGrantFromSession) makes no decision about a pod's
+// roster it would not use.
 type rowFactsRead struct {
 	facts rowFacts
 	asked enrollmentRow
@@ -105,19 +95,28 @@ type rowFactsRead struct {
 func (r *rowFactsRead) dest() []any {
 	f := &r.facts
 	return slices.Concat([]any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names},
-		r.asked.credentialDest(), f.holder.credentialDest(), []any{&f.holder.Service})
+		r.asked.credentialDest(), f.holder.credentialDest())
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
+	m.readRoster(&r.asked, &r.facts.holder)
 	r.facts.sessionProjects = m.credentialsProjects(r.asked, r.facts.holder)
 	return r.facts
 }
 
-// readRowFacts is the rowFacts of the row key names by id, read on the pool in one statement, or
+// scanRowFacts reads the rows of rowFactsColumns for the row key names by id, on the pool in one
+// statement, or pgx.ErrNoRows when no row has the id. It decides nothing: done does.
+func (m *Machine) scanRowFacts(ctx context.Context, key rowKey, id string) (rowFactsRead, error) {
+	var read rowFactsRead
+	err := m.Store.Pool.QueryRow(ctx, `select `+rowFactsColumns(key)+` from `+key.from+rowFactsJoins(key)+` where `+key.where, id).Scan(read.dest()...)
+	return read, err
+}
+
+// readRowFacts is the rowFacts of the row key names by id (scanRowFacts, then done), or
 // pgx.ErrNoRows when no row has the id.
 func (m *Machine) readRowFacts(ctx context.Context, key rowKey, id string) (rowFacts, error) {
-	var read rowFactsRead
-	if err := m.Store.Pool.QueryRow(ctx, `select `+rowFactsColumns(key)+` from `+key.from+rowFactsJoins(key)+` where `+key.where, id).Scan(read.dest()...); err != nil {
+	read, err := m.scanRowFacts(ctx, key, id)
+	if err != nil {
 		return rowFacts{}, err
 	}
 	return read.done(m), nil
@@ -213,9 +212,10 @@ func (m *Machine) hideUnseenRow(ctx context.Context, login string, facts rowFact
 // project keeps them from ending it. The operator's revoke asks Dispatch nothing at all; an
 // approver's then asks whether Dispatch calls them a restricted member, who is no approver of a
 // secret, and goes ahead while Dispatch does not answer (revokeApproves). A person's pod that
-// BROKER_POD_OPERATORS no longer maps acts for no person (unmappedPersonPod), and names its
-// exchange entry's project, not its operator's, so its operator column names whom it once acted
-// for, not a person the grant names: operatorOf gives none for it. Anyone else is asked the rule
+// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+// its person, acts for no person (unmappedPersonPod), and names its exchange entry's project, not
+// its operator's, so its operator column names whom it once acted for, not a person the grant
+// names: operatorOf gives none for it. Anyone else is asked the rule
 // (hideUnseenRow): pgx.ErrNoRows for an id no grant has and for a grant they may not see,
 // ErrProjectAccessUnavailable when Dispatch could not say, and nil for a grant they may see, which
 // mayRevoke then lets them end only where its approver is record.AnyoneApprover or a group that
@@ -255,10 +255,12 @@ type grantJudged struct {
 }
 
 // operatorOf is the person enrollment enr acts for now: enr's operator, and nil for a person's
-// pod that BROKER_POD_OPERATORS no longer maps (unmappedPersonPod), which acts for no person, as
-// for a service's pod and a machine's own session, which carry none. requester, the person
-// rule's exemption (namedOnGrant), mayRevoke and the grant list read it. The member-kind read
-// does not: restrictedOperator asks about the person enr was made for.
+// pod that acts for no person now (unmappedPersonPod, enroll.Service.ActingPerson), as for a
+// service's pod and a machine's own session, which carry none. A person's pod acts for no person
+// once BROKER_POD_OPERATORS no longer maps its account to its person, or, for a person's pod of a
+// role namespace, once no read of its namespace's roster group two hours old or newer lists them.
+// requester, the person rule's exemption (namedOnGrant), mayRevoke and the grant list read it.
+// The member-kind read does not: restrictedOperator asks about the person enr was made for.
 func (m *Machine) operatorOf(enr enrollmentRow) *string {
 	if m.unmappedPersonPod(enr) {
 		return nil
@@ -277,25 +279,28 @@ func (m *Machine) operatorOf(enr enrollmentRow) *string {
 // The session that holds the request — the enrollment it hangs off now — is answered nil, whatever
 // the request touches: it made the request, or adopted it with the session that made it, so it
 // holds everything the request says, and a request whose reason cites a private project's issue
-// its credential does not name is still its own to read while it waits and to cancel.
+// its credential does not name is still its own to read while it waits and to cancel. That answer
+// rests on the row's holder alone, so it reads no roster and none of the credentials' projects
+// (rowFactsRead.done): the decision that follows, the owner check's, makes its own reading.
 func (m *Machine) HideRequestFromSession(ctx context.Context, requestID, enrollmentID string) error {
-	facts, err := m.readRowFacts(ctx, requestKey, requestID)
-	if err != nil || facts.holder.ID == enrollmentID {
+	read, err := m.scanRowFacts(ctx, requestKey, requestID)
+	if err != nil || read.facts.holder.ID == enrollmentID {
 		return err
 	}
-	return m.hideFromSession(ctx, enrollmentID, facts)
+	return m.hideFromSession(ctx, enrollmentID, read.done(m))
 }
 
 // hideGrantFromSession is HideRequestFromSession for grant grantID, which Values and RevokeGrant
-// read before their owner check. The session that holds the grant is answered nil: a release of a
-// grant of a private project it no longer names is checkRelease's to refuse, which ends the grant
-// for good.
+// read before their owner check. The session that holds the grant is answered nil, from the row's
+// holder alone, as there: a release of a grant of a private project it no longer names is
+// checkRelease's to refuse, which ends the grant for good, and checkRelease takes the release's
+// one roster reading (rosterRead).
 func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentID string) error {
-	facts, err := m.readRowFacts(ctx, grantKey, grantID)
-	if err != nil || facts.holder.ID == enrollmentID {
+	read, err := m.scanRowFacts(ctx, grantKey, grantID)
+	if err != nil || read.facts.holder.ID == enrollmentID {
 		return err
 	}
-	return m.hideFromSession(ctx, enrollmentID, facts)
+	return m.hideFromSession(ctx, enrollmentID, read.done(m))
 }
 
 // sessionRuleReserve is what the session rule (hideFromSession) keeps of its request's bound after
@@ -327,11 +332,11 @@ const sessionRuleReserve = 3 * time.Second
 // request's deadline (projectaccess.ReadContext).
 func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, facts rowFacts) error {
 	var caller enrollmentRow
-	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, issuer, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
+	if err := m.Store.Pool.QueryRow(ctx, `select `+credentialColumnsOf("e")+` from enrollments e where e.id=$1`, enrollmentID).
 		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}
-	person, named := m.credentialProjects(caller)
+	person, named := m.credentialProjects(m.principalOf(caller), caller)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
 	may, err := atDecision(read, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
@@ -339,9 +344,6 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		if err != nil {
 			return false, time.Time{}, err
 		}
-		// A project the session's credential names is asked about for its person, who sees it
-		// public or on its list; any other project for nobody, which Dispatch answers by its
-		// visibility alone, so only a public one, or a key of no project, passes.
 		var its, others []string
 		for _, project := range slices.Concat(privateProjects(tagged), facts.sessionProjects, record.ReasonProjects(facts.reason)) {
 			if slices.Contains(named, project) {

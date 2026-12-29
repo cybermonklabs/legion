@@ -14,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -33,11 +33,6 @@ import (
 
 // stagedAhead leaves a row live for the whole test, until the test makes it due.
 const stagedAhead = 24 * time.Hour
-
-// bareOutbox runs a synchronous fallback pass with the supplied dependencies and real hold clock.
-func bareOutbox(deps Deps, instance uuid.UUID) *Outbox {
-	return &Outbox{deps: deps, instance: instance}
-}
 
 // stagePublisherHold keeps the database row live while the holder's clock stands still.
 func stagePublisherHold(t *testing.T, database *store.Store, holder uuid.UUID) {
@@ -134,9 +129,17 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	}
 }
 
-// startRetryTest holds the retry timer until the caller has repaired the failed destination.
+// startRetryTest holds the retry until the caller has repaired the failed destination: the retry
+// timer, which the outbox arms on timers, and the event's back-off, which falls due on the
+// database's clock (next_attempt_at against now()). That clock is frozen (frozenDatabaseClock), so
+// the event falls due only when plantRetry makes it due. On the moving clock a back-off of a second
+// (retry.Delay(1)) passed before the caller read it on a loaded runner, and a batch any wake of the
+// outbox started then attempted the event against the repaired destination and published it: in
+// #9943's merge group (run 49992374042) TestRunRetriesEventWhenRequiredAuthorRouteFails then read
+// the published event's next_attempt_at as NULL.
 func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id int64)) {
 	t.Helper()
+	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
 	database := outbox.deps.Store
 	check := recordAttemptMoment(t, database)
 	timers := clocktest.New(time.Time{})
@@ -626,8 +629,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 // A process that stops gracefully releases the publisher hold, and the other takes it over at once
 // rather than when the hold would have lapsed.
 //
-// Not parallel: neither process's timer clock moves; only a wake can let the standby try before
-// its lapse timer.
+//nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -835,7 +837,7 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 // for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
 // written after the cut.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -880,8 +882,9 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // taken the hold, published the event and stopped. How soon the other process publishes is
 // TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
@@ -1119,7 +1122,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 
 	ended := make(chan holdEnd, 1)
-	go func() { ended <- outbox.serve(ctx, hold) }()
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
 	testwait.Receive(t, "the disconnected holder entering its serve wait", waiting)
 	deadline := epoch.Add(natsLossGrace)
 	timers.AwaitArmedAt(t, "the end of the NATS loss grace", deadline)
@@ -1164,7 +1167,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 // that deadline but bracket the store that turned Publishing() false, so this is the row that
 // holds their order.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1347,7 +1350,7 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 // attribute names the moment the process stopped publishing rather than the moment it was
 // written.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1393,188 +1396,5 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	if !deadline.Equal(firstTick) || !stopped.Equal(deadline) || !stoppedBy.Equal(deadline) {
 		t.Errorf("the lost hold's deadline is %s and the line dates the stop at %s through %s, want all at the first renewal %s",
 			deadline, stopped, stoppedBy, firstTick)
-	}
-}
-
-// seedFallbackBacklog seeds one comment on issue T-1, whose comment.created event the outbox has
-// published already, and count copies of it held as comment_fallback_copies rows, each on an
-// agent subject of its own and none of them claimed yet (next_attempt_at null, the state a row
-// the batch just held back is in). It returns the comment's id.
-func seedFallbackBacklog(t *testing.T, database *store.Store, broker *events.Broker, count int) string {
-	t.Helper()
-	const body = "a comment the outbox held copies of"
-	ctx := context.Background()
-	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, database, "T-1", alice, body, nil)
-	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body}},
-	})
-	if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, event.ID); err != nil {
-		t.Fatalf("publish the comment's event: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-		select $1, 'notifications.agent.s' || i, $2, 's' || i from generate_series(1, $3::int) i
-	`, commentID, event.ID, count); err != nil {
-		t.Fatalf("hold %d fallback copies: %v", count, err)
-	}
-	return commentID
-}
-
-// publishedCopies is how many of commentID's held copies a pass has published.
-func publishedCopies(t *testing.T, database *store.Store, commentID string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_fallback_copies
-		where comment_id = $1 and settled_at is not null and published
-	`, commentID).Scan(&count); err != nil {
-		t.Fatalf("count the published copies: %v", err)
-	}
-	return count
-}
-
-// A pass whose claim filled its batch leaves the holder due again. A row held back by a batch has
-// no next_attempt_at, so no retry timer is armed to it (Outbox.nextRetry): were the pass to report
-// nothing, the rows past the first batchSize its claim took would wait for an unrelated event's
-// insert to wake the holder. The holder scans and passes again instead, as it does after a full
-// batch, until nothing is left.
-func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
-	defer cancel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	const copies = batchSize + 1
-	commentID := seedFallbackBacklog(t, database, deps.Broker, copies)
-
-	outbox := New(deps)
-	hold, _ := outbox.tryHold(ctx)
-	if hold == nil {
-		t.Fatal("the outbox did not take the free publisher hold")
-	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	served := make(chan holdEnd, 1)
-	go func() { served <- outbox.serve(ctx, hold) }()
-
-	waitFor(t, fmt.Sprintf("all %d held copies published", copies), func() bool {
-		return publishedCopies(t, database, commentID) == copies
-	})
-	cancel()
-	if end := testwait.Receive(t, "serve returning once its context ended", served); end != stopping {
-		t.Fatalf("serve ended %q, want it to stop with its context", end)
-	}
-}
-
-// A pass whose claim failed backs the holder off rather than leaving it to pass again at once:
-// the claim read no row, so no row's next_attempt_at holds the wait, and a claim that keeps
-// failing would re-pass on every wake. The holder waits retry.BaseDelay, as it does after a scan
-// whose statement failed.
-func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	outbox := New(deps)
-	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (store.ErrNestedAcquire).
-	held, release := store.HoldsConnection(store.WithTransactionTracking(context.Background()))
-	defer release()
-
-	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
-
-	if full || !failed {
-		t.Fatalf("a pass whose claim failed reports full=%v failed=%v, want a failure and no full claim", full, failed)
-	}
-	if wait, ok := outbox.nextRetry(context.Background(), failed); !ok || wait != retry.BaseDelay {
-		t.Fatalf("the holder's next pass is armed to %s (armed=%v), want retry.BaseDelay = %s", wait, ok, retry.BaseDelay)
-	}
-}
-
-// failEveryFallbackClaim makes every update of comment_fallback_copies in database raise, which
-// fails the fallback pass's claim and nothing else: the claim is that one update ... returning
-// (claimFallbackCopies), while every read of the table still answers, Outbox.nextRetry's among
-// them.
-func failEveryFallbackClaim(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		create function fail_the_fallback_claim() returns trigger language plpgsql as $$
-		begin
-			raise exception 'this test fails every claim of a fallback copy';
-		end
-		$$
-	`); err != nil {
-		t.Fatalf("write the function behind the failing claim: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		create trigger fail_the_fallback_claim before update on comment_fallback_copies
-		for each row execute function fail_the_fallback_claim()
-	`); err != nil {
-		t.Fatalf("make every fallback claim fail: %v", err)
-	}
-}
-
-// failedClaims is how many fallback claims the log says failed: the pass logs one Error line for
-// each of them (publishFallbackCopies).
-func failedClaims(logged *lockedBuffer) int {
-	var count int
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if strings.Contains(line, "dispatch outbox: claim fallback copies") {
-			count++
-		}
-	}
-	return count
-}
-
-// The holder passes again retry.BaseDelay after a pass whose claim failed, rather than waiting
-// for a wake that never comes. A row the claim never reached keeps the next_attempt_at it had -
-// none at all, for a row a batch has just held back - so no retry timer is armed to it
-// (Outbox.nextRetry), and nothing in this test inserts an event or changes a connection: a serve
-// that read the failed claim as an idle pass would leave the held copy unpublished until some
-// unrelated event woke it. The pass writes one Error line for every claim that fails, so a
-// second such line is the second pass and one line alone is a holder that armed nothing.
-//
-// The claim fails on a trigger of this test's own database rather than on a table nothing can
-// read at all, because nextRetry reads comment_fallback_copies too: a read of it that fails arms
-// the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
-// pass's failure.
-//
-// Not parallel: it swaps the default logger (logtest.SetDefault).
-func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
-	defer cancel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	seedFallbackBacklog(t, database, deps.Broker, 1)
-	failEveryFallbackClaim(t, database)
-
-	outbox := New(deps)
-	hold, _ := outbox.tryHold(ctx)
-	if hold == nil {
-		t.Fatal("the outbox did not take the free publisher hold")
-	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	served := make(chan holdEnd, 1)
-	fake := clocktest.New(time.Time{})
-	outbox.clock = fake
-	go func() { served <- outbox.serve(ctx, hold) }()
-
-	deadline := fake.Now().Add(retry.BaseDelay)
-	fake.AwaitArmedAt(t, "the back-off after the failed fallback claim", deadline)
-	crossDeadline(fake, deadline, func() {
-		if claims := failedClaims(&logged); claims != 1 {
-			t.Fatalf("%d failed claims one tick before retry.BaseDelay, want only the first pass", claims)
-		}
-	})
-	waitFor(t, "a second pass of the claim that keeps failing", func() bool {
-		return failedClaims(&logged) >= 2
-	})
-	cancel()
-	if end := testwait.Receive(t, "serve returning once its context ended", served); end != stopping {
-		t.Fatalf("serve ended %q, want it to stop with its context", end)
 	}
 }

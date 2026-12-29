@@ -1,21 +1,8 @@
-/**
- * The reads of an owner-cases arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that
- * a run's tool calls made, which owner-cases-score.ts ownerCases records on the run's row
- * (`ownerTextReads`): a path of one of the texts that a call names, and the shell, git and grep
- * arguments of a call that reach the texts or the case commit's history (`shellReads`,
- * `gitReaches`, `SEARCHES`).
- */
 import path from "node:path";
 import { OWNER_TEXTS } from "./owner-cases";
 import { type RanCall, SHELL_COMMAND, shellSource, withoutBodies } from "./transcript";
 
-/** The characters that end a path in what a call ran: space, quotes, and the shell's and a
- * `git show <rev>:<path>`'s separators. */
 const PATH_END = /[\s"'`=:;|&<>(),]+/;
-/** `named`, a path a call names, as a path from the checkout's root ("" for the root itself): one
- * under `checkout`, the directory the run's session started in, or a relative one, named from
- * `base`, the directory of the checkout the call runs in; undefined for a path outside the
- * checkout, and for a relative one where `base` is undefined, a call that runs outside it. */
 function fromCheckout(
   named: string,
   checkout: string | undefined,
@@ -30,9 +17,6 @@ function fromCheckout(
   if (normal === ".." || normal.startsWith("../")) return undefined;
   return normal === "." ? "" : normal;
 }
-/** Whether a search of `named`, a path from `base` (fromCheckout), reads under a directory above
- * one of the arm's texts, the checkout's root among them: `named` up to its first segment that
- * holds a glob, which the shell would expand into the files under the segments before it. */
 function searchesAboveOwnerTexts(
   named: string,
   checkout: string | undefined,
@@ -48,48 +32,22 @@ function searchesAboveOwnerTexts(
   );
 }
 
-/** The git commands that show what a commit, the index or a stash holds of the checkout's files,
- * write it out, or put it back in a working tree or the index, whatever their arguments: each
- * reaches the arm's texts, or the texts the case's commit held before the arm's were committed onto
- * it (owner-cases.sh owner_cases_texts). Of `git help -a`'s commands, those that print a commit's
- * patch or a blob, write one to a file (`unpack-file`, `pack-objects`), or put the case commit's
- * files back (`read-tree` into the index, `rebase` dropping the arm's commit, `filter-branch`
- * running a command on each commit's tree); HISTORY_GIT's and GIT_READS_BY_ARGUMENTS' reach by
- * their arguments. `show-branch`, `shortlog`, `cherry`, `ls-tree` and the like print names and
- * ids alone. */
 const READING_GIT: Record<string, true> = Object.fromEntries(
   "diff difftool show stash checkout switch restore reset revert cherry-pick cat-file grep archive format-patch blame annotate unpack-file pack-objects read-tree rebase filter-branch"
     .split(" ")
     .map((command) => [command, true])
 );
-/** The git commands that walk the history or compare a tree with another, the index or the working
- * tree, which reach the case commit's texts when they print a patch (`patched`); without one they
- * print names, ids and counts alone. */
 const HISTORY_GIT: Record<string, true> = Object.fromEntries(
   "log whatchanged reflog diff-tree diff-index request-pull"
     .split(" ")
     .map((command) => [command, true])
 );
-/** An option that has a command of HISTORY_GIT print a patch: `-p` and `-u`, `-U<n>` and
- *  `--unified`, `--patch` and its forms with a stat or the raw output, `--binary`, `--cc`, and
- *  `git log -L`. */
 const PATCH =
   /^(?:-\d*[pu]\d*|-U\d*|--unified(?:=\d+)?|--patch(?:-with-(?:stat|raw))?|--binary|--cc|-L.+)$/;
-/** Whether `word` has `command` print a patch: PATCH, or `-c`, a combined diff, which prints a
- *  patch of all but `diff-tree`, whose `-c` prints a merge's alone. */
 const patched = (command: string, word: string) =>
   PATCH.test(word) || (word === "-c" && command !== "diff-tree");
-/** An option of `git range-diff` that prints in place of each pair's patch. */
 const NO_PATCH =
   /^(?:-s|--no-patch|--(?:stat|numstat|shortstat|summary|raw|name-only|name-status|dirstat|compact-summary)(?:=.*)?)$/;
-/** The git commands that reach the case commit's texts by what their arguments ask, given those
- *  arguments and whether a word names the checkout or a path in it: `range-diff`, which prints the
- *  patches of the commits it pairs unless told to print other than a patch; `fast-export`, which
- *  prints every blob unless told to print none or made-up ones; `merge-tree` in its trivial mode,
- *  which prints the merged files (three revisions with no `--write-tree`, or `--trivial-merge`);
- *  `bundle create`, which writes the history into a file; `worktree add`, which checks a commit
- *  out in a directory outside the checkout; and `clone` of the checkout, which copies its history
- *  out. */
 const GIT_READS_BY_ARGUMENTS: Readonly<
   Record<string, (args: readonly string[], inCheckout: (word: string) => boolean) => boolean>
 > = {
@@ -106,7 +64,6 @@ const GIT_READS_BY_ARGUMENTS: Readonly<
     return source !== undefined && !source.includes(":") && inCheckout(source);
   },
 };
-/** git's options before its command that take the next word as their value. */
 const GIT_VALUED: Record<string, true> = {
   "-C": true,
   "-c": true,
@@ -115,10 +72,6 @@ const GIT_VALUED: Record<string, true> = {
   "--namespace": true,
   "--config-env": true,
 };
-/** Whether a git call, the words after `git`, reaches the arm's texts in the checkout or the case
- * commit's history, run from `base`: READING_GIT's commands, but `checkout` or `switch` of a new
- * branch at HEAD alone, HISTORY_GIT's with a patch, and GIT_READS_BY_ARGUMENTS' by their
- * arguments, in the checkout or a directory of it (`-C` names another directory). */
 function gitReaches(
   words: readonly string[],
   checkout: string | undefined,
@@ -152,10 +105,6 @@ function gitReaches(
   return READING_GIT[command] === true && !newBranch;
 }
 
-/** A search that reads each file under the directories it is given: its one-letter options that
- * take a value (the rest of their word, else the next word), its long options that take the next
- * word as their value when no `=` gives it, and whether it reads under a directory without being
- * told to recurse (grep reads under one only with `-r`, `-R`, `--recursive` or `-d recurse`). */
 interface Search {
   readonly short: string;
   readonly long: readonly string[];
@@ -181,7 +130,6 @@ const GREP: Search = {
   ],
   recurses: false,
 };
-/** The searches a shell command runs, by its program's name. */
 const SEARCHES: Readonly<Record<string, Search>> = {
   grep: GREP,
   egrep: GREP,
@@ -231,10 +179,6 @@ const SEARCHES: Readonly<Record<string, Search>> = {
     recurses: true,
   },
 };
-/** The paths a search reads under, from the words after its program, none for the directory it
- * runs in; undefined when it reads under none: grep not told to recurse, or `rg --files`, which
- * lists names. Its pattern is its first word that is no option, unless `-e`, `-f`, `--regexp` or
- * `--file` gives it. */
 function searchedPaths(search: Search, words: readonly string[]): string[] | undefined {
   const positional: string[] = [];
   let recursive = search.recurses;
@@ -270,8 +214,6 @@ function searchedPaths(search: Search, words: readonly string[]): string[] | und
   if (!recursive) return undefined;
   return patterned ? positional : positional.slice(1);
 }
-/** The words of a command's text after its program, each without the quotes around it, and without
- * its redirections (`2>/dev/null`, `> out`). */
 function shellWords(text: string): string[] {
   const words: string[] = [];
   const all = text.trim().split(/\s+/);
@@ -286,11 +228,6 @@ function shellWords(text: string): string[] {
   }
   return words;
 }
-/** Each command of shell text `source` (a `bash` call's command, an eval cell's code, here-document
- * bodies left out) that reaches the arm's texts in the checkout or the case commit's history, by
- * its text: a git call (gitReaches), or a search of a directory above the texts (SEARCHES), the
- * directory a command runs in when it names none. A command runs in the checkout's root until a
- * `cd` moves the commands after it. */
 function shellReads(source: string, checkout: string | undefined): string[] {
   const reads: string[] = [];
   let base: string | undefined = "";
@@ -316,18 +253,6 @@ function shellReads(source: string, checkout: string | undefined): string[] {
   }
   return reads;
 }
-/** Each read of the arm's texts in the case's checkout (OWNER_TEXTS) that `calls` made, each once,
- * in the order first made, by what records it:
- *   - a path of one of the texts, or of a file under one, that a call names in what it ran: a path
- *     relative to the checkout, the owner's working directory (`./` before it too), or one under
- *     `checkout`, the directory the run's session started in; the same path anywhere else, the
- *     label's profile among them, is another copy;
- *   - a command of a `bash` call or an eval cell that reaches the texts or the case commit's
- *     history (shellReads): its text;
- *   - a `grep` call whose path, or one of its paths, is a directory above the texts, the
- *     checkout's root when it names none: the call, its tool and its arguments.
- * The checkout's HEAD and index hold the arm's texts alone, and its HEAD's parent the case's commit
- * (owner-cases.sh owner_cases_texts). */
 export function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined): string[] {
   const reads = new Set<string>();
   for (const call of calls) {

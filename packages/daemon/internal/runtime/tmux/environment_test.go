@@ -9,12 +9,8 @@ import (
 	"testing"
 )
 
-// parseShellEnvironment reads `show-environment -s` output as a whole, never line by line: its
-// entries with their values, and the names the table marks unset for new panes. The fixtures
-// below include the reviewer's multi-line shapes: a PEM whose `=`-padded last line looks like
-// `NAME=`, continuation lines reading `HOME;=x` and `key = value`, and a value that contains
-// the escaped text `"; export HOME;`.
 func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		dump    string
@@ -107,9 +103,8 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 	}
 }
 
-// Anything else is refused naming the table and the byte offset, never the text there — which is
-// a value (tmux.test.ts:214-252).
 func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		dump  string
 		table envTable
@@ -146,17 +141,8 @@ func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T)
 	}
 }
 
-// The scrub reads each entry's value as well as its name, from dumps of the tmux the pod runs
-// (3.5a), captured in a scratch directory under an environment of their own so that no name of
-// the machine that captured them is in a fixture. The dumps hold tmux's own escapes (`$`, a
-// backtick, `"` and `\`), a value with a newline in it, a `-r` marker, which is no entry, and a
-// session table of its own. The value of a name set twice is the one the table holds.
-//
-// The last row is why the runtime reads a table as a UTF-8 client (showEnvironmentArgv): to a
-// client whose environment names no UTF-8 locale, tmux renders the newline inside MULTI as `_`,
-// so a value read from that dump is not the value, and the scrub would set it on the server as
-// the daemon's own.
 func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		fixture string
 		table   envTable
@@ -211,20 +197,10 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 	}
 }
 
-// bazelRlocation is the exported function Bazel 8.9.0's test setup gives every test it runs
-// (tools/test/test-setup.sh:245-252), as bash exports it: the value of BASH_FUNC_rlocation%% in
-// the environment of every daemon test Bazel starts, and so of the daemon such a test boots.
 const bazelRlocation = "() {  caller 0 | { \n read LINE SUB FILE;\n echo \"ERROR: rlocation is no longer implicitly provided by Bazel's test setup, but called from $SUB in line $LINE of $FILE. Please use https://github.com/bazelbuild/rules_shell/blob/main/shell/runfiles/runfiles.bash instead.\" 1>&2;\n exit 1\n }\n}"
 
-// A value's escapes come in two layers, show-environment's and the printer's, and tmux 3.4's
-// printer writes one more than 3.5a's: a second backslash before each `$` a letter, `_` or `{`
-// follows (valueEscape). Each row is one value as tmux 3.5a and tmux 3.4 print it between the
-// quotes, read off their sources (the first row's 3.5a text is the dump tmux 3.5a printed for
-// bazelRlocation), and the value both are read back as. Read through 3.4's rendering with that
-// backslash kept, bazelRlocation's `$SUB`, `$LINE` and `$FILE` came back each with a backslash
-// before it, so on a CI runner whose tmux is 3.4 the scrub found the function at a value that was
-// not the daemon's, set it, and refused the table it read back.
 func TestParseShellEnvironmentReadsEachEscapeAsTmux34And35aPrintIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, v35a, v34, want string
 	}{

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// metricsIn finds the metrics scrapes of obs inside [from, to).
 func metricsIn(obs []observation, from, to int64) []observation {
 	var out []observation
 	for _, o := range obs {
@@ -30,9 +29,6 @@ func gauge(o observation, list string) *int64 {
 
 func gaugeName(list string) string { return "envoy_active_" + list }
 
-// judgeBoot judges a listener's start on a full bucket (proof P3a): each list answers the
-// refilling 503 or a complete 200, never a 200 short of the bucket, and its gauge has a sample only
-// when, and equal to what, the list answers.
 func judgeBoot(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge boot", flag.ContinueOnError)
 	sessionsPath := flags.String("sessions-obs", "", "GET /v1/sessions polls")
@@ -56,7 +52,6 @@ func judgeBoot(args []string) (verdict, error) {
 	for _, m := range metrics {
 		switch {
 		case m.Status == 0 && !metricsAnswered:
-			// The listener has not bound its port yet.
 		case m.Status != http.StatusOK:
 			v.fail("/metrics: a scrape answered %s", answer(m))
 		default:
@@ -80,7 +75,6 @@ func judgeBoot(args []string) (verdict, error) {
 		for _, o := range obs {
 			switch {
 			case o.Status == 0 && !answered:
-				// The listener has not bound its port yet.
 			case refilling(o):
 				answered = true
 				refused++
@@ -122,7 +116,6 @@ func judgeBoot(args []string) (verdict, error) {
 	return v, nil
 }
 
-// sampledAfter counts the scrapes begun after from whose gauge for list has the sample total.
 func sampledAfter(metrics []observation, list string, from, total int64) int {
 	n := 0
 	for _, m := range metrics {
@@ -133,10 +126,6 @@ func sampledAfter(metrics []observation, list string, from, total int64) int {
 	return n
 }
 
-// judgeOutage judges a NATS outage past the stale bound and the recovery after it (proof P3b):
-// each list serves its copy within the bound, answers the refilling 503 past it with no gauge
-// sample, and once NATS is back answers a complete 200 within the recovery limit, its gauge equal
-// to its length.
 func judgeOutage(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge outage", flag.ContinueOnError)
 	sessionsPath := flags.String("sessions-obs", "", "GET /v1/sessions polls")
@@ -154,10 +143,7 @@ func judgeOutage(args []string) (verdict, error) {
 	if err := flags.Parse(args); err != nil {
 		return v, err
 	}
-	if *restarted-*seeded > int64(*ttl-30*time.Second) {
-		v.invalid = fmt.Sprintf("NATS came back %s after the records were written, too close to their %s lifetime for the list to be whole", time.Duration(*restarted-*seeded).Round(time.Second), *ttl)
-		return v, nil
-	}
+	expiryCanMaskRecovery := *restarted-*seeded > int64(*ttl-*within)
 	sets, err := newExpectation(*spec, *spec)
 	if err != nil {
 		return v, err
@@ -210,6 +196,9 @@ func judgeOutage(args []string) (verdict, error) {
 			v.invalid = fmt.Sprintf("GET %s: %d polls within the bound and %d past it: the polls missed the outage", listPaths[list], served, refused)
 		}
 		switch {
+		case recovered == 0 && expiryCanMaskRecovery:
+			v.invalid = fmt.Sprintf("GET %s: no complete recovery, and NATS came back %s after the records were written, too close to their %s lifetime",
+				listPaths[list], time.Duration(*restarted-*seeded).Round(time.Second), *ttl)
 		case recovered == 0:
 			v.fail("GET %s never answered the whole bucket after NATS came back", listPaths[list])
 		case recovered-*restarted > int64(*within):

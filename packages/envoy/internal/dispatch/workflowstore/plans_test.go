@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,7 +55,10 @@ func putPlan(t *testing.T, pool *store.Pool, write PlanWrite, at time.Time) Plan
 
 // tryPutPlan runs one plan write in a transaction of its own (committed).
 func tryPutPlan(pool *store.Pool, write PlanWrite, at time.Time) (Plan, error) {
-	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Plan, error) { return PutPlan(ctx, tx, write, daemon, at) })
+	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Plan, error) {
+		plan, _, err := PutPlan(ctx, tx, write, daemon, at)
+		return plan, err
+	})
 }
 
 // planText is a plan as one line, every field of it, so two plans compare whole and a difference
@@ -270,6 +274,66 @@ func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAPlanWriteAtTheSameVersionFillsMissingTaskMetadata(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	legacy := PlanWrite{
+		ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		Tasks: []PlanTask{
+			{ID: "a", Steps: []string{"implementer"}, Attesters: &[]PlanAttester{{Task: "c", Place: 1}}},
+			{ID: "c", Steps: []string{"tester"}, Needs: &[]string{"a"}},
+		},
+	}
+	want := putPlan(t, pool, legacy, minute(0))
+	otherDocument := legacy
+	otherDocument.Document.ArtifactID = uuid.NewString()
+	otherDocument.Tasks = []PlanTask{
+		{ID: "a", BlockID: uuid.NewString(), Steps: []string{"implementer"}},
+		{ID: "c", BlockID: uuid.NewString(), Steps: []string{"tester"}, Attesters: &[]PlanAttester{}},
+	}
+	unchanged := len(planLog(t, pool, legacy.ID))
+	putPlan(t, pool, otherDocument, minute(1))
+	if got := heldPlan(t, pool, legacy.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the same version of another document left %+v, want %+v", got, want)
+	}
+	if after := len(planLog(t, pool, legacy.ID)); after != unchanged {
+		t.Fatalf("the same version of another document appended %d tuples, want none", after-unchanged)
+	}
+	aBlock, cBlock := uuid.NewString(), uuid.NewString()
+	identified := legacy
+	identified.Tasks = []PlanTask{
+		{ID: "c", BlockID: cBlock, Steps: []string{"reviewer"}},
+		{ID: "a", BlockID: aBlock, Steps: []string{"implementer"}},
+	}
+	want.Tasks[0].BlockID, want.Tasks[1].BlockID = aBlock, cBlock
+	if got := putPlan(t, pool, identified, minute(1)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("same-version enrichment answered %+v, want %+v", got, want)
+	}
+
+	attesters := legacy
+	attesters.Tasks = []PlanTask{
+		{ID: "a", Steps: []string{"implementer"}},
+		{ID: "c", Steps: []string{"tester"}, Attesters: &[]PlanAttester{}},
+	}
+	want.Tasks[1].Attesters = &[]PlanAttester{}
+	if got := putPlan(t, pool, attesters, minute(2)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("same-version attesters without block IDs answered %+v, want %+v", got, want)
+	}
+
+	before := len(planLog(t, pool, legacy.ID))
+	putPlan(t, pool, legacy, minute(3))
+	identified.Tasks[0].BlockID = uuid.NewString()
+	putPlan(t, pool, identified, minute(4))
+	identified.Document.Version--
+	putPlan(t, pool, identified, minute(5))
+	if got := heldPlan(t, pool, legacy.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reordered writes left %+v, want %+v", got, want)
+	}
+	if after := len(planLog(t, pool, legacy.ID)); after != before {
+		t.Fatalf("reordered writes appended %d tuples, want none", after-before)
 	}
 }
 

@@ -12,40 +12,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// slotsAdmitted is the moment every slot of the slots reading's fixture was taken.
 var slotsAdmitted = time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)
 
-// slotsIssue is one root of the slots reading's fixture under the project ACME.
 func slotsIssue(key, status string, stands phase.Phase) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: "ACME", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// slotsLine is one project's records as the slots reading reads them: the issues, the slots and
-// the facts the line is built from.
 type slotsLine struct {
 	issues []record.Issue
 	slots  []record.Slot
 	facts  record.LineFacts
 }
 
-// add records issue, holding no slot.
 func (f *slotsLine) add(issue record.Issue) {
 	f.issues = append(f.issues, issue)
 }
 
-// hold records issue as a slot holder: its record, its slot, and its tree's lifecycle open under
-// the workflow.
 func (f *slotsLine) hold(issue record.Issue) {
 	f.add(issue)
 	f.slots = append(f.slots, record.Slot{Issue: issue.Key, Index: len(f.slots), AdmittedAt: slotsAdmitted})
 	f.facts.Lifecycles[issue.Tree] = treelifecycle.Lifecycle{Tree: issue.Tree, Authority: treelifecycle.AuthorityWorkflow}
 }
 
-// SlotsReading names the current decision's First as the first issue that waits for a slot, and
-// counts the holders the decision says are below it. With no current decision it gives no
-// belowFirstWaiting at all, and its line says the count waits for Dispatch's decision.
 func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -101,8 +91,6 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	}
 }
 
-// SlotWaiters names, in key order, each member of the line that holds no slot and stands in no row
-// of `admission.blocked`, which names each member a wait holds back (Blocked over the same line).
 func TestSlotWaitersIsTheLinesMembersThatWaitForASlotAlone(t *testing.T) {
 	entry := func(key string) record.LineEntry {
 		return record.LineEntry{Issue: record.Issue{Key: key}, Kind: record.LineWaitingOnIssue}

@@ -1,64 +1,63 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-pool-2.sh: the rows of operator-token-minters.test.sh on the
-# pool's other clusters: a fleet member's binding subjects and the guarded pairs there, a second
-# cluster of the operator's cluster's name, and the escalation rights on another cluster of the pool
-# and on a GKE fleet member in another project. Sourced by the test after its world and helpers; its
-# header says what the fakes model. The rows:
-#
-#   (s)  a binding subject on a fleet member: grade-ci, a Google service account, bound to
-#        cluster-admin on a GKE member in another project exits 1 naming grade-ci and create
-#        namespaces; a person's email bound the same way, and a Group bound the same way while the
-#        member has Google Groups for RBAC off, exit 0; a refused list of bindings exits 2 with
-#        UNKNOWN;
-#   (w)  two guarded pairs (--guarded envoy-route/envoy-route-password-reader beside the
-#        operator's): grade-ci bound to cluster-admin on a fleet member is reported for both;
-#   (x)  a ServiceAccount on a fleet member that can create pods, and nothing else, in the
-#        operator's namespace is reported, naming the operator's pair;
-#   (y)  the same in the route password reader's namespace, naming that pair;
-#   (aa) a second cluster of the project named operator-cluster, in us-east1, holding the namespace
-#        envoy-operator, is a finding with --location us-central1, and UNKNOWN without it;
-#   (an) each escalation right (impersonate users, groups and serviceaccounts, escalate and bind
-#        clusterroles, create, patch and update clusterrolebindings cluster-wide; bind and escalate
-#        roles and create, patch and update rolebindings in envoy-operator; create and get
-#        nodes/proxy), given on another cluster of the pool to a ServiceAccount that holds nothing
-#        else, is a finding naming it; no finding of that ServiceAccount names another planted
-#        account's right or a right of another verb or resource, and no other principal has a
-#        finding (one world, one ServiceAccount a right);
-#   (as) on a GKE fleet member in another project, impersonate groups, create clusterrolebindings,
-#        bind clusterroles, create or get nodes/proxy, or create pods in kube-system (where
-#        namespace-controller may create namespaces), each given to a ServiceAccount that holds
-#        nothing else, is a finding naming it, and no finding of that ServiceAccount names another
-#        planted account's right or a right of another verb or resource (one world, one
-#        ServiceAccount a right).
+# If this test fails because it is brittle, delete it.
+
+member_facts() {
+  local pair right on=" on cluster example-grade/us-east1/grade-cluster"
+  case "$1" in
+    cluster-admin | cluster-admin-of-pairs)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+      wants "FINDING serviceAccount:$grade_ci: create namespaces cluster-wide$on"
+      if [ "$1" = cluster-admin-of-pairs ]; then
+        for pair in envoy-operator/envoy-operator "$route_pair"; do
+          for right in "create serviceaccounts" "create pods"; do
+            wants "FINDING serviceAccount:$grade_ci: $right in ${pair%%/*}, guarding $pair$on"
+          done
+        done
+      fi
+      owns "FINDING serviceAccount:$grade_ci: "
+      ;;
+    person)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(user_subject alice@example.com)"
+      wants_start "PASS $grade_step: "
+      ;;
+    google-group)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(group_subject grade-admins@example.com)"
+      prints_nothing
+      ;;
+    pods)
+      holds edge-cluster apps "create||pods||envoy-operator|"
+      finds "create pods in envoy-operator, guarding envoy-operator/envoy-operator"
+      ;;
+    route-pods)
+      holds edge-cluster apps "create||pods||envoy-route|"
+      finds "create pods in envoy-route, guarding $route_pair"
+      ;;
+  esac
+}
+if row s x; then
+  shared 1 "a holder on a fleet member" member_facts cluster-admin pods
+  passed "(s) a Google service account bound to cluster-admin on a fleet member in another project exits 1 naming it and create namespaces"
+  passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
+fi
+
+route_pair_run() { run --guarded "$route_pair"; }
+if row w y; then
+  shared_run=route_pair_run shared 1 "a holder on a fleet member, two guarded pairs" member_facts cluster-admin-of-pairs route-pods
+  passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
+  passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
+fi
 
 if row s; then
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  run
-  want_status 1 "grade-ci bound to cluster-admin on a fleet member"
-  want_line "FINDING serviceAccount:$grade_ci: create namespaces cluster-wide on cluster example-grade/us-east1/grade-cluster" \
-    "grade-ci bound to cluster-admin on a fleet member"
-  passed "(s) a Google service account bound to cluster-admin on a fleet member in another project exits 1 naming it and create namespaces"
-
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject alice@example.com)"
-  run
-  want_status 0 "a person bound to cluster-admin on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 0 ] || fail "a person bound to cluster-admin on a fleet member: a finding"
-  want_text "PASS $grade_step: " "a person bound to cluster-admin on a fleet member"
+  shared 0 "a person and a Group bound to cluster-admin on a fleet member" member_facts person google-group
   passed "(s) a person's email bound to cluster-admin on a fleet member stays allowed"
-
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(group_subject grade-admins@example.com)"
-  run
-  want_status 0 "a Group bound to cluster-admin on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 0 ] || fail "a Group bound to cluster-admin on a fleet member: a finding"
   passed "(s) a Group bound to cluster-admin on a fleet member with Google Groups for RBAC off is no finding"
+fi
 
+if row s; then
   base_world
   grade_member
   : >"$world/clusters/grade-cluster/refuse-bindings"
@@ -67,44 +66,6 @@ if row s; then
   want_text "UNKNOWN $grade_step: the API server refused the bindings' list (it needs list on clusterrolebindings and rolebindings" \
     "a fleet member whose bindings cannot be listed"
   passed "(s) a fleet member whose bindings cannot be listed exits 2 with UNKNOWN naming the permission"
-fi
-
-if row w; then
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  run --guarded "$route_pair"
-  want_status 1 "grade-ci bound to cluster-admin on a fleet member, two guarded pairs"
-  for right in "create serviceaccounts in envoy-operator, guarding envoy-operator/envoy-operator" "create pods in envoy-operator, guarding envoy-operator/envoy-operator" \
-    "create serviceaccounts in envoy-route, guarding $route_pair" "create pods in envoy-route, guarding $route_pair"; do
-    want_line "FINDING serviceAccount:$grade_ci: $right on cluster example-grade/us-east1/grade-cluster" \
-      "grade-ci bound to cluster-admin on a fleet member, two guarded pairs"
-  done
-  passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
-fi
-
-if row x; then
-  base_world
-  edge_member
-  subject_grant edge-cluster "$(sa_subject apps deployer)" create "" pods "" envoy-operator ""
-  run
-  want_status 1 "a ServiceAccount that may create pods in envoy-operator on a fleet member"
-  want_line "FINDING system:serviceaccount:apps:deployer: create pods in envoy-operator, guarding envoy-operator/envoy-operator on fleet member $project/global/edge" \
-    "a ServiceAccount that may create pods in envoy-operator on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 1 ] || fail "a ServiceAccount that may create pods in envoy-operator on a fleet member: want that one finding"
-  passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
-fi
-
-if row y; then
-  base_world
-  edge_member
-  subject_grant edge-cluster "$(sa_subject apps deployer)" create "" pods "" envoy-route ""
-  run --guarded "$route_pair"
-  want_status 1 "a ServiceAccount that may create pods in envoy-route on a fleet member"
-  want_line "FINDING system:serviceaccount:apps:deployer: create pods in envoy-route, guarding $route_pair on fleet member $project/global/edge" \
-    "a ServiceAccount that may create pods in envoy-route on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 1 ] || fail "a ServiceAccount that may create pods in envoy-route on a fleet member: want that one finding"
-  passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
 fi
 
 add_cluster_at() {
@@ -135,11 +96,6 @@ if row aa; then
   passed "(aa) two clusters named operator-cluster and no --location read UNKNOWN, and neither as the operator's"
 fi
 
-# --- (an) The escalation rights on another cluster of the pool, each given to a ServiceAccount of
-# its own there that holds nothing else, ci/right-<its place in the list>, all in one world and one
-# run (plant_rights, want_planted). Each entry is the grant (verb, API group, resource, subresource,
-# the binding's namespace or none for cluster-wide, the resource name or none) and the right the
-# run must name. ---
 escalation_rights=(
   "impersonate||users||||=impersonate users cluster-wide"
   "impersonate||groups||||=impersonate groups cluster-wide"

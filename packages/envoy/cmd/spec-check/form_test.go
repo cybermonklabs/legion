@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,17 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// testForm runs the built command over the YAML form of the spec files: tree refuses each file
-// that is not exactly as print writes its nodes, and a file that print wrote reads back. That print
-// keeps each file within the bound of one file as it fills a directory is testFormFill, a subtest
-// of TestTheBuiltBinary of its own.
 func testForm(t *testing.T, binary string) {
 	valid := fixture(t, "trees", "valid")
 	const term = "---\ntype: term\nid: fault\nname: fault term\ndefinition:\n  - A fault term is a word of a fault.\n"
-	// v-yaml-tree: five files, one at a time, each beside the valid tree and each with one fault
-	// that the YAML library reads past: an alias, a tag and a comment read as the same data as the
-	// valid term, so only the printed form refuses them; yaml.v3 refuses a key written two times;
-	// and the schema refuses a key that a term does not take.
 	for _, row := range []struct {
 		name, text, line, counts string
 	}{
@@ -54,9 +45,6 @@ func testForm(t *testing.T, binary string) {
 		})
 	}
 
-	// v-printed-form: print writes the term of testdata/nodes/quoted.yaml, whose lines YAML must
-	// quote, and tree reads the file it wrote. The same file with one change, one at a time, reads
-	// as the same data in the YAML library, and the printed form refuses it.
 	t.Run("tree reads a file that print wrote, and refuses it with one change", func(t *testing.T) {
 		t.Parallel()
 		quoted, err := os.ReadFile(fixture(t, "nodes", "quoted.yaml"))
@@ -95,31 +83,25 @@ func testForm(t *testing.T, binary string) {
 	})
 }
 
-// testFormFill is v-print-reads-back, the size control: print fills a directory with 40 terms of
-// about 30 KB, one call each in a random order. After each call each file is within the bound of one
-// file and tree takes the directory, and the terms that do not fit go on to terms-2.yaml. Each call
-// reads an approved spec that holds only the term it prints: print places only the nodes it names,
-// so it writes the same files as from an approved spec of all 40 terms, and no process reads the
-// 39 other terms.
 func testFormFill(t *testing.T, binary string) {
-	approved := map[string]string{}
-	var ids []string
-	line := strings.TrimSpace(strings.Repeat("a term is a word of a node ", 4))[:99]
-	for i := range 40 {
-		id := fmt.Sprintf("large-term-%c%c", 'a'+i/26, 'a'+i%26)
-		var b strings.Builder
-		b.WriteString("---\ntype: term\nid: " + id + "\nname: large term " + id[len("large-term-"):] + "\ndefinition:\n")
-		for range 300 {
-			b.WriteString("  - " + line + "\n")
-		}
-		approved[id] = writeApproved(t, map[string]string{id: b.String()})
-		ids = append(ids, id)
+	const first, second, spill = "first-term", "second-term", "spill-term"
+	term := func(id, definition string) string {
+		return "---\ntype: term\nid: " + id + "\nname: " + strings.ReplaceAll(id, "-", " ") + "\ndefinition:\n  - " + definition + "\n"
 	}
-	r := rand.New(rand.NewPCG(1, 1))
-	r.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	firstText := term(first, strings.Repeat("a", notes.MaxFileSize/2))
+	secondText := term(second, strings.Repeat("b", notes.MaxFileSize-len(firstText)-len(term(second, ""))))
 	dir := t.TempDir()
-	for _, id := range ids {
-		if got := runBinary(t, binary, "", "print", "--approved", approved[id], "--id", id, "--dir", dir); got.code != 0 {
+	for _, step := range []struct {
+		id, document string
+		baseSize     int64
+	}{
+		{first, firstText, int64(len(firstText))},
+		{second, secondText, notes.MaxFileSize},
+		{spill, term(spill, "A term that needs another file."), notes.MaxFileSize},
+	} {
+		id := step.id
+		approved := writeApproved(t, map[string]string{id: step.document})
+		if got := runBinary(t, binary, "", "print", "--approved", approved, "--id", id, "--dir", dir); got.code != 0 {
 			t.Fatalf("print %s: exit %d, stderr %q", id, got.code, got.stderr)
 		}
 		entries, err := os.ReadDir(dir)
@@ -135,6 +117,13 @@ func testFormFill(t *testing.T, binary string) {
 				t.Fatalf("after print %s, %s is %d bytes (limit %d)", id, entry.Name(), info.Size(), notes.MaxFileSize)
 			}
 		}
+		info, err := os.Stat(filepath.Join(dir, "terms.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() != step.baseSize {
+			t.Fatalf("after print %s, terms.yaml is %d bytes; want %d", id, info.Size(), step.baseSize)
+		}
 		if got := runBinary(t, binary, "", "tree", "--dir", dir); got.code != 0 {
 			t.Fatalf("tree after print %s: exit %d, stderr %q", id, got.code, got.stderr)
 		}
@@ -144,8 +133,6 @@ func testFormFill(t *testing.T, binary string) {
 	}
 }
 
-// writeApproved writes an approved.json of one version of each node, its document, and answers
-// its path.
 func writeApproved(t *testing.T, documents map[string]string) string {
 	t.Helper()
 	file := struct {
@@ -160,18 +147,10 @@ func writeApproved(t *testing.T, documents map[string]string) string {
 	return path
 }
 
-// notPrinted is the detail of the not-printed problem at line n, whose text is got in the file and
-// want in the documents that print writes, and which differs in the kind that difference names.
 func notPrinted(n int, got, want, difference string) string {
 	return fmt.Sprintf("not-printed: line %d is %q, and print writes %q there (%s); spec-check print writes each node in that form", n, got, want, difference)
 }
 
-// The tree checker refuses a file that an editor or a tool changed without a person's intent,
-// since one node has one form, and its line then says what to write: the text that print writes at
-// the line that it names, quoted as strconv.Quote quotes it with its line end, so that an invisible
-// change shows too. Each row edits one file of a printed tree one way: a space at the end of a
-// line, CR LF line ends, a byte order mark, other quotes, another order of keys, a comment, a tab,
-// and a final line with no line break.
 func TestNotPrintedSaysWhatToWrite(t *testing.T) {
 	approved := filepath.Join("..", "..", "internal", "dispatch", "specgraph", "testdata", "compare", "one-of-four", "approved.json")
 	content, err := os.ReadFile(approved)

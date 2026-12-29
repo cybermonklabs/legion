@@ -3,12 +3,15 @@ import { expect, test } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import type { DecisionLink, IssueAskRow, IssueDecisions } from "../../api/types";
 import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
-import { type DecisionsRead, isDecisionEntry, withEntries } from "./decision-entries";
+import {
+  type DecisionsRead,
+  decisionTextSource,
+  isDecisionEntry,
+  withEntries,
+} from "./decision-entries";
 
 const KEY = "CORE-1";
 
-/** A link as a server of the release before answers it: its `stale`, whose meaning this build
- *  keeps, and no `changed_since_tie`, which that server never sends. */
 const link = {
   created_at: "2026-11-01T00:00:00Z",
   created_version: 1,
@@ -17,8 +20,6 @@ const link = {
   to: graphNode({ block_id: "p1", id: `${KEY}/spec#p1`, kind: "block" }),
 } as DecisionLink;
 
-/** A Decisions read as a server of the release before answers it: no `entries`, one open
- *  question, and two sections of the issue's decisions document, the agent's and a person's. */
 const before: DecisionsRead = {
   decisions: [
     {
@@ -67,15 +68,11 @@ const before: DecisionsRead = {
   ],
 };
 
-// This build's server answers `entries`, and they are what every view reads: the read is handed
-// on with them as they came.
 test("a read that carries entries keeps them as they came", () => {
   const read: IssueDecisions = { decisions: [], document: null, entries: [], open_questions: [] };
   expect(withEntries(read, KEY).entries).toBe(read.entries);
 });
 
-// A server of the release before answers no `entries`: its open questions and its sections are
-// read as the entries they are, so a view of this build draws what that server answered.
 test("a read of the release before is read as entries of its open questions and its decisions", () => {
   const entries = withEntries(before, KEY).entries ?? [];
   expect(entries.map((entry) => [entry.ref, entry.kind, entry.answer_state])).toEqual([
@@ -105,7 +102,6 @@ test("a read of the release before is read as entries of its open questions and 
     true,
     true,
   ]);
-  // The section's address names the block a Keep is written against and the document it stands in.
   if (agent === undefined || person === undefined) throw new Error("the sections are no entries");
   expect(decisionBlockId(agent)).toBe("h-store");
   expect(
@@ -118,4 +114,29 @@ test("a read of the release before is read as entries of its open questions and 
       person
     )
   ).toBe("decisions-id");
+});
+
+test("an ask's entry is read as the ask's text, and a decision's as its document's", () => {
+  const ask = { node: { id: "ask-1", kind: "ask" } };
+  expect(decisionTextSource({ ...ask, question_document: "spec-id" }, "notes-id", KEY)).toEqual({
+    document: "spec-id",
+    id: "ask-1",
+    issue: KEY,
+    kind: "ask",
+  });
+  expect(decisionTextSource({ ...ask, question_document: null }, "notes-id", KEY)).toEqual({
+    document: null,
+    id: "ask-1",
+    issue: KEY,
+    kind: "ask",
+  });
+  expect(decisionTextSource(ask, undefined, KEY)).toEqual({
+    document: undefined,
+    id: "ask-1",
+    issue: KEY,
+    kind: "ask",
+  });
+  expect(
+    decisionTextSource({ node: { id: "spec-ref#d1", kind: "block" } }, "spec-id", KEY)
+  ).toEqual({ document: "spec-id", id: "spec-id", issue: KEY, kind: "artifact" });
 });

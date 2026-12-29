@@ -16,25 +16,13 @@ import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./o
 import type { NodeType } from "./page-words";
 import { NARROW_LEVELS, NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
-/**
- * The conversation's current point: the node the reader's next turn answers, and the drawn rows
- * that carry its mark. Each tree is built by hand, as `issue-tree.ts` places nodes, and each set
- * of rows by the real fold (`treeRows`), so every trail a mark is matched by is the one the page
- * draws.
- */
-
 const KEY = "CORE-1";
 const BOB: Actor = { id: "bob", kind: "user" };
 
-/** A statement of the issue's spec, by its node id. */
 const STATEMENT = "spec#b-r1";
 
-/** A check of the Verification document, which the transclusion cases draw under two
- *  requirements. */
 const CHECK = "verification#b-c1";
 
-/** A time on the issue's day, `minute` minutes past ten: every act below is made after the issue
- *  itself, at nine. */
 function at(minute: number): string {
   return `2026-11-15T10:${String(minute).padStart(2, "0")}:00Z`;
 }
@@ -56,12 +44,10 @@ function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): Tree
   };
 }
 
-/** The issue's own node, made before every act under it. */
 function issue(children: readonly TreeNode[]): TreeNode {
   return node({ at: "2026-11-15T09:00:00Z", children, id: KEY, type: "issue" });
 }
 
-/** Comment `id`, made at `made`, its replies under it. */
 function comment(id: string, made: string, children: readonly TreeNode[] = []): TreeNode {
   return node({
     at: made,
@@ -72,13 +58,10 @@ function comment(id: string, made: string, children: readonly TreeNode[] = []): 
   });
 }
 
-/** Message `id`, sent at `made`. */
 function message(id: string, made: string): TreeNode {
   return node({ at: made, id, reference: `dispatch://${KEY}/message/${id}`, type: "message" });
 }
 
-/** Question `id`, asked at `made`: open, and waiting on someone other than the reader unless
- *  `fields` says otherwise. */
 function ask(id: string, made: string, fields: Partial<TreeNode> = {}): TreeNode {
   return node({
     at: made,
@@ -91,32 +74,24 @@ function ask(id: string, made: string, fields: Partial<TreeNode> = {}): TreeNode
   });
 }
 
-/** Question `id`, asked at `made`, open and waiting on the reader. */
 function waitingAsk(id: string, made: string): TreeNode {
   return ask(id, made, { waiting: true });
 }
 
-/** The writer with no target set: the line writes a new comment on the issue. */
 const NOTHING_AIMED: PointAim = { reply: null, statement: undefined };
 
-/** The writer commenting on the statement whose row is `row`. */
 function commentingOn(row: string): PointAim {
   return { ...NOTHING_AIMED, statement: { artifact: "spec", quote: "The page draws a box.", row } };
 }
 
-/** The writer replying to the entry `id` of kind `parentKind`, as a reply names it: by the
- *  entry's own id, and never by its row. */
 function replyingTo(id: string, parentKind: "ask" | "comment" | "message"): PointAim {
   return { ...NOTHING_AIMED, reply: { actor: BOB, excerpt: "Earlier words", id, parentKind } };
 }
 
-/** Folds the branch of each of `ids` shut by hand. */
 function closed(...ids: string[]): OpenedBranches {
   return { ...NOTHING_OPENED, closed: new Set(ids) };
 }
 
-/** The nodes `path` runs through, each found among its parent's children by its id, which no
- *  two children of one parent share. */
 function nodesOn(root: TreeNode, path: readonly string[]): TreeNode[] {
   const found = [root];
   for (const id of path.slice(1)) {
@@ -127,9 +102,6 @@ function nodesOn(root: TreeNode, path: readonly string[]): TreeNode[] {
   return found;
 }
 
-/** An outline holding one of each target: a message and a comment that share the id `t2`, each
- *  drawn as a node of its own id, an open question, a statement, and, newest of all, a comment
- *  elsewhere, which is the point while nothing is aimed. */
 function targets(): TreeNode {
   return issue([
     node({ at: at(1), id: "turn-m", reference: `dispatch://${KEY}/message/t2`, type: "message" }),
@@ -142,9 +114,6 @@ function targets(): TreeNode {
   ]);
 }
 
-// While the reader has aimed the line, what it is aimed at is the point, over anything newer: a
-// statement it comments on by the statement's row, and an entry it replies to by the entry's own
-// id and kind, read from each row's reference.
 test("the line's target is the point, a reply's found through its row's reference", () => {
   const root = targets();
   expect(currentPath(root, NOTHING_AIMED)).toEqual([KEY, "c9"]);
@@ -154,7 +123,6 @@ test("the line's target is the point, a reply's found through its row's referenc
   expect(currentPath(root, replyingTo("a1", "ask"))).toEqual([KEY, "a1"]);
 });
 
-// A target the tree does not hold marks nothing, rather than a node the reader did not aim at.
 test("a target the tree does not hold is no point, though a question waits on the reader", () => {
   const root = issue([waitingAsk("a1", at(1)), comment("c9", at(9))]);
   expect(currentPath(root, replyingTo("gone", "ask"))).toBeUndefined();
@@ -165,13 +133,9 @@ test("a target the tree does not hold is no point, though a question waits on th
 test("once the target ends, the point is the question that waits on the reader", () => {
   const root = issue([comment("c1", at(1)), waitingAsk("a1", at(2)), comment("c9", at(9))]);
   expect(currentPath(root, replyingTo("c1", "comment"))).toEqual([KEY, "c1"]);
-  // A writer whose reply and other targets have all ended.
   expect(currentPath(root, NOTHING_AIMED)).toEqual([KEY, "a1"]);
 });
 
-// The question the page opens on: the first in reading order that waits on the reader, at any
-// depth. A question waiting on someone else is no turn of the reader's, and a decision waiting
-// for their review is no question.
 test("a question waiting on the reader outranks a newer act; one waiting on another does not", () => {
   const review = node({ at: at(0), id: "decision-1", type: "decision", waiting: true });
   const waits = issue([
@@ -185,9 +149,6 @@ test("a question waiting on the reader outranks a newer act; one waiting on anot
   expect(currentPath(theirs, NOTHING_AIMED)).toEqual([KEY, "c9"]);
 });
 
-/** The issue before a newer act: an answered question, a message, a check's result and a
- *  comment whose reply, at :10, is the newest act. `first` comes before all of them in reading
- *  order, so what moves the point to it is its time and not its place. */
 function acts(answered: string, ...first: TreeNode[]): TreeNode {
   return issue([
     ...first,
@@ -210,14 +171,11 @@ test.each([
   ["comment", acts(at(3), comment("c3", at(11))), [KEY, "c3"]],
   ["message", acts(at(3), message("m2", at(11))), [KEY, "m2"]],
   ["question asked", acts(at(3), ask("a2", at(11))), [KEY, "a2"]],
-  // The answer to the older question is an act on that question's node.
   ["answer", acts(at(11)), [KEY, "a1"]],
 ])("a later %s decides the point", (_kind, root, path) => {
   expect(currentPath(root, NOTHING_AIMED)).toEqual(path);
 });
 
-// A check's result and a decision's last change are no turn of the conversation: either, made
-// after every act, leaves the point on the newest act.
 test.each([
   [
     "result",
@@ -247,8 +205,6 @@ test("a new act landing moves the point to it", () => {
   ]);
 });
 
-// One instant, written two ways: the times are compared as instants and not as text, and the
-// node drawn lower wins the tie whichever of the two spellings it carries.
 test("a tie goes to the node later in reading order", () => {
   const whole = "2026-11-15T10:05:00Z";
   const fraction = "2026-11-15T10:05:00.000Z";
@@ -258,10 +214,6 @@ test("a tie goes to the node later in reading order", () => {
   expect(currentPath(swapped, NOTHING_AIMED)).toEqual([KEY, "c1"]);
 });
 
-/** A check drawn under two requirements, `spec#b-r1` first in reading order and `spec#b-r2`
- *  after it, holding `under`: transcluded under the first where `copyFirst`, else under the
- *  second. The branch under the transcluded placement repeats the edited one's nodes, each of
- *  them no transclusion of its own, as `issue-tree.ts` builds it. */
 function placedTwice(copyFirst: boolean, under: readonly TreeNode[]): TreeNode {
   const requirement = (id: string, transcluded: boolean) =>
     node({
@@ -272,8 +224,6 @@ function placedTwice(copyFirst: boolean, under: readonly TreeNode[]): TreeNode {
   return issue([requirement("spec#b-r1", copyFirst), requirement("spec#b-r2", !copyFirst)]);
 }
 
-// A node placed twice is the point at its edited placement, whichever placement comes first and
-// whichever rule found it: a target, the waiting question, the newest act.
 test("a node placed twice is the point at its edited placement, through no transclusion", () => {
   const newest = [comment("c9", at(9))];
   const copyFirst = placedTwice(true, newest);
@@ -289,7 +239,6 @@ test("a node placed twice is the point at its edited placement, through no trans
   expect(nodesOn(copyLast, editedFirst).some((one) => one.transcluded)).toBe(false);
 });
 
-/** A question waiting on the reader two replies deep, under a comment newer than any of it. */
 function deepQuestion(): TreeNode {
   return issue([
     comment("c1", at(1), [comment("c2", at(2), [waitingAsk("a1", at(3))])]),
@@ -302,8 +251,6 @@ test("no point marks no row", () => {
   expect(pointMarks(rows, undefined).size).toBe(0);
 });
 
-// The point's own row drawn, it alone carries the mark, with or without the issue's row, which
-// the page draws none of (`IssueTree.tsx`).
 test("the point's own row is marked here, and no other row is marked", () => {
   const root = deepQuestion();
   const path = currentPath(root, NOTHING_AIMED);
@@ -313,8 +260,6 @@ test("the point's own row is marked here, and no other row is marked", () => {
   expect(Object.fromEntries(pointMarks(rows.slice(1), path))).toEqual(here);
 });
 
-// The point folded away, each drawn row above it on its path is marked, down to the row folded
-// shut over it.
 test("with the point folded away, each drawn row on its path is marked path", () => {
   const root = deepQuestion();
   const path = currentPath(root, NOTHING_AIMED);
@@ -334,9 +279,6 @@ test("with the point folded away, each drawn row on its path is marked path", ()
   });
 });
 
-// Zoomed into a node, the rows start at that node and their trails start at the issue, as the
-// page draws them (`IssueTree.tsx`'s `rootedAbove`), so a mark is matched by its trail and never
-// by a row's level or place in the list.
 test("the rows of a zoomed outline are marked by their trails", () => {
   const root = deepQuestion();
   const path = currentPath(root, NOTHING_AIMED);
@@ -352,8 +294,6 @@ test("the rows of a zoomed outline are marked by their trails", () => {
   });
 });
 
-// The rows of a transcluded placement carry the same node ids as the edited one's, and a mark is
-// on the edited placement's rows alone, folded or not.
 test("a transcluded placement's rows are never marked", () => {
   const root = placedTwice(true, [waitingAsk("a1", at(1))]);
   const path = currentPath(root, NOTHING_AIMED);
@@ -371,8 +311,6 @@ test("a transcluded placement's rows are never marked", () => {
   });
 });
 
-// A branch opened below the drawn levels folds to one row standing for it, which is no node's
-// own row and is never marked, though the point is inside it.
 test("a row standing for a deeper branch is never marked", () => {
   const root = issue([comment("c1", at(1), [comment("c2", at(2), [comment("c3", at(3))])])]);
   const path = currentPath(root, NOTHING_AIMED);
@@ -386,8 +324,6 @@ test("a row standing for a deeper branch is never marked", () => {
   });
 });
 
-/** The page's writer and the point it holds over `root`, every read the writer makes answered
- *  before it mounts, so nothing asks the network (`statement-target.test.tsx`). */
 function renderPoint(root: TreeNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -411,9 +347,6 @@ function renderPoint(root: TreeNode) {
   return { view, writer };
 }
 
-// The hook reads the writer's two targets and nothing else it holds: an answer the writer holds
-// aims nothing (`OutlineWriter.answer`), and a kind switched while the line replies
-// leaves the point as it was, the same path and not merely an equal one.
 test("the page's point follows the writer's targets and nothing else the writer holds", () => {
   const question = ask("a1", at(1));
   const { view, writer } = renderPoint(issue([question, comment("c9", at(9))]));

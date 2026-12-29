@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// DISPATCH_LEGION_STATE_TOKEN_URLS binds project keys to daemon URLs written as a Legion setting's
-// state_url is stored, so a read compares them as they are; anything else refuses the start,
-// naming the entry, and never prints a URL that carries a credential.
 func TestParseTakesOnlyProjectKeysAndStateURLs(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]map[string]string{
@@ -46,9 +43,6 @@ func TestParseTakesOnlyProjectKeysAndStateURLs(t *testing.T) {
 	}
 }
 
-// A daemon URL's host holds neither of DISPATCH_LEGION_STATE_TOKEN_URLS's separators, so a URL
-// StateURL takes is always one entry there: a host with ',' or '=' is refused, and a plain host
-// with a port is the control.
 func TestStateURLRefusesAHostHoldingTheBindingsSeparators(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{"http://a,BB=x", "http://legion,acme.example", "http://legion=acme.example:13370"} {
@@ -61,7 +55,6 @@ func TestStateURLRefusesAHostHoldingTheBindingsSeparators(t *testing.T) {
 	}
 }
 
-// Format writes bindings in their order, and Parse reads its value back as the same bindings.
 func TestFormatRoundTripsThroughParse(t *testing.T) {
 	t.Parallel()
 	bindings := []Binding{{"LEGION", "http://legion-legion.legion.svc:13370"}, {"ACME", "https://acme-legion.example"}}

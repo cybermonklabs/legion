@@ -16,14 +16,10 @@ import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 
-/** The block's words (`page-words.ts`). */
 const LEGION = CONTROL_LABELS.legion;
 
 const BETWEEN = " · ";
 
-/** One part of the block's place and wait, in its words; each number, key and member of the wait
- *  is text the page did not write. "Waits on a person" links only where the block built a link
- *  from ids it checked (`legion-block.ts`), and the wait's members follow it as text. */
 function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
   switch (part.kind) {
     case "at_work":
@@ -84,26 +80,6 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
   }
 }
 
-/**
- * The Legion block of Details (dispatch://INFRA-4870/spec#b-r-block): where Legion stands on the
- * issue `issueKey`, from its Legion read (`legionIssueQuery`), the live view `legion_issue` of
- * `/ws/live`, which this block observes only while Details draws it, that is while Details is
- * open, so Details shut holds no subscription of it. It draws, in the words of the parent's
- * "Words for the state" (`legion-block.ts`), the phase and since when, every role with a claim and
- * its claim's word, the place and the wait, and the time of the daemon's newest read, or that it
- * failed, with no error text. It holds no list of runs or handoffs and has no fold control.
- *
- * It draws nothing while its first answer is out, and nothing for a project that names no daemon,
- * an issue the daemon does not record, and a `done` issue. A read of its own that failed draws its
- * heading, the panel's error line and Retry, and the block it held, if any, stays above them.
- * Retry subscribes the view again, and once that read lands with the line, hands the focus it held
- * to the heading.
- *
- * The link of a gate's wait needs the document's slug, which the issue's list of documents holds
- * by id: it reads that list under the key the Documents tab reads it under (`["artifacts", key]`),
- * and only while the wait is a gate wait that is not answered and whose ids pass their checks
- * (the plan's D8), so no other state costs a request for it.
- */
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(legionIssueQuery(issueKey));
   const documents = useQuery({
@@ -115,8 +91,6 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const retry = useRetryHandOff(() => heading.current);
   const block =
     query.data === undefined ? null : legionBlockOf(query.data, issueKey, documents.data);
-  // A first read that failed stands failed while Retry reads again; a read that answered and then
-  // failed live keeps its answer, which stays drawn above the line.
   const failed = standsFailed(query) || query.isError;
   if (block === null && !failed) return null;
   return (
@@ -147,8 +121,6 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           {block.roles.length === 0 ? null : (
             <ul className={`flex min-w-0 flex-col text-sm ${pageInkText}`}>
               {block.roles.map((role) => (
-                // The server lists each role once, and a role the page has a word for is never
-                // its own text, so a role's name is its identity.
                 <li className="min-w-0 [overflow-wrap:anywhere]" key={role.name}>
                   <span {...(role.own ? authorText : pageChrome)}>{role.name}</span>{" "}
                   <span className={pageMutedText} {...pageChrome}>
@@ -199,14 +171,6 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   );
 }
 
-/**
- * Reads the issue's runs again when the runs' revision of its Legion read moves (the plan's D16):
- * a write of a run appends no issue event (`api/steps.go`), so its live view's `runs_revision` is
- * how an open page learns of one. It observes the one query the block observes, so the two hold
- * one subscription, and is drawn only while Details is open, for a project that names no daemon
- * as well, whose answer still carries the revision. The first revision it sees starts no read:
- * Details' opening reads the runs on its own.
- */
 export function LegionRunsFollower({ issueKey }: { issueKey: string }): null {
   const queryClient = useQueryClient();
   const revision = useQuery({

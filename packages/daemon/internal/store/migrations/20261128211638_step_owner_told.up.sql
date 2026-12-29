@@ -18,11 +18,9 @@
 -- ended: the outbox finished its row, told or not, and writes this in the transaction of that
 -- finish, where its delete removed the row under its lease (the daemon's finishOwnerStep,
 -- record.Postgres.MarkOwnerStepEnded), written only for the open run the notice names, so the late
--- end of a notice of an earlier run writes nothing. The owner's silence runs from the latest of
--- its last step, the run's start and this moment (workflow.OwnerSilentSince, which the daemon's
--- ownersSilent and workflow's ownerSilent and ownerBackstopFired read), so a notice that reached no
--- turn opens a silence of its own, and the periodic pass tells the owner once more after the
--- bound. Null is no end: a start of the place resets it.
+-- end of a notice of an earlier run writes nothing. The released owner's backstop measures its
+-- bound from the latest of the owner's last step, the run's start and this notice end
+-- (workflow.OwnerSilentSince). Null is no end: a start of the place resets it.
 --
 -- Every row the table already holds takes the defaults, 0, '' and null: no publish was recorded, so
 -- the next launch of each owner at an acceptance that is still owed tells it the acceptance, once.
@@ -31,10 +29,9 @@
 -- neither reads nor writes these, and every row it inserts takes the defaults. After a rollback
 -- its starts of a place leave them where this release left them, so at the roll-forward a run it
 -- started may name the launch and the session an earlier run of the place reached: a launch in
--- that session is not told the newer run's acceptance at its ready, and the owner hears of it from
--- its catch-up, which names the acceptance, and from the periodic pass over an owner idle past the
--- silence bound (workflow's ownerSilent). Such a run may also carry the moment an earlier run's
--- notice ended, which delays that pass by at most the bound.
+-- that session is not told the newer run's acceptance at its ready. Its catch-up names the
+-- acceptance, and the plugin can ask for the owed step. A later backstop for a released pod
+-- can also tell the owner, after the bound measured from any notice end the run carries.
 --
 -- This release also queues notices of the kind owner-step, which the release before does not
 -- decode and refuses at every attempt, so its row retries for ever on its issue's lane. A rollback

@@ -2,8 +2,6 @@ package pmdoc
 
 import "testing"
 
-// Exchange bodies for code and front matter are exact data, not canonical Markdown. The
-// canonical writer's literal normalization must not change their stored line endings.
 func TestExchangeKeepsExactBodyLineEndings(t *testing.T) {
 	t.Parallel()
 	const body = "key: a\rb\r\nlast\r"

@@ -1,5 +1,3 @@
-// Package openapifiles stores an OpenAPI snapshot one path and component per file.
-// The assembled JSON is a build output; the entries keep API changes reviewable.
 package openapifiles
 
 import (
@@ -20,7 +18,6 @@ func encode(value any) ([]byte, error) {
 	return append(data, '\n'), err
 }
 
-// Split keeps the document's fixed metadata separate from each independently editable entry.
 func Split(data []byte) (map[string][]byte, error) {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(data, &document); err != nil {
@@ -96,7 +93,6 @@ func entries(path string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// Read assembles the committed entries, without requiring Bun or a generated JSON file.
 func Read(path string) ([]byte, error) {
 	files, err := entries(path)
 	if err != nil {
@@ -105,7 +101,6 @@ func Read(path string) ([]byte, error) {
 	return Assemble(files)
 }
 
-// Assemble joins an entry set, including one read from a historical git archive.
 func Assemble(files map[string][]byte) ([]byte, error) {
 	var err error
 	var document map[string]json.RawMessage
@@ -150,8 +145,6 @@ func Assemble(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The emitter's root is a struct, not an alphabetically sorted JSON map.
-	// Raw entry values preserve the OpenAPI library's field order (default responses first).
 	return encode(struct {
 		OpenAPI    json.RawMessage `json:"openapi"`
 		Info       json.RawMessage `json:"info"`
@@ -160,7 +153,6 @@ func Assemble(files map[string][]byte) ([]byte, error) {
 	}{document["openapi"], document["info"], document["paths"], document["components"]})
 }
 
-// Check detects changed, missing and surplus entries, rather than comparing a stale aggregate.
 func Check(path string, data []byte) error {
 	want, err := Split(data)
 	if err != nil {
@@ -183,7 +175,6 @@ func Check(path string, data []byte) error {
 	return nil
 }
 
-// Write updates entries and removes only JSON entries the emitter no longer produces.
 func Write(path string, data []byte) error {
 	files, err := Split(data)
 	if err != nil {

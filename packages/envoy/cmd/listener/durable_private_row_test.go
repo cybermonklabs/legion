@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The durable path over a stored row naming another session's private subjects: the session's own
-// row, under its key and naming its key, machine and time, as any writer of the interest bucket
-// can store it, with another session's inbox and another project's controller notice lane. A
-// message on each, stored on the stream and handed to the durable as its copy, reaches the session
-// on no path: the durable resolves an agent subject by the session it names
-// (agentSubjectDelivery), and the fan-out (fanoutDelivery), which does match the stored row's lane
-// for the session, hands a session nothing itself, since a session receives only what its own
-// consumer holds, and that consumer's filter is not the row's (storedRowFilter). The instrument's
-// control is in the same row: the fan-out's skip of the session for the lane is counted, so the
-// durable did read the stored row; and the session's own message, stored after the others, is its
-// first frame, so its relay is live.
 func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)

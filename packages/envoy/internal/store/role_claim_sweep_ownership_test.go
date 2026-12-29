@@ -1,21 +1,10 @@
-// Which claims a deregistration sweep may release, and which it must leave exactly as they
-// stand. The roles it releases come from the role claim view, a copy of the bucket that is at
-// best a moment behind it, and every record that copy names carries a holder and a process, so
-// three kinds of claim are none of the sweep's to take: one another session holds, one another
-// session takes between the scan and the delete, and one another process holds under the very
-// session id being deregistered (RoleReleaseAuthority). The cases here are one per kind.
-//
-// What each turns on is the holder and the revision the bucket ends with, never a duration,
-// because those are what taking a claim that was not this sweep's would destroy: an
-// unconditional delete would hand the role to nobody, and a release that weighed no process
-// would free the roles of a lane whose session id a second process merely resumed. The fixtures
-// these cases run over are role_claim_sweep_test.go's, beside the cases about what a sweep costs
-// and what it makes of a call that failed.
-
 package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -27,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Check v3. The roles the sweep releases come from a copy of the bucket, which is at best a
-// moment behind it, so the sweep must never take the copy's word for who holds a role: every
-// release it makes is conditional on the very revision it has just read, and a claim that is no
-// longer the session's is left alone. Three cases, one per way the copy and the bucket can
-// disagree, each with the watcher's delivery of the role gated (gatedRoleClaims) so that what the
-// view holds is exactly what this registry's own writes put there and nothing the watcher
-// delivered later can mask the disagreement.
-//
-// Each session's record carries a topic that is not the role's, so the record names no role to
-// release and the claim is in the deregistration's set from the view alone (removeInterestTopics
-// takes the role topic SetRole added back off the record, releasing nothing).
 func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -65,11 +43,6 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		otherHolder  = "ses_sweep_other_holder"
 		recordsTopic = "notifications.chat"
 	)
-	// The watcher holds its delivery of these three roles for good, so no delivery of them ever
-	// reaches the view: none of them is in the bucket yet, so the read that makes the view
-	// servable does not meet the gate. From here the view's copy of each is whatever this
-	// registry's own claim writes put there (setOwnRoleHolder), which is the state a listener is
-	// in between a claim's write and the watcher's echo of it.
 	gated := map[string]bool{ownWrite: true, takenBefore: true, takenDuring: true}
 	gate := make(chan struct{})
 	var openOnce sync.Once
@@ -84,11 +57,6 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 	reg.roleWatcher.Start()
 	waitFor(t, func() bool { return servableView(reg) })
 
-	// claimAndDropTheTopic has session claim role through the registry, naming the process the
-	// deregistrations below state (releasedByItsProcess), so the claim reaches the view through
-	// the write rather than the watcher, and then takes the role's topic back off session's
-	// record, leaving a record that carries one topic that is not a role's. What names the claim
-	// to the deregistration after that can only be the view.
 	claimAndDropTheTopic := func(t *testing.T, session, role string) {
 		t.Helper()
 		if _, err := reg.Upsert(Interest{SessionID: session, MachineID: "m1"}, []string{recordsTopic}); err != nil {
@@ -98,48 +66,36 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, role); holder != session {
 			t.Fatalf("the view names %q the holder of %s after %s's own claim write, want %s", holder, role, session, session)
 		}
-		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}); err != nil {
+		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's topic off %s's record: %v", role, session, err)
 		}
 	}
 
-	// Sequential: each case deregisters a session of its own through the parent's registry, whose
-	// role claim watcher the gate above holds for all three.
 	t.Run("a claim the registry wrote after the view's last read of the bucket is released", func(t *testing.T) {
 		const session = "ses_sweep_own_write"
 		claimAndDropTheTopic(t, session, ownWrite)
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s): %v", session, err)
 		}
-		// The watcher has delivered nothing of this role, so a sweep reading the roles from the
-		// bucket's last delivered state would have found none to release: the claim is in the
-		// view because the write put it there, and that is what the sweep released.
 		assertRoleHolder(t, reg, ownWrite, "")
 		if holder := holderOf(reg, ownWrite); holder != "" {
 			t.Fatalf("the view still names %q the holder of %s after its release", holder, ownWrite)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
-	// Sequential: the parent's registry and its gated watcher, as above.
 	t.Run("a claim the view still names the session's that another session has taken is kept", func(t *testing.T) {
 		const session = "ses_sweep_taken_before"
 		claimAndDropTheTopic(t, session, takenBefore)
-		// Another session takes the role by writing its claim to the bucket, as another listener
-		// does. The watcher's delivery of it is gated, so the view goes on naming the session
-		// below the holder: the disagreement the sweep must not act on.
 		revision := putRoleClaim(t, rawRoles, takenBefore, otherHolder, reg.now)
 		if holder := holderOf(reg, takenBefore); holder != session {
 			t.Fatalf("the view names %q the holder of %s, want the stale %s: the gate did not hold the delivery and the case tests nothing", holder, takenBefore, session)
 		}
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s): %v", session, err)
 		}
-		// The read the sweep makes before each release names the holder, and it is not this
-		// session, so the claim is not this session's to release: the new holder keeps the role
-		// at the very revision it wrote.
 		assertRoleHolder(t, reg, takenBefore, otherHolder)
 		entry, err := rawRoles.Get(takenBefore)
 		if err != nil {
@@ -148,17 +104,12 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if entry.Revision() != revision {
 			t.Fatalf("%s's claim is at revision %d after the deregistration, want the %d %s wrote", takenBefore, entry.Revision(), revision, otherHolder)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
-	// Sequential: the parent's registry and its gated watcher, as above.
 	t.Run("a claim another session takes between the sweep's read and its delete is kept", func(t *testing.T) {
 		const session = "ses_sweep_taken_during"
 		claimAndDropTheTopic(t, session, takenDuring)
-		// The race the conditional delete exists for: the sweep has read the claim and found it
-		// the session's, and the new holder's claim lands before the delete reaches the bucket.
-		// The delete names the revision the read returned, so it loses, and losing it is not a
-		// failure - the claim it did not delete is the new holder's.
 		counting := countRoleBucketCalls(t, reg, &sweepRoleKeyValue{beforeFirstDelete: func(key string) {
 			if key != takenDuring {
 				return
@@ -168,37 +119,21 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 			}
 		}})
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) lost its conditional delete to a claim that landed under it: %v, want the loss read as the race it is", session, err)
 		}
 		if _, deletes := counting.callsOn(takenDuring); deletes != 1 {
 			t.Fatalf("the sweep made %d Deletes on %s, want the one it lost", deletes, takenDuring)
 		}
 		assertRoleHolder(t, reg, takenDuring, otherHolder)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
-// Acceptance criterion A2, on both of the sweeps that now read every claim from one scan. The
-// scan carries the revision each record was read at, and the release deletes at that revision
-// and no other (nats.LastRevision), so a claim another session takes between the scan and the
-// delete is kept: the delete loses its compare-and-swap, which is the answer, not a failure.
-// Each case pairs the taken-over claim with one that did not change, which must be released, so
-// a sweep that stopped deleting altogether could not pass either of them.
-//
-// What each turns on is the holder and the revision the bucket ends with, because those are
-// what an unconditional delete would destroy: it would take the new holder's claim away and
-// leave the role to nobody. Both run over the small fixture, which is all the race needs - the
-// claim lands from beforeFirstDelete, under the sweep's own first delete, rather than from any
-// timing of the bucket's size.
 func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.T) {
 	t.Parallel()
 	const otherHolder = "ses_race_other_holder"
 
-	// landClaimUnderTheFirstDelete returns the hook that writes otherHolder's claim on role when
-	// the sweep's first delete reaches the bucket, and the function that reads back the revision
-	// it wrote. The revision is guarded because the hook runs on the goroutine bus.BoundedOn put
-	// the delete on and the case reads it from its own.
 	landClaimUnderTheFirstDelete := func(t *testing.T, raw natsgo.KeyValue, role string) (func(key string), func() uint64) {
 		t.Helper()
 		var (
@@ -210,8 +145,6 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 				t.Errorf("the sweep's first delete fell on %s, want %s, the role the claim lands on", key, role)
 				return
 			}
-			// Written through the bucket's own handle, so the claim the case lands is not
-			// counted among the sweep's calls.
 			landed, err := raw.Put(key, []byte(`{"holder_session_id":"`+otherHolder+`"}`))
 			if err != nil {
 				t.Errorf("land %s's claim on %s under the sweep's delete: %v", otherHolder, key, err)
@@ -228,10 +161,6 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 		}
 	}
 
-	// assertTheNewHoldersClaimStands fails the test unless the bucket holds role for otherHolder
-	// at the very revision that holder wrote. Reading both is the point: a delete that named no
-	// revision would have deleted the claim, and one that deleted and let the holder write again
-	// would leave another revision.
 	assertTheNewHoldersClaimStands := func(t *testing.T, raw natsgo.KeyValue, role string, want uint64) {
 		t.Helper()
 		entry, err := raw.Get(role)
@@ -253,8 +182,6 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 	t.Run("the role reaper keeps an expired claim another session took under its delete and reaps the one that did not change", func(t *testing.T) {
 		t.Parallel()
 		const expired = "ses_reaper_race_expired"
-		// The taken-over role sorts first, so the sweep's first delete - the one the hook runs
-		// before - is the one the new claim lands under.
 		taken, unchanged := "reap-race-a-taken-over", "reap-race-b-unchanged"
 		reg, rawRoles, _ := smallRoleBucketRegistry(t, expired, []string{taken, unchanged})
 		hook, takenRevision := landClaimUnderTheFirstDelete(t, rawRoles, taken)
@@ -264,8 +191,6 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 		if err != nil {
 			t.Fatalf("a reaper pass that lost one conditional delete to a claim landing under it: %v, want the loss read as the race it is", err)
 		}
-		// One reaped, and the claim the pass did not delete is not among them: the release
-		// reported it superseded, which is neither a reap nor a failure to skip.
 		if want := (RoleClaimSweep{Reaped: 1}); sweep != want {
 			t.Fatalf("the pass = %+v, want %+v: %s reaped and %s left to the session that took it", sweep, want, unchanged, taken)
 		}
@@ -279,37 +204,20 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 	t.Run("the deregistration's fallback keeps a claim another session took under its delete and releases the one that did not change", func(t *testing.T) {
 		t.Parallel()
 		const session = "ses_sweep_race_held"
-		// Both sort before the other sessions' claims, and the taken-over role before the
-		// other, so the sweep's first delete is the one the new claim lands under.
 		taken, unchanged := "fallback-race-a-taken-over", "fallback-race-b-unchanged"
 		reg, rawRoles, _ := smallRoleBucketRegistry(t, session, []string{taken, unchanged})
 		hook, takenRevision := landClaimUnderTheFirstDelete(t, rawRoles, taken)
 		countRoleBucketCalls(t, reg, &sweepRoleKeyValue{beforeFirstDelete: hook})
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) lost its conditional delete to a claim that landed under it: %v, want the loss read as the race it is", session, err)
 		}
 		assertTheNewHoldersClaimStands(t, rawRoles, taken, takenRevision())
 		assertRoleHolder(t, reg, unchanged, "")
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
-// The seam the forward merge creates on the deregistration path, where the sweep over the roles
-// the view names this session the holder of meets the claim that names the process holding each
-// of them. The two are one rule: the sweep frees the claims of the process that asked for the
-// release and leaves every other claim exactly as it stands. So a second process that resumed a
-// live lane's session id frees nothing of that lane's by deregistering the id it shares, while
-// the lane's own clean stop frees its roles at once, which is what the deregistration sweep is
-// for.
-//
-// The third claim names no process at all - one an earlier build wrote, or a session pod's claim
-// of its launch role - and an absent process matches nothing in a release, so neither
-// deregistration frees it: it names no process the lane's own clean stop could be told from a
-// second process's by. The role claim reaper frees it once its session is gone.
-//
-// Neither session's record carries a role topic, so the record names no role to release and
-// every claim is in the deregistration's set from the view alone (releaseAllRoleClaims).
 func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -336,8 +244,6 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 		unnamed  = "sweep-process-unnamed"
 		recorded = "notifications.chat"
 	)
-	// The lane's own claim, written by the process the claim names, and a claim of the same
-	// session whose claimant stated no process, which names none.
 	putRenewedRoleClaim(t, rawRoles, held, session, roleClaimInstance, reg.now())
 	putRoleClaim(t, rawRoles, unnamed, session, reg.now)
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: "m1"}, []string{recorded}); err != nil {
@@ -345,24 +251,203 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	waitForHeld(t, reg, session, held, unnamed)
 
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 		t.Fatalf("a second process's deregistration of %s: %v", session, err)
 	}
 	assertRoleHolder(t, reg, held, session)
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
 
-	// The holder's own process, through the same route the second one used: its claim is freed
-	// at the deregistration rather than left to the reaper, and the claim that names no process
-	// is freed by this deregistration no more than by the second process's.
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: "m1"}, []string{recorded}); err != nil {
 		t.Fatalf("register %s's interests again: %v", session, err)
 	}
 	waitForHeld(t, reg, session, held, unnamed)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("the holder's own deregistration of %s: %v", session, err)
 	}
 	assertRoleHolder(t, reg, held, "")
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
+}
+
+func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
+	t.Parallel()
+	const holder, hidden, before, after = "ses_scan_statement", "PRIV.lead", "AAA.lead", "ZZZ.lead"
+	unread := errors.New("the private-project list cannot be read")
+	for _, occupied := range []bool{false, true} {
+		name := "free"
+		if occupied {
+			name = "held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg, raw := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			if occupied {
+				putRenewedRoleClaim(t, raw, hidden, "ses_hidden_holder", roleClaimInstance, reg.now())
+			}
+			last := storedRoleClaim(t, reg, after)
+			hiddenBefore, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asked []string
+			_, err = reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: 1, "AAB.zero": 0}, nil),
+				Rule: func(role string) (bool, error) {
+					asked = append(asked, role)
+					return false, unread
+				},
+			}, nil)
+			if !errors.Is(err, unread) || !slices.Equal(asked, []string{hidden}) {
+				t.Errorf("the fallback answered %v and judged %v, want the unread rule once for %s", err, asked, hidden)
+			}
+			assertClaimFreed(t, reg, before)
+			if stood := storedRoleClaim(t, reg, after); !reflect.DeepEqual(stood, last) {
+				t.Errorf("the claim after the hidden key is %+v, want unchanged %+v", stood, last)
+			}
+			hiddenAfter, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil || !reflect.DeepEqual(hiddenAfter, hiddenBefore) {
+				t.Errorf("the hidden claim is %+v with %v, want unchanged %+v", hiddenAfter, err, hiddenBefore)
+			}
+			assertInterestTopicsForSession(t, reg, holder, "notifications.chat")
+		})
+	}
+	for _, row := range []struct {
+		name     string
+		keepLane bool
+	}{
+		{name: "scanned-and-stated/current"},
+		{name: "already-weighed/current", keepLane: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			claimRoleAs(t, reg, holder, "m1", hidden, roleClaimInstance)
+			if !row.keepLane {
+				if err := reg.removeInterestTopics(t.Context(), holder, []string{contracts.RoleTopicPrefix + hidden}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reg.RoleViewErr(); err == nil {
+				t.Fatal("the role claim view can be served, so the deregistration would not use the fallback")
+			}
+			wantTopics := []string{"notifications.chat"}
+			if row.keepLane {
+				wantTopics = append(wantTopics, contracts.RoleTopicPrefix+hidden)
+			}
+			assertInterestTopicsForSession(t, reg, holder, wantTopics...)
+			claim := storedRoleClaim(t, reg, hidden)
+			if claim.HolderEpoch() == 0 {
+				t.Fatal("the own claim carries no epoch to state")
+			}
+			asked := map[string]int{}
+			judgedAgain := errors.New("the fallback judged the same claim key again")
+			removal, err := reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: claim.HolderEpoch()}, nil),
+				Rule: func(role string) (bool, error) {
+					if role != hidden {
+						t.Errorf("the rule was asked about %s, want %s", role, hidden)
+					}
+					asked[role]++
+					if asked[role] > 1 {
+						return false, judgedAgain
+					}
+					return true, nil
+				},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(removal.Superseded) != 0 || len(removal.Removed) != 0 {
+				t.Errorf("the deregistration answered %+v, want no refusal or named removals", removal)
+			}
+			for _, role := range []string{before, hidden, after} {
+				assertClaimFreed(t, reg, role)
+			}
+			assertInterestTopicsForSession(t, reg, holder)
+			if asked[hidden] != 1 {
+				t.Errorf("the fallback judged %s %d times, want once", hidden, asked[hidden])
+			}
+		})
+	}
+}
+
+type leaderUnreadRoleKV struct {
+	natsgo.KeyValue
+	read bus.KeyValue
+	role string
+}
+
+func (kv leaderUnreadRoleKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.role {
+		return nil, errLeaderUnread
+	}
+	return kv.read.NewestFromLeader(ctx, key)
+}
+
+// A deregistration that scans the role bucket reads a stated role's claim from the leader only where
+// the scan found it held by the request's own session. So where that read fails, a role hidden from
+// the request answers alike whether another session holds it or it is free, and as a request that
+// states nothing: by a rule that refuses the role, or by a holder the request may not see. The
+// session's own claim still answers the failed read and stands, since its epoch was not compared.
+// Control: a read of each stated role that the scan found fails both rows of another session.
+func TestTheFallbackReadsTheLeaderForTheSessionsOwnClaimAlone(t *testing.T) {
+	t.Parallel()
+	const holder, other, hidden, before, after = "ses_scan_leader_read", "ses_scan_leader_read_other", "PRIV.lead", "AAA.lead", "ZZZ.lead"
+	ownAlone := func(_ context.Context, session string) bool { return session == holder }
+	for _, hides := range []struct {
+		name  string
+		holds bool
+		shown HolderShown
+	}{
+		{"a rule that refuses the role", false, nil},
+		{"a holder the request may not see", true, ownAlone},
+	} {
+		for _, claimant := range []struct{ name, session string }{{"free", ""}, {"held by another session", other}, {"held by the session itself", holder}} {
+			t.Run(hides.name+"/"+claimant.name, func(t *testing.T) {
+				t.Parallel()
+				deregister := func(epochs HolderEpochs) (*Registry, RoleClaim, InterestRemoval, error) {
+					t.Helper()
+					reg, raw := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+					if claimant.session != "" {
+						putRenewedRoleClaim(t, raw, hidden, claimant.session, roleClaimInstance, reg.now())
+					}
+					stood, err := reg.RoleClaim(t.Context(), hidden)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read := reg.roleKV
+					reg.roleKV = bus.NewKeyValue(leaderUnreadRoleKV{KeyValue: read.Legacy(), read: read, role: hidden}, read.WatchHandle(), read.Streams())
+					removal, err := reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+						ClientInstanceID: roleClaimInstance,
+						Stated:           NewHolderStatement(epochs, hides.shown),
+						Rule:             func(string) (bool, error) { return hides.holds, nil },
+					}, nil)
+					reg.roleKV = read
+					return reg, stood, removal, err
+				}
+
+				reg, stood, stated, err := deregister(HolderEpochs{hidden: 1})
+
+				left, readErr := reg.RoleClaim(t.Context(), hidden)
+				if readErr != nil || !reflect.DeepEqual(left, stood) {
+					t.Errorf("after the deregistration the claim of %s is %+v with %v, want %+v untouched", hidden, left, readErr, stood)
+				}
+				if claimant.session == holder {
+					if !errors.Is(err, errLeaderUnread) {
+						t.Errorf("the deregistration over the session's own claim answered %+v with %v, want the leader's failed read: the claim's epoch was not compared", stated, err)
+					}
+					return
+				}
+				_, _, unstated, unstatedErr := deregister(nil)
+				if err != nil || unstatedErr != nil || !reflect.DeepEqual(stated, unstated) {
+					t.Errorf("the deregistration answered %+v with %v stating an epoch and %+v with %v stating none, want one answer: whether %s is claimed is not the request's to learn", stated, err, unstated, unstatedErr, hidden)
+				}
+				assertClaimFreed(t, reg, before)
+				assertClaimFreed(t, reg, after)
+			})
+		}
+	}
 }

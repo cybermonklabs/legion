@@ -1,3 +1,5 @@
+-- replaces: 20261103170923_legion_state.up.sql sha256:3c269694bedf2afc1a5c20b1cb964536e70c8d6996b377645d6b99b04fbcc6bc
+--
 -- 20261103170923_legion_state.up.sql — what Dispatch records of each Legion daemon's state.
 --
 -- dispatch://INFRA-1077: Dispatch reads each Legion daemon's `GET /legion/v1/state` every minute
@@ -34,8 +36,8 @@
 -- a `null` row for each field whose newest row holds a value and that a good read no longer
 -- carries, so a minute in which nothing moved writes nothing, and an issue that left the daemon's
 -- state reads as absent from the read it left at. The fields are an issue's `phase`, `slot`,
--- `waiting_on`, `tree` and `claim.<role>`, and the project's own `admission` and `settings`
--- (internal/dispatch/legion/state.go).
+-- `waiting_on`, `step_role`, `tree` and `claim.<role>`, and the project's own `admission` and
+-- `settings` (internal/dispatch/legion/state.go).
 --
 -- - issue_key is the daemon's own issue key and no foreign key: the daemon records issues of its
 --   project, and Dispatch records what the daemon says whether or not it holds that issue itself.
@@ -48,10 +50,13 @@
 --   changes over a window.
 --
 -- Three new tables no earlier release names: nothing existing is read or rewritten, and the
--- release before this one never names them, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. Each foreign key holds projects in SHARE ROW EXCLUSIVE
--- only while its table is created. The identifier is the UTC moment this was written, as
--- `migrationid` requires of every migration past the numbered series.
+-- release before this one never names them, so it rolls
+-- (`internal/dispatch/store/README.md`). Each
+-- foreign key holds projects in SHARE ROW EXCLUSIVE only while its table is created. The
+-- identifier is the UTC moment this was written, as `migrationid` requires of every migration
+-- past the numbered series.
+-- replaces: 20261103170923_legion_state.up.sql sha256:e3c5f1a25cb12b2b5806bbfa45780156a3e95dcfc476f521ce267492aa7516e0
+-- replaces: 20261103170923_legion_state.up.sql sha256:2da432f9899adbf8357a63fca061ed7f44fef77fcc7cd161fb5367d48ef08019
 create table legion_settings (
   project text primary key references projects(key) on delete cascade,
   state_url text not null,

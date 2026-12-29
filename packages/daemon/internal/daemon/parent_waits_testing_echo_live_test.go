@@ -10,16 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.parentKeeps(before, mark, "the child's pending testing echo interrupted its parent after the close")
 }
 
-// The testing echo that the close overtook arrives after the close, and the close echo after it.
-// Neither event is a move of the child's own: both are the daemon's writes coming back.
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.publishIssue(r.child, "testing", r.key, true)
 	testwait.Eventually(t, "the late testing echo to reach the child's record", func() bool {
@@ -43,23 +41,15 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 	}
 }
 
-// closeBeforeTestingEcho brings a child through its merge to verifying (mergeChildToVerifying)
-// and commits its checks close before its record applies the echo of the daemon's testing write,
-// which a controller listing has already put in the mirror. The close's done write waits at its
-// outbox barrier. It answers the parent's persisted work and the durable outbox mark at the close.
 func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	return closeUnderTestingEcho(t, false)
 }
 
-// closeUnderTestingEcho is closeBeforeTestingEcho with the close's done write held unrun in the
-// outbox (holdDone) where held is set, rather than waiting at its barrier, so no write of the
-// daemon's is under way when a proof stops it (parentWaitsCloseLive.restart).
 func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
-	// A controller listing can observe testing before its issue event reaches the child's record.
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: r.seq + 1})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Verifying || child.DispatchStatus != "retro" || child.LastDispatchSeq != r.seq ||
@@ -99,8 +89,6 @@ func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, pare
 	return r, before, mark
 }
 
-// parentKeeps runs three real admission passes and fails with what when one of them changes the
-// parent's persisted work or the durable outbox history holds a parent effect after mark.
 func (r *parentWaitsCloseLive) parentKeeps(before parentWaitsWork, mark int64, what string) {
 	r.t.Helper()
 	for range 3 {

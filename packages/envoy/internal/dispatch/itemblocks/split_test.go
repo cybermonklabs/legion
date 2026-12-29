@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// typed is a block's type and text, what most cases compare.
 type typed struct{ Type, Text string }
 
 func typesAndTexts(t *testing.T, body string, blocks []Block) []typed {
@@ -32,12 +31,10 @@ func assertSplit(t *testing.T, body string, want []typed) {
 	}
 }
 
-// The types are the Proof schema's node names, which pmdoc uses.
 func TestSplitReadsTopLevelBlocks(t *testing.T) {
 	assertSplit(t, "# Plan\n\nFirst.\n\n- a\n- b\n\n```\ncode\n```", []typed{
 		{"heading", "# Plan"}, {"paragraph", "First."}, {"bullet_list", "- a\n- b"}, {"code_block", "```\ncode\n```"},
 	})
-	// A block the parser places inside its line, after a tab, starts at its line's start.
 	assertSplit(t, "First.\n\n\tcode\n\nLast.\n", []typed{
 		{"paragraph", "First."}, {"code_block", "\tcode"}, {"paragraph", "Last."},
 	})
@@ -59,8 +56,6 @@ func TestSplitReadsCRLFBodies(t *testing.T) {
 	assertSplit(t, "<div>\r\nx\r\n</div>\r\n\r\nNext.", []typed{{"text", "<div>\r\nx\r\n</div>"}, {"text", "Next."}})
 }
 
-// pmdoc.Parse answers each of these with one empty paragraph, so Split checks for whitespace
-// before it parses.
 func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	for _, body := range []string{"", " \n\n\t", "\r\n\r\n"} {
 		if blocks := Split(body); blocks != nil {
@@ -69,16 +64,6 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	}
 }
 
-// A U+FEFF the body starts with is the first character of its first block, which starts at byte 0
-// on the mark, though a read of the whole body drops the mark: the parse reads the line behind it
-// as that line reads behind any other character, so `\ufeff# Heading` is a paragraph, `\ufeff- a`
-// a paragraph that the list after it interrupts, `\ufeff---` opens no front matter, a second mark
-// is text too, and the mark before a space is a paragraph of the mark. A body the parse refuses is
-// cut at blank lines from byte 0 as well. Every other U+FEFF is the body's content and stays in the
-// block it opens: a later block, and the first block of a body whose first lines are blank. Each
-// row is the cut a parse that reads the mark as text makes, so two builds serving one database
-// write the same blocks for the body: the same count and, for each, the same position, type, text
-// and so text hash.
 func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	refused := "\ufeff<div>\nx\n</div>\n\nNext."
 	if _, _, err := pmdoc.ParseWithSourceStarts(refused); err == nil {
@@ -122,8 +107,6 @@ func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	}
 }
 
-// pmdoc.Render pads the short row to two cells and writes the item's `2.` as `2\.`; a block keeps
-// the body's own bytes.
 func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 	table := "| a | b |\n|---|---|\n| 1 |"
 	list := "- x\n  2. y"
@@ -154,8 +137,6 @@ func TestHashReadsCRLFAsLF(t *testing.T) {
 	}
 }
 
-// FuzzSplit runs its seeds, the parser's corpus, as a unit test: Split accepts every body, and its
-// blocks are in order, each the body's own bytes, and none empty.
 func FuzzSplit(f *testing.F) {
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
 	if err != nil {

@@ -10,13 +10,8 @@ import (
 	"unicode"
 )
 
-// goSpaceFixturePath is the committed list of the scalars Go's unicode.IsSpace reports, read by
-// relative path as the other shared fixtures of this repository are. Its other reader is a Bun
-// test of packages/contracts, which holds goBlankPattern - the same set written out as a
-// regular expression - to the same list.
 const goSpaceFixturePath = "../../../../contracts/fixtures/go-unicode-isspace.json"
 
-// goSpaceCodePoints writes scalars as a reader meets them in a Unicode table: U+0085, U+200A.
 func goSpaceCodePoints(scalars []rune) string {
 	written := make([]string, len(scalars))
 	for index, scalar := range scalars {
@@ -25,11 +20,6 @@ func goSpaceCodePoints(scalars []rune) string {
 	return strings.Join(written, ", ")
 }
 
-// TestUnicodeIsSpaceReportsTheCommittedScalars measures this Go's unicode.IsSpace over every
-// scalar from 0 to 10FFFF and holds the answer to the committed list. Four unit rows elsewhere
-// pin the two characters JavaScript's trim and Go's strings.TrimSpace disagree on; nothing but
-// this test holds the whole set, so a Go release or a Unicode version that moves it, or a hand
-// edit that drops one scalar, is red here rather than silent.
 func TestUnicodeIsSpaceReportsTheCommittedScalars(t *testing.T) {
 	raw, err := os.ReadFile(goSpaceFixturePath)
 	if err != nil {

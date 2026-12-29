@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// The bodies of the provider fixtures under packages/dispatch/e2e/testdata/github-provider/oauth/,
-// as each file holds them (its README says which are documented shapes, published examples and
-// live answers to invalid input), with their replacement markers in place of token values.
 const (
 	oauthExpiring = `{"access_token":"replaced-access-token-not-a-secret","expires_in":28800,` +
 		`"refresh_token":"replaced-refresh-token-not-a-secret","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`
@@ -26,12 +23,6 @@ const (
 	userBadCreds      = `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}`
 )
 
-// Each token answer a GitHub App's user flow can give reads as the pair, a refusal of the grant, a
-// refusal of the client, or an answer of neither kind: oauth-expiring keeps both lifetimes,
-// oauth-nonexpiring has no refresh token and no lifetime, an OAuth error refuses the grant but the
-// client's credential errors (incorrect_client_credentials, and the unknown client's 404) refuse
-// the client and leave the grant unspent, and a server error, a body that is no JSON and an answer
-// with no access token are neither, since GitHub may have spent the grant.
 func TestTokenAnswersReadAsThePairARefusalOrNeither(t *testing.T) {
 	t.Parallel()
 	expiring, err := parseTokens(http.StatusOK, []byte(oauthExpiring))
@@ -71,9 +62,6 @@ func TestTokenAnswersReadAsThePairARefusalOrNeither(t *testing.T) {
 	}
 }
 
-// /user's answer names the account by its numeric id and login (github-user's published example),
-// GitHub's 401 refuses the token, and a 403 (a rate limit) or an answer naming no id is an error
-// that refuses nothing.
 func TestUserAnswersNameTheNumericAccountOrRefuseTheToken(t *testing.T) {
 	t.Parallel()
 	user, err := parseUser(http.StatusOK, []byte(githubUserExample))
@@ -97,12 +85,6 @@ func TestUserAnswersNameTheNumericAccountOrRefuseTheToken(t *testing.T) {
 	}
 }
 
-// The exchange posts the code, the PKCE verifier, the one registered callback and the client's
-// credentials as a form to the web origin's token endpoint, asking for JSON; the refresh posts the
-// refresh token as grant_type=refresh_token. The revocation deletes the one access token at the
-// API base, authenticated as the client. A request that never reaches GitHub is ErrUnsent, and an
-// answer cut off mid-body is neither a refusal nor unsent, since GitHub may have rotated the pair.
-// No error quotes the client secret or a token.
 func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 	t.Parallel()
 	const secret = "client-secret-not-a-secret"
@@ -116,7 +98,6 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 		requests <- seen{r.Method, r.URL.Path, r.Header.Get("Accept"), r.Header.Get("Authorization"), r.PostForm}
 		switch {
 		case r.URL.Path == "/login/oauth/access_token" && r.PostForm.Get("grant_type") == "refresh_token":
-			// The rotated pair's answer lost on the way: headers, then a body cut off.
 			w.Header().Set("Content-Length", "200")
 			_, _ = w.Write([]byte(`{"access_token":"`))
 		case r.URL.Path == "/login/oauth/access_token":

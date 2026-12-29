@@ -1,26 +1,16 @@
 # shellcheck shell=bash
-# What the legs of the outside agent's acceptance share: outside-agent-public.sh,
-# outside-agent-tailnet.sh and outside-agent-codex.sh source this file from beside them. It is
-# written for bash 3.2, as the public leg is. It defines functions alone. They read two variables
-# of the leg that sources them: `allow_http`, OUTSIDE_ALLOW_HTTP's value, and `background`, the
-# pids of the leg's background children, which `reap` stops.
 
-# outside_issue_title: the title of the scratch project's issue that names the repository the edge
-# relays: the tailnet leg finds or makes it (row issue), and the Codex leg comments on it (C3).
 outside_issue_title() { printf '%s' 'Outside acceptance: the repository the edge relays to the project'; }
 
-# text_of FILE: FILE's first 300 characters, on one line.
 text_of() {
   local text
   text=$(tr '\n' ' ' <"$1" 2>/dev/null)
   printf '%s' "${text:0:300}"
 }
 
-# cell TEXT: TEXT on one line with no tab, so it stays one TSV field.
 cell() {
-  local text=$1 tab
-  tab=$(printf '\t')
-  text=${text//$tab/ }
+  local text=$1
+  text=${text//$'\t'/ }
   text=${text//$'\n'/ }
   text=${text//$'\r'/ }
   printf '%s' "$text"
@@ -28,14 +18,10 @@ cell() {
 
 now() { date -u '+%s'; }
 
-# iso_seconds TIME: the Unix seconds of TIME, a `YYYY-MM-DDTHH:MM:SSZ` UTC time, read with GNU's
-# date or BSD's (macOS ships BSD's); nothing when neither reads it.
 iso_seconds() {
   date -u -d "$1" '+%s' 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" '+%s' 2>/dev/null
 }
 
-# json_field NAME LINE: the value of "NAME": in LINE, one compact JSON object: a string's text, or
-# a number, true, false or null as written; nothing, with a false exit, when LINE has no NAME.
 json_field() {
   local rest=${2#*\""$1"\":}
   [ "$rest" != "$2" ] || return 1
@@ -48,8 +34,6 @@ json_field() {
   esac
 }
 
-# json_string TEXT: TEXT as a JSON string, quotes included: a backslash, a double quote, a tab, a
-# newline and a carriage return escaped. A leg's values hold no other control character.
 json_string() {
   local text=$1
   text=${text//\\/\\\\}
@@ -60,7 +44,6 @@ json_string() {
   printf '"%s"' "$text"
 }
 
-# tool_problem NAME...: which of the named programs are not on PATH, or nothing.
 tool_problem() {
   local name out=''
   for name in "$@"; do
@@ -69,8 +52,6 @@ tool_problem() {
   [ -z "$out" ] || printf '%s not on PATH' "$out"
 }
 
-# origin_problem NAME: why NAME's value is no origin a leg may use, or nothing: https://<host>, or
-# http://127.0.0.1:<port> or http://localhost:<port> only with OUTSIDE_ALLOW_HTTP=1.
 origin_problem() {
   local value
   eval "value=\${$1:-}"
@@ -85,8 +66,6 @@ origin_problem() {
   esac
 }
 
-# lacking NAME...: the problems of the named inputs, joined with "; ": a name ending _URL must be
-# an origin, any other must be set.
 lacking() {
   local name value problem out=''
   for name in "$@"; do
@@ -103,12 +82,6 @@ lacking() {
   printf '%s' "$out"
 }
 
-# real_tools DIR NAME...: a link in DIR to the real program behind each NAME. A version manager's
-# shim (mise's, or a wrapper that calls mise) finds its program through the caller's HOME, and the
-# children a leg starts under a HOME of their own have none, so they run the real programs. Prints
-# each program it found and could not link, with the reason, or nothing, and fails when it prints:
-# a link it could not make leaves the children to find a shim, or another program, on PATH. A NAME
-# found nowhere is tool_problem's to name.
 real_tools() {
   local dir=$1 name found why out=''
   shift
@@ -131,18 +104,7 @@ real_tools() {
   [ -z "$out" ]
 }
 
-# Every background child a leg starts is started so that `$!` is the child itself: a simple command
-# (`env -i … cmd … &`, prefix assignments allowed), or a function whose last word is `exec`, started
-# with `&`. A subshell that runs a command and then does anything else (`( cmd; echo $? >f ) &`)
-# leaves `$!` naming the subshell, and a TERM to it leaves the command running; a child whose exit
-# status a leg reads is waited for with `wait PID` and then forgotten.
-#
-# A pid is signalled only while bash still counts it as a running child of this shell (`jobs -rp`):
-# once bash has reaped a child, its pid is free, and on a developer box, which forks thousands of
-# processes a second, another session's process holds it within minutes. A zombie that bash has not
-# reaped yet still holds its pid, so a signal to it reaches nothing else.
 
-# running_child PID: whether PID is a child of this shell that bash still counts as running.
 running_child() {
   local pid
   for pid in $(jobs -rp 2>/dev/null); do
@@ -151,10 +113,6 @@ running_child() {
   return 1
 }
 
-# worst_row FILE NAME: FILE's row NAME (a TSV line whose first field is NAME and whose last is its
-# verdict), whole, or nothing. Where FILE holds NAME more than once, the worst copy: FAIL, then any
-# word but PASS, then PASS, the first of equals, so a later PASS never hides an earlier FAIL. Every
-# row a leg reads from a file another program wrote is read through it.
 worst_row() {
   local each worst='' rank best=-1 tab_=$'\t'
   [ -f "$1" ] || return 0
@@ -173,7 +131,6 @@ worst_row() {
   printf '%s' "$worst"
 }
 
-# forget PID: takes PID out of `background`, once it is waited for or stopped.
 forget() {
   local pid kept=''
   for pid in ${background:-}; do
@@ -182,21 +139,9 @@ forget() {
   background=$kept
 }
 
-# A wait ends the moment what it waits for holds, and its bound only says how long it may take
-# before the leg goes on without it: each wait looks at its fact every `pause`, a child's end as
-# much as a file, a socket or a screen. A child's end is not waited for with a `wait PID` that a
-# trapped signal ends at the bound: under bash 3.2 a trapped signal that ends a `wait` can leave
-# SIGCHLD blocked, and the shell then sleeps for good with no child left, as one of eight stress
-# runs of 60 such waits did at its eleventh (INFRA-3904).
 
-# pause: the time between two looks at a state a wait is for, a tenth of a second.
 pause() { sleep 0.1; }
 
-# end_within PID SECONDS: waits for the child PID to end, for at most SECONDS (none at all for 0 or
-# less), and returns within a pause of its end. Once it has ended, waits for it: end_within_exit is
-# its exit status; while it still runs, end_within_exit is empty. await_child, stop_child and reap
-# hold end_within_exit local, so a wait through them sets no variable the leg's own code can read
-# or clash with. It leaves `background` as it is.
 end_within() {
   local deadline
   deadline=$(($(now) + $2))
@@ -208,9 +153,6 @@ end_within() {
 }
 
 # shellcheck disable=SC2034 # child_exit is await_child's answer, which the leg that sources this file reads
-# await_child PID SECONDS: waits for the child PID to end, for at most SECONDS, and returns within
-# a pause of its end (end_within). Once it has, forgets it and sets child_exit to its exit status;
-# while it still runs, child_exit is empty and the child stays on the list.
 await_child() {
   local end_within_exit
   end_within "$1" "$2"
@@ -218,15 +160,11 @@ await_child() {
   [ -z "$child_exit" ] || forget "$1"
 }
 
-# kill_child PID: KILL to the child PID while it still runs, and waits for it.
 kill_child() {
   running_child "$1" && kill -9 "$1" 2>/dev/null
   wait "$1" 2>/dev/null
 }
 
-# stop_child PID: stops one background child of the leg, if it still runs: TERM, up to 10 s for it
-# to end (end_within), then KILL, and waits for it, so it writes nothing after the leg goes on; and
-# forgets it.
 stop_child() {
   local end_within_exit
   forget "$1"
@@ -237,9 +175,6 @@ stop_child() {
   return 0
 }
 
-# reap: stops every child `background` names that still runs, as stop_child stops one, all of them
-# at once, within one 10 s, and empties the list. A pid of the list that bash no longer counts as
-# running is left alone.
 reap() {
   local pid live='' deadline end_within_exit
   [ -n "${background:-}" ] || return 0
@@ -256,9 +191,6 @@ reap() {
   done
 }
 
-# stop_tmux SOCKET: stops the tmux server at SOCKET and waits up to 10 s for its pane's process to
-# exit, since an exiting Oh My Pi writes under its HOME and its session directory. That process is
-# the server's child, not the leg's, so its end is looked at every pause.
 stop_tmux() {
   local pane deadline
   [ -S "$1" ] || return 0
@@ -269,12 +201,6 @@ stop_tmux() {
   while kill -0 "$pane" 2>/dev/null && [ "$(now)" -lt "$deadline" ]; do pause; done
 }
 
-# omp_clear_screens SOCKET TARGET: OMP_SKIP_SETUP keeps Oh My Pi's setup wizard shut; any
-# first-run screen a fresh HOME still opens (its splash) is skipped as a person who skips it
-# would: a setup screen with Escape, the splash with Enter. One screen can follow another a
-# moment later, so it returns only after three checks in a row, 2 s apart, show neither: at once
-# after the third, which is the answer (at most 20 checks, 38 s). The 2 s between two checks is
-# the quiet the answer is read over, not a wait for something to happen.
 omp_clear_screens() {
   local checks=0 clear=0
   while :; do

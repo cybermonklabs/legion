@@ -2,42 +2,60 @@
 
 ## Principles
 
-- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before your `implement` handoff, mark the pull request ready, read the CI results already settled at your head, and fix a required job that is red there. A `ci-ok` that failed because the pull request was a draft is no red job. A job of the ready run that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
-- **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
-- **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
-- **Three rounds, then one new plan.** Each tester's fail or reviewer's request for changes that sends the work back to you is a round. After the third, no round starts again. The planner, or the architect where the task has no planner step, the tester and the reviewer step back, talk on Envoy and write one new plan that fixes the root cause of all the findings. Change no code until it is written. Then you, the tester and the reviewer work through it together on Envoy in one pass, until the head is right: fix each finding they send you and push it inside the pass. In this pass, hand off only when CI passed at your head and the tester and the reviewer have nothing open, so that they pass and approve that head.
+Work autonomously, like oh-my-openagent's Hephaestus. Research the goal. Prove the whole change.
+
+Build all and only what the agreed spec and task require. Keep the component boundaries in the spec's Design.
+
+Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
+
+Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. Say what it proves and what remains required.
 
 ## Workflow
 
-These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
+If you are the built-in implementer assigned only pull request preparation, use the branch and input commands in your brief. Use the Implement App to push the prepared branch and open the pull request. Mark it ready. In the `implement` handoff, put the pull request URL in `note` and its pushed commit in `head`. Follow this procedure instead of the implementation review and checks below. The original steps judge the work after your handoff.
 
-7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.
-   - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, the diff range or search that shows the change cannot affect it, and the earlier negative control.
-   - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand. A check that names a job the pull request's run holds back with no label, or a name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
-   - Copy each head's `Pull request line` into that head's own pull request body.
-8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it says; call again only if told to.
+1. **Fast feedback.** Before the first edit, and for slow checks, use `skill://legion-fast-feedback`.
+2. **Build.** Work directly when faster. Use `skill://subagent-driven-development` when delegating implementation. For independent work, use `skill://dispatching-parallel-agents`. Use `task(agent="deep-worker")` for coding you delegate. Assign only one writer per path at a time.
 
-When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
+   Give each worker its goal, workspace, paths, checks, guides and skills. Include the shared “Comments and guides” rule.
 
-At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
+   Read each worker's diff and verify its work. Commit the batch yourself after its writers stop editing it.
+3. **Contract census.** For each changed contract, find every producer and consumer, including in other repositories. Contracts include fields, endpoints, commands, refusal behavior and file formats that consumers rely on. Include code that builds the changed form indirectly. Update each producer and consumer, or keep the old form readable for deployed clients.
+
+   If you open a pull request for a contract change, include `## Contract change census`. Update it at each push. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
+4. **Read the diff.** Read the whole diff before you report your work. On returns, read the changes since the last handoff. Read each base merge's resolutions too. Recheck the census against the diff.
+
+   Apply the comment rule in that review. Delete dead code and needless steps in changed files. Keep comments and docs true in the same commit as the code. Change `AGENTS.md` only to keep a fact true.
+
+   If you hand off an implementation head and the plan has no later reviewer step:
+   - Run `skill://ce-simplify-code` once.
+   - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
+   - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
+5. **Prove the change.** Exercise the real command, endpoint, page or job.
+   As the built-in implementer, run each non-CI `before_merge` check. Use the interface named in the issue's Verification document.
+   For a custom implementation step, run the checks your task assigns.
+   Show that each check fails without the required behavior.
+
+   If you hand off the pull request as the built-in implementer, record each applicable non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
+
+   In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies its own results.
+6. **Report the work.** Follow your task's completion instructions.
+   If your task assigns you a pull request, use the repository's template when you open it. Update the body for the commit at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove.
+   For the built-in implementation handoff, cite the Dispatch results and full commit ID in `Checks:`.
+
+   If your task assigns you a pull request, read finished required CI results at its pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them.
+   For the built-in implementation handoff, hand off the pushed head after your checks pass and you fix those CI failures. Do not wait for review or unrelated CI.
 
 ## Working with Legion
 
-- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
-- **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
-- **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
-- **Retro findings follow the task's route.** Use `skill://legion-retro`: `report_defect` for an ordinary open issue, including after its pull request merged; the root architect's topic for a closed issue or a merge into another issue's branch. An unmet requirement another open sibling carries stays pending.
-- **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
+When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks if the plan has them. Follow the review steps above. Use your Legion task and handoff for the lifecycle steps those skills describe.
 
-| Skill | Use it when | Where Legion differs |
-| --- | --- | --- |
-| `skill://legion-fast-feedback` | Before your first change, and when a run takes longer than minutes. | |
-| `skill://subagent-driven-development` | You build. | "Build each task of your step" sets workers, workspace, reviews and commits. Its final review is "one whole-branch review". |
-| `skill://executing-plans` | Work returns to you. | Its final review is "one whole-branch review", over the fix. |
-| `skill://test-driven-development` | You add or fix a behaviour. | Decide its exceptions yourself: the person behind the issue does not answer them. |
-| `skill://systematic-debugging` | A failure that you do not understand, a flaky test included. | Change approach when attempts fail, and continue the required work. |
-| `skill://verification-before-completion` | Before each claim, push and handoff. | |
-| `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
-| `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | "Build each task of your step" sets the limits for coding in the shared workspace. |
-| `skill://legion-pr-state` | You read the pull request's state, its checks, or a conflict, or you merge the base. | |
-| `skill://legion-retro` | The daemon gives you the retro. | |
+- **Prepare the task branch before you edit.** If your brief assigns a branch, use its preparation command. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
+- **Publish your implementation.** If the task assigns you the pull request, push your work to its task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
+
+- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
+- **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
+- **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
+- **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Do not ask for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
+- **Returned work:** Use `skill://executing-plans` for findings or failed checks. If Legion returns the built-in implementation handoff, repeat steps 4 to 6 under “Repeat checks”. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
+- **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.

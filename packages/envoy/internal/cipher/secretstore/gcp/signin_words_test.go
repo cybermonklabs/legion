@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseNoGcloud's, gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 func TestIdentityNamesThePrincipalOfEachSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseNoGcloud's, gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 	const (
 		dev   = "dev-box@acme.iam.gserviceaccount.com"
 		robot = "robot@acme.iam.gserviceaccount.com"

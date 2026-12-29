@@ -1,10 +1,5 @@
 package main
 
-// relay_socket_caller.go is what a replica's relay sockets count per session and per caller: the
-// places a socket takes (admit) and gives back (release), and the caller each socket's places and
-// held bytes are counted against (relayCaller, relaySocketMaxPerCaller,
-// relaySocketCallerPendingBytes).
-
 import (
 	"net/http"
 	"sync/atomic"
@@ -12,17 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// relayCaller is one caller's sockets on the replica: how many are open, under relaySockets.mu,
-// and the bytes they hold for their clients, which relaySockets.callerBudget bounds. It is
-// forgotten once its last socket is released, which comes after that socket's pump has given back
-// the last frame it held (read), so both counts end together.
 type relayCaller struct {
 	sockets  int
 	buffered atomic.Int64
 }
 
-// relayCallerKey is the caller a socket's sockets and bytes are counted against: its person, or
-// the service its token names when it names no person (a Caller names one of the two).
 func relayCallerKey(caller ciphertoken.Caller) string {
 	if caller.Person != "" {
 		return "person " + caller.Person
@@ -30,10 +19,6 @@ func relayCallerKey(caller ciphertoken.Caller) string {
 	return "service " + caller.Service
 }
 
-// admit records socket as open, counted against its session and its caller, or answers the status
-// it is refused with: 503 once the listener is stopping or holds its cap of sockets (maxSockets),
-// on which the client opens it on another replica, and 429 when its session already holds
-// relaySocketMaxPerSession or its caller relaySocketMaxPerCaller.
 func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -67,7 +52,6 @@ func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	return 0, ""
 }
 
-// release forgets socket, whatever ended it.
 func (s *relaySockets) release(socket *relaySocket) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

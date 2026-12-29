@@ -16,17 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person parks an unrecorded labelled root at 5, approves its spec at 9, moves it to todo at 10
-// and parks it again at 11. The approval's preparation and the todo's both read Dispatch, so a
-// failed read sends each back for a later delivery, or gives each up, while the park at 11, which
-// reads nothing, applies first. Each event here goes through the daemon's own preparation
-// (prepareRepository, prepareArtifact), with Dispatch showing the root as the person left it, in
-// icebox at sequence 11, and is then applied through the copy of Dispatch's issues, the workflow
-// and admission, as the intake applies it. Whether the late todo applies before the approval or
-// after it, as the operator's replay of both in stream order does, the approval must queue no
-// handover: the person parked the root after approving it.
 func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-755"
@@ -38,9 +30,6 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 	}
 	approval := intake.DispatchArtifact{Key: key, ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: person,
 		Mark: record.EventMark{Seq: 9, At: approved}}
-	// logEvent is an event of the root's Dispatch event log as EventsAfter serves it, by the
-	// person, and issueEvent an issue event of it that leaves the labelled root in status under
-	// title.
 	logEvent := func(seq int64, typ, payload string) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
 			seq, key, seq, typ, person.Kind, person.ID, payload))
@@ -57,8 +46,6 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 		log   []json.RawMessage
 		want  int
 	}{
-		// The control: with no change of the root's status after the approval, the same
-		// preparation and apply queue the person's handover once.
 		{name: "no change of status after the approval queues the handover",
 			order: []intake.Fact{event(5, "icebox"), approval}, want: 1,
 			log: []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
@@ -82,7 +69,7 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 			client.issues = map[string]dispatch.Issue{key: shown}
 			client.logs = map[string][]json.RawMessage{key: tc.log}
 			w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			mirror := blockers.NewMirror(records, "LEGION")
 

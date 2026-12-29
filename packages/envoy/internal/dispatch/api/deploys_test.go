@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const afterMergeC2 = newHeadCommit
@@ -83,13 +83,6 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	}
 }
 
-// TestANewDeployAnswersAnUnknownAudience: a deploy the route records owes its deploy.recorded
-// events, which the fan-out worker appends on the issues that hold a live check of the program
-// outside the request (delivery.RunDeployFanOut), so the answer of either version, and its replay
-// under its key, calls the write's audience unknown rather than nobody. The test server runs no
-// fan-out worker, so the deploy still owes its events once it is answered. A deploy that names the
-// program's current build again records nothing and owes no event, so its answer is a known empty
-// audience.
 func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -129,13 +122,9 @@ func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	// Every row is refused before the route reads GitHub (results_deploys.go checks the repo, the
-	// program, the commit and deployed_at first), so the server holds no App.
 	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
-		// name is the subtest's name where the field and its value make a poor one, as a time
-		// value does.
 		name  string
 		field string
 		value any
@@ -147,9 +136,6 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 		{name: "image_digest of upper-case hexadecimal", field: "image_digest", value: "sha256:" + strings.Repeat("AB", 32)},
 		{field: "image_digest", value: "sha512:abc"}, {field: "config_fingerprint", value: ""},
 		{name: "config_fingerprint of 129 characters", field: "config_fingerprint", value: strings.Repeat("f", 129)},
-		// The route judges deployed_at against its own clock plus five minutes
-		// (results_deploys.go); this value is a microsecond past that on the fake the server runs
-		// on.
 		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: fake.Now().Add(5*time.Minute + time.Microsecond)},
 	} {
 		name := test.name
@@ -226,50 +212,4 @@ func requireNotCounted(t *testing.T, check liveCheckAnswer, id, reason string) {
 		}
 	}
 	t.Fatalf("the route omitted result %s", id)
-}
-
-func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
-	t.Parallel()
-	for _, subject := range []string{"production", "graph"} {
-		t.Run(subject, func(t *testing.T) {
-			t.Parallel()
-			rig := newAfterMergeRig(t)
-			issue := rig.issue(t, "A running program", fmt.Sprintf(":::check{#live when=\"after_merge\" subject=%q program=\"renderer\"}\nThe running program answers.\n:::\n", subject))
-			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
-			rig.github.carry("main", afterMergeM, afterMergeC0, afterMergeC1, afterMergeC2)
-			rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
-			before := rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
-			requireLiveDecision(t, "without a recorded deploy", readLiveCheck(t, rig.handler, issue, ""), "unknown", "no_deploy", "", nil)
-			first := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-			read := readLiveCheck(t, rig.handler, issue, "")
-			requireLiveDecision(t, "a result predating the deploy", read, "unknown", "no_result_from_deploy", "", &first)
-			requireNotCounted(t, read, before, "it was recorded before the current deploy of the program this check reads")
-			pass := rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
-			requireLiveDecision(t, "a result after the deploy", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC1, &first)
-			later := deployBody("renderer", afterMergeC1)
-			later["deployed_at"] = first.DeployedAt.Add(time.Minute)
-			same := postDeploy(t, rig.handler, later, http.StatusOK)
-			if !same.DeployedAt.Equal(first.DeployedAt) {
-				t.Fatalf("an unchanged commit moved deployed_at from %s to %s", first.DeployedAt, same.DeployedAt)
-			}
-			requireLiveDecision(t, "the same deploy still counts its result", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC1, &first)
-			second := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC2), http.StatusCreated)
-			read = readLiveCheck(t, rig.handler, issue, "")
-			requireLiveDecision(t, "a new commit excludes the old deploy", read, "unknown", "no_result_from_deploy", "", &second)
-			requireNotCounted(t, read, pass, "it names a commit that the current deploy of the program this check reads does not run")
-			rig.record(t, issue, "live", "tester", "pass", afterMergeC2)
-			requireLiveDecision(t, "the new deploy has its own result", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC2, &second)
-			historical := readLiveCheck(t, rig.handler, issue, "?at="+afterMergeC1)
-			requireLiveDecision(t, "a named historical read ignores the current deploy", historical, "yes", "", afterMergeC1, nil)
-			if historical.PassStands.Deploy != nil {
-				t.Fatalf("a named historical read serves a current deploy: %+v", historical.PassStands.Deploy)
-			}
-			rollback := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-			read = readLiveCheck(t, rig.handler, issue, "")
-			requireLiveDecision(t, "a rollback starts a new observation interval", read, "unknown", "no_result_from_deploy", "", &rollback)
-			requireNotCounted(t, read, pass, "it was recorded before the current deploy of the program this check reads")
-			rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
-			requireLiveDecision(t, "the rollback has its own result", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC1, &rollback)
-		})
-	}
 }

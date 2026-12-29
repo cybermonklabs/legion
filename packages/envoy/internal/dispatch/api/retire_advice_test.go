@@ -7,14 +7,8 @@ import (
 	"time"
 )
 
-// versionsAddress is the address a DOCUMENT_RETIRED refusal names for the retired document's
-// versions (retiredDocumentRefusal's "its versions stay readable at ...").
 var versionsAddress = regexp.MustCompile(`/api/v1/artifacts/[0-9a-f-]+/versions(?:/[0-9]+)?`)
 
-// A write into a retired document is refused 409 DOCUMENT_RETIRED, and the refusal tells the
-// caller where the document's versions stay readable. An agent that follows that advice reads the
-// address it names, so the address must answer a read, not a 404 for a route that serves only a
-// write.
 func TestTheRetiredDocumentRefusalNamesAReadableAddressOfItsVersions(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

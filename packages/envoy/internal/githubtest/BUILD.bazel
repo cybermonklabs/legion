@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubtest",
     srcs = [
+        "counter.go",
         "fixtures.go",
         "githubtest.go",
         "rate_limit.go",
@@ -43,14 +44,21 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/githubtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/testwait",
     ],
 )
 
 go_test(
     name = "githubtest_test",
-    srcs = ["webhook_test.go"],
+    size = "small",
+    timeout = "short",
+    srcs = ["counter_test.go"],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+    ],
 )

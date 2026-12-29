@@ -15,23 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestARootsTodoQueuesTheRetirementOfItsLooksTask is the root row of the R4/R5 retirement
-// inventory (see workflow/look_task_retire_test.go's TestEveryEndOfALooksTaskQueuesItsRetirement):
-// a todo on a lingering root that holds an open production check queues one supervise
-// `retire_look` row (Reported false) in the todo's transaction, naming the check's role, current
-// look and opening time. The todo takes either door of a request for new work on a closed issue
-// (D17), a row each:
-//   - "merged": the check is of pull request 42, whose merge the root's record holds whole (its
-//     final head and base, as a merge leaves it). The todo starts the root's next change, which
-//     closes the check not_run (D6), and the close ends the look's task.
-//   - "never merged": the check names no pull request, and a person confirmed that the root's work
-//     never merged, so the todo re-admits the root (readmit), whose RetireOpenLook ends the look's
-//     task and keeps the check open.
-//
-// A check of a pull request alone, with no merge on the record, is a merge known with no final head
-// and no base: the request would wait for the read of those (RequestWaits).
 func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 	t.Parallel()
 	opened := fixedNow.Add(-time.Hour).UTC().Truncate(time.Microsecond)
@@ -55,7 +41,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
 				Clock:                func() time.Time { return fixedNow },
-			}, nil)
+			}, nil, workflowtest.Core)
 
 			until := fixedNow.Add(time.Hour)
 			root := record.Issue{

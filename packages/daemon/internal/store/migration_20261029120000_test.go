@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// 20261029120000 splits the pass a phase stands in off rounds, which counted both it and the review rounds
-// review_round_cap bounds. A phase row written before it carries its returns in rounds, so the
-// pass it takes is that count: the completion key the handoff route builds from the pass means
-// what the same issue's key meant before the deploy.
 func TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -24,9 +20,7 @@ func TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass(t *testing.T)
 		values ('LEGION-208', 'implementer', 'legion-legion-legion-208-implementer', '', 3, '', '', 'handoff-3')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261029120000)
 	var pass, rounds int
 	if err := store.Pool().QueryRow(ctx, `select pass, rounds from phases where issue = 'LEGION-208' and role = 'implementer'`).
 		Scan(&pass, &rounds); err != nil {

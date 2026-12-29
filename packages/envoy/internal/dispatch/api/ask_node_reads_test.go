@@ -9,16 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settleAskAsTheCatchUp writes change on the ask askID as the decisions step's catch-up states a
-// write a process of the release before made (docs' applyCaughtUpEvent): through the one writer of
-// an ask's answer state (asks.Settle), on the ask's node and its row, in a transaction of its own.
 func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, change asks.Change) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,26 +32,11 @@ func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, ch
 	}
 }
 
-// describedAnswer is answer as JSON, for a failure to print.
 func describedAnswer(answer *model.AskAnswer) string {
 	encoded, _ := json.Marshal(answer)
 	return string(encoded)
 }
 
-// Every read of an answer reads the ask's node (R3), as the text routes' asks do (docs'
-// TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow): the rows the document page draws each
-// ask's state and answer from (GET /api/v1/issues/{key}/asks, askReadColumns), one ask (GET
-// /api/v1/asks/{id}, the same columns), the spec's open questions on the Decisions read
-// (specOpenQuestions) and a search hit's ask (attachAskStates). So does every read that picks asks
-// by their answer state: the issue's asks by state (listIssueAsksQueryOpen and
-// listIssueAsksQueryAnswered), the issue's ask page by state (askThreadPageQueryOpen and
-// askThreadPageQueryAnswered), the open asks of the issue's detail (the first of them) and the
-// Inbox (listInbox, asks.NodeStateOf). The node and the row differ only while a process of the
-// release before has written the row and the decisions step's catch-up has not yet stated that
-// write on the node: here the catch-up stated alice's answer on both (asks.Settle with
-// asks.Recorded), and then the release before's reopen wrote the row open again, alone. Each
-// reader answers alice's answer as the node holds it, the open questions and every read of open
-// asks leave the ask out, and the issue's answered asks hold it.
 func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := blockAskHandlerWithDocuments(t)
@@ -132,8 +114,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open, listIssueAsksQueryOpen)", "open", false},
-		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered, listIssueAsksQueryAnswered)", "answered", true},
+		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open, readerIssueAsksQueryOpen)", "open", false},
+		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered, readerIssueAsksQueryAnswered)", "answered", true},
 	} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -175,7 +157,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		}
 	}
 
-	const detail = "the issue detail's open asks (GET /api/v1/issues/{key} open_asks, listIssueAsksQueryOpen)"
+	const detail = "the issue detail's open asks (GET /api/v1/issues/{key} open_asks, readerIssueAsksQueryOpen)"
 	detailed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if detailed.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", detail, detailed.Code, detailed.Body.String())
@@ -200,21 +182,6 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	}
 }
 
-// The rows a person's own pages draw an answer on read it off the ask's node too (R3): a person's
-// answers (GET /api/v1/me/answers, listMyAnswers: the ask's state, and whether the answer is the
-// one the ask holds now), the Reply row whose newest write is an ask's answer (GET
-// /api/v1/me/replies, answerReplyRows: the answerer and the answer's line, and the unread count
-// that counts the answer, myRepliesPageRest), and a document's asks by state (GET
-// /api/v1/artifacts/{id}/asks?state=, listArtifactAsksQueryOpen and listArtifactAsksQueryAnswered).
-// So do the reads that pick asks by their state across owners: the open asks the Replies list
-// leaves out for the Inbox (myRepliesOwner), a project's open asks (GET /api/v1/asks/open,
-// listOpenAsks) and a document's open approval request (GET /api/v1/artifacts/{id} approval,
-// openApprovalAsksStatement); and a session's open asks a write advises it of (advice
-// your_open_asks). Here alice answered bob's ask on an issue, her own ask on a project document, a
-// session's ask on the issue and a session's request to approve the document (asking for
-// changes), and bob answered alice's own ask on the issue, each through the answer route, which
-// states each answer on the node and on the row; then the release before's reopen wrote each row
-// open again, alone.
 func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -291,7 +258,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")
 	}
-	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, myRepliesPageRest)"
+	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, inboxsql.MyRepliesPageRestFor)"
 	if row.UnreadCount != 1 {
 		t.Errorf("%s reads %d on ask %s, want 1: alice's answer, as its node holds it", unread, row.UnreadCount, issueAsk)
 	}
@@ -333,8 +300,8 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"a document's open asks (GET /api/v1/artifacts/{id}/asks?state=open, listArtifactAsksQueryOpen)", "open", false},
-		{"a document's answered asks (GET /api/v1/artifacts/{id}/asks?state=answered, listArtifactAsksQueryAnswered)", "answered", true},
+		{"a document's open asks (GET /api/v1/artifacts/{id}/asks?state=open, readerArtifactAsksQueryOpen)", "open", false},
+		{"a document's answered asks (GET /api/v1/artifacts/{id}/asks?state=answered, readerArtifactAsksQueryAnswered)", "answered", true},
 	} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/asks?state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -355,7 +322,6 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	}
 }
 
-// A matching question whose node is answered still qualifies when its old row reads open.
 func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()

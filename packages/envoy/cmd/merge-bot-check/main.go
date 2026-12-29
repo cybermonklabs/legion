@@ -1,12 +1,3 @@
-// Command merge-bot-check checks staging runs, GitHub merge groups, required
-// checks, queue writers and landing goals. Each command reads live API facts or
-// --from-file JSON. --record keeps those same facts for a reproducible check.
-//
-// Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
-// An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-groups creates pull
-// requests and check runs, and enters the queue, only in an explicitly named
-// scratch repository. It refuses cybermonklabs/legion.
 package main
 
 import (
@@ -24,18 +15,20 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-type options struct {
-	repo, fromFile, record, githubAPI, day, from, sha, base, head string
-	run, self                                                     int64
-	entries, days                                                 int
-	lastGroupDiffers, staging                                     bool
-}
+var requestTimeout = 2 * time.Minute
 
-type result struct{ failures, unknown, summary []string }
+var requestClock = clock.Real()
+
+type result struct {
+	failures, unknown, summary []string
+	decisiveFailure            bool
+}
 
 func (r *result) fail(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
@@ -44,16 +37,31 @@ func (r *result) unread(format string, args ...any) {
 	r.unknown = append(r.unknown, fmt.Sprintf(format, args...))
 }
 
-type subcommand struct {
-	name        string
-	description string
-	newRecord   func() any
-	collect     func(context.Context, *apiClient, options, any) error
-	check       func(any, options) result
+func (r *result) judged(check func()) bool {
+	n := len(r.unknown)
+	check()
+	return len(r.unknown) == n
 }
 
-// newSubcommand pairs a record type with its collector and checker. The record each subcommand
-// decodes and checks is the one its newRecord made, so the assertions below cannot fail.
+type subcommand struct {
+	name         string
+	description  string
+	flags        func(*flag.FlagSet, *options)
+	args         func(*options) error
+	liveArgs     func(*options, *flag.FlagSet) error
+	newRecord    func() any
+	collect      func(context.Context, *apiClient, options, any) error
+	decodeReplay func([]byte, any) (string, error)
+	prepare      func(any, options, *flag.FlagSet) error
+	check        func(any, options) result
+	failFirst    bool
+}
+
+func failingFirst(command subcommand) subcommand {
+	command.failFirst = true
+	return command
+}
+
 func newSubcommand[R any](name, description string, collect func(context.Context, *apiClient, options, *R) error, check func(*R, options) result) subcommand {
 	return subcommand{
 		name:        name,
@@ -66,25 +74,8 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|private-names|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
-
-var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
-		collectRequiredSet, checkRequiredSet),
-	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
-		collectStaging, checkStaging),
-	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
-		collectGithubGroups, checkGithubGroups),
-	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
-		collectWriter, checkWriter),
-	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
-		collectGoal, checkGoal),
-	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
-		collectPrivateNames, checkPrivateNames),
-	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
-		collectUntouched, checkUntouched),
-}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -104,13 +95,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
 		}
 		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "failed-targets", failedTargetsSummary)
+		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "executed-inputs", executedInputsSummary)
 		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
 	}
 	if args[0] == "failed-targets" {
 		return runFailedTargets(args[1:], stdout, stderr)
 	}
-	i := slices.IndexFunc(subcommands, func(command subcommand) bool { return command.name == args[0] })
+	if args[0] == "executed-inputs" {
+		return runExecutedInputs(args[1:], stdout, stderr)
+	}
+	i := slices.IndexFunc(subcommands, func(candidate subcommand) bool { return candidate.name == args[0] })
 	if i < 0 {
 		_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
 		return 2
@@ -123,28 +118,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	var o options
-	fs.StringVar(&o.repo, "repo", "cybermonklabs/legion", "GitHub owner/repository")
+	defaultRepo := productionRepo
+	if command.name == "required-set" {
+		defaultRepo = ""
+	}
+	fs.StringVar(&o.repo, "repo", defaultRepo, "GitHub owner/repository")
 	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")
 	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
 	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
-	switch command.name {
-	case "staging":
-		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
-		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-	case "github-groups":
-		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
-		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
-	case "writer", "private-names":
-		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
-	case "goal":
-		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
-		fs.IntVar(&o.days, "days", 7, "number of days")
-	case "untouched":
-		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
-		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")
-		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
-		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
-		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging dispatch, whose verdict is ci-ok (dispatch)")
+	if command.flags != nil {
+		command.flags(fs, &o)
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -156,40 +139,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if !repoName.MatchString(o.repo) {
+	if (o.fromFile == "" || o.repo != "" || defaultRepo != "") && !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
-	if o.entries < 0 || o.entries > 50 || (command.name == "github-groups" && o.entries == 0) {
-		_, _ = fmt.Fprintln(stderr, "--entries must be from 1 through 50")
+	if command.args != nil {
+		if err := command.args(&o); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
+	if o.fault != "" && o.fromFile != "" {
+		_, _ = fmt.Fprintln(stderr, "a fault applies to a live run, not to --from-file: the record names its own fault")
 		return 2
 	}
-	if command.name == "goal" && o.days < 1 {
-		_, _ = fmt.Fprintln(stderr, "--days must be positive")
+	if o.sourceManifest != "" && o.fromFile != "" {
+		_, _ = fmt.Fprintln(stderr, "--source-manifest applies to a live run, not to --from-file: the record contains its own source manifest")
 		return 2
 	}
 	if o.fromFile == "" {
-		if (command.name == "staging" || command.name == "untouched") && o.run <= 0 {
-			_, _ = fmt.Fprintln(stderr, "--run is required")
-			return 2
+		if command.liveArgs != nil {
+			if err := command.liveArgs(&o, fs); err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 2
+			}
 		}
-		if command.name == "untouched" && (o.self <= 0 || o.base == "") {
-			_, _ = fmt.Fprintln(stderr, "untouched requires --self and --base")
-			return 2
-		}
-		dateFlag, date := "", ""
-		switch command.name {
-		case "writer", "private-names":
-			dateFlag, date = "day", o.day
-		case "goal":
-			dateFlag, date = "from", o.from
-		}
-		if _, err := time.Parse(time.DateOnly, date); dateFlag != "" && err != nil {
-			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
-			return 2
-		}
-		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
-			_, _ = fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
+		if fs.Lookup("main-ref") != nil && (o.mainRef == "" || strings.HasPrefix(o.mainRef, "-")) {
+			_, _ = fmt.Fprintln(stderr, "--main-ref must name a git ref")
 			return 2
 		}
 	}
@@ -200,8 +176,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if o.fromFile != "" {
 		b, err := os.ReadFile(o.fromFile)
 		if err == nil {
-			err = json.Unmarshal(b, data)
-			if err == nil {
+			if command.decodeReplay != nil {
+				collection.ReadError, err = command.decodeReplay(b, data)
+				if err != nil {
+					_, _ = fmt.Fprintf(stderr, "UNKNOWN: %v\n", err)
+					return 3
+				}
+			} else if err = json.Unmarshal(b, data); err == nil {
 				err = json.Unmarshal(b, &collection)
 			}
 		}
@@ -210,8 +191,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: 2 * time.Minute}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
 		if err := command.collect(ctx, client, o, data); err != nil {
+			collection.ReadError = err.Error()
+		}
+	}
+	if command.prepare != nil && collection.ReadError == "" {
+		if err := command.prepare(data, o, fs); err != nil {
 			collection.ReadError = err.Error()
 		}
 	}
@@ -249,7 +235,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
-	if command.name == "private-names" && len(r.failures) > 0 {
+	if (command.failFirst || r.decisiveFailure) && len(r.failures) > 0 {
 		return 1
 	}
 	if len(r.unknown) > 0 {
@@ -260,13 +246,4 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, "PASS: "+command.name)
 	return 0
-}
-
-func explicitFlag(args []string, name string) bool {
-	for _, arg := range args {
-		if arg == "--"+name || strings.HasPrefix(arg, "--"+name+"=") {
-			return true
-		}
-	}
-	return false
 }

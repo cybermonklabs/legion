@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The held-wake read sees only this project's held controller todo, keeps its original event
-// time and payload, and says whether another publishable todo already covers it. The normal
-// pending read counts the held row, but the outbox cannot claim it before payment.
 func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

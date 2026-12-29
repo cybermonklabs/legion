@@ -7,7 +7,6 @@ import { QUOTE_CONTEXT_CHARS } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
 
 const SENTENCE = "The quick brown fox";
-// "quick brown" inside the paragraph "The quick brown fox" (the paragraph opens at 0, text at 1).
 const RANGE = { from: 5, to: 16 };
 
 function select(view: EditorView, from: number, to: number): void {
@@ -86,6 +85,19 @@ test("commentOnSelection does nothing with no selection, nor while the document 
   expect(actions).toMatchObject([{ kind: "comment", quote: "quick brown" }]);
 });
 
+test("returning from a quote comment focuses its occurrence in the comment-only editor", async () => {
+  await withMarksEditor(
+    "One word, word again.",
+    ({ handle, view }) => {
+      handle.focusComment({ occurrence: 1, quote: "word" });
+      expect(view.dom.ownerDocument.activeElement).toBe(view.dom);
+      expect(view.state.selection.from).toBe(11);
+      expect(view.state.selection.empty).toBe(true);
+    },
+    { access: "comment" }
+  );
+});
+
 function selectionBar(view: EditorView) {
   const bar = view.dom.parentElement?.querySelector<HTMLElement>(".dispatch-action-bar");
   if (bar === null || bar === undefined) throw new Error("the editor has no selection bar");
@@ -134,7 +146,6 @@ test("the selection bar records the words' surroundings, capped, and shorter at 
   const quote = "the lazy dog";
   const before = "A sentence written out at length, so the words before run past the cap. ";
   const after = " And a sentence after them, also written out well past the cap it keeps.";
-  // The paragraph opens at 0 and its text at 1, so a text offset is one less than the position.
   const at = before.length + 1;
   await withMarksEditor(
     `${before}${quote}${after}`,
@@ -143,9 +154,6 @@ test("the selection bar records the words' surroundings, capped, and shorter at 
       if (blockId === null) throw new Error("the paragraph has no block id");
       select(view, at, at + quote.length);
       expect(handle.commentOnSelection()).toBe(true);
-      // The quote alone cannot say which reading of those words the reader selected, and the host
-      // keeps this for the day the mark is gone and the editor remembers nothing
-      // (`remarkRecordMark`): the text around them, as the editor read it, capped on each side.
       expect(actions).toEqual([
         {
           from: at,
@@ -200,10 +208,6 @@ test("the selection bar records the words' surroundings, capped, and shorter at 
   );
 });
 
-/** The count the recovery reads the surroundings against: a block that held the words once when
- *  the reader selected them is their passage however its sentence is rewritten afterwards, and a
- *  block that held them more than once is not, so the bar has to report which it was
- *  (`remarkRecordMark`). */
 test("the selection bar records how many readings of the words the block held", async () => {
   const once: MarkAction[] = [];
   const quote = "the lazy dog";
@@ -276,9 +280,6 @@ test("a document with comment access offers Comment alone, which reports the ran
   );
 });
 
-// A comment on a document with comment access names its text by quote, so a selection with no
-// text to quote - an image alone, or only a space - is offered nothing, and the host never hears
-// of it.
 test("a document with comment access offers nothing for a selection that holds no text", async () => {
   const actions: MarkAction[] = [];
   await withMarksEditor(

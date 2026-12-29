@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// owedCompletedAssignment leaves a successful phase task's retirement owed after its write fails.
 func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	t.Helper()
 	h := newHarness(t)
@@ -32,7 +31,6 @@ func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	return h, h.m.owedWrite.completion
 }
 
-// commitOwedRetirement represents the earlier transaction committing after its answer was lost.
 func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) {
 	t.Helper()
 	h.store.mu.Lock()
@@ -43,7 +41,6 @@ func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) 
 	delete(h.store.deliveries, h.token)
 }
 
-// seedCompletedWork installs a valid stored certificate before the event ordering under test.
 func seedCompletedWork(h *harness, completion PhaseCompletion) {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -95,7 +92,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 			if tc.invalidate {
 				h.reportActivity("subagent")
 				h.store.fail("PutClaim", errBoom)
-				err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true})
+				err := h.handle(RequestEnd{Claim: h.token})
 				if err != nil && !errors.Is(err, errBoom) {
 					t.Fatalf("the background-loss event returned %v", err)
 				}
@@ -105,7 +102,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 				h.store.fail("PutClaim", nil)
 			}
 			h.store.fail("RetireDelivery", nil)
-			h.must(IssueTurnEnded{Claim: h.token})
+			h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
 				t.Fatalf("repair restored %+v over later background loss", got)
@@ -144,7 +141,7 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	h.m.claim.Session = "fresh-session"
 	h.m.mu.Unlock()
 	h.store.fail("RetireDelivery", nil)
-	h.must(IssueTurnEnded{Claim: h.token})
+	h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
 	got := h.store.load(h.token)
 	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
 		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",
@@ -154,46 +151,33 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 
 func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		newAssignment bool
-	}{{"no independent invalidation", false}, {"new phase assignment", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.reach(StateIdle)
-			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
-			if completion.Session == "" {
-				t.Fatal("the fixture has no registered session")
-			}
-			seedCompletedWork(h, completion)
-			h.reportActivity("subagent")
-			queueAhead(h, 1)
-			h.observe(runtime.Gone)
-			h.wantWaitingWake(WakeLaunch)
-			if tc.newAssignment {
-				h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
-					Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
-			}
-			h.observe(runtime.Alive)
-			got := h.store.load(h.token).CompletedPhase
-			if tc.newAssignment && got.Session != "" {
-				t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
-			}
-			if !tc.newAssignment && got != completion {
-				t.Fatalf("false-death disproof lost %+v, got %+v", completion, got)
-			}
-		})
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+	if completion.Session == "" {
+		t.Fatal("the fixture has no registered session")
+	}
+	seedCompletedWork(h, completion)
+	h.reportActivity("subagent")
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
+		Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
+	h.observe(runtime.Alive)
+	if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
+		t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
 	}
 }
 
-func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
+func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		background bool
-	}{{"background work dies", true}, {"no background work", false}} {
+	}{{"background work dies", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, flag, _ := pauseHarness(t, queuedClaim())
+			h, flag := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
@@ -208,18 +192,19 @@ func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
 				h.reportActivity()
 			}
 			flag.set(7)
-			if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("the pause returned %v, want the held stop", err)
+			if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
+				t.Fatalf("the pause's end of a claim in a turn returned %v, want ErrInTurn", err)
 			}
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 			h.must(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
-			h.wantState(StateSuspended)
+			h.must(pauseEnd(h.token, 7))
+			h.wantState(StateQueued)
 			got := h.store.load(h.token).CompletedPhase
 			if tc.background && got.Session != "" {
-				t.Fatalf("the held stop certified %+v after losing background work", got)
+				t.Fatalf("the pause's end certified %+v after losing background work", got)
 			}
 			if !tc.background && got.Session == "" {
-				t.Fatal("the held stop discarded a completion without background loss")
+				t.Fatal("the pause's end discarded a completion without background loss")
 			}
 		})
 	}

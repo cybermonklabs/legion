@@ -8,5 +8,3 @@ A failed fetch or merge-base leaves git's words on stderr, prints nothing on std
 `fetch_base_commit ROOT SHA` leaves the checkout at ROOT untouched when it already has commit SHA.
 Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and with its history into a full one, which stays full.
 It returns the fetch's status, so each caller prints its own refusal.
-
-[`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) runs it against a local bare repository served as GitHub serves one (`uploadpack.allowFilter`), from a one-commit-deep clone of a branch that left `main` two commits back, and for a head that is `main`'s own commit and one that `origin` does not have.

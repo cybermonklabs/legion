@@ -18,8 +18,8 @@ type RuleSet string
 
 // The rule sets.
 const (
-	// RuleNoslop is ce-noslop's tests, its pattern catalog and its terminology: skills/plain-words
-	// without the six phrases (plainwords).
+	// RuleNoslop is the tests and pattern catalog of Legion's plain-words skill, adapted from
+	// ce-noslop: skills/plain-words without the six phrases (plainwords).
 	RuleNoslop RuleSet = "noslop"
 	// RulePhrases is the six phrase shapes skills/plain-words tells agents to stop: the last
 	// section of that skill.
@@ -41,24 +41,33 @@ var DefaultRules = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskPa
 // phrasesHeading is the heading of skills/plain-words' section of the six phrases.
 const phrasesHeading = "## The phrases to stop"
 
-// noslopText and phrasesText are skills/plain-words split into the two rule sets: ce-noslop's
-// SKILL.md body with its pattern catalog and its terminology, and the table of the six phrases.
+// noslopText and phrasesText are skills/plain-words split into the two rule sets: its SKILL.md
+// body with its references (the pattern catalog, presentation, editing and terminology), and the
+// table of the six phrases.
 var noslopText, phrasesText = splitSkill(plainwords.Skill)
 
 // splitSkill is skill, SKILL.md after its frontmatter, as the noslop rule set's text, with
-// plainwords' two references after it, and the text of the six phrases' section. A skill with
-// no such section is noslop's whole.
+// plainwords' references after it, and the text of the six phrases' section. A skill with no
+// such section is noslop's whole.
 func splitSkill(skill string) (noslop, phrases string) {
 	before, rest, found := strings.Cut(skill, "\n"+phrasesHeading+"\n")
 	if !found {
-		return strings.TrimSpace(skill) + "\n\n" + plainwords.Patterns + "\n" + plainwords.Terminology, ""
+		return strings.TrimSpace(skill) + "\n\n" + references(), ""
 	}
 	section, after, more := strings.Cut(rest, "\n## ")
 	noslop = strings.TrimSpace(before)
 	if more {
 		noslop += "\n\n## " + strings.TrimSpace(after)
 	}
-	return noslop + "\n\n" + strings.TrimSpace(plainwords.Patterns) + "\n\n" + strings.TrimSpace(plainwords.Terminology), strings.TrimSpace(section)
+	return noslop + "\n\n" + references(), strings.TrimSpace(section)
+}
+
+func references() string {
+	texts := []string{plainwords.Patterns, plainwords.Presentation, plainwords.Editing, plainwords.Terminology}
+	for i, text := range texts {
+		texts[i] = strings.TrimSpace(text)
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 // prompts are the templates of every prompt this package sends.
@@ -88,8 +97,17 @@ type promptData struct {
 	Ask, Block, Comment, Issue bool
 	// Answer says the call reads the writer's answer, and Define that it defines words.
 	Answer, Define bool
+	// Instructions says the call reads the reader's own instructions for a rewrite, and Keeps
+	// are then the rules of a text of its kind that its reply names where it kept one against
+	// them (keptRules).
+	Instructions bool
+	Keeps        []keepLine
 	// Noslop and Phrases are the texts of those two rule sets.
 	Noslop, Phrases string
+}
+
+type keepLine struct {
+	Name, Sentence string
 }
 
 // kindNames are the kinds as a reader says them.
@@ -111,9 +129,12 @@ func applies(rules []RuleSet, kind Kind, define bool) []RuleSet {
 	return on
 }
 
-// prepared is a call's system prompt and its user message.
+// prepared is a call's system prompt and its user message, with the cut of the message
+// (Record.input): the call sends the part before it as the history, which the prompt cache holds
+// for the next call about the record, and the rest as the new message.
 type prepared struct {
 	system, input string
+	cut           int
 }
 
 // systemPrompt is the data of the system prompt for a text of kind by rules, with the rule sets
@@ -136,12 +157,18 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 // that apply, and the user message with the parts of x the call reads.
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	if data.Instructions = x.instructions != ""; data.Instructions {
+		for _, keep := range keptRules(record.Text.Kind) {
+			data.Keeps = append(data.Keeps, keepLine{Name: string(keep), Sentence: keep.Sentence()})
+		}
+	}
 	x.readerWords = data.On[string(RuleReaderWords)]
 	system, err := render(prompt, data)
 	if err != nil {
 		return prepared{}, err
 	}
-	return prepared{system: system, input: record.input(x)}, nil
+	input, cut := record.input(x)
+	return prepared{system: system, input: input, cut: cut}, nil
 }
 
 // LeastSystemPromptRunes is how many characters the shortest system prompt has that a call of one

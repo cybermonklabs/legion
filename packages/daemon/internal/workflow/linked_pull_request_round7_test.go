@@ -9,22 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// What a clear deletes does not come back at a later read either, the boot's among them
-// (dispatch://INFRA-5910 D3, v17; decision dispatch://INFRA-5910/comment/512298e9-4147-4624-81b8-6838d96cd4c7).
-// LEGION-209 starts its run with its own #43 open on legion/LEGION-209 and links it. A person sets
-// it done while #43 is open, which opens no check, and GitHub then merges #43 into main. A
-// person sets the issue back to todo: its work merged, so the todo starts one next change of it
-// rather than a new run (StartNextChange). The change's start clears the
-// generation before (record.Store.ClearChangeGeneration), which deletes the merged row, and the
-// read of the link that the clear queues records nothing of it and marks the link read. The daemon
-// then restarts, and the boot reads the link again and finds #43 merged, as GitHub shows it. A
-// person sets the issue done with no merge in the change: no check opens, at the boot or at the
-// done.
-//
-// The fault it catches: a boot read that records the merged #43 again over a link a clear's read
-// marked (record.PullRequestLink.ClearedRead), which a leave that counts the issue's own merge
-// whenever GitHub made it (mergesOfRun) takes as the run's, under which the done opens the
-// check of a merge made before the run began.
 func TestABootReadBringsBackNoClearedMerge(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
