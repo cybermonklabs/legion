@@ -130,6 +130,7 @@ func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 		if hidden, err := s.private.hidesHolder(s.d.sessions, s.d.known, shown.Holder, shown.Entry); err != nil || hidden {
 			return roles.Resolution{State: roles.Unclaimed}
 		}
+		shown.LastSeen = lastSeenOf(s.d.sessions, s.private, shown.Holder, shown.Entry)
 	}
 	return shown
 }

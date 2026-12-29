@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Withhold a stopped session's remembered heartbeat from interest and role answers
+  while the caller lacks access to a private project and the heartbeat's
+  registration is no longer available to authorize it. Interest answers also set
+  updated_at to 0 in that case, so callers cannot recover a private time through
+  the row's fallback timestamp. Authorized session, topic and role-holder facts
+  remain readable.
+time: 2026-12-29T07:53:36Z
