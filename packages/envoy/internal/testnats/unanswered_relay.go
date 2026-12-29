@@ -17,7 +17,7 @@ import (
 
 type UnansweredRelay struct {
 	subject                   string
-	carries                   []byte
+	acts                      func(payload []byte) bool
 	url                       string
 	listener                  net.Listener
 	rewrite                   func([]byte) ([]byte, bool)
@@ -42,7 +42,20 @@ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRel
 // a bucket's watch reads the same stream without a filter, at times that no test chooses.
 func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, asksFor(subject), nil)
+}
+
+// StartUnansweredInfoRelaySparingOn acts on every STREAM.INFO request on stream but those that ask for
+// subject.
+func StartUnansweredInfoRelaySparingOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
+	t.Helper()
+	asks := asksFor(subject)
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, func(payload []byte) bool { return !asks(payload) }, nil)
+}
+
+func asksFor(subject string) func(payload []byte) bool {
+	filter := fmt.Appendf(nil, `"subjects_filter":%q`, subject)
+	return func(payload []byte) bool { return bytes.Contains(payload, filter) }
 }
 
 func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
@@ -57,7 +70,7 @@ func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite fu
 	})
 }
 
-func startUnansweredRelayOn(t testing.TB, target, subject string, carries []byte, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
+func startUnansweredRelayOn(t testing.TB, target, subject string, acts func(payload []byte) bool, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -71,7 +84,7 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, carries []byte
 	relayed.Host = listener.Addr().String()
 	relay := &UnansweredRelay{
 		subject:  subject,
-		carries:  carries,
+		acts:     acts,
 		url:      relayed.String(),
 		listener: listener,
 		rewrite:  rewrite,
@@ -129,7 +142,7 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 }
 
 func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
-	if subject != r.subject || !bytes.Contains(payload, r.carries) {
+	if subject != r.subject || r.acts != nil && !r.acts(payload) {
 		return false, "", nil
 	}
 	r.mu.Lock()
