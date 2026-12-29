@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	searchRerankDepth      = 50
-	searchRerankCharacters = 600
+	searchRerankDepth          = 50
+	searchRerankCharacters     = 600
+	searchRerankReadCharacters = 160_000
 )
 
 const searchRerankUnavailableLine = "dispatch search: reranking gave no order, keeping the fused order"
@@ -39,6 +40,19 @@ func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) 
 	p.inputs = append(p.inputs, rerank.Input{Kind: kind, OwnerKey: key, OwnerTitle: title, DocumentName: document, Text: indexed})
 }
 
+func (p *searchPage) excerptRerankInputs(query string) {
+	terms := rerankTerms(query)
+	for i := range p.inputs {
+		passages := rerankPassages(withoutPlanBindings(p.inputs[i].Text))
+		p.inputs[i].Text = rerankOpening(passages)
+		if best := bestRerankPassage(terms, passages); best > 0 {
+			p.inputs[i].Passage = passages[best]
+		} else if len(passages[0]) > len(p.inputs[i].Text) {
+			p.inputs[i].Text = passages[0]
+		}
+	}
+}
+
 func skipSearchRerank(ctx context.Context) {
 	searchTraceOf(ctx).start(searchStepRerank).end("skipped")
 }
@@ -54,6 +68,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	step := trace.start(searchStepRerank)
 	bound, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
+	page.excerptRerankInputs(params.text)
 	positions, err := r.Client.Rerank(bound, params.text, page.inputs)
 	outcome := "reranked"
 	ended := ctx.Err()

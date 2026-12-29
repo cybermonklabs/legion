@@ -20,6 +20,8 @@ type searchPipelineInputs struct {
 	RerankerTimeout     time.Duration `json:",omitempty"`
 	RerankerDepth       int           `json:",omitempty"`
 	RerankerCharacters  int           `json:",omitempty"`
+	RerankerPassage     int           `json:",omitempty"`
+	RerankerRead        int           `json:",omitempty"`
 }
 
 func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
@@ -38,6 +40,8 @@ func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
 		inputs.RerankerTimeout = deps.SearchReranking.Timeout
 		inputs.RerankerDepth = searchRerankDepth
 		inputs.RerankerCharacters = searchRerankCharacters
+		inputs.RerankerPassage = searchRerankPassageCharacters
+		inputs.RerankerRead = searchRerankReadCharacters
 	}
 	return inputs
 }

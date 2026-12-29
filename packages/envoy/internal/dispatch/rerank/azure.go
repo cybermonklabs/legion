@@ -103,11 +103,15 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	if len(inputs) == 0 {
 		return []int{}, nil
 	}
-	documents := make([]string, len(inputs))
+	documents := make([]string, 0, 2*len(inputs))
+	owners := make([]int, 0, 2*len(inputs))
 	for i, in := range inputs {
-		documents[i] = document(in)
+		documents, owners = append(documents, document(in, in.Text)), append(owners, i)
+		if in.Passage != "" {
+			documents, owners = append(documents, document(in, in.Passage)), append(owners, i)
+		}
 	}
-	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(inputs)})
+	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(documents)})
 	if err != nil {
 		return nil, fmt.Errorf("rerank: encode request: %w", err)
 	}
@@ -142,7 +146,23 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	if err != nil {
 		return nil, fmt.Errorf("rerank: azure decode response: %w", err)
 	}
-	return azureOrder(decoded, len(inputs))
+	order, err := azureOrder(decoded, len(documents))
+	if err != nil {
+		return nil, err
+	}
+	return ownerOrder(order, owners, len(inputs)), nil
+}
+
+func ownerOrder(order, owners []int, n int) []int {
+	placed := make([]bool, n)
+	ranked := make([]int, 0, n)
+	for _, index := range order {
+		if owner := owners[index]; !placed[owner] {
+			placed[owner] = true
+			ranked = append(ranked, owner)
+		}
+	}
+	return ranked
 }
 
 func azureOrder(decoded azureRerankResponse, n int) ([]int, error) {

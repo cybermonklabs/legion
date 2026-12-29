@@ -310,7 +310,7 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 	kindsOf := func(owner, place string) []string {
 		var kinds []string
 		for _, input := range sent {
-			if input.OwnerKey == owner && strings.Contains(input.OwnerTitle+input.Text, place) {
+			if input.OwnerKey == owner && strings.Contains(input.OwnerTitle+input.Text+input.Passage, place) {
 				kinds = append(kinds, input.Kind)
 			}
 		}
@@ -361,7 +361,7 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 			rig.send(t, scopedToken, http.MethodGet, "/api/v1/search/results?q=orrery", nil), http.StatusOK)
 		held := make(map[string]string)
 		for _, input := range sent {
-			held[input.OwnerKey+" "+input.Kind] = input.Text
+			held[input.OwnerKey+" "+input.Kind] = input.Text + "\n" + input.Passage
 		}
 		if len(sent) != 8 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
 			!strings.Contains(held[braced+" document"], prose) || !strings.Contains(held[footnoted+" document"], prose) ||
@@ -549,13 +549,14 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		chars := []rune(text)
-		if len(chars) <= 600 || hit.Kind == "issue" && strings.HasPrefix(text, hit.Owner.Title) ||
+		collapsed := strings.TrimSpace(space.ReplaceAllString(text, " "))
+		chars := []rune(collapsed)
+		if len(chars) <= 600 || len(chars) > 1600 || hit.Kind == "issue" && strings.HasPrefix(text, hit.Owner.Title) ||
 			hit.Kind == "document" && (name == "" || slug == "" || !strings.HasPrefix(text, name+" "+slug)) {
 			t.Fatalf("fixture did not distinguish indexed text from a title or body: %s %q", hit.Kind, text)
 		}
 		expected[i] = rerank.Input{Kind: hit.Kind, OwnerKey: hit.Owner.Key, OwnerTitle: hit.Owner.Title,
-			DocumentName: name, Text: space.ReplaceAllString(string(chars[:600]), " ")}
+			DocumentName: name, Text: collapsed}
 	}
 	denied := storetest.SecondProcess(t, database)
 	denied.Pool.Close()
