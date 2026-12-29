@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerReadsProjectOrderInputs, store.OwnerRecordsIssueWrites, store.OwnerRecordsProjectOrder, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/projects/{key}/legion-outages", Caller: callerRule{Kind: callerProjectDaemon}, Versions: onlyV2,
 		Sight:    sightPath,
 		Resource: "legion-outages", Kind: kindComputation,

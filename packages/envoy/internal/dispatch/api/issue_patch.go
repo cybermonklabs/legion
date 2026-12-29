@@ -1037,21 +1037,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	var rankOrdersBefore rankOrders
 	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
+		issues := append([]string{key}, above.keys()...)
 		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
+			issues = append(issues, position.Key)
 		}
 		for _, descendant := range inheriting {
-			seeds = append(seeds, descendant.Key)
+			issues = append(issues, descendant.Key)
 		}
-		projects, err := rankOrderProjects(ctx, tx, seeds)
+		rankOrdersBefore, err = selectRankOrders(ctx, tx, rankOrderInputs{
+			project: before.Project, issues: issues, blockers: slices.Concat(before.BlockedBy, targets.targets),
+		})
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(rankOrdersBefore.projects, actor)...); err != nil {
 			return issueWriteResult{}, err
 		}
-		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
+		if err := rankOrdersBefore.readBefore(ctx, tx); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

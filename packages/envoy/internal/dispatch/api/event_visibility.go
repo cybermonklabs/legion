@@ -45,6 +45,9 @@ func (s *server) projectEventPage(ctx context.Context, events []model.Event, vie
 }
 
 func (s *server) projectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+	if event.Type == projectUpdatedEventType {
+		return projectRankOrderEvent(event, viewer)
+	}
 	actorHidden := hideWorkflowEventActor(event, viewer)
 	if event.Type == model.PlanRecordedEventType {
 		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
@@ -207,8 +210,40 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 	return nil
 }
 
+const projectUpdatedEventType = "project.updated"
+
+func projectRankOrderEvent(event *model.Event, viewer model.Viewer) (bool, error) {
+	payload, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
+	}
+	if _, carried := fields[model.ProjectRankOrderField]; !carried {
+		return false, nil
+	}
+	actorHidden := hideEventActor(event, viewer)
+	if !viewer.Restricted {
+		return actorHidden, nil
+	}
+	delete(fields, model.ProjectRankOrderField)
+	fields["withheld"] = json.RawMessage(`["` + model.ProjectRankOrderField + `"]`)
+	projected, err := contracts.EncodeInStoredOrder(payload, fields)
+	if err != nil {
+		return false, fmt.Errorf("project event %d: %w", event.ID, err)
+	}
+	event.Payload = projected
+	return true, nil
+}
+
 func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
-	if !contracts.DispatchWorkflowActorScoped(event.Type) || !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
+	return contracts.DispatchWorkflowActorScoped(event.Type) && hideEventActor(event, viewer)
+}
+
+func hideEventActor(event *model.Event, viewer model.Viewer) bool {
+	if !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
 		return slices.Contains(viewer.Sees, project)
 	}) {
 		return false

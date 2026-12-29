@@ -263,13 +263,13 @@ func (s *server) createIssueOnce(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 	}
-	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
+	rankOrdersBefore, err := selectRankOrders(r.Context(), tx, rankOrderInputs{project: input.Project, blockers: blockers})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
-	for _, project := range rankProjects {
+	for _, project := range rankOrdersBefore.projects {
 		projectOwners = append(projectOwners, store.ProjectOwner(project))
 	}
 	// Board moves take this lock before the project owners whose order they publish.
@@ -287,8 +287,7 @@ func (s *server) createIssueOnce(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
-	if err != nil {
+	if err := rankOrdersBefore.readBefore(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
