@@ -56,6 +56,8 @@ With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is 
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
 Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
+With `ENVOY_MACHINE_ID` unset, give a grant made by hand `_INBOX.>` as one subscribe entry.
+If `noAuthUser` names Dispatch's user, every client that connects without a NATS credential shares Dispatch's grant, its inbox included.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -612,6 +614,7 @@ server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
 outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
 started during the outage is not ready until its first confirmation after NATS returns.
+For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
