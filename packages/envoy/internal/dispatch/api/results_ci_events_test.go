@@ -104,7 +104,9 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		return fmt.Sprint(err), err == nil
 	})
 	route := webhooktest.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
-		webhooktest.WithCICopies(true, func() int64 { return envoybustest.StreamEpoch(copyInfo.Created) }, func(context.Context) {}),
+		webhooktest.WithCICopies(true, func() int64 { return envoybustest.StreamEpoch(copyInfo.Created) }, func(context.Context) (int64, error) {
+			return envoybustest.StreamEpoch(copyInfo.Created), nil
+		}),
 		webhooktest.WithStatusApp(ciLaneFedListenerApp))
 	return &ciLaneFedRig{t: t, pool: pool, publisher: publisher, route: route}
 }

@@ -447,7 +447,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	}
 	listener := &ciParityListener{reader: reader}
 	listener.handler = webhooktest.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
-		webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) {}))
+		webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }))
 	return listener
 }
 
