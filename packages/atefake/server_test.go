@@ -431,44 +431,31 @@ func TestLostSuspendReplyLeavesCommittedSnapshot(t *testing.T) {
 }
 
 func TestSlowFreezeEndsAtProcessTimeout(t *testing.T) {
-	const tooShort = 100 * time.Millisecond
-	chain := `n=$1; if [ "$n" -gt 0 ]; then sh -c "$0" "$0" $((n-1)) & wait; else echo ready > "$ATEFAKE_VOLUME/leaf"; exec sleep 600; fi`
-	for _, row := range []struct {
-		name    string
-		timeout time.Duration
-		want    error
-		state   ateapi.ActorState
-	}{
-		{"past the timeout", tooShort, ErrFreezeTimeout, suspending},
-		{"within the default timeout", 0, nil, suspended},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			s, c := fixture(t, Config{ProcessTimeout: row.timeout, Templates: map[string]Template{"test": {Command: []string{"sh", "-c", chain, chain, "40"}}}})
-			ref, uid := actor(t, c, nil)
-			_, err := resume(t.Context(), c, ref, uid)
-			must(t, err)
-			paths, err := s.Paths(ref)
-			must(t, err)
-			waitText(t, filepath.Join(paths.Volume, "leaf"), "ready\n")
-			s.mu.Lock()
-			inCgroup := s.actors[refID(ref)].proc.group != ""
-			s.mu.Unlock()
-			if inCgroup {
-				t.Skip("cgroup.freeze stops the whole tree at once; the slow freeze needs the process-group path")
-			}
-			started := time.Now()
-			_, err = suspend(t.Context(), c, ref, uid)
-			took := time.Since(started)
-			if !errors.Is(err, row.want) {
-				t.Fatalf("suspend after %s: got %v, want %v", took, err, row.want)
-			}
-			if row.want == nil && took < tooShort {
-				t.Fatalf("the chain froze in %s, faster than the %s that fails", took, tooShort)
-			}
-			if state := readActor(t, c, ref).GetStatus().GetState(); state != row.state {
-				t.Fatalf("suspend left %s, want %s", state, row.state)
-			}
-		})
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+
+	s.mu.Lock()
+	proc := s.actors[refID(ref)].proc
+	group, timeout := proc.group, proc.timeout
+	proc.group, proc.timeout = "", 0
+	s.mu.Unlock()
+	_, err = suspend(t.Context(), c, ref, uid)
+	s.mu.Lock()
+	proc.group, proc.timeout = group, timeout
+	s.mu.Unlock()
+
+	if !errors.Is(err, ErrFreezeTimeout) {
+		t.Fatalf("suspend with an expired process deadline: got %v, want %v", err, ErrFreezeTimeout)
+	}
+	if st := readActor(t, c, ref).GetStatus(); st.GetState() != suspending || len(st.GetSnapshots()) != 0 {
+		t.Fatalf("expired suspend left %s, want SUSPENDING without a snapshot", st)
+	}
+	retried, err := suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	if st := retried.GetActor().GetStatus(); st.GetState() != suspended || len(st.GetSnapshots()) != 1 {
+		t.Fatalf("retried suspend left %s, want SUSPENDED with one snapshot", st)
 	}
 }
 
@@ -714,6 +701,7 @@ func TestRevertWithoutWorker(t *testing.T) {
 		{"missing with completed upload", true, ErrNoWorkerOnNode, codes.OK},
 		{"unavailable with completed upload", true, status.Error(codes.Unavailable, "worker down"), codes.OK},
 		{"deadline with completed upload", true, status.Error(codes.DeadlineExceeded, "worker late"), codes.OK},
+		{"raw node deadline with completed upload", true, context.DeadlineExceeded, codes.OK},
 		{"unavailable with pending upload", false, status.Error(codes.Unavailable, "worker down"), codes.Unavailable},
 		{"permission denied with completed upload", true, status.Error(codes.PermissionDenied, "refused"), codes.PermissionDenied},
 	} {
