@@ -1106,6 +1106,6 @@ func buildSearchIndexUntilKilled(databaseURL, name string) int {
 		return 1
 	}
 	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[at]})
-	fmt.Fprintf(os.Stderr, "the build the parent kills answered %q, %v; want it killed while it waits\n", built, err)
+	fmt.Fprintf(os.Stderr, "the build the parent kills returned %+v, %v; want it killed while it waits\n", built, err)
 	return 1
 }
