@@ -1,10 +1,8 @@
 import { ASK_URGENCIES } from "../dispatch-tools-constants";
 import {
   ASK_BOUND_RULE,
-  ASK_IS_FOR_A_PERSON,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
-  ASK_WAITS_ON_THE_ASSIGNEE,
   type DispatchToolSpec,
   deleteCountArgument,
   RELEASE_ASK_OPTIONS,
@@ -19,40 +17,33 @@ export const dispatch_edit_ask = {
     options: RELEASE_ASK_OPTIONS,
   },
   description:
-    `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
-    "Edit an open question in place. Use it to correct or refine the same decision; retract the " +
-    "old ask and open a new one when the decision itself changes. " +
-    ASK_QUESTION_CONTRACT +
-    " " +
-    ASK_OPTIONS_CONTRACT +
-    " Previous text remains in the event log. Only the asking session can edit it; answered or " +
-    "resolved asks cannot be edited. An ask that lives as an `ask` block in a document is written " +
-    "in the document too, changing only the fields you name - pass urgency alone and the " +
-    "question's wording, formatting, links and comment anchors are untouched - so the edit " +
-    "writes a document version and closes a spec's design gate until that version is approved; " +
-    "text the block cannot carry back unchanged is refused, naming the field - an option label " +
-    'containing ": ", the separator between a label and its description, is one example.',
+    "Correct an open ask without changing the decision it asks for. Retract it and open a new ask if the decision changes. " +
+    "Edit your own ask, or use a credential with the person scope to edit another author's ask. " +
+    "Dispatch refuses edits to approval requests. Revise the document and use dispatch request-approval instead. " +
+    "Dispatch keeps earlier wording in history. For an ask block, it changes only the fields you supply. " +
+    "A change to an ask block, even to urgency alone, saves a new version. A changed spec needs approval. " +
+    "Dispatch refuses text an ask block cannot preserve and names the field.",
   arguments: (z) => ({
     ask: z
       .string()
       .describe(
-        "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
+        "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."
       ),
     question: z
       .string()
       .optional()
-      .describe(`${ASK_QUESTION_CONTRACT} Replaces the ask's question. ${ASK_BOUND_RULE}`),
+      .describe(`Replace the question. ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE}`),
     options: z
       .array(
         z.object({
           label: z.string().describe("Selectable option label."),
-          description: z.string().optional().describe("What this option costs."),
+          description: z.string().optional().describe("Consequence of choosing this option."),
         }),
         { max: 8 }
       )
       .optional()
       .describe(
-        `${ASK_OPTIONS_CONTRACT} Replaces the ask's options; up to 8 objects { label, description? }.`
+        `Replace the options with up to 8 options. ${ASK_OPTIONS_CONTRACT} For a document's ask block, use labels without ": ", even in JSON.`
       ),
     multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
     urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),

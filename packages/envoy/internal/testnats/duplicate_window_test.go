@@ -40,7 +40,12 @@ func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 	if err := js.DeleteStream(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	if err := testnats.RestoreStream(ctx, conn, stream, snap); err != nil {
+	members := make([]*natsgo.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		members[i] = testnats.Connect(t, server.URL())
+		t.Cleanup(members[i].Close)
+	}
+	if err := testnats.RestoreStream(ctx, conn, stream, snap, members...); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := conn.JetStream(testnats.MaxWait(t))
@@ -56,5 +61,8 @@ func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 	if fresh := store("fresh"); fresh.Duplicate || fresh.Sequence != held.Sequence+1 {
 		t.Fatalf("nats-server %s answered a new id after the restore with %d (duplicate %v), want it stored at %d",
 			conn.ConnectedServerVersion(), fresh.Sequence, fresh.Duplicate, held.Sequence+1)
+	}
+	if err := js.DeleteStream(ctx, stream); err != nil {
+		t.Fatalf("delete the fixture stream before stopping its cluster: %v", err)
 	}
 }

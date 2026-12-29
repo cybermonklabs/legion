@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
+func (c *endCase) deliver(notice record.Notice, publisher notify.Roles) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
 	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
@@ -126,7 +127,7 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 
 func (c *endCase) rehold() {
 	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
+	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), key: record.OutboxKey(1), architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
 		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
@@ -139,7 +140,7 @@ func (c *endCase) rehold() {
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
-	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
+	endsAt := func(publisher notify.Roles) func(c *endCase) time.Time {
 		return func(c *endCase) time.Time {
 			c.deliver(ownerStepOf("default", 1, 0), publisher)
 			return c.at
@@ -298,7 +299,7 @@ func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
 
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+	c := newEndCase(t, endAtChild, supervise.StateQueued, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	superviseRoot := func(sup *supervisor) {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
@@ -334,34 +335,14 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
 		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
 	}
-	if rows := outboxRows(t, c.pool); rows != 0 {
-		t.Fatalf("%d rows are left after the publish, want none", rows)
-	}
-}
-
-func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	since := base.Add(-5 * time.Minute)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, stepped: since, started: since})
-	r.releaseWith(10 * time.Minute)
-	r.fire(base.Add(10 * time.Minute))
-	if told, wakes := r.told(); told != 0 || wakes != 0 {
-		t.Fatalf("the fire before the silence bound queued %d owner-steps and %d wakes, want none", told, wakes)
-	}
-	again := r.backstops()
-	if len(again) != 1 {
-		t.Fatalf("after the fire the owner has the open backstops %v, want the one armed again", again)
-	}
-	bound := since.Add(ownerBound)
-	for _, due := range again {
-		if !due.Equal(bound) {
-			t.Fatalf("the backstop is armed again for %s, want the end of the silence bound %s", due, bound)
+	for _, sent := range published {
+		got := sent.payload.(record.Notice).Reason
+		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
+			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
 		}
 	}
-	r.fire(bound.Add(time.Minute))
-	if told, wakes := r.told(); told != 1 || wakes != 1 {
-		t.Fatalf("the fire past the silence bound queued %d owner-steps and %d wakes, want one of each", told, wakes)
+	if rows := outboxRows(t, c.pool); rows != 0 {
+		t.Fatalf("%d rows are left after the publish, want none", rows)
 	}
 }
 
@@ -396,7 +377,7 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
 	}
 	r.st = outboxTreeStore(t, r.pool, root.Key)
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "ses-child")
 	return r
 }
 

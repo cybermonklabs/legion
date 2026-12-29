@@ -114,7 +114,7 @@ func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runti
 	}
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
-		runs: func(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }}
+		runs: gatewayClassLaneOnly}
 	running, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	w.gatewayClassLane.Store(runner)
@@ -269,17 +269,6 @@ func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
 	id := "owners-acceptance-repair:" + w.dispatchProject
 	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
 		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
-	}
-	return nil
-}
-
-func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
-	result, err := intake.ApplyFact(ctx, w.pool, "daemon", "cutover-merger-repair:"+w.dispatchProject, intake.CutoverMergerRepair{}, w.handlers...)
-	if err != nil {
-		return fmt.Errorf("apply the cutover merger repair of %s: %w", w.dispatchProject, err)
-	}
-	if result.Duplicate {
-		w.log.Info("cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot", "count", 0, "issues", []string{})
 	}
 	return nil
 }

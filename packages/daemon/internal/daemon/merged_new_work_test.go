@@ -35,7 +35,7 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 		"surface": "cli", "run": "go test ./internal/widgets/", "observed": "The widgets passed at the merge.",
 		"negative_control": "The widget test failed with a broken widget.",
 	}, nil)
-	client := newMNWCountedDispatch(d.server.base, d.server.token)
+	client := newMNWCountedDispatch(t, d.server.base)
 	r := newMNWRig(t, client, d.github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
 	gates := r.gates(mnwChild)
@@ -146,7 +146,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatch(t)
-	client := newMNWCountedDispatch(d.server.base, d.server.token)
+	client := newMNWCountedDispatch(t, d.server.base)
 	github := newMergeReadGitHub(t)
 	r := newMNWRig(t, client, github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
@@ -334,8 +334,8 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	rt.FailCleanupTree(errors.New("the runtime's release of the tree failed for now"))
 	r.apply("outbox", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	r.runAll()
-	if state := machine.Claim().State; state != supervise.StateRetired {
-		t.Fatalf("the architect after its tree's close = %s, want retired", state)
+	if state := machine.Claim().State; state != supervise.StateQueued {
+		t.Fatalf("the architect after its tree's close = %s, want queued, its session ended", state)
 	}
 	reserved("after the close whose release failed")
 	before := launches()

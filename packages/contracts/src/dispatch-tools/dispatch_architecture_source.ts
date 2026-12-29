@@ -5,10 +5,9 @@ export const dispatch_architecture_source = {
   order: 5300,
   example: { action: "list", project: "CORE" },
   description:
-    "List a project's architecture sources, repositories whose .dispatch/architecture/ files " +
-    "make its component model. Each line names the branch, last imported commit, component " +
-    "count and last error. Use dispatch config set or unset architecture-sources/<owner>/<repo> " +
-    "to change sources.",
+    "List repositories whose .dispatch/architecture/ files define project components. Each repository has one source. " +
+    "The list gives each owner/repo@branch, its last imported commit, component count and last error. " +
+    "Use dispatch config set or unset architecture-sources/<owner>/<repo> to change sources.",
   arguments: (z) => ({
     action: z.enum(["list"]).describe("list the sources."),
     project: z.string().describe("Project key whose architecture sources to list, such as CORE."),

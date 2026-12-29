@@ -155,6 +155,7 @@ type binaryRun struct {
 	tools             tools
 	state             stateRecord
 	cover             launcher.RoleCover
+	roleFlags         map[string]bool
 	tmp               string
 	known             map[int]bool
 	own               nsID
@@ -195,6 +196,10 @@ func runBinary(work, name, legion, source string, fixed bool) binaryRecord {
 		record.Version = fmt.Sprintf("unread: %v: %s", err, record.Version)
 	}
 	logf("binary %s: legion version: %s", name, record.Version)
+	roleFlags, err := roleInitFlagsOf(legion)
+	if err != nil {
+		return fail(err)
+	}
 	ownFile, err := os.Open("/proc/self/ns/user")
 	if err != nil {
 		return fail(fmt.Errorf("hold the container's user namespace: %w", err))
@@ -220,7 +225,7 @@ func runBinary(work, name, legion, source string, fixed bool) binaryRecord {
 		return fail(fmt.Errorf("lay out role-init's cover: %w", err))
 	}
 	b := &binaryRun{
-		dir: dir, legion: legion, self: self, tools: t, state: state, cover: cover,
+		dir: dir, legion: legion, self: self, tools: t, state: state, cover: cover, roleFlags: roleFlags,
 		tmp: filepath.Join(dir, "tmp"), known: ownPIDs(), own: own,
 		inspect: inspectEnv(harnessEnv(t.path(), filepath.Join(scenario, "home"))),
 	}
@@ -261,6 +266,10 @@ func (b *binaryRun) launch(n int, kind launchKind) launchRecord {
 		return fail("write role-init's argv: %v", err)
 	}
 	argv[0] = b.legion
+	argv, left := roleInitArgvFor(argv, b.roleFlags)
+	if len(left) > 0 {
+		logf("launch %d: %s's role-init parses no --%s: left out of its argv", n, b.legion, strings.Join(left, ", --"))
+	}
 	record.Argv = argv
 	record.Env = []string{
 		"LEGION_WORKSPACE=" + b.state.ReviewClone,

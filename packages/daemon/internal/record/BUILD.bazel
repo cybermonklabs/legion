@@ -50,6 +50,7 @@ go_library(
         "merge_reads.go",
         "merger_completion.go",
         "news_holders.go",
+        "notice_acceptance.go",
         "observed.go",
         "outbox.go",
         "outbox_agent_message.go",
@@ -100,6 +101,7 @@ go_library(
         "run_entries.go",
         "run_retro.go",
         "run_waits.go",
+        "send_fault.go",
         "settled_heads.go",
         "slot_binding.go",
         "slot_rule.go",
@@ -156,6 +158,7 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
@@ -206,6 +209,7 @@ go_test(
         "closed_child_backlog_test.go",
         "closed_root_child_move_test.go",
         "controller_notice_class_test.go",
+        "controller_provider_notice_test.go",
         "counter_generation_test.go",
         "defects_test.go",
         "design_news_store_test.go",
@@ -233,6 +237,8 @@ go_test(
         "holder_lifetime_test.go",
         "holder_state_test.go",
         "hook_prompt_pairs_test.go",
+        "in_flight_display_test.go",
+        "in_flight_hold_test.go",
         "intake_failures_test.go",
         "intake_held_review_test.go",
         "intake_notice_test.go",
@@ -254,6 +260,8 @@ go_test(
         "mirror_parent_test.go",
         "news_holders_test.go",
         "next_change_start_head_test.go",
+        "notice_acceptance_test.go",
+        "notice_round_trip_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
@@ -371,10 +379,12 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "x86_64",
     ],  # keep
@@ -406,6 +416,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -423,8 +434,8 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
-    data = [],
-    package_test_files = False,
+    deadline = 300,
+    shared = True,
 )
 
 # keep
@@ -436,7 +447,7 @@ go_test_part(
         anchored(FENCE_READ_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
-    data = [],
-    package_test_files = False,
+    deadline = 300,
     services = ["postgres"],
+    shared = True,
 )

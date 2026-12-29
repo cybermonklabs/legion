@@ -17,5 +17,5 @@
     "tools/uncomment/scan.test.ts"
   ],
   "patches": ["diffs/preserve-split-markers.diff", "diffs/wire-catalogue.diff"],
-  "patches_base": "d6936e9f8f1c69b0ce8f7b7408dfd3f4fdac016b"
+  "patches_base": "8b3b952e3403bdb742bc9c7030ebc3c7394497ec"
 }

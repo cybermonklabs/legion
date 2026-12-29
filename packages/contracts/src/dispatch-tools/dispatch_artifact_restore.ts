@@ -10,10 +10,8 @@ export const dispatch_artifact_restore = {
   order: 4000,
   example: { issue: "DSP-1", artifact: "design.md" },
   description:
-    "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
-    "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
-    "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
-    "its events, comments, asks, reviews, check results and links still read as for a live document. " +
+    "Dispatch does not restore documents. This command returns RESTORE_NOT_AVAILABLE for a document and writes nothing. " +
+    "Reading or writing a document marked deleted returns ARTIFACT_DELETED and names who deleted it and when. Its events, comments, asks, reviews, check results and links remain readable. " +
     OWNER_REFERENCE,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE).optional(),

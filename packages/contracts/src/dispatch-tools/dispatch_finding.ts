@@ -15,16 +15,12 @@ export const dispatch_finding = {
     text: "The cache doubles the write path's cost.",
   },
   description:
-    "Add one finding to a lens invoked with dispatch lens: one block of the lens's finding, " +
-    "after every finding it holds, at an address of its own, dispatch://lens/<uuid>#b-<id>. " +
-    "lens is the lens's dispatch://lens/<uuid> address; a lens outside the issue, or one you " +
-    "may not see, is 404 NOT_FOUND, a gone lens is 409 NODE_GONE, naming it, and a node that " +
-    "is no lens is 400 INVALID_POINTER. For a document block supplied as lens, this rule takes precedence: " +
-    `${BLOCK_INDEX_OWED_RULE}. With no visibility the finding is for whoever its ` +
-    "lens is for, and project under a lens kept for its author is refused with 400 " +
-    "VISIBILITY_WIDER_THAN_PARENT, naming the finding and the lens. A pre-mortem's " +
-    "findings are its risks: write each with dispatch risk. The result names the finding's " +
-    `address. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+    "Append a finding to a lens on this issue. " +
+    "A pre-mortem can have findings. To record a failure with its warning and prevention, use dispatch risk. " +
+    "Omit --visibility to inherit the lens's visibility. A finding cannot be more visible than its lens. " +
+    "For a missing or hidden lens, check its address and your access. For a gone lens, use a current lens. " +
+    "The response gives the finding's address, dispatch://lens/<uuid>#b-<id>. " +
+    `\n\nCheck the block address rule before checking the type of --lens: ${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     lens: z

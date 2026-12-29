@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
+func TestTheStateReadsOverClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
 	ctx := context.Background()
@@ -25,6 +25,7 @@ func TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
 	_, err := r.claims.Pool().Exec(ctx, `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
  ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0, null),
+ ('LEGION-99005', 'LEGION-99001', 'LEGION', 'closed child', 'done', 0, 'done', '99005', 0, null),
  ('LEGION-99002', 'LEGION-99002', 'LEGION', 'lingering', 'done', 0, 'done', '99002', 0, $1),
  ('LEGION-99003', 'LEGION-99003', 'LEGION', 'ended', 'done', 0, 'done', '99003', 0, $2),
  ('LEGION-99004', 'LEGION-99004', 'LEGION', 'boundary', 'done', 0, 'done', '99004', 0, $3)`, now.Add(time.Hour), now.Add(-time.Second), now)
@@ -32,55 +33,71 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 		t.Fatal(err)
 	}
 	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
- ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99001', 'tester', 0, '', '', 'retired', 'the recorded failure', 'died', 0, 0, 0, 0),
- ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0)`)
+ ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99005', 'tester', 0, '', '', 'queued', 'the recorded failure', 'died', 0, 0, 0, 0),
+ ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0),
+ ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0),
+ ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, read := range map[string]func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error){"state": r.src.State, "observed": r.src.ObservedState} {
-		t.Run(name, func(t *testing.T) {
+	var over int
+	if err := r.claims.Pool().QueryRow(ctx, `select count(*) from claims where token like 'shown-%' and over`).Scan(&over); err != nil || over != 4 {
+		t.Fatalf("%d of the four claims are over (%v), want each: the fixture stands for over claims", over, err)
+	}
+	for _, tc := range []struct {
+		name          string
+		read          func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error)
+		answersClaims bool
+	}{
+		{name: "state", read: r.src.State, answersClaims: true},
+		{name: "observed", read: func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+			observed, err := r.src.ObservedState(ctx, tx)
+			return observed, nil, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var claims []supervise.Claim
 			var view api.State
 			err := store.TransactWith(ctx, r.claims.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				view, claims, err = read(ctx, tx)
+				view, claims, err = tc.read(ctx, tx)
 				return err
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := make(map[claim.Token]supervise.Claim, len(claims))
-			for _, c := range claims {
-				got[c.Token] = c
-			}
-			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
-				if _, ok := got[token]; !ok {
-					t.Errorf("missing %s", token)
+			if tc.answersClaims {
+				got := make(map[claim.Token]supervise.Claim, len(claims))
+				for _, c := range claims {
+					got[c.Token] = c
+				}
+				for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+					if _, ok := got[token]; !ok {
+						t.Errorf("missing %s", token)
+					}
+				}
+				if got["shown-open"].Failure != "the recorded failure" {
+					t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
+				}
+				for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+					if _, ok := got[token]; ok {
+						t.Errorf("included %s after its linger ended", token)
+					}
 				}
 			}
-			if got["shown-open"].Failure != "the recorded failure" {
-				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
-			}
-			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
-				if _, ok := got[token]; ok {
-					t.Errorf("included %s after its linger ended", token)
-				}
-			}
-			for _, issue := range []string{"LEGION-99001", "LEGION-99002"} {
+			for _, issue := range []string{"LEGION-99005", "LEGION-99002"} {
 				worker, ok := view.Issues[issue].Workers[claim.RoleTester]
-				if !ok || worker.Claim.State != "retired" {
-					t.Errorf("%s view omits its retired tester: %+v", issue, worker)
+				if !ok || worker.Claim.State != string(api.ClaimWordOf(supervise.StateQueued)) {
+					t.Errorf("%s view omits its over tester: %+v", issue, worker)
 				}
 			}
-			open := view.Issues["LEGION-99001"].Workers[claim.RoleTester].Claim.Failure
+			open := view.Issues["LEGION-99005"].Workers[claim.RoleTester].Claim.Failure
 			if open == nil || open.Detail != "the recorded failure" {
 				t.Errorf("open tree's projected failure = %+v", open)
 			}
 			for _, issue := range []string{"LEGION-99003", "LEGION-99004"} {
 				if _, ok := view.Issues[issue].Workers[claim.RoleTester]; ok {
-					t.Errorf("%s view includes its ended retired tester", issue)
+					t.Errorf("%s view includes its ended tree's over tester", issue)
 				}
 			}
 		})

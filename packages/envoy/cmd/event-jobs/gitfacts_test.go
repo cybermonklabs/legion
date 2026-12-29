@@ -5,17 +5,23 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -837,52 +843,68 @@ func TestGitFactsFirstApprovalReadsTheBackfilledOneUntilItIsDismissed(t *testing
 	}
 }
 
-func TestGitFactsPairsTheOpenPullRequestsOfATreeRoot(t *testing.T) {
+func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	t.Parallel()
-	t.Run("PairsUnderOneRoot", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.rootsAvailable = true
-		h.store.roots = []pullRoot{{survivalRepo, 1, "EXAMPLE-1"}, {survivalRepo, 2, "EXAMPLE-1"}, {survivalRepo, 3, "EXAMPLE-1"},
-			{"example-org/other", 4, "EXAMPLE-1"}}
-		stamp := h.run(3)
-		want := []gitPairConflictRow{
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 1, PRB: 2, Files: []string{}, OpenPRs: 3},
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 1, PRB: 3, Files: []string{}, OpenPRs: 3},
-			{Repo: survivalRepo, Root: "EXAMPLE-1", RunAt: stamp, PRA: 2, PRB: 3, Conflicted: 1, Files: []string{"shared.txt"}, OpenPRs: 3},
+	h := buildFactsHistory(t)
+	if !h.remote.handMergeTree(h.p2, h.m3) {
+		t.Fatal("control: #2 and #3 do not conflict by hand, so a pair test would find nothing")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "it's")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls, wrapper := filepath.Join(dir, "git-calls"), filepath.Join(dir, "git")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(calls) + "\nexec " + shellQuote(real) + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.git = wrapper
+	stamp := h.run(3)
+
+	heads := map[string]bool{}
+	for _, row := range h.store.runsAt(stamp) {
+		heads[row.HeadSHA] = true
+	}
+	if len(heads) != 3 || !heads[h.p2] || !heads[h.m3] {
+		t.Fatalf("the run recorded the heads %v, want #1's, #2's and #3's", heads)
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergeTrees := 0
+	for line := range strings.Lines(string(logged)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "merge-tree" {
+			continue
 		}
-		if !reflect.DeepEqual(h.store.pairs, want) {
-			t.Fatalf("git_pair_conflicts = %+v, want %+v", h.store.pairs, want)
+		mergeTrees++
+		if a, b := fields[len(fields)-2], fields[len(fields)-1]; heads[a] && heads[b] {
+			t.Errorf("the scheduled run ran git merge-tree on %s and %s, two pull requests' heads", a, b)
 		}
-		if !h.remote.handMergeTree(h.p2, h.m3) || h.remote.handMergeTree(h.m1, h.p2) {
-			t.Fatal("control: #2 and #3 do not conflict by hand, or #1 and #2 do")
-		}
-	})
-	t.Run("ATreeOverTheLimitReadsUnknown", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.rootsAvailable = true
-		h.pairLimit = 2
-		for n := 100; n <= 100+h.pairLimit; n++ {
-			h.remote.pull(n, h.p1)
-			h.github.addPull(n, factsAt(0.9), "open")
-			h.store.roots = append(h.store.roots, pullRoot{survivalRepo, uint64(n), "EXAMPLE-2"})
-		}
-		stamp := h.run(3)
-		want := []gitPairConflictRow{{Repo: survivalRepo, Root: "EXAMPLE-2", RunAt: stamp, Files: []string{}, OpenPRs: uint32(h.pairLimit + 1)}}
-		if !reflect.DeepEqual(h.store.pairs, want) {
-			t.Fatalf("git_pair_conflicts = %+v, want one row over the limit", h.store.pairs)
-		}
-	})
-	t.Run("NoTreeWritesNoPairs", func(t *testing.T) {
-		t.Parallel()
-		h := buildFactsHistory(t)
-		h.store.roots = []pullRoot{{survivalRepo, 2, "EXAMPLE-1"}, {survivalRepo, 3, "EXAMPLE-1"}}
-		h.run(3)
-		if len(h.store.pairs) != 0 || len(h.store.runs) != 1 || h.store.runs[0].OK != 1 {
-			t.Fatalf("with no tree: pairs %+v, runs %+v; want no pair and an ok run", h.store.pairs, h.store.runs)
-		}
-	})
+	}
+	if mergeTrees == 0 {
+		t.Fatal("control: the log holds no git merge-tree call, so it would not show a pair test either")
+	}
+
+	conflicts := h.store.conflictsAt(stamp)
+	if len(conflicts) != 3 || conflicts[2].Conflicted != 1 || conflicts[1].Conflicted != 0 || conflicts[3].Conflicted != 0 {
+		t.Errorf("git_conflicts of the run = %+v, want a row for each open pull request and only #2 conflicting with the base", conflicts)
+	}
+	if len(h.store.mergeRows) == 0 {
+		t.Error("the run wrote no git_merges row: the other facts did not advance")
+	}
+	if len(h.store.runs) != 1 || h.store.runs[0].OK != 1 || h.store.runs[0].RunAt != stamp {
+		t.Fatalf("git_runs = %+v, want one ok run at %s", h.store.runs, stamp)
+	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
@@ -980,14 +1002,128 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
 		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
 	}
-	now := time.Now()
-	for _, header := range []http.Header{
-		{"Retry-After": {"7200"}},
-		{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)}},
+}
+
+func TestRateLimitWaitReadsGitHubsAnswer(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	in := func(d time.Duration) string { return strconv.FormatInt(now.Add(d).Unix(), 10) }
+	const secondary = `{"message":"You have exceeded a secondary rate limit.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`
+	const primary = `{"message":"API rate limit exceeded"}`
+	const refused = `{"message":"Resource not accessible by integration"}`
+	for _, row := range []struct {
+		name    string
+		status  int
+		header  http.Header
+		body    string
+		wait    time.Duration
+		limited bool
+	}{
+		{"a primary limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit answered 429", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit whose reset is past", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(-time.Minute)}}, primary, time.Second, true},
+		{"a primary limit three hours out", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(3 * time.Hour)}}, primary, maxRateLimitWait, true},
+		{"a primary limit with no reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, 0, false},
+		{"a secondary limit's Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"30"}}, secondary, 30 * time.Second, true},
+		{"a secondary limit's reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(2 * time.Minute)}}, secondary, 121 * time.Second, true},
+		{"a secondary limit naming no wait", http.StatusForbidden, http.Header{}, secondary, 0, false},
+		{"a 429 with Retry-After and a body of text", http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}, "You have exceeded a secondary rate limit", 7 * time.Second, true},
+		{"a Retry-After of two hours", http.StatusTooManyRequests, http.Header{"Retry-After": {"7200"}}, "", maxRateLimitWait, true},
+		{"a Retry-After past any duration", http.StatusTooManyRequests, http.Header{"Retry-After": {"10000000000"}}, "", maxRateLimitWait, true},
+		{"a primary limit whose reset is past any duration", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1000000000000"}}, primary, maxRateLimitWait, true},
+		{"a 403 naming no limit", http.StatusForbidden, http.Header{}, refused, 0, false},
+		{"a 403 with requests left", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(time.Minute)}}, refused, 0, false},
+		{"a 503 with Retry-After", http.StatusServiceUnavailable, http.Header{"Retry-After": {"7"}}, "", 0, false},
 	} {
-		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxReserveWait {
-			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxReserveWait)
+		request := httptest.NewRequest(http.MethodGet, "/repos/"+survivalRepo+"/pulls", nil)
+		err := github.CheckResponse(&http.Response{StatusCode: row.status, Header: row.header, Body: io.NopCloser(strings.NewReader(row.body)), Request: request})
+		if wait, limited := rateLimitWait(err, now); wait != row.wait || limited != row.limited {
+			t.Errorf("%s: rateLimitWait(%v) = %v, %t; want %v, %t", row.name, err, wait, limited, row.wait, row.limited)
 		}
+	}
+	if wait, limited := rateLimitWait(context.DeadlineExceeded, now); limited {
+		t.Errorf("control: a failure with no answer waits %v", wait)
+	}
+}
+
+func TestGitHubClientStopsWaitingAtItsCaps(t *testing.T) {
+	t.Parallel()
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "You have exceeded a secondary rate limit", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	var waits []time.Duration
+	client.reserve.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	for read := 1; read <= 2; read++ {
+		_, err := client.openPulls(t.Context(), survivalRepo)
+		if err == nil || !strings.Contains(err.Error(), "still rate limited after 3 waits") || sends.Load() != int32(4*read) || len(waits) != 3*read {
+			t.Fatalf("read %d = %v after %d sends and the waits %v; want a failure at its fourth send, after its third wait of an hour", read, err, sends.Load(), waits)
+		}
+	}
+	_, err := client.pullRequest(t.Context(), survivalRepo, 1)
+	if err == nil || !strings.Contains(err.Error(), "cap of 6h0m0s") || sends.Load() != 9 || len(waits) != 6 {
+		t.Fatalf("the read after six hours of waits = %v after %d sends and the waits %v; want a failure at its first refusal, with no wait", err, sends.Load(), waits)
+	}
+	for _, wait := range waits {
+		if wait != time.Hour {
+			t.Fatalf("the waits %v, want an hour each, Retry-After's", waits)
+		}
+	}
+}
+
+func TestGitHubClientReadsEveryPageOfAList(t *testing.T) {
+	t.Parallel()
+	list := "/repos/" + survivalRepo + "/pulls"
+	var mu sync.Mutex
+	var reads []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("page"))
+		page = max(1, page)
+		if page < 3 {
+			query.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, server.URL, r.URL.Path, query.Encode()))
+		}
+		if strings.HasSuffix(r.URL.Path, "/reviews") {
+			fmt.Fprintf(w, `[{"id":%d,"state":"APPROVED"}]`, page)
+			return
+		}
+		fmt.Fprintf(w, `[{"number":%d,"state":"open","created_at":%q}]`, page, factsAt(-float64(page)).Format(time.RFC3339))
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	open, err := client.openPulls(t.Context(), survivalRepo)
+	if err != nil || len(open) != 3 || open[0].Number != 1 || open[2].Number != 3 {
+		t.Fatalf("openPulls = %+v, %v; want #1, #2 and #3, one from each page", open, err)
+	}
+	reviews, err := client.pullReviews(t.Context(), survivalRepo, 7)
+	if err != nil || len(reviews) != 3 || reviews[0].ID != 1 || reviews[2].ID != 3 {
+		t.Fatalf("pullReviews = %+v, %v; want reviews 1, 2 and 3, one from each page", reviews, err)
+	}
+	since, err := client.pullsCreatedSince(t.Context(), survivalRepo, factsAt(-1.5))
+	if err != nil || len(since) != 1 || since[0].Number != 1 {
+		t.Fatalf("pullsCreatedSince = %+v, %v; want #1 alone, from the first page", since, err)
+	}
+	want := []string{
+		list + "?per_page=100&state=open", list + "?page=2&per_page=100&state=open", list + "?page=3&per_page=100&state=open",
+		list + "/7/reviews?per_page=100", list + "/7/reviews?page=2&per_page=100", list + "/7/reviews?page=3&per_page=100",
+		list + "?direction=desc&per_page=100&sort=created&state=all", list + "?direction=desc&page=2&per_page=100&sort=created&state=all",
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(reads, want) {
+		t.Fatalf("GitHub read %q, want %q: the list of creations stops at the page that reaches back past since", reads, want)
 	}
 }
 
@@ -1075,8 +1211,6 @@ func TestGitFactsReadsPathsWithQuotesBackslashesTabsAndNewlinesExactly(t *testin
 	x.github.addPull(5, factsAt(0.4), "open")
 	x.github.addPull(6, factsAt(0.45), "open")
 	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.55))}
-	x.store.rootsAvailable = true
-	x.store.roots = []pullRoot{{survivalRepo, 5, "EXAMPLE-1"}, {survivalRepo, 6, "EXAMPLE-1"}}
 	if names := r.git(r.work, nil, "diff", "--name-only", h0, h1); !strings.Contains(names, `\t`) {
 		t.Fatalf("control: git quotes none of the odd names: %q", names)
 	}
@@ -1090,9 +1224,6 @@ func TestGitFactsReadsPathsWithQuotesBackslashesTabsAndNewlinesExactly(t *testin
 	}
 	if got := x.store.conflictsAt(stamp)[5]; got.Conflicted != 1 || !slices.Equal(got.Files, files) {
 		t.Errorf("#5's conflict row = %#v, want it conflicted on %q", got, files)
-	}
-	if len(x.store.pairs) != 1 || x.store.pairs[0].Conflicted != 1 || !slices.Equal(x.store.pairs[0].Files, files) {
-		t.Errorf("git_pair_conflicts = %#v, want #5 and #6 conflicted on %q", x.store.pairs, files)
 	}
 	if got, ok := x.store.fixRow(stamp, 51); !ok || got.LineCountKind != exactLines || got.Documents != 4 || got.Tests != 1 || got.Comments+got.Production != 0 {
 		t.Errorf("the fix after review 51 = %+v, %v; want exactly 4 document lines and 1 test line", got, ok)
@@ -1135,6 +1266,9 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 		{lacks: []string{"git_merges.second_parent_on_base"}, want: []string{"events.git_merges has no column second_parent_on_base, which the job writes"}},
 		{lacks: []string{"github_pull_items"}, want: []string{"no events.github_pull_items"}},
 		{lacks: []string{"git_pr_runs.state_at"}, want: []string{"events.git_pr_runs has no column state_at, which the job writes"}},
+		{lacks: []string{"git_merge_proofs"}, want: []string{"no events.git_merge_proofs"}},
+		{lacks: []string{"github_pull_items.merged_at", "github_pull_items.repository_id"},
+			want: []string{"events.github_pull_items has no column merged_at, which the job reads", "events.github_pull_items has no column repository_id, which the job reads"}},
 		{lacks: []string{"review_app_list.kind", "git_runs"}, want: []string{"events.review_app_list has no column kind", "no events.git_runs"}},
 	} {
 		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {

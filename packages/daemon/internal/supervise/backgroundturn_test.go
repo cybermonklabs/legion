@@ -189,7 +189,7 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 			Outcome: runtime.OutcomeAgentBusy})
 
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		h.wantCalls("Resume", 0)
 		if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after busy result %d the task is %+v, want it waiting unread and unconfirmed", sent, p)
@@ -214,7 +214,7 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsNotStopped(t *testing.T) {
@@ -229,7 +229,7 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsNotStopped(t *testin
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false,
 			Error: "No API key found for provider anthropic", Outcome: runtime.OutcomeNoTurnRun})
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		h.observe(runtime.Alive)
 	}
 

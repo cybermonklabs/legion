@@ -7,39 +7,17 @@ export const dispatch_issues = {
   order: 4800,
   example: { project: "PROJ", limit: 250, offset: 250 },
   description:
-    "List a project's issues for a roadmap or backlog pass, or, with no project, every project's issues in the one board order (rank, then creation time, then key), each line naming its project. Each issue carries " +
-    "its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and " +
-    "its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has " +
-    "any), and route with whether it reaches anyone (a row's text names a route only when no live " +
-    "session holds it: nobody does, its holder is unresponsive, or that is unknown; `details` carry " +
-    "every route), " +
-    "so you can see backlog shape without opening every issue. Optionally filter by status, parent, " +
-    "label, priority, route status, or how recently it changed; priority takes one or more of 0-3 " +
-    "(P0-P3) and null for an issue that resolves no priority, so an owner's P0/P1 audit is " +
-    "priority [0, 1]. The priority a row prints and the filter matches is the one the issue " +
-    "resolves to: its own, else that of the nearest issue above it that has one, so a child with " +
-    "no priority of its own under a P0 issue is listed under 0 and its row reads P0 (from <KEY>), " +
-    "naming the issue it comes from. " +
-    'route_status "no_holder" lists every open issue whose route names a role nobody holds or a ' +
-    "session that is not running, as of the server's copy of the listener's session list, at " +
-    "most 5 s old, whatever its priority. A restarting " +
-    "session is absent for minutes, so an issue is unowned only when a read ten minutes later agrees. " +
-    "Do not use it to search by keyword or phrase; dispatch search remains the keyword surface. " +
-    "Dispatch pages the list: limit sets the page size (default " +
-    `${DEFAULT_ISSUE_PAGE_LIMIT}, max ${MAX_ISSUE_PAGE_LIMIT}) and offset selects where it starts ` +
-    "(default 0), and the answer names how many issues match, so repeat with the next offset to " +
-    "walk every matching issue. A walk is exact only while the list does not change: an issue " +
-    "that enters or leaves what the filters match, or whose status or rank changes, between two " +
-    "pages shifts rows across a page boundary, so one issue can come back twice and another never. " +
-    "all takes the whole filtered list in one read instead, for a caller that must not miss or " +
-    "repeat a row while other writers change the list, and especially for one whose own writes " +
-    "move issues out of what it filtered on. json prints the listing as one JSON object, for a " +
-    "program such as jq to read.",
+    "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. " +
+    "Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. " +
+    "Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. " +
+    "Use dispatch search to find issues by keyword or phrase. " +
+    "For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. " +
+    "Use --all when you need every matching issue in one read.",
   arguments: (z) => ({
     project: z
       .string()
       .describe(
-        "Project key to list issues from. Without it the list holds every project's issues in the one board order across projects, a page at a time with limit and offset, so you can read an issue's neighbours of any project before you move it between them with dispatch issue-update."
+        "Project key. Omit it to find board neighbors across projects before moving an issue with dispatch issue-update."
       )
       .optional(),
     status: z.enum(ISSUE_STATUSES).describe("Optional lifecycle status filter.").optional(),
@@ -48,24 +26,21 @@ export const dispatch_issues = {
     priority: z
       .array(z.number({ int: true, min: 0, max: 3 }).nullable(), { min: 1, max: 5 })
       .describe(
-        "Optional priority filter: one or more of 0 (P0, highest) through 3 (P3, lowest), and null " +
-          "for an issue that resolves no priority; an issue matching any listed value is returned. " +
-          "A value matches the priority an issue resolves to: its own, else that of the nearest " +
-          "issue above it that has one."
+        "Match any listed resolved priority, from 0 (P0, highest) to 3 (P3, lowest). " +
+          "If the issue has no priority of its own, Dispatch uses the nearest ancestor that has one. Use null only for issues with no resolved priority."
       )
       .optional(),
     updated_since: z
       .string()
-      .describe("Optional RFC3339 timestamp; only issues updated at or after it.")
+      .describe("List issues updated at or after this RFC3339 timestamp.")
       .optional(),
     route_status: z
       .enum(ISSUE_ROUTE_STATUSES)
       .describe(
-        "Optional: only open issues whose route is in this state. live: a running session holds " +
-          "the role or is the routed session. holder_unresponsive: that session has missed its " +
-          "heartbeats without ending, so the route still reaches it and its messages wait. " +
-          "no_holder: nobody running holds the role, or the session is gone, right now. " +
-          "unknown: the Envoy listener did not answer."
+        "List open issues with this route status. live means a running session holds the route. " +
+          "holder_unresponsive means the holder missed heartbeats and messages wait for it. " +
+          "no_holder means the role has no holder or the routed session is gone. unknown means Envoy did not answer. " +
+          "The session list can be up to five seconds old. Check again after ten minutes before treating a missing holder as gone."
       )
       .optional(),
     limit: z
@@ -79,17 +54,13 @@ export const dispatch_issues = {
     all: z
       .boolean()
       .describe(
-        "Take every matching issue in one unpaged read, so no row is missed or repeated while " +
-          "the list changes. Refused with limit or offset."
+        "Read all matching issues at once. Dispatch refuses --limit or --offset with this flag."
       )
       .optional(),
     json: z
       .boolean()
       .describe(
-        "Print the listing as one JSON object and nothing else: {issues, total, offset, limit}, " +
-          "each issue with its status, its own priority, the priority it resolves to and the " +
-          "issue that comes from (priority, resolved_priority, priority_from), parent and labels. " +
-          "The dispatch command prints it whole, also on a host that cuts long output."
+        "Print one complete JSON object: {issues, total, offset, limit}. Each row includes priority, resolved_priority and priority_from."
       )
       .optional(),
   }),

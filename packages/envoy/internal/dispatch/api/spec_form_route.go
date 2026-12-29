@@ -13,9 +13,6 @@ type specFormQuery struct {
 }
 
 func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool := s.deps.Store.Pool
 	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {

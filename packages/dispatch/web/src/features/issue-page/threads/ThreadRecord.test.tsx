@@ -972,7 +972,7 @@ describe("the boxes and the send (R9, R11)", () => {
   for (const host of ["comment reply", "settled ask reply", "comment editor"] as const) {
     const editing = host === "comment editor";
     const name = editing ? "Edit comment" : "Reply";
-    test(`${name} hands the focus on once its write lands`, async () => {
+    test(`${name} in the ${host} hands the focus on once its write lands`, async () => {
       const window = stubWindow(1440);
       const stopFocusFixup = emulateChromiumFocusFixup();
       answerThreads();

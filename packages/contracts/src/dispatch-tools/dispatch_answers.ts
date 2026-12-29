@@ -5,19 +5,14 @@ export const dispatch_answers = {
   order: 5600,
   example: {},
   description:
-    "List every answer and comment a person wrote to this session in the last 72 hours, newest first, each in full: " +
-    "answers to its asks, replies on its asks and in its comment threads, comments on its documents and on issues routed to it, " +
-    "mentions of it, messages to it and replies to its messages. Each item names its time, its writer, what it is, its " +
-    "dispatch:// reference and its issue or document, an answer's question and choices, and the words, never cut. " +
-    "Run it when the list of people's answers on a model request says it left older items out. " +
-    "dispatch unfollow --comment <id> leaves a comment thread: its later replies stop reaching this session, except a reply that mentions it, " +
-    "every reply until this session releases the issue's claim if it holds it (dispatch claim --release), and every reply while the issue's route names it. " +
-    "It reads this session's id from CLAUDE_CODE_SESSION_ID under Claude Code and DISPATCH_SESSION_ID elsewhere, so a subagent reads its parent's.",
+    "Read what people wrote to this session in the last 72 hours, newest first. " +
+    "It includes answers, messages and their replies, mentions, and replies in your ask and comment threads. " +
+    "It also includes comments on your documents and comments on issues routed to you. " +
+    "Read the sender, time, item kind, and full text of posts that still have a body. " +
+    "Use the item link, or the ID for a direct message. Answers show the selected options and a question preview. " +
+    "Use it when the list of people's answers in your model request omits older items. A subagent reads its parent's items.",
   arguments: (z) => ({
-    as_of: asOfArgument(
-      z,
-      "It lists what people wrote in the 72 hours before that time, and nothing written after it."
-    ),
+    as_of: asOfArgument(z, "List the 72 hours before this time, with no later items."),
   }),
   strict: true,
 } as const satisfies DispatchToolSpec;

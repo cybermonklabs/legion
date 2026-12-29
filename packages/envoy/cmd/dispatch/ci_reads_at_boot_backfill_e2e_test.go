@@ -313,7 +313,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	app := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.boot-reads-backfill", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.counter.URL()}
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary})
-	logOutputOnFailure(t, "envoy-dispatch, the production build of the backfill step", process)
+	logOutputOnFailureEvent(t, "envoy-dispatch, the production build of the backfill step", process)
 	process.waitHealthy(t)
 	bootReadsAwaitBound(t, js, database.Pool)
 	at.preActivation = time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)

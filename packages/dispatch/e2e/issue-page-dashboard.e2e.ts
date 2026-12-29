@@ -67,6 +67,7 @@ import {
   olderOf,
   phaseLink,
   ROLE_WORDS,
+  roleWordsOf,
   roundsTrack,
   shellPollsOf,
   shellRoutesOf,
@@ -304,7 +305,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         .map(
           (role) =>
             new RegExp(
-              `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
+              `^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf({ state: role.state, in_turn: role.inTurn })}$`,
               "i"
             )
         )
@@ -352,6 +353,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
+      await expectOpeningLanded(page);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);

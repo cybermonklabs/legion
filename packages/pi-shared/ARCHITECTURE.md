@@ -1,8 +1,8 @@
 # Pi Shared architecture
 
 `@legion/pi-shared` is a private package, never published, holding what Legion's agent plugins must do alike.
-Both Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
-This file owns the interface between the two Oh My Pi plugins and the rules both follow.
+Two of the Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
+This file owns the interface between those two plugins and the rules both follow.
 `AGENTS.md` has the rules for changing the interface.
 
 ## Parts
@@ -21,11 +21,16 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
   the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
+  Call `envoyPluginInterface()` at each use so the plugin reads the current process-wide object from its key.
 
 - pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
 - `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
   The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+  Change the version when the shape of `EnvoyPluginInterface` or what either side reads from it changes.
+
+- The daemon's load probe (`packages/daemon/internal/daemon/probe.mjs`) uses the `Symbol.for` strings of `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` and `LEGACY_LEGION_LOADED_KEY`.
+  Renaming any of those keys requires the probe to change with the plugins.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
@@ -40,7 +45,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
-- A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
+- A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
@@ -65,7 +70,11 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.
 
-- During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
+- The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
+  The daemon's owed answer normally establishes that wait.
+  When the host observes a daemon-confirmed declaration with a wake time during the current turn, settlement can use that declaration while the same wait still stands.
+  Resume and due checks use the daemon's owed answer.
+  Ordinary news ends the quiet before its report reaches the daemon, and news the session could not send is kept for the same wait after relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
 - The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
@@ -73,10 +82,20 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
 
+- Shared real-host test caches publish under locks bounded by the test or proof's deadline.
+  Which of the two forms a plugin's tests take follows from how its targets are cut:
+  pi-legion's plugin tests are one long target (`bun_test_plugin`), so its `before` hook prepares the cache, and preparation and workers use the same writable cache root inside that target's deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
+  pi-envoy's `*_omp` targets are many of 60 s each, and in each of them the preparation would come out of the tests' own time, so Bazel builds one cache for them all (`//packages/pi-envoy:omp_test_cache`), outside every test's deadline.
+  Ordinary OMP preparation observes direct-child completion and process-group absence before native validation or parse-database access, with finite file capture rather than an inherited pipe's EOF.
+  Group absence does not cover descendants that left the group, establish the adopting reaper's promptness or guarantee disposal by a blocked or dead preparer.
+  Exclusively owned private-build population, snapshot and metadata APIs run without a test's deadline or shared-cache lock, and pi-envoy's cache build is their one caller; each Oh My Pi that they or the build start is killed after 300 s, which only a hang reaches.
+  Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
+  Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.
-A change here releases pi-envoy, pi-legion and claude-envoy, whose version arguments in `.github/workflows/release.yaml` name it.
+A change here releases pi-envoy, pi-legion and claude-envoy, whose entries in `.github/release-version-args.json` name it.
 
 ## Where to start
 

@@ -367,22 +367,22 @@ func (r *liveRig) checkSuspend() error {
 	if err != nil {
 		return err
 	}
-	if err := r.rt.Suspend(r.ctx, loc); err != nil {
+	if err := r.rt.Stop(r.ctx, loc); err != nil {
 		return err
 	}
 	if recorded, ok := r.rt.recorded(worker.token); ok {
-		return fmt.Errorf("Suspend returned with the claim still in the watch, at %s", recorded.Incarnation)
+		return fmt.Errorf("Stop returned with the claim still in the watch, at %s", recorded.Incarnation)
 	}
 	s, err := r.getSandbox(name)
 	if err != nil {
 		return err
 	}
 	if s.mode() != modeRunning {
-		return fmt.Errorf("Suspend(%s) changed shared Sandbox %s to %s", worker.token, name, s.mode())
+		return fmt.Errorf("Stop(%s) changed shared Sandbox %s to %s", worker.token, name, s.mode())
 	}
 	current, err := r.getPod(name)
 	if err != nil || string(current.UID) != string(pod.UID) {
-		return fmt.Errorf("Suspend(%s) changed its issue pod from %s: %v", worker.token, pod.UID, err)
+		return fmt.Errorf("Stop(%s) changed its issue pod from %s: %v", worker.token, pod.UID, err)
 	}
 	obs, err := r.rt.Probe(r.ctx, loc)
 	if err != nil {
@@ -392,7 +392,7 @@ func (r *liveRig) checkSuspend() error {
 		return fmt.Errorf("Probe(the stopped locator) answered %s for %s: %s", obs.Kind, obs.Locator.Incarnation, obs.Detail)
 	}
 	if rootObs, err := r.rt.Probe(r.ctx, *root.loc); err != nil || rootObs.Kind != runtime.Alive {
-		return fmt.Errorf("the root process after Suspend(%s) is %s: %v", worker.token, rootObs.Kind, err)
+		return fmt.Errorf("the root process after Stop(%s) is %s: %v", worker.token, rootObs.Kind, err)
 	}
 	worker.loc, worker.state = nil, stateSuspended
 	if out, err := r.kubectl("get", "pvc", IssueClaimName(worker.token), "--ignore-not-found", "-o", "name"); err != nil || strings.TrimSpace(out) != "" {
@@ -402,7 +402,7 @@ func (r *liveRig) checkSuspend() error {
 	if err != nil {
 		return err
 	}
-	note("runtime", "Suspend(%s) stopped only its role process; issue Sandbox %s and root process stayed running in pod uid %s", worker.token, name, pod.UID)
+	note("runtime", "Stop(%s) stopped only its role process; issue Sandbox %s and root process stayed running in pod uid %s", worker.token, name, pod.UID)
 	note("operator", "no PVC %s: the issue's Sandbox owns none; its pod's own disk %s (uid %s) is %s, owned by %s; Probe(stopped %s): Gone",
 		IssueClaimName(worker.token), disk.name, short(disk.uid), disk.phase, disk.owner, short(loc.Incarnation))
 	return nil
@@ -455,7 +455,7 @@ func (r *liveRig) checkRoleIsolation() error {
 		}
 	}
 	note("operator", "inside %s: %s lists %v; %s is empty (the container's lists %v)", second.role, GHConfigDir, strings.Fields(own), RolesDir, strings.Fields(inContainer))
-	const processes = `for d in /proc/[0-9]*; do printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
+	const processes = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
 	listing, err := r.exec(second, "sh", "-c", processes)
 	if err != nil {
 		return err
@@ -760,8 +760,9 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 const descendants = `want=" $1 "; found=1
 while [ -n "$found" ]; do
-  found=
+  found= last=
   for d in /proc/[0-9]*; do
+    [ "$d" != "$last" ] || continue; last=$d
     p=${d#/proc/}; case $want in *" $p "*) continue ;; esac
     parent=$(sed -n 's/^PPid:[[:space:]]*//p' "$d/status" 2>/dev/null) || continue
     case $want in *" $parent "*) want="$want$p "; found=1 ;; esac
@@ -896,8 +897,8 @@ func (r *liveRig) checkStaleIncarnation() error {
 		return fmt.Errorf("the gone carried %s, not the old %s", r.killed.gone.Locator.Incarnation, old.Incarnation)
 	}
 	note("runtime", "the gone carried the old incarnation %s", short(old.Incarnation))
-	if err := r.rt.Suspend(r.ctx, old); err != nil {
-		return fmt.Errorf("Suspend(the old locator): %w", err)
+	if err := r.rt.Stop(r.ctx, old); err != nil {
+		return fmt.Errorf("Stop(the old locator): %w", err)
 	}
 	name := SandboxName(worker.token)
 	s, err := r.getSandbox(name)
@@ -913,9 +914,9 @@ func (r *liveRig) checkStaleIncarnation() error {
 		return err
 	}
 	if s.mode() != modeRunning || string(pod.UID) != fresh.Sandbox.PodUID || uid != fresh.Sandbox.PodUID {
-		return fmt.Errorf("Suspend(old) acted: Sandbox %s, pod uid %s (operator: %s), want Running and recorded pod uid %s", s.mode(), pod.UID, uid, fresh.Sandbox.PodUID)
+		return fmt.Errorf("Stop(old) acted: Sandbox %s, pod uid %s (operator: %s), want Running and recorded pod uid %s", s.mode(), pod.UID, uid, fresh.Sandbox.PodUID)
 	}
-	note("runtime", "Suspend(old %s): nil; Sandbox still Running, pod still %s", short(old.Incarnation), short(string(pod.UID)))
+	note("runtime", "Stop(old %s): nil; Sandbox still Running, pod still %s", short(old.Incarnation), short(string(pod.UID)))
 	note("operator", "pod %s uid %s", name, uid)
 	return nil
 }

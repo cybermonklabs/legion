@@ -285,7 +285,7 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 	ctx := context.Background()
 	token := mustClaimToken(t, stepStartKey, claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {
 		t.Fatal(err)

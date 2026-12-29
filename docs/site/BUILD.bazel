@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
-load(":cipher_reference.bzl", "cipher_reference")
+load(":cipher_reference.bzl", "cipher_reference", "cipher_refusals_test")
 
 bun_script_test(
     name = "typecheck",
@@ -128,19 +128,31 @@ static_binaries(
     },
 )
 
+_BROKER_SRCS = [
+    "//packages/envoy/internal/cipher/secretstore/aws/awstest:go_files",
+    "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:go_files",
+    "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:go_files",
+    "//packages/envoy/internal/cipher/secretstore/secretstoretest:go_files",
+]
+
+_BROKER_COMMANDS = [
+    "//packages/envoy/cmd/cipher",
+    "//packages/envoy/cmd/cipher-helper",
+    "//packages/envoy/cmd/cipherd",
+]
+
 cipher_reference(
     name = "broker_reference",
-    srcs = [
-        "//packages/envoy/internal/cipher/secretstore/aws/awstest:go_files",
-        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:go_files",
-        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:go_files",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest:go_files",
-    ],
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/cipherd",
-    ],
+    srcs = _BROKER_SRCS,
+    deps = _BROKER_COMMANDS,
+)
+
+cipher_refusals_test(
+    name = "broker_refusals_test",
+    size = "small",
+    srcs = _BROKER_SRCS,
+    refusals = "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
+    deps = _BROKER_COMMANDS,
 )
 
 exports_files(

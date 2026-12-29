@@ -93,6 +93,22 @@ type identities struct {
 	machines                            []google.GoogleEntry
 	personPods                          identity.PersonPods
 	waitArm                             oidc.WaitArm
+	coldReason                          string
+	warmed                              map[string]string
+}
+
+func keptCold(reason string) func(*identities) {
+	return func(id *identities) { id.coldReason = reason }
+}
+
+func warmedToo(issuer *oidctest.Issuer, key *oidctest.Key) func(*identities) {
+	return func(id *identities) {
+		id.warmed = maps.Clone(id.warmed)
+		if id.warmed == nil {
+			id.warmed = map[string]string{}
+		}
+		id.warmed[issuer.URL()] = key.KeyID()
+	}
 }
 
 func (id identities) registry(t *testing.T) *identity.Registry {
@@ -208,7 +224,37 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 		c.Exchange = config
 		adjust(c)
 	})
-	return &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f := &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f.warmKeys(t, f.publishedKeys())
+	return f
+}
+
+func (f *exchangeFixture) publishedKeys() map[string]string {
+	published := map[string]string{f.cluster.URL(): f.clusterKey.KeyID(), f.githubIssuer.URL(): f.githubKey.KeyID()}
+	maps.Copy(published, f.identities.warmed)
+	return published
+}
+
+func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
+	t.Helper()
+	if f.identities.coldReason != "" {
+		return
+	}
+	for _, tt := range f.config.Registry.TokenTypes() {
+		issuers := tt.Issuers
+		if tt.Keys != nil {
+			issuers = []identity.TypeIssuer{{URL: tt.Issuer, Keys: tt.Keys}}
+		}
+		for _, issuer := range issuers {
+			kid, ok := published[issuer.URL]
+			if !ok {
+				continue
+			}
+			if _, err := issuer.Keys.Key(testwait.Context(t), kid, ""); err != nil {
+				t.Fatalf("read the key set of %s before the test's first proof: %v", issuer.URL, err)
+			}
+		}
+	}
 }
 
 func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
@@ -220,7 +266,9 @@ func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *e
 	config := f.config
 	config.Registry = id.registry(t)
 	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
-	return &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	r.warmKeys(t, r.publishedKeys())
+	return r
 }
 
 func (f *exchangeFixture) podToken(t *testing.T, uid string, change func(map[string]any)) string {

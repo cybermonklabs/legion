@@ -146,21 +146,26 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-const (
-	passStandsReasonRecordUndecided   = "record_undecided"
-	passStandsReasonSnapshotUndecided = "snapshot_undecided"
-)
+const passStandsReasonRecordUndecided = "record_undecided"
 
 func unreadReason(ci *model.CheckCI) string {
-	if ci != nil {
-		switch ci.Case {
-		case ciCaseRecordUndecided:
-			return passStandsReasonRecordUndecided
-		case ciCaseSnapshotUndecided:
-			return passStandsReasonSnapshotUndecided
-		}
+	if ci != nil && ci.Case == ciCaseRecordUndecided {
+		return passStandsReasonRecordUndecided
 	}
 	return model.PassStandsReasonReadFailed
+}
+
+func ciUnread(check displaymodel.CheckBlock, compared comparison) bool {
+	if check.CI != nil && check.CI.State == model.CIStateUnread {
+		return true
+	}
+	named, atCommit := compared.namedCommit()
+	for head, ci := range compared.ci {
+		if ci != nil && ci.State == model.CIStateUnread && (!atCommit || head.commit == named.Commit) {
+			return true
+		}
+	}
+	return false
 }
 
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {

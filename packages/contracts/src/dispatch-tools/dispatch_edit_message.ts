@@ -8,21 +8,12 @@ export const dispatch_edit_message = {
     body: "Corrected: the export runs at 02:00 UTC, not 02:00 local.",
   },
   description:
-    "Replace the body of an issue message you wrote, to correct it. The author alone may edit a " +
-    "message: every other caller is refused 403 NOT_AUTHOR. Only a message on an issue is " +
-    "edited; a message of a direct conversation, which names no issue, is refused 409 " +
-    "NOT_AN_ISSUE_MESSAGE. The message keeps its id and its place in its thread, and every read " +
-    "of it carries the time of the edit. A Dispatch of this release keeps the body you replace: " +
-    "dispatch read --ref dispatch://KEY/message/<id> --history lists each earlier body with the " +
-    "actor that replaced it and the time. Use it to correct what you wrote, never to answer: a " +
-    "new point is a reply (dispatch message --in-reply-to). The block ids follow the new text, " +
-    "so a reply that names a block of this message may name a block the edit removed. A message " +
-    `of a closed issue is edited too, and a deleted message is refused 409 POST_DELETED. ${BODY_BLOCK_RULE}`,
+    "Correct an issue message you wrote, even on a closed issue. Use dispatch message --in-reply-to for a new point. " +
+    "The edit keeps the message's ID and thread but can remove blocks earlier replies reference. Dispatch refuses edits to deleted messages. " +
+    "Use dispatch read --ref dispatch://KEY/message/<id> --history for earlier bodies, who replaced them, and when.",
   arguments: (z) => ({
     message: z.string().describe(MESSAGE_ARGUMENT),
-    body: z
-      .string()
-      .describe(`The message's new body, which replaces the old one whole. ${BODY_BLOCK_RULE}`),
+    body: z.string().describe(`Supply the entire replacement body. ${BODY_BLOCK_RULE}`),
   }),
   strict: true,
 } as const satisfies DispatchToolSpec;

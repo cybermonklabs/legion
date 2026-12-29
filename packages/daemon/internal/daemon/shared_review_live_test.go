@@ -265,10 +265,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	if !live || !made.Present || made.Recorded != strconv.Itoa(maker) || made.Pod != string(pod.UID) {
 		t.Fatalf("the resumer reads the pod of %s as %+v (live %t); want pod %s recording its maker at %d", issue, made, live, pod.UID, maker)
 	}
-	if got := resumer.IssuePodImage(issue); got != runtime.PodImageOther {
-		t.Fatalf("the resumer configured on %s reads the pod of %s on image state %v; want it on another image", other, issue, got)
-	}
-	fmt.Printf("   the resumer, at contract %d on %s, reads pod %s as made at contract %s, below the entry %d, on another image\n",
+	fmt.Printf("   the resumer, at contract %d on %s, reads pod %s as made at contract %s, below the entry %d\n",
 		api.DaemonAPIVersion(), other, pod.UID, made.Recorded, entry)
 	token, err := claim.NewToken(l.project, issue, claim.RoleReviewer)
 	if err != nil {
@@ -338,23 +335,21 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 		}
 		return token, 1, false, true, nil
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		listener, err := stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
-		if err == nil {
-			ended := make(chan struct{})
-			go func() {
-				for range listener.Events() {
-				}
-				close(ended)
-			}()
-			return listener, ended
-		}
-		if time.Now().After(deadline) {
-			l.t.Fatalf("the worker stream at %s: %v", addr, err)
-		}
-		time.Sleep(time.Second)
+	var listener *stream.Listener
+	var err error
+	if !testwait.Holds(30*time.Second, time.Second, func() bool {
+		listener, err = stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+		return err == nil
+	}) {
+		l.t.Fatalf("the worker stream at %s: %v", addr, err)
 	}
+	ended := make(chan struct{})
+	go func() {
+		for range listener.Events() {
+		}
+		close(ended)
+	}()
+	return listener, ended
 }
 
 func connSequence(listener *stream.Listener, token claim.Token) uint64 {

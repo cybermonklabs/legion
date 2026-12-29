@@ -9,39 +9,31 @@ export const dispatch_send_to_agent = {
     delivery: "aside",
   },
   description:
-    "Hand a piece of work to one agent session, in that session's own conversation, which belongs to no " +
-    "issue: the way to reach the agent already on the work - the session holding an issue's claim, or one " +
-    "you are working with. Name the issue in the body, because this message carries none. It is not how " +
-    "you reach a person (dispatch message, or dispatch ask for something only a person can do), and not a " +
-    "note on an issue (dispatch message --issue), which everyone reading that issue sees; this reaches that " +
-    "one session. It spends that session a turn, so send once and read the reply with " +
-    "dispatch read --message <id> rather than sending again. The call is answered once its first delivery " +
-    "attempt has settled. It needs a credential holding the person scope, and one without it is refused " +
-    `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${BODY_BLOCK_RULE}`,
+    "Send a message to one agent in its own conversation. Use a credential with the person scope. " +
+    "Send once. A pending attempt can still deliver, and a new call can send a duplicate. " +
+    "Check the latest attempt. The session can receive a queued message if it runs again within the time shown. " +
+    "Use the returned ID with dispatch read --message <id> to check the conversation and any reply. " +
+    "To post on an issue, use dispatch message --issue.",
   arguments: (z) => ({
     session: z
       .string({ min: 1 })
-      .describe(
-        "The session to send to, by its bare session id. An issue's claim names the session holding it, " +
-          "and dispatch whoami names this session's own."
-      ),
+      .describe("Bare session ID. For an issue's claim holder, use the session ID on its claim."),
     body: z
       .string({ min: 1 })
       .describe(
-        `The words the session reads. Name the issue they are about: this message carries none. ${BODY_BLOCK_RULE}`
+        `Name the issue in the message if it concerns one. This command does not attach an issue. ${BODY_BLOCK_RULE}`
       ),
     delivery: z
       .enum(["btw", "aside", "steer"])
       .describe(
-        "How the words reach the session: btw waits for its next turn, aside reaches it while a turn " +
-          "runs, and steer goes in as a keystroke at its terminal. A session advertises the modes it " +
-          "takes, and Dispatch sends the mode you name rather than another."
+        "Use btw for a side question with a separate reply, not a work request. On Oh My Pi it cannot use tools. " +
+          "Use aside to add a note alongside the session's work or steer to direct it. The host may accept either as user input. " +
+          "Use a mode the target session advertises. Dispatch does not fall back to another delivery mode."
       ),
     in_reply_to: z
       .string()
       .describe(
-        "Optional id of a message in this same session-to-session conversation, threading this message " +
-          "under it; without it the message starts a conversation of its own."
+        "Pass a message ID in the same conversation to reply. Omit it to start a conversation."
       )
       .optional(),
   }),

@@ -15,9 +15,6 @@ import (
 )
 
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return
@@ -70,9 +67,8 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	sessionBound := !human && credentialProvesSession(caller)

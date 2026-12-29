@@ -368,6 +368,10 @@ func findFrame(src string, t tokens) (frame, bool) {
 			if t.text(open+1) == "(" {
 				open += 2
 			}
+		case "lazyToolSpecs":
+			if t.text(open+1) == "(" && t.text(open+2) == "(" && t.text(open+3) == ")" && t.text(open+4) == "=>" {
+				open += 5
+			}
 		case "lazyList":
 			if builderAt < 0 || statementEnd(t, builderAt+3) != i-1 ||
 				t.text(open+1) != "(" || t.text(open+3) != "," ||

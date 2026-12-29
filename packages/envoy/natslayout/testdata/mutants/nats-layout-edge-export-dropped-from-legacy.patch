@@ -1,0 +1,18 @@
+# nats-layout-edge-export-dropped-from-legacy: the containment cut's declaration leaves LEGACY out of the store accounts that export an edge listener's inbox prefix to CLIENTS, so a push consumer the edge listener creates on a Legacy bucket delivers to no edge subscriber.
+# package: ./natslayout/
+# must fail: TestEdgeMachinesChangeExportsAndNoPlacement/containment
+# must fail: TestEdgeExportsComeFromTheAccountsItsGrantCreatesConsumersIn
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-edge-listener/legacy
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -307,7 +307,7 @@
+ 			edgeStreams = append(edgeStreams, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {
+-			if account == JetStreamAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
++			if account == JetStreamAccount || account == LegacyAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
+ 				continue
+ 			}
+ 			for _, machine := range in.EdgeMachines {

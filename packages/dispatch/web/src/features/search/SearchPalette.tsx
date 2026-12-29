@@ -639,6 +639,7 @@ function PaletteDialog({
           ),
         }));
   const newIssue = useNewIssueOffer({
+    firstMessage: !answerCard,
     offered: showHits && results.length === 0,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
@@ -650,6 +651,7 @@ function PaletteDialog({
   const sendToAgent = useSendToAgentOffer({
     block: scope.targets.block,
     issue: scope.targets.issue,
+    offered: !answerCard,
     words: searchText,
   });
   const commandSections: readonly CommandSection[] = [

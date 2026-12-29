@@ -23,6 +23,7 @@ func verifyRequestStored(t *testing.T, kv bus.KeyValue, st State) time.Time {
 }
 
 func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	st := writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), strings.Repeat("c", 40))

@@ -70,7 +70,6 @@ import { dispatch_whoami } from "./dispatch_whoami";
 import {
   BOARD_NEIGHBOUR_REFUSAL,
   BODY_BLOCK_RULE,
-  byOrderThenName,
   CHECK_WRITE_RULES,
   componentsArgument,
   type DispatchToolSpec,
@@ -80,13 +79,14 @@ import {
   ISSUE_REFERENCE,
   ISSUE_UPDATE_RULE,
   issueUpdateProblem,
+  lazyToolSpecs,
   PLAN_TASK_WRITE_RULES,
   PRIORITY_SCHEDULING,
   RELATED_CHECK_RESULT,
   SPEC_WRITING_POINTER,
 } from "./shared";
 
-export const dispatchToolSpecs = byOrderThenName([
+export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
   ...issueFieldWrites({
     ISSUE_REFERENCE,
     BOARD_NEIGHBOUR_REFUSAL,

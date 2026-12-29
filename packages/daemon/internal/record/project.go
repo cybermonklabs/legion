@@ -38,6 +38,10 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
@@ -398,6 +402,7 @@ type LineFacts struct {
 	Waits               map[string]StartedWait
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
+	BlockerWaiters      []string
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
 	childrenFirst       map[string]ChildWait
@@ -564,7 +569,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
-	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+	if err := facts.readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
 	pass := &passChain{issues: issues, above: facts.Parents}

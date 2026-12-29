@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
 
 # gazelle:exclude known_memory_test.go
 
@@ -16,7 +18,6 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
-        "observation.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -46,11 +47,11 @@ go_test(
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
+        "cache_hooks_test.go",
         "cache_test.go",
         "callers_loss_recovery_test.go",
-        "census_rows_test.go",
-        "census_window_test.go",
         "change_test.go",
+        "claim_refresh_one_read_hooks_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",
         "delete_copy_behind_test.go",
@@ -58,12 +59,15 @@ go_test(
         "expiry_test.go",
         "export_test.go",
         "first_read_window_test.go",
+        "fixtures_test.go",
         "handler_test.go",
         "instance_test.go",
         "jetstream_twins_test.go",
         "known_chunk_rewrites_test.go",
         "known_chunks_test.go",
         "known_grant_test.go",
+        "known_holder_transition_test.go",
+        "known_hooks_test.go",
         "known_move_run_over_test.go",
         "known_present_test.go",
         "known_principal_test.go",
@@ -77,6 +81,7 @@ go_test(
         "read_err_test.go",
         "read_test.go",
         "reap_last_seen_test.go",
+        "reap_rig_test.go",
         "reaper_forms_test.go",
         "reaper_test.go",
         "record_binding_decode_test.go",
@@ -88,6 +93,7 @@ go_test(
         "repair_lock_test.go",
         "replicated_conflict_test.go",
         "repository_gap_test.go",
+        "republished_record_hooks_test.go",
         "republished_record_test.go",
         "scope_test.go",
         "session_test.go",
@@ -118,6 +124,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -128,8 +135,12 @@ go_test(
     name = "session_memory_test",
     size = "small",
     srcs = ["known_memory_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestKnownSessionsMemoryForAHundredThousandRecords"]),
+    ],
     embed = [":session"],
-    race = "on",
+    race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
 )

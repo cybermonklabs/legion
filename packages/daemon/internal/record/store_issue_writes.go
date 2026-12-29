@@ -17,23 +17,28 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 	return err
 }
 
-func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) (string, error) {
+type StandingWrite struct {
+	GatewayKey string
+	OverMoved  bool
+}
+
+func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) (StandingWrite, error) {
 	if standing.Phase == "" {
-		return "", fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
+		return StandingWrite{}, fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
 	}
 	switch {
 	case issue.Repo == "":
-		return "", fmt.Errorf("record issue %s: repository is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
-		return "", fmt.Errorf("record issue %s: default branch is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: default branch is required", issue.Key)
 	case issue.GitHubRepo == "":
-		return "", fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
 	case !strings.EqualFold(issue.GitHubRepo, issue.Repo):
-		return "", fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
+		return StandingWrite{}, fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
 	case issue.Generation > maxInt64:
-		return "", fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
+		return StandingWrite{}, fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
 	case issue.NextChange > maxInt64 || issue.TreeGeneration > maxInt64 || issue.ReadmittedGeneration > maxInt64:
-		return "", fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
+		return StandingWrite{}, fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
@@ -71,7 +76,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	var childrenWaitPull PullRequestSnapshot
 	if wait := issue.ChildrenWait; wait != nil {
 		if owner := wait.Owner; owner.zero() || owner.issue != issue.Key || owner.generation != issue.Generation {
-			return "", fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
+			return StandingWrite{}, fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
 				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
 		}
 		childrenWaitStart = nullableText(string(wait.Start))
@@ -107,60 +112,62 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	state := s.state.Load()
 	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
 	}
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
+	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
 	args = append(args, raiseGatewaySeq)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
-	var gatewayKey string
 	if (!before.existed && writtenHigh) || raiseGatewaySeq {
 		target := GatewayClass{Issue: issue.Key}
 		row, err := NewOutboxRow(GatewayClassKey(issue.Project, target), target, due)
 		if err != nil {
-			return "", fmt.Errorf("put issue %s: build its gateway-class row: %w", issue.Key, err)
+			return StandingWrite{}, fmt.Errorf("put issue %s: build its gateway-class row: %w", issue.Key, err)
 		}
 		if err := s.Enqueue(ctx, tx, row); err != nil {
-			return "", fmt.Errorf("put issue %s: queue its gateway-class row: %w", issue.Key, err)
+			return StandingWrite{}, fmt.Errorf("put issue %s: queue its gateway-class row: %w", issue.Key, err)
 		}
-		gatewayKey = row.Issue
+		written.GatewayKey = row.Issue
 	}
 	if state == nil {
-		return gatewayKey, nil
+		return written, nil
 	}
 	changes, err := issueChanges(before.observed, after)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
 	if err := s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due); err != nil {
-		return "", err
+		return StandingWrite{}, err
 	}
-	return gatewayKey, nil
+	return written, nil
 }
 
 type issueBeforeWrite struct {
 	existed  bool
 	high     bool
+	status   string
 	observed *IssueObservation
 }
 
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
 	var priority, resolvedPriority *int
 	var resolvedKnown bool
+	var status string
 	var observed *IssueObservation
 	var err error
 	if withObserved {
 		var obs IssueObservation
-		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority from issues where key = $1 for update", key)
-		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority)
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority, &status)
 		observed = &obs
 	} else {
-		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority from issues where key = $1 for update", key).
-			Scan(&priority, &resolvedKnown, &resolvedPriority)
+		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key).
+			Scan(&priority, &resolvedKnown, &resolvedPriority, &status)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueBeforeWrite{}, nil
@@ -171,7 +178,7 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	own, _ := DispatchPriority(priority)
 	resolved, _ := DispatchPriority(resolvedPriority)
 	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
-	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
+	return issueBeforeWrite{existed: true, high: high, status: status, observed: observed}, nil
 }
 
 func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {

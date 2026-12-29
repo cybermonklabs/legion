@@ -58,9 +58,7 @@
 //
 //	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./<package>/
 //
-// Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
-// the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
-// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
+// The CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
 // slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
 // package's TestForcedOrder rows never selects them.
 package lastseqfault
@@ -222,13 +220,6 @@ type Case struct {
 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
 	// (guardPrediction).
 	Shape Shape
-	// EveryCopyOnMemoryFilesystem uses a memory filesystem on Linux for this case's every-copy
-	// trials before reads, and after reads in a BeforeLanding case, to remove disk-journal waits.
-	// Those placements can turn every member's JetStream off while the second writer waits out
-	// its write bound. The role claim's after-landing, after-reads pair instead reads the first
-	// claim and refuses the second before it publishes, so that pair has no timed-out write or
-	// JetStream restart. The stores remain files, so the fault makes their block files unreadable.
-	EveryCopyOnMemoryFilesystem bool
 	// NoRead says why the case's second writer makes no read of a message get by subject before
 	// its write, the read the faulted-read control fails; "" where it makes one, which that
 	// control must then meet.

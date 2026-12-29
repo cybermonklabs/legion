@@ -2,9 +2,11 @@
 
 
 set -Eeuo pipefail
+set +x
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
 hosts=plugins
 stack_args=()
@@ -14,6 +16,20 @@ fi
 for argument in "$@"; do
   if [ "$argument" = --real-hosts ]; then hosts=real; else stack_args+=("$argument"); fi
 done
+database_url_option=''
+for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
+  case ${stack_args[argument_index]} in
+    --database-url)
+      if ((argument_index + 1 < ${#stack_args[@]})); then
+        database_url_option=${stack_args[argument_index + 1]}
+      fi
+      argument_index=$((argument_index + 1))
+      ;;
+    --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
+    --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+  esac
+done
+pg_dsn=${database_url_option:-$pg_dsn}
 for variable in $(compgen -e); do
   case $variable in
     AGENT_SECRETS_* | DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | ANTHROPIC_* | CLAUDE_* | CODEX_* | OPENAI_* | DATABASE_URL | LEGION_TEST_PG_DSN) unset "$variable" ;;
@@ -76,11 +92,18 @@ source "$root/scripts/e2e/lib/codex-host.sh"
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
-[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
+source "$root/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_env db_host pg_dsn "this run creates and drops databases there" --reject-sslpassword ||
+  refuse "effective --database-url, LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
+[ -f "$root/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ] ||
+  refuse "$root/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install"
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
 if [ "$hosts" = real ]; then
@@ -148,8 +171,17 @@ fi
 mkdir -p "$evidence/answers"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
-mkdir -p "$work/logs"
-echo "nats-callout-sessions: evidence in $evidence (hosts: $hosts${control:+, control: $control})"
+private_logs=$work/private-logs
+if [ -n "$outputs" ]; then
+  mkdir -p "$outputs/client-logs"
+  ln -s "$outputs/client-logs" "$work/logs"
+  for label in omp claude "${codex_labels[@]}"; do
+    ln -s "logs/$label.out" "$work/$label.out"
+  done
+else
+  mkdir -p "$work/logs"
+fi
+echo "nats-callout-sessions: evidence in $evidence${outputs:+, logs in $outputs} (hosts: $hosts${control:+, control: $control})"
 
 stack_pid=""
 scenario_pids=()
@@ -180,9 +212,16 @@ teardown() {
     kill -TERM "$stack_pid"
     wait "$stack_pid" 2>/dev/null
   fi
-  cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
-  for out in "$work"/*.out; do
-    [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+  if [ -z "$outputs" ]; then
+    cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
+    for out in "$work"/*.out; do
+      [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+    done
+  else
+    mkdir -p "$evidence/client-logs"
+  fi
+  for log in "$private_logs"/*.log; do
+    [ -f "$log" ] && cp "$log" "$evidence/client-logs/"
   done
   if [ -n "${claude_home:-}" ] && declare -F claude_transcript >/dev/null; then
     file=$(claude_transcript) && transcripts+=("$file")
@@ -197,7 +236,7 @@ teardown() {
     done
   fi
   codex_clean
-  [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
+  [ -n "$outputs" ] || [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
   case $scratch in
     "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
   esac
@@ -224,7 +263,7 @@ host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
 PATH=$host_bin:$PATH
 
 if [ "$hosts" = real ]; then
-  mkdir -p "$work/bin" "$work/real" "$work/bun-cache"
+  mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
   (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
   [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
   model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
@@ -233,8 +272,8 @@ if [ "$hosts" = real ]; then
   [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
   responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
-  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-legion.log" 2>&1 ||
-    refuse "legion did not build; see $work/logs/build-legion.log"
+  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
+    refuse "legion did not build; see $evidence/client-logs/build-legion.log"
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$work/logs/pack-pi-envoy.log") ||
     refuse "pi-envoy did not pack; see $work/logs/pack-pi-envoy.log"
   mkdir -p "$work/pi-envoy"
@@ -249,8 +288,8 @@ if [ "$hosts" = real ]; then
   cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$work/claude-code/" ||
     refuse "could not copy the Claude Code pin out of $claude_pin"
   (cd "$work/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") \
-    >"$work/logs/npm-claude-code.log" 2>&1 ||
-    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $work/logs/npm-claude-code.log"
+    >"$private_logs/npm-claude-code.log" 2>&1 ||
+    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $evidence/client-logs/npm-claude-code.log"
   claude_bin=$work/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
   [ -x "$claude_bin" ] || refuse "the install left no executable at $claude_bin"
   claude_reported=$("$claude_bin" --version) || refuse "the installed Claude Code does not run"
@@ -273,8 +312,9 @@ wait_for() {
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
-LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" \
-  >"$stack_log" 2>&1 &
+stack_logs=${outputs:+$outputs/stack-logs}
+LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp DEV_STACK_LOG_DIR=$stack_logs \
+  bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" >"$stack_log" 2>&1 &
 stack_pid=$!
 stack_ready() {
   rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
@@ -291,6 +331,7 @@ for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR 
   DEV_STACK_NATS_MONITOR_URL; do
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
+stack_logs=${stack_logs:-$DEV_STACK_DIR/logs}
 command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
@@ -373,7 +414,7 @@ client_fifo omp
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
     ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${broker_env[@]}" "${omp_auth[@]}" \
-    bun --preload "$drivers/host-stub.ts" "$drivers/omp-client.ts") \
+    bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
@@ -429,7 +470,7 @@ else
   printf '%s\n' '{"type":"get_state","id":"ncs-state"}' >&"$omp_fd"
   rpc_state() {
     [ -f "$omp_home/rpc.log" ] &&
-      jq -ecnR 'first(inputs | fromjson? | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
+      jq -ecnR 'first(inputs | fromjson? | objects | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
   }
   wait_for 120 rpc_state >/dev/null || refuse "Oh My Pi did not answer get_state: $(tail -n 10 "$omp_home/stderr.log")"
   state=$(rpc_state)
@@ -503,7 +544,7 @@ readonly omp_entry_text='def text: if type == "string" then . else (map(.text? /
     or (.type == "message" and .message.role == "user")) | (.content // .message.content | text)'
 # shellcheck disable=SC2016 # jq's variables, not the shell's
 readonly claude_entries='def text: if type == "string" then . else (map(select(.type? == "text") | .text) | join("\n")) end;
-  inputs | fromjson? | select(.type == "user" and (.isMeta | not) and .message.role == "user") | (.message.content | text)'
+  inputs | fromjson? | objects | select(.type == "user" and (.isMeta | not) and .message.role == "user") | (.message.content | text)'
 claude_transcript() {
   local file
   for file in "$claude_home/config/projects"/*/"$claude_session.jsonl"; do
@@ -514,7 +555,7 @@ claude_transcript() {
 omp_requests=0
 omp_entries_error=$scratch/omp-entries-error
 omp_answer() {
-  jq -ecnR --arg id "$1" 'first(inputs | fromjson? | select(.type == "response" and .id == $id))' \
+  jq -ecnR --arg id "$1" 'first(inputs | fromjson? | objects | select(.type == "response" and .id == $id))' \
     "$omp_home/rpc.log"
 }
 omp_entries() {
@@ -607,15 +648,15 @@ message_each() {
 restart() {
   local what=$1 signal=$2 before reconnects
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
-  reconnects=$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)
+  reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
   kill "-$signal" "$DEV_STACK_PID"
   restarted() { [ "$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)" -gt "$before" ]; }
   wait_for 60 restarted || refuse "dev-stack.sh did not restart $what on SIG$signal; see $stack_log"
   echo "   $(grep "^dev-stack: $what restarted " "$stack_log" | tail -n 1)"
   if [ "$what" = natsd ]; then
-    reconnected() { [ "$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
-    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $DEV_STACK_DIR/logs/listener.log"
+    reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
+    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
   fi
 }
 

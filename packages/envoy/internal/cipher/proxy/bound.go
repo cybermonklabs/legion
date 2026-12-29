@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxy/bound.go
 // One request on a bound host: the proxyrules.Request it is read as, the one (name, slot) pair of
 // the grant it is handled for, the real value behind that pair, the decision and the swap
-// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token
-// and for a Limited name's Slack channels), what goes upstream, and the line the call logs.
+// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token,
+// for a Limited name's Slack channels and for the Legion Slack bot token's channels-only rule),
+// what goes upstream, and the line the call logs.
 package proxy
 
 import (
@@ -158,7 +159,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The route of a call to GitHub's API (githubRoute), which every call line of the request names:
 	// its path alone until its GraphQL body, if it is one, is read below.
 	if info.host == s.gitHubAPIHost {
-		info.route = githubRoute(r.Method, r.URL.Path, githubGraphQL{})
+		info.route = githubRoute(r.Method, r.URL.Path, graphQLCall{})
 	}
 	// The grant behind this connection's password, read again for this request. A grant that
 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
@@ -228,8 +229,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The decision never reads the body. The airlock swaps headers alone, so nothing it
 		// decides depends on the body; reading one would mean holding every upload a command
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
+		// instead. The Slack bodies this function reads are a Limited name's, which
+		// slackPostAllowed below reads, bounded, to tell which Slack channel it posts to, and a
+		// call of the Legion Slack bot token's, which slackChannelsOnly reads to tell whether it is
+		// one the token may make.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -331,9 +334,73 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
+	id := answerOf(w).ID()
+	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
+	// this connection is held to it when it starts. A call can run for as long as its service
+	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
+	// upload - and no request is read on it again, so the watch of the grants it depends on reads
+	// them every watch interval, once for all of their calls (watchCarried), and ends it once a
+	// grant stops carrying it. The watch begins before anything below reads the request's body or
+	// asks a service about it, since the command decides how long its body takes. carried is the
+	// call's own context: the watch cancels it with why, which ends the call at the service, and
+	// ServeHTTP's return cancels it too.
+	carried, cut := context.WithCancelCause(r.Context())
+	defer cut(nil)
+	served := &statusWriter{ResponseWriter: w}
+	// The command's side of the call, which the watcher ends too: the cancel above ends the
+	// call at the service, and neither the command's upload nor a write of the service's answer
+	// to the command is ended by it (commandSide).
+	toCommand := &commandSide{w: served}
+	defer toCommand.finish()
+	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
+	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
+		// An upgrade is the one request whose connection outlives it. ReverseProxy joins the
+		// two connections inside the call below and copies bytes until one end closes, so it is
+		// the connection the watcher ends, the command's side first (cutJoined).
+		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
+	}
+	// A bound App's call takes the slot of the account it names, which its GraphQL body may say.
+	picksAccount := holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host
+	watched := chosen
+	if picksAccount {
+		watched.slot = ""
+	}
+	// The proxy answers an exchange itself and carries no call for it.
+	var joined *carriedCall
+	if !exchange {
+		joined = s.watchCarried(connection, info, r, watched, id, message, end)
+		// The call leaves the watch as this function returns, before the cancel above.
+		defer s.leaveCarried(joined)
+	}
+	refuseCut := func(w http.ResponseWriter, why *cutCall) {
+		if r.ProtoMajor == 1 {
+			// The cut set a read deadline in the past on this HTTP/1.1 connection
+			// (commandSide.stop), which ends net/http's background read of it, and that end
+			// cancels the context of every later request on the connection: the next request
+			// the command sent on it would be answered 502 before it reached the service. So
+			// the refusal closes the connection, and the command's next request opens one of
+			// its own. An HTTP/2 stream's cut ends that stream alone, and its connection goes on.
+			w.Header().Set("Connection", "close")
+		}
+		s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+	}
+	// refuse answers what this request is refused for, and for a call the watch has ended, why it
+	// was: the end fails the read of its body and the questions asked for it, so what they answer
+	// says nothing of the request.
+	refuse := func(status int, code, reason string) {
+		var why *cutCall
+		if errors.As(context.Cause(carried), &why) {
+			refuseCut(w, why)
+			return
+		}
+		s.refuse(w, r, info.callFor(chosen), status, code, reason)
+	}
 	var account githubAccount
-	// Account binding and operation rules share the bounded parse with the call log.
-	var graphql githubGraphQL
+	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
+	// the account binding, the route and the call log read it, and an operation row's check reads
+	// it where the request is one and a parse of its own of any other request's body.
+	var graphqlCall graphQLCall
 	operationChecked := false
 	operationRefused := func() bool {
 		if operationChecked {
@@ -346,58 +413,59 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		if operation == proxyrules.OperationLegionFullSuiteStatus {
 			if request.ConnectHost != s.gitHubAPIHost || r.Method != http.MethodPost {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
+				refuse(http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
 				return true
 			}
 			body, why := legionFullSuiteStatusBody(r)
 			if why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+				refuse(http.StatusForbidden, codeNotAllowed, why)
 				return true
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 			return false
 		}
-		if !graphql.attempted {
-			if body, whole := readBoundedBody(r); whole {
-				graphql = parseGitHubGraphQL(body)
-				if info.host == s.gitHubAPIHost {
-					info.route = githubRoute(r.Method, r.URL.Path, graphql)
-				}
+		if !graphqlCall.attempted {
+			graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+			if graphqlCall.attempted {
+				info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 			}
 		}
-		if why := graphQLOperationRefusal(graphql, operation); why != "" {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+		parsed := graphqlCall.githubGraphQL
+		if !graphqlCall.attempted {
+			if body, whole := readBoundedBody(r); whole {
+				parsed = parseGitHubGraphQL(body)
+			}
+		}
+		if why := graphQLOperationRefusal(parsed, operation); why != "" {
+			refuse(http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
 			return true
 		}
 		return false
 	}
-	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
-		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
-		// The enclosing grant and its rules do not change when the App's slot changes.
-		// Reject forbidden GraphQL requests before any installation spends a lookup.
-		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
-		if graphQLPath {
-			if _, why := proxyrules.Admit(rules, grant, request); why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
-				return
-			}
+	if picksAccount {
+		// The enclosing grant and its rules do not change when the App's slot changes, so what the
+		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
+		// are refused before any installation spends a lookup.
+		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+			refuse(http.StatusForbidden, codeNotAllowed, why)
+			return
 		}
-		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
-		if graphql.attempted {
-			info.route = graphqlRoute(graphql)
+		graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphqlCall.attempted {
+			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 		}
-		if graphQLPath && operationRefused() {
+		if operationRefused() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
-		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
+		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
-		picked, refusal := s.bindGitHubAccount(r, info.host, graphql, app, owners)
+		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
-			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
+			refuse(refusal.status, refusal.code, refusal.why)
 			return
 		}
 		chosen.slot = requests.GitHubSlot(picked.Account)
@@ -409,7 +477,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// fills: a github-app whose installation on that owner has gone since the release.
 		// Refused rather than forwarded with the placeholder in it, which would read as the
 		// service's own refusal.
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, noSlotValue(chosen))
+		refuse(http.StatusForbidden, codeNoValue, noSlotValue(chosen))
 		return
 	}
 	value, held := secret.Slots[chosen.slot]
@@ -418,7 +486,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// slot, and this pod either holds the token already or exchanges for itself to get it.
 		value, err = s.azureAccess(r.Context(), info, chosen, secret)
 		if err != nil {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAccessToken, err.Error())
+			refuse(http.StatusForbidden, codeAccessToken, err.Error())
 			return
 		}
 	}
@@ -426,7 +494,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		(request.ConnectHost != s.gitHubAPIHost ||
 			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
 			!proxyrules.PathUnder("/app", request)) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
+		refuse(http.StatusForbidden, codeAppTokenRefused,
 			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
 		return
 	}
@@ -442,14 +510,20 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// not through the allow checks' PathUnder, whose false for a method override or another
 		// ambiguous form would carry the revoke: GitHub revokes on a DELETE that carries an
 		// override header or a _method query word all the same.
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and one the command no longer needs lapses within its hour")
+		refuse(http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and one the command no longer needs lapses within its hour")
 		return
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
 		// another way mints, signs or exchanges what it carries, which slackPostAllowed has no
 		// reading of, so it carries nothing rather than go out unchecked.
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": this secret's way is "+way+", not a header swap")
+		refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": this secret's way is "+way+", not a header swap")
+		return
+	}
+	if secret.ChannelsOnly && way != proxyrules.WaySwap {
+		// The Legion Slack bot token is a header swap too, and slackChannelsOnly has no reading of
+		// a binding of another way, so it carries nothing rather than go out unchecked.
+		refuse(http.StatusForbidden, codeChannelsOnly, channelsOnly+": this secret's way is "+way+", not a header swap")
 		return
 	}
 
@@ -459,7 +533,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	refused := func() bool {
 		allowed, why := proxyrules.Decide(rules, grant, value, request)
 		if !allowed {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+			refuse(http.StatusForbidden, codeNotAllowed, why)
 		}
 		return !allowed
 	}
@@ -485,11 +559,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Header.Del(proxyrules.CipherRepositoryHeader)
-		signed, signedQuery, release, why := s.signAWS(r.Context(), r, hostHeaderOf(info.target), info.grant.Names[chosen.name].Slots, secret.Slots)
+		signed, signedQuery, release, why := s.signAWS(carried, r, hostHeaderOf(info.target), info.grant.Names[chosen.name].Slots, secret.Slots)
 		if why != "" {
 			// A refusal gave back whatever of the hashing budget it took, so there is no
 			// release to defer here.
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAWSSignature, why)
+			refuse(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
 		// The body signAWS read to hash it is what this request serves upstream, so the
@@ -513,7 +587,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// Decide allowed what Rewrite refused, which the one decision behind both makes
 			// unreachable; refusing rather than forwarding is what keeps it unreachable and
 			// harmless if the two ever part.
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
+			refuse(http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
 			return
 		}
 		if operationRefused() {
@@ -527,10 +601,28 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// what goes upstream, byte for byte, so the post Slack reads is the one checked.
 			body, why := slackPostAllowed(r, secret.Channels)
 			if why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		}
+		if secret.ChannelsOnly {
+			// The Legion Slack bot token, whoever's grant it is
+			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly carries a short list of
+			// exact calls, and a post that carries the token goes only once Slack's
+			// conversations.info says its channel is a channel (slackChannelLookup). A body read is
+			// what goes upstream, byte for byte, so the call Slack reads is the one checked.
+			body, read, post, why := slackChannelsOnly(r, info.host)
+			if why == "" && post != "" && holdsPlaceholder {
+				why = s.slackChannelLookup(carried, info.host, value, post)
+			}
+			if why != "" {
+				refuse(http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
+				return
+			}
+			if read {
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			}
 		}
 	}
 	// Headers of the proxy itself, which belong to this connection and not to the service. The
@@ -580,22 +672,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 
 	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
 	var streamed *graphQLCapture
-	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
+	if !graphqlCall.attempted && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
 		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
 		streamed = &graphQLCapture{ReadCloser: r.Body}
 		r.Body = streamed
 	}
 
-	id := answerOf(w).ID()
-	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
-	// this connection is held to it when it starts. A call can run for as long as its service
-	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
-	// upload - and no request is read on it again, so the watch of the grants it depends on reads
-	// them every watch interval, once for all of their calls (watchCarried), and ends it once a
-	// grant stops carrying it. carried is the call's own context: the watch cancels it with why,
-	// which ends the call at the service, and ServeHTTP's return cancels it too.
-	carried, cut := context.WithCancelCause(r.Context())
-	defer cut(nil)
+	// The body has settled what the call is handled for.
+	s.settleCarried(joined, info, chosen)
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
 	// trace that marks the moment it may leave for the service (leaving), which is what the
 	// ErrorHandler's answers below say of it.
@@ -606,22 +690,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// would otherwise reach the service, and fail every call to one that speaks HTTP/2.
 	out := leaving(w, r.WithContext(carried))
 	out.Header = header
-	served := &statusWriter{ResponseWriter: w}
-	// The command's side of the call, which the watcher ends too: the cancel above ends the
-	// call at the service, and neither the command's upload nor a write of the service's answer
-	// to the command is ended by it (commandSide).
-	toCommand := &commandSide{w: served}
-	defer toCommand.finish()
-	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
-	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
-		// An upgrade is the one request whose connection outlives it. ReverseProxy joins the
-		// two connections inside the call below and copies bytes until one end closes, so it is
-		// the connection the watcher ends, the command's side first (cutJoined).
-		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
-	}
-	// The call leaves the watch as this function returns, before the cancel above.
-	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
-	defer leave()
 
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
 	// refusedByCut is whether the watcher ended the call before its service answered, which
@@ -649,6 +717,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The GitHub App installation whose token the call carries, from the slot the call was
 	// handled for (requests.AirlockSecret.Installations), and zero for a call of any other value.
 	installation := secret.Installations[chosen.slot].ID
+	// A call to a GitHub host that carries no placeholder of its grant leaves with nothing
+	// swapped into it (choosePair): it carries no installation's token, whatever slot it fell to,
+	// so neither its line nor broker_airlock_github_calls_total names that slot or its
+	// installation, and its line says instead whether it carried an Authorization value of the
+	// command's own and which family of client sent it. lined is the pair its line names.
+	lined := chosen
+	unswapped := unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
+	if unswapped != "" {
+		installation, lined.slot = 0, ""
+	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
@@ -746,16 +824,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
 			// (leaving, ownAnswer).
 			refusedByCut = true
-			if r.ProtoMajor == 1 {
-				// The cut set a read deadline in the past on this HTTP/1.1 connection
-				// (commandSide.stop), which ends net/http's background read of it, and that end
-				// cancels the context of every later request on the connection: the next request
-				// the command sent on it would be answered 502 before it reached the service. So
-				// the refusal closes the connection, and the command's next request opens one of
-				// its own. An HTTP/2 stream's cut ends that stream alone, and its connection goes on.
-				w.Header().Set("Connection", "close")
-			}
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+			refuseCut(w, why)
 		},
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
@@ -771,16 +840,22 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// that panicked.
 	logCarried := func(aborted bool) {
 		if streamed != nil {
-			if body, whole := streamed.whole(); whole {
-				info.route = graphqlRoute(parseGitHubGraphQL(body))
-			}
+			info.route = graphqlRoute(streamed.call())
 		}
-		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
+		fields := append(s.callFields(id, info.callFor(lined), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
 		}
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
+		}
+		// A call that carries no placeholder of its grant: whether it carried an Authorization
+		// value of the command's own, and the family of the client that sent it, which the grant
+		// does not name: any process of the session reaches the host under a live grant that binds
+		// it. The family is one of a fixed list (userAgentFamily), never the caller's own text. It
+		// is a hint from a header the caller writes, and no decision reads it.
+		if unswapped != "" {
+			fields = append(fields, "credential", unswapped, "user_agent_family", userAgentFamily(r.UserAgent()))
 		}
 		// The slot's installation, from the value generation's Installations, else from the
 		// GitHubScopes the account binding read (requests.AirlockSecret).
@@ -1045,7 +1120,7 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 	if !carried {
 		return &cutCall{http.StatusForbidden, codeNoValue, chosen.name + " is no longer a name of this grant"}
 	}
-	if !slotReleased(secret, chosen.slot) {
+	if chosen.slot != "" && !slotReleased(secret, chosen.slot) {
 		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
 	}
 	return nil
@@ -1320,7 +1395,7 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 // repository ID lookup under the bound App.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
-	c.route = githubRoute(lookup.Method, lookup.URL.Path, githubGraphQL{})
+	c.route = restRoute(lookup.URL.Path)
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
 	if asked.status != 0 {
 		fields = append(fields, "upstream_status", asked.status)
@@ -1418,6 +1493,94 @@ func choosePair(candidates []pair, grant requests.AirlockConnection, request *pr
 		}
 	}
 	return candidates[0], false
+}
+
+// What the line of a call to a GitHub host that carries no placeholder of its grant says of the
+// Authorization header the proxy saw (credential): none, no value in it at all; or command, a
+// value of the command's own, which the swap leaves as the command wrote it. none says only that
+// the proxy saw no Authorization value. It is no proof that GitHub read the call as one with no
+// credential.
+const (
+	credentialNone    = "none"
+	credentialCommand = "command"
+)
+
+// unswappedCredential is what a call's line says of its Authorization header when the swap put
+// none of its grant's values into it: a call to a GitHub host that carries no placeholder of the
+// pair it fell to, of a way that puts the value into a header (swap or mint), so nothing of the
+// grant went out with it. Every value of a repeated header counts: one that is not blank is the
+// command's own. It is "" for every other call: one that carries its placeholder, one to another
+// host, and one of a way that signs or exchanges, whose credential does not come from a
+// placeholder.
+func unswappedCredential(holdsPlaceholder bool, way string, github bool, header http.Header) string {
+	if holdsPlaceholder || !github || (way != proxyrules.WaySwap && way != proxyrules.WayMint) {
+		return ""
+	}
+	for _, value := range header.Values("Authorization") {
+		if strings.TrimSpace(value) != "" {
+			return credentialCommand
+		}
+	}
+	return credentialNone
+}
+
+// userAgentFamilies maps the name of a User-Agent product, lowercased, to the family a call
+// line names (user_agent_family). The names and the forms below are what each client sends:
+// measured for curl (curl/8.14.1), git (git/2.47.3), Python's urllib (Python-urllib/3.13), Go's
+// net/http (Go-http-client/1.1), mise (mise/2026.8.12 linux-x64 (2026-08-24) bash), Node's fetch
+// (node), Bun's fetch (Bun/1.4.4) and gh (GitHub CLI 2.98.0 Agent/claude-code, ghCLIPrefix); and
+// from each library's default for requests (python-requests/<version>), aiohttp
+// (Python/<version> aiohttp/<version>), node-fetch (node-fetch/1.0 (+https://github.com/bitinn/node-fetch)),
+// undici (undici), axios (axios/<version>), Octokit (octokit-core.js/<version>, octokit.js,
+// octokit-rest.js) and the GitHub Actions toolkit (actions/<package>, as in
+// actions/github-script). omp is the reader of oh-my-pi, whose GitHub API requests send omp or
+// omp/<version> (crates/web/src/reader.rs, api_user_agent).
+var userAgentFamilies = map[string]string{
+	"curl":            "curl",
+	"git":             "git",
+	"python-urllib":   "python-urllib",
+	"python-requests": "python-requests",
+	"aiohttp":         "aiohttp",
+	"go-http-client":  "go-http-client",
+	"mise":            "mise",
+	"node":            "node",
+	"node-fetch":      "node-fetch",
+	"undici":          "undici",
+	"axios":           "axios",
+	"bun":             "bun",
+	"octokit.js":      "octokit",
+	"octokit-core.js": "octokit",
+	"octokit-rest.js": "octokit",
+	"actions":         "github-actions-toolkit",
+	"omp":             "omp",
+}
+
+// ghCLIPrefix begins every User-Agent gh sends (GitHub CLI <version>), whose first word is no
+// product name of its own.
+const ghCLIPrefix = "GitHub CLI "
+
+// userAgentFamily is the family of the client that sent a User-Agent: gh for gh's, else the
+// family of its first product whose name userAgentFamilies holds, a comment in parentheses
+// skipped, else unknown. It returns only a value of that fixed list, never the caller's own text,
+// which can hold anything, a credential included. The answer is a hint, never an identity: the
+// caller writes the header and can send any client's, gh's included, and a ')' escaped inside a
+// comment can make the parenthesis count misread it. No decision reads it; only the call line does.
+func userAgentFamily(userAgent string) string {
+	if strings.HasPrefix(userAgent, ghCLIPrefix) {
+		return "gh"
+	}
+	depth := 0
+	for _, word := range strings.Fields(userAgent) {
+		if depth > 0 || strings.HasPrefix(word, "(") {
+			depth += strings.Count(word, "(") - strings.Count(word, ")")
+			continue
+		}
+		name, _, _ := strings.Cut(word, "/")
+		if family, ok := userAgentFamilies[strings.ToLower(name)]; ok {
+			return family
+		}
+	}
+	return "unknown"
 }
 
 // sniOf is the name the command asked for in its TLS handshake, "" for a client that sent none.

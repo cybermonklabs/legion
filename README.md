@@ -161,12 +161,12 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
-go -C packages/daemon test ./...                             # the Legion daemon
-go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
+go -C packages/daemon test ./...                             # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
+go -C packages/envoy test -tags testhooks -timeout 20m ./...  # Envoy, Dispatch's server and the Secrets Broker; without the tag, it leaves out the tests constrained by it (packages/envoy/README.md)
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-go -C packages/envoy run ./cmd/dispatch-modules lint        # check the Dispatch module boundaries
+bazel test //packages/envoy/checks/subject-order:all          # check the order of Dispatch's subjects (depguard)
 (cd packages/daemon && go build ./cmd/legion && go build ./cmd/legiond)  # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -183,7 +183,8 @@ added or changed, run by name, such as
 also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
 vet the packages it touched, such as
 `go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
+vet and build, such as `go -C packages/daemon test ./...`,
+`go -C packages/envoy test -tags testhooks -timeout 20m ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to a build Job.
@@ -201,8 +202,8 @@ of `$LEGION_TEST_PG_DSN`, the pod's own server.
 names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
-run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` package.
+run at the head for them. The pod has no Docker; outside Bazel `tests3.Start` fails by name, since
+`go test` sets neither `TESTS3_ENDPOINT` nor `TESTS3_WEED`.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
@@ -244,7 +245,8 @@ Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded, as described in [
 Under `bazel test`, the daemon's NATS tests take the
 nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
 (eight, for tests that hold servers at once) runs, and the few that test a published release itself
-run containers of it through the image helper. A `go test`
+run that release's nats-server, which the target's `nats_servers` tool names, as a process of the
+image helper. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
@@ -252,10 +254,9 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
-The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
+and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
@@ -263,6 +264,7 @@ and a create that comes before that cleanup has run can lose its stream's direct
 Both commands above end in `&` and start the server in the background:
 start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
 Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
+The tests of a published release also need the image helper and that release's nats-server: outside Bazel, build the helper (`go -C packages/envoy build -o <path> ./internal/testnats/cmd/natsimage`), name that absolute path in `LEGION_TEST_NATS_IMAGE_HELPER`, and set `TESTNATS_SERVER_<release>` (dots as underscores) to that release's nats-server by absolute path ([A Go test that opens a NATS client](docs/testing/a-go-test-that-opens-a-nats-client.md)).
 Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and

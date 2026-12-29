@@ -135,7 +135,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -148,7 +148,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return basis, err
 	}
@@ -220,7 +220,7 @@ type closeCheckRead struct {
 	refusal      error
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -245,7 +245,25 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	ctx = store.WithoutBeforeCommit(ctx)
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{})
+	if reader != nil && len(reader.wholeReads) > 0 {
+		flushErr := func() error {
+			tx, beginErr := pool.Begin(ctx)
+			if beginErr != nil {
+				return beginErr
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
+				return execErr
+			}
+			return tx.Commit(ctx)
+		}()
+		if flushErr != nil {
+			read.refusal = flushErr
+			return read, nil
+		}
+	}
 	if err != nil {
 		read.refusal = err
 		return read, nil
@@ -379,9 +397,6 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
-	if run.change.dryRun {
-		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
-	}
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue
@@ -390,7 +405,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if step.key == run.key {
 			edit = run.change.closeEdit
 		}
-		read, err := run.server.readCloseChecks(ctx, step.key, edit)
+		read, err := run.server.readCloseChecks(ctx, step.key, edit, run.change.dryRun)
 		if err != nil {
 			return err
 		}
@@ -426,7 +441,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, read.edit)
+			read, err = s.readCloseChecks(ctx, step.key, read.edit, false)
 			if err == nil && read != nil {
 				err = read.refusal
 			}

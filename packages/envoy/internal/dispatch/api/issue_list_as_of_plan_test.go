@@ -56,17 +56,12 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	unpaged := func(project string) []any { return listingAtCutPageArgs(project, 0, 0)[:17] }
 	texts := []struct {
 		name, text string
-		paged      bool
 		args       []any
 	}{
-		{"the page of one project", listIssuesPageQueryAtCut, true, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project", listIssuesPageQueryAtCut, true, listingAtCutPageArgs("", 50, 0)},
-		{"the unpaged listing of one project", listIssuesQueryAtCut, false, unpaged(project)},
-		{"the unpaged listing of every project", listIssuesQueryAtCut, false, unpaged("")},
-		{"the page of one project in the board order", rankListingsV1[rankScopeOneProject].pagedAtCut, true, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project in the board order", rankListingsV1[rankScopeAll].pagedAtCut, true, listingAtCutPageArgs("", 50, 0)},
-		{"the unpaged listing of one project in the board order", rankListingsV1[rankScopeOneProject].atCut, false, unpaged(project)},
-		{"the unpaged listing of every project in the board order", rankListingsV1[rankScopeAll].atCut, false, unpaged("")},
+		{"the page of one project", listingTextsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project", listingTextsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project in the board order", rankProjectListingsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project in the board order", rankListingsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
 	}
 	for _, text := range texts {
 		mainText := mainAtCutText(text.text)
@@ -85,11 +80,11 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		atMostMains(t, text.name, headBlocks, mainBlocks)
 	}
 
-	lateral := strings.Replace(listIssuesQueryAtCut, issueProgressGroupedJoin, issueProgressLateralAtCut, 1)
-	if lateral == listIssuesQueryAtCut {
+	lateral := strings.Replace(listingTextsV1.atCut, issueProgressGroupedJoin, issueProgressLateralAtCut, 1)
+	if lateral == listingTextsV1.atCut {
 		t.Fatal("the control found no grouped read in the unpaged listing at a cut to put the lateral in")
 	}
-	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, listIssuesQueryAtCut, cut)
+	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, listingTextsV1.atCut, cut)
 	requireSameAnswers(t, "the control at the cut", atCutListingRows(t, database, control, unpaged("")), atCutListingRows(t, database, main, unpaged("")))
 	controlBlocks, _ := sharedBlocks(t, database, control, unpaged("")...)
 	mainBlocks, _ := sharedBlocks(t, database, main, unpaged("")...)

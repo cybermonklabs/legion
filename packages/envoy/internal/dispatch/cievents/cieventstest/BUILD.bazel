@@ -20,7 +20,7 @@ go_test(
         "cieventstest_test.go",
         "main_test.go",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":cieventstest",
         "//packages/envoy/cievidence",
