@@ -239,9 +239,10 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c := newPublishedCatchUp(t)
 				tells(c)
 				c.settlesAsAnOlderDaemon()
-				c.owes(unread(c), c.approval, c.answer, c.review)
+				reason := unread(c)
+				c.owes(reason, c.approval, c.answer, c.review)
 				c.tellsWhatIsOwedAgain()
-				c.endsOnceMore()
+				c.endsOnceMore(reason)
 				c.owesNothing()
 			})
 		}
@@ -323,11 +324,11 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced
 					t.Errorf("the root is owed an approval: %t (%+v), want %t", kept, row, tc.approval)
 				}
 				if tc.held {
-					c.endsOnceMore()
+					c.endsOnceMore(reason)
 					return
 				}
 				c.tellsWhatIsOwedAgain()
-				c.endsOnceMore()
+				c.endsOnceMore(reason)
 				c.owesNothing()
 			})
 		}
@@ -368,7 +369,7 @@ func (c *publishedCatchUp) tellsWhatIsOwedAgain() {
 	later.sends(notify.Published{}, nil)
 }
 
-func (c *publishedCatchUp) endsOnceMore() {
+func (c *publishedCatchUp) endsOnceMore(reason string) {
 	c.t.Helper()
 	owed := func() (owed []string) {
 		for _, decision := range keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12") {
@@ -380,7 +381,7 @@ func (c *publishedCatchUp) endsOnceMore() {
 		return append(owed, fmt.Sprintf("%d catch-ups queued", len(catchUpRows(c.t, c.pool, "INFRA-12"))))
 	}
 	before := owed()
-	again := c.storedEnd(listenerwire.ReasonExpired, c.sent.key)
+	again := c.storedEnd(reason, c.sent.key)
 	again.id = "a-second-stored-notice-of-a-catch-up"
 	c.acknowledged(c.publish(again))
 	if after := owed(); !slices.Equal(after, before) {
