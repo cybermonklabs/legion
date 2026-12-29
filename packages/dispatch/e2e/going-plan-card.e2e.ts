@@ -95,11 +95,13 @@ test("the bar plans a change on the real server, lands the ticked rows, keeps a 
   const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
     readonly can_answer?: boolean;
   };
-  await box(page).fill("who owns the hull survey");
+  const words = `set ${hull}, ${sextant} and ${rigging} to P1`;
+  await box(page).fill(words);
   await expect(
     bar(page).locator("#search-option-do"),
     "the Do row, drawn once the bar has read what the server can do"
   ).toBeVisible();
+  await box(page).fill("who owns the hull survey");
   const askRow = bar(page).locator("#search-option-ask");
   if (capability.can_answer === true) {
     await expect(askRow, "the Ask row on a server that answers questions").toHaveAttribute(
@@ -108,9 +110,12 @@ test("the bar plans a change on the real server, lands the ticked rows, keeps a 
     );
   } else {
     await expect(askRow, "no Ask row on a server that answers no question").toHaveCount(0);
+    await expect(
+      bar(page).locator("#search-option-do"),
+      "no Do row for a question on a server that answers no question"
+    ).toHaveCount(0);
   }
 
-  const words = `set ${hull}, ${sextant} and ${rigging} to P1`;
   await box(page).fill(words);
   const doRow = bar(page).getByRole("option").first();
   await expect(doRow, "the first row of the bar for a change").toHaveId("search-option-do");
