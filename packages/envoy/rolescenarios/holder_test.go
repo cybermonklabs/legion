@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -251,7 +252,12 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	if planner.holds(); planner.epoch == 0 {
 		t.Error("the role of the other group is not served")
 	}
-	r.dropSmallGroup()
+	r.dropSmallGroup(bus.RoleGroupsBucket)
+	r.clock.Pass(11 * time.Second)
+	if got := planner.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+		t.Errorf("with the small group's record in one of the two stores a claim of the rest hears %+v", got)
+	}
+	r.dropSmallGroup(bus.RoleGroupsCopyBucket)
 	r.clock.Pass(11 * time.Second)
 	if got := planner.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
 		t.Errorf("without the small group's record a claim of the rest hears %+v", got)

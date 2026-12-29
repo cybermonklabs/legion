@@ -39,8 +39,8 @@ const (
 // seed ends with a holder that reads to the end, and with an owner that suspends its agent once more. The five
 // statements of the design are read from the calls and the answers alone.
 //
-// Every project stays public, so no order of its reads changes an answer, and they are no steps: as steps they would
-// move all seeds whenever a call asks once more.
+// Every project stays public, and the two stores of the groups' records stay whole. So no order of the calls about
+// either changes an answer, and they are no steps: as steps they would move all seeds whenever a call asks once more.
 //
 // A seed that rareOrders names is played too: a planted fault that is found there shows nothing of an engine that never
 // plays it.
@@ -544,7 +544,7 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
-	if call.Name == "Projects.Public" {
+	if call.Name == "Projects.Public" || call.Name == "Groups.Heal" {
 		return do()
 	}
 	if notice, isNotice := strings.CutPrefix(call.Key, noticeID); isNotice && notice != "" {
