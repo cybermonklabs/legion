@@ -737,7 +737,11 @@ func writeHeadAttributionAndLinkRead(
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
 	}
 	if broker != nil && head.State != "open" {
-		finalized, err := finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number})
+		query := finalizedWrittenHeads
+		if head.FromEvent && head.State == "merged" {
+			query = strings.Replace(query, "previous.protected = judged.protected::text", "false", 1)
+		}
+		finalized, err := readFinalizedEvents(ctx, tx, query, []string{head.Repo}, []int{head.Number})
 		if err != nil {
 			return nil, err
 		}
