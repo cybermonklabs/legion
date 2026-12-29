@@ -244,6 +244,16 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	}
 	inputs := []AttemptInput{{Attempt: source.ID}}
 	if duty.role == generatedProduction {
+		if w.Plan.ProductionCheckRole != "" && source.Current && !source.Delivered {
+			for i := range w.Attempts {
+				prior := &w.Attempts[i]
+				if prior.PlanID != source.PlanID && !prior.Current && prior.Delivered {
+					if pull := w.DeliveryPull(prior); pull != nil && pull.Protected {
+						return inputs, true
+					}
+				}
+			}
+		}
 		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
 	}
 	if source.Delivered {
