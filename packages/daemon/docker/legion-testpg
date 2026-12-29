@@ -154,41 +154,59 @@ ours() {
 	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
 }
 
-# The shell xargs runs for each batch of links: $0 is the -lname pattern and the rest the links.
+# The shell xargs runs for each batch of links: $0 is the -lname pattern, $1 the quote find puts
+# around a path in its complaints under LC_ALL=C, and the rest the links.
 # It says "scanned N" only when it read all N links of its batch.
 # - Each argument must be a whole /proc/<pid>/cwd: a writer cut short can hand xargs a part of one,
 #   which find would read without error and without reading any cwd.
 # - find must first match its own cwd link: a find without -lname (BusyBox's exits 1 on it) or one
 #   that cannot read a link would otherwise read every batch as holding no match.
 # - find exits 1 when it could not read a link, and also when it failed (memory exhausted), so its
-#   status alone cannot say the batch was read. Each error it printed must name one of the links
-#   and say that link is gone or closed to this user; any other error leaves the batch unread.
-#   A gone link is a process that ended, or two holders as blind here as they were to main's
-#   readlink per entry: a process whose first thread ended while another thread works on, whose
-#   /proc/<pid>/cwd is gone. A closed link is a process that made itself undumpable, whose cwd is
-#   closed to every reader without ptrace rights. Such a link counts as read, as it did before: a
-#   scan that took each unreadable link as a holder would refuse every reset while any undumpable
-#   process of the same user runs anywhere on the machine, such as another test's helper.
+#   status alone cannot say the batch was read. Status 1 is read only when find said why, and each
+#   line it said must be exactly "find: '<link>': <reason>" for a link of this batch and one of the
+#   two reasons a link of a process can give. Any other line, an empty complaint, a link of another
+#   batch and any other reason leave the batch unread, and the scan then names an unknown holder.
+#   The lines are read from a variable, so no writer of this batch can fail unchecked.
+#   A gone link is a process that ended, or a holder as blind here as it was to main's readlink per
+#   entry: a process whose first thread ended while another thread works on, whose /proc/<pid>/cwd
+#   is gone. A closed link is a process that made itself undumpable, whose cwd is closed to every
+#   reader without ptrace rights. Such a link counts as read, as it did before: a scan that took
+#   each unreadable link as a holder would refuse every reset while any undumpable process of the
+#   same user runs anywhere on the machine, such as another test's helper.
 # shellcheck disable=SC2016 # the batch's shell expands its own arguments
 holders_batch='
+q=$1
+shift
+nl="
+"
+links=
 for link; do
 	pid=${link#/proc/}
 	pid=${pid%/cwd}
 	case $pid in "" | *[!0-9]*) exit 255 ;; esac
 	[ "$link" = "/proc/$pid/cwd" ] || exit 255
+	links="$links $link"
 done
 [ -n "$(find /proc/self/cwd -maxdepth 0 -lname "*" 2> /dev/null)" ] || exit 255
 { errors=$(LC_ALL=C find "$@" -maxdepth 0 -lname "$0" 2>&1 >&3 3>&-); status=$?; } 3>&1
 [ "$status" -le 1 ] || exit 255
-[ -z "$errors" ] || printf "%s\n" "$errors" | {
-	while IFS= read -r line; do
-		case $line in
-		"find: "?"/proc/"*[0-9]"/cwd"?": No such file or directory") ;;
-		"find: "?"/proc/"*[0-9]"/cwd"?": Permission denied") ;;
-		*) exit 1 ;;
-		esac
-	done
-} || exit 255
+[ "$status" -eq 0 ] || [ -n "$errors" ] || exit 255
+while [ -n "$errors" ]; do
+	line=${errors%%"$nl"*}
+	case $errors in
+	*"$nl"*) errors=${errors#*"$nl"} ;;
+	*) errors= ;;
+	esac
+	case $line in
+	"find: $q"*"$q: No such file or directory") said=${line#"find: $q"} ; said=${said%"$q: No such file or directory"} ;;
+	"find: $q"*"$q: Permission denied") said=${line#"find: $q"} ; said=${said%"$q: Permission denied"} ;;
+	*) exit 255 ;;
+	esac
+	case " $links " in
+	*" $said "*) ;;
+	*) exit 255 ;;
+	esac
+done
 echo "scanned $#"
 '
 
@@ -219,7 +237,7 @@ EOF
 	set -- /proc/[0-9]*/cwd
 	# The scan counts only when the batches' counts add up to every link listed, so a batch, a
 	# shell or a writer that failed or died, whatever status reaches this shell, leaves it short.
-	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$pattern" || :)
+	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$pattern" "'" || :)
 	scanned=0
 	found=
 	while IFS= read -r entry; do
