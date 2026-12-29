@@ -55,7 +55,7 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
 +		args = append(args, "-other_file", file)
 +	}
 +	for _, file := range ignoredFiles {
-+		args = append(args, "-ignored_file", file)
++		_ = file
 +	}
  	args = append(args, srcs...)
  
