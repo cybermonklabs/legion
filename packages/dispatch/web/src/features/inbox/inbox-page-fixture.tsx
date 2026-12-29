@@ -396,5 +396,5 @@ export async function handOnFromMenu(
   await user.click(await within(scope).findByRole("button", { name: "More actions" }));
   await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
   const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-  await user.click(await within(picker).findByRole("button", { name: new RegExp(`^${login}`) }));
+  await user.click(await within(picker).findByRole("option", { name: new RegExp(`^${login}`) }));
 }
