@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/going_routes.go
++++ b/packages/envoy/internal/dispatch/api/going_routes.go
+@@ -311,11 +311,7 @@
+ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+ 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
+ 		ctx = withRequestViewer(ctx, caller)
+-		viewer, err := s.requestViewer(ctx)
+-		if err != nil {
+-			return nil, err
+-		}
+-		texts, counted, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
++		texts, counted, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
+ 		if err != nil {
+ 			return nil, err
+ 		}

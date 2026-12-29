@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/going_card_coordination.go
++++ b/packages/envoy/internal/dispatch/api/going_card_coordination.go
+@@ -58,7 +58,7 @@
+ 			cancel(going.Stop{Code: reason})
+ 			return nil
+ 		case err == nil:
+-			hold, err := duty.TryHold(ctx, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
++			hold, err := duty.TryHold(ctx, s.deps.System.Pool, "short-card:"+shortCardPerson(request.Author), holder,
+ 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
+ 			if err != nil {
+ 				cancel(err)

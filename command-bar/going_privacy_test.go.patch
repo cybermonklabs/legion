@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/api/going_privacy_test.go
++++ b/packages/envoy/internal/dispatch/api/going_privacy_test.go
+@@ -171,7 +171,15 @@
+ 							if pairIndex == 0 {
+ 								namedProject = []string{privateTestProject, missingProject}[index]
+ 							}
+-							readCreated(path, decodeBody[struct{ ID string }](t, response).ID, namedProject, "")
++							id := decodeBody[struct{ ID string }](t, response).ID
++							readCreated(path, id, namedProject, "")
++							if path == "/api/v2/going-requests" {
++								answer := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path+"/"+id+"/stream", nil, "", ""), "bob"))
++								want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorNoModelConfigured)
++								if answer.Code != http.StatusOK || answer.Body.String() != want {
++									t.Fatalf("stream of the unresolved question = %d %s, want 200 and %q", answer.Code, answer.Body, want)
++								}
++							}
+ 						}
+ 					} else if hidden.Body.String() != missing.Body.String() {
+ 						t.Errorf("%s invalid=%t keyed=%t: hidden = %d %s; missing = %d %s", path, invalid, keyed, hidden.Code, hidden.Body, missing.Code, missing.Body)

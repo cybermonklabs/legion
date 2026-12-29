@@ -1,0 +1,55 @@
+--- a/packages/envoy/internal/dispatch/api/going_card_window_test.go
++++ b/packages/envoy/internal/dispatch/api/going_card_window_test.go
+@@ -11,6 +11,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock/clocktest"
+ 	"github.com/sjawhar/envoy/going"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ )
+ 
+@@ -172,3 +173,44 @@
+ 	}
+ 	requireWindowFrame(t, rig, run.ID, "SERVER_RESTARTED")
+ }
++
++func shortCardLease(t *testing.T, database *store.Store) *time.Time {
++	t.Helper()
++	var expires *time.Time
++	if err := database.Pool.QueryRow(t.Context(), `select max(expires_at) from duty_holds where name like 'short-card:%'`).Scan(&expires); err != nil {
++		t.Fatalf("read the card's lease: %v", err)
++	}
++	return expires
++}
++
++func TestShortCardKeepsItsLeaseWhileItsModelIsSilent(t *testing.T) {
++	t.Parallel()
++	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
++	h, db, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: model})
++	startWindowCard(t, h, "alice", "When did the ferry leave?")
++	call := testwait.Receive(t, "the card's model call", model.entered)
++	defer close(call.reply)
++	taken := shortCardLease(t, db)
++	if taken == nil {
++		t.Fatal("the card calls its model without a lease")
++	}
++	waitUntil(t, "a renewal of the card's lease", func() bool {
++		renewed := shortCardLease(t, db)
++		return renewed != nil && renewed.After(*taken)
++	})
++}
++
++func TestShortCardReleasesItsLeaseWhenItEnds(t *testing.T) {
++	t.Parallel()
++	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
++	h, db, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: model})
++	rig := goingRoutesRig{handler: h, database: db, server: directServer(deps)}
++	run := startWindowCard(t, h, "alice", "When did the ferry leave?")
++	call := testwait.Receive(t, "the card's model call", model.entered)
++	if shortCardLease(t, db) == nil {
++		t.Fatal("the card calls its model without a lease")
++	}
++	call.reply <- struct{}{}
++	requireWindowFrame(t, rig, run.ID, "The ferry left.")
++	waitUntil(t, "the release of the ended card's lease", func() bool { return shortCardLease(t, db) == nil })
++}

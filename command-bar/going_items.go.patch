@@ -1,0 +1,141 @@
+--- a/packages/envoy/internal/dispatch/api/going_items.go
++++ b/packages/envoy/internal/dispatch/api/going_items.go
+@@ -5,7 +5,10 @@
+ 	"fmt"
+ 	"html"
+ 	"net/url"
++	"slices"
+ 	"strings"
++
++	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/envoy/going"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -18,6 +21,23 @@
+ 	"github.com/sjawhar/envoy/internal/dispatch/text"
+ 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+ )
++
++// goingIssuePullRequests works out the number of a link before it looks up the pull request: a policy keeps a comparison
++// with a cast of another row's text out of the index.
++const goingIssuePullRequests = `
++	select h.repo, h.number, h.state from pull_request_heads h
++	where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
++	union
++	select m.repo, m.number,
++		(select h.state from pull_request_heads h
++			where lower(h.repo) = lower(m.repo) and h.number = m.number
++				and ` + delivery.HeadWinsItsSpellings + `)
++	from issue_external_links l
++	cross join lateral (
++		select part[1] || '/' || part[2] as repo, part[2] as name, part[3]::int as number
++		from regexp_match(l.url, '` + refs.PullRequestURLPattern + `') part offset 0
++	) m
++	where l.issue_key = i.key and m.number is not null and m.name not in ('.', '..')`
+ 
+ var goingItemTextQuery = `with wanted as (
+   select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid
+@@ -38,16 +58,11 @@
+                  filter (where p.place <= 10)
+                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
+           from (select q.number, q.state, row_number() over (order by q.number desc) as place
+-                  from (select h.number, h.state from pull_request_heads h
+-                         where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
+-                        union
+-                        select m.part[3]::int,
+-                               (select h.state from pull_request_heads h
+-                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+-                                 and ` + delivery.HeadWinsItsSpellings + `)
+-                          from issue_external_links l
+-                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
+-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
++                  from (select distinct candidate.number, candidate.state
++                          from (` + goingIssuePullRequests + `) candidate
++                         where $8::boolean or exists (
++                           select from unnest($6::text[], $7::int[]) admitted(repo, number)
++                            where lower(admitted.repo) = lower(candidate.repo) and admitted.number = candidate.number)) q) p),
+        i.project_key, null::text, null::text[], children.projects, false, '{}'::text[], i.key
+   from wanted w
+   join issues i on i.key = w.id
+@@ -58,7 +73,7 @@
+   ) children
+  where w.kind = 'issue'`
+ 
+-func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
++func goingItemTextProtected(ctx context.Context, pool store.Queryer, viewer model.Viewer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
+ 	texts = map[string]going.Body{}
+ 	var kinds, ids, blocks []string
+ 	for _, hit := range hits {
+@@ -72,7 +87,7 @@
+ 	if len(ids) == 0 {
+ 		return texts, nil, protection, nil
+ 	}
+-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer))
++	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer), admittedRepos, admittedNumbers, everyPull)
+ 	if err != nil {
+ 		return nil, nil, goingCopyProtection{}, err
+ 	}
+@@ -139,6 +154,63 @@
+ 	return texts, counted, protection, nil
+ }
+ 
++func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, []string, goingCopyProtection, error) {
++	ctx, tx, viewer, err := s.beginItemRead(ctx)
++	if err != nil {
++		return nil, nil, goingCopyProtection{}, err
++	}
++	defer tx.Rollback(ctx)
++	var keys []string
++	for _, hit := range hits {
++		if hit.Kind == "issue" {
++			keys = append(keys, hit.ID)
++		}
++	}
++	var pulls []delivery.PullRequestKey
++	if len(keys) > 0 {
++		rows, err := tx.Query(ctx, `select distinct candidate.repo, candidate.number
++			from issues i cross join lateral (`+goingIssuePullRequests+`) candidate
++			where i.key = any($1::text[])`, keys)
++		if err != nil {
++			return nil, nil, goingCopyProtection{}, err
++		}
++		pulls, err = pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
++		if err != nil {
++			return nil, nil, goingCopyProtection{}, err
++		}
++	}
++	uses, err := s.readPullRequestItemUses(ctx, tx, viewer, pulls)
++	if err != nil {
++		return nil, nil, goingCopyProtection{}, err
++	}
++	var held []string
++	for _, use := range uses {
++		held = append(held, use.TargetProjectKeys...)
++	}
++	// One refusal would fail the whole answer, so the unread pull request is left out, as it is for every reader who does
++	// not see each project.
++	leavesUnread, err := hidesUnreadWords(ctx, tx, held)
++	if err != nil {
++		return nil, nil, goingCopyProtection{}, err
++	}
++	repositories, numbers := []string{}, []int{}
++	var targets []string
++	for i, pull := range pulls {
++		use := uses[i]
++		if use.Hidden || use.UnobservedKind || leavesUnread && slices.Contains(use.TargetProjectKeys, store.EveryProjectTarget) {
++			continue
++		}
++		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
++		targets = append(targets, use.TargetProjectKeys...)
++	}
++	texts, counted, protection, err := goingItemTextProtected(ctx, tx, viewer, hits, runes, repositories, numbers, false)
++	if err != nil {
++		return nil, nil, goingCopyProtection{}, err
++	}
++	protection.projects = append(protection.projects, targets...)
++	return texts, counted, protection, nil
++}
++
+ func issueFields(status, assignee string, openChildren int, claimed *model.Actor, pulls string) string {
+ 	if assignee == "" {
+ 		assignee = "none"

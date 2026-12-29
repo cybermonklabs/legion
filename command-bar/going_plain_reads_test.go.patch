@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/going_plain_reads_test.go
++++ b/packages/envoy/internal/dispatch/api/going_plain_reads_test.go
+@@ -15,7 +15,7 @@
+ }
+ 
+ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (map[string]going.Body, []string, error) {
+-	texts, counted, _, err := goingItemTextProtected(withHeldViewer(ctx, viewer), pool, viewer, hits, runes)
++	texts, counted, _, err := goingItemTextProtected(withHeldViewer(ctx, viewer), pool, viewer, hits, runes, nil, nil, true)
+ 	return texts, counted, err
+ }
+ 
