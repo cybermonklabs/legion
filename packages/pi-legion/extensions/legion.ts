@@ -801,15 +801,27 @@ export default function legionExtension(pi: PiApi): void {
   const goalContext = createGoalContextHook();
 
   pi.on("context", async (event, context) => {
-    const messages =
-      resentNoticeId === undefined
+    const noticeId = resentNoticeId;
+    const deduplicated =
+      noticeId === undefined
         ? undefined
-        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const sent = (await rereadArchitectGoal(messages ?? event.messages, context)) ?? messages;
-    return (
-      reflectionContext(sent ?? event.messages, memoryArm) ??
-      (sent === undefined ? undefined : { messages: sent })
-    );
+        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, noticeId);
+    const history = deduplicated ?? event.messages;
+    const reflection = reflectionContext(event.messages, memoryArm);
+    const goal = await rereadArchitectGoal(history, context);
+    if (reflection === undefined) {
+      const messages = goal ?? deduplicated;
+      return messages === undefined ? undefined : { messages };
+    }
+
+    const messages =
+      noticeId === undefined
+        ? reflection.messages
+        : (withoutRepeatedWorkspaceRecreatedNotice(reflection.messages, noticeId) ??
+          reflection.messages);
+    return {
+      messages: goal === undefined ? messages : [...messages, ...goal.slice(history.length)],
+    };
   });
 
   const hostCompacting = async (sessionID: string): Promise<boolean> => {

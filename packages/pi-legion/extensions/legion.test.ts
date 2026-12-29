@@ -257,6 +257,7 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
+  "OTEL_RESOURCE_ATTRIBUTES",
 ] as const;
 
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
@@ -8376,6 +8377,40 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     const second = [...first, duplicate, nextTask];
     expect(await requestOf({ messages: second }, ctx)).toEqual({
       messages: [...first, nextTask],
+    });
+  });
+
+  test("a resent notice cannot make an empty reflection reuse earlier text", async () => {
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "legion.arms=memory%3Amemory";
+    const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => []);
+    expect(await beforeAgentStart({ prompt: "task" }, context)).toEqual({
+      message: expect.objectContaining({ details: { id } }),
+    });
+
+    const notice = copy(id);
+    const successful = {
+      role: "custom",
+      customType: "legion-first-reflection",
+      content: "An earlier memory suggestion.",
+      timestamp: 2,
+      details: { status: "ok" },
+    };
+    expect(await requestOf({ messages: [notice, successful, task] }, context)).toEqual({
+      messages: [
+        notice,
+        {
+          role: "user",
+          attribution: "agent",
+          content: successful.content,
+          timestamp: successful.timestamp,
+        },
+        task,
+      ],
+    });
+
+    const empty = { ...successful, content: "", details: { status: "empty" } };
+    expect(await requestOf({ messages: [notice, empty, copy(id), task] }, context)).toEqual({
+      messages: [notice, task],
     });
   });
 
