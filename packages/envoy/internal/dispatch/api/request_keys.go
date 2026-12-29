@@ -1300,7 +1300,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		body, projected, withheld, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1316,13 +1316,20 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			withheld = true
 		}
 		headers := held.headers
-		if projected || !readable {
+		switch {
+		case withheld:
+			// The other saved headers and the link values belong to the answer that is withheld.
+			headers = http.Header{"Content-Type": {"application/json"}}
+			if wait := held.headers["Retry-After"]; wait != nil {
+				headers["Retry-After"] = wait
+			}
+			held.linkValues = nil
+		case projected:
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-		}
-		if projected {
 			headers.Del("Location")
 			headers.Del("Link")
 			headers.Del("ETag")
