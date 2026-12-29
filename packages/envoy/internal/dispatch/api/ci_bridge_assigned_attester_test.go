@@ -295,7 +295,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	for index, id := range []string{older, last, newer} {
 		seedExec(t, database, "the stored reviewer fallback's ordered recording time", `
 			update check_results set ci_absent = true, commit_repo = 'acme/order',
-				created_at = '2026-12-01 12:00:00+00'::timestamptz + $2::integer * interval '1 minute'
+				recorded_at = '2026-12-01 12:00:00+00'::timestamptz + $2::integer * interval '1 minute'
 			where id = $1::uuid`, id, index)
 	}
 	q := &ciAttesterPlanReads{queryer: database.Pool}
@@ -326,7 +326,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 		t.Run(first.name, func(t *testing.T) {
 			if first.plan == 0 {
 				seedExec(t, database, "the first block's now-newest reviewer result", `
-					update check_results set created_at = '2026-12-01 12:03:00+00'::timestamptz where id = $1::uuid`, older)
+					update check_results set recorded_at = '2026-12-01 12:03:00+00'::timestamptz where id = $1::uuid`, older)
 			}
 			q.reads = nil
 			_, err := loadCheckResults(t.Context(), q, verification)
