@@ -39,6 +39,7 @@ go_test(
     ],
     embed = [":reviewclonereplay_lib"],
     deps = [
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/launcher",
         "//packages/envoy/testexec",
     ],

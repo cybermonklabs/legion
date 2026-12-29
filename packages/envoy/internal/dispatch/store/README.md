@@ -23,6 +23,7 @@ A failure on the schemas says nothing about the rows, because that test compares
 A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
 The replay of a pair can show a clock difference in a column that a later migration drops or rewrites, because the test reads each column of a table that the finished databases hold as it reads it there.
 Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
+`baseline prove` compares graph facts by the same rule, `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
@@ -155,7 +156,7 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
-The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
@@ -275,6 +276,11 @@ The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
 
+**A migration that adds a table, a partition or a view states its class.**
+Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
+So the same pull request adds the table's line to `table_classes.txt`, whose head lists the classes, and a migration that drops a table takes its line out; `TestEveryTableStatesItsClass` compares the file with the schema.
+If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
+
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
@@ -382,6 +388,7 @@ The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a sta
 **Search word counts.**
 The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.md`](../../../ARCHITECTURE.md).
 `search_word_counts_add` changes them with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
+A statement that finds no count wrong fetches the count of each word it changes by the primary key, at most twice, and no other count (migration `20261227223138_search_word_counts_by_key`), also in a session that planned its statements while the table was almost empty, as during a recount of a large project.
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 

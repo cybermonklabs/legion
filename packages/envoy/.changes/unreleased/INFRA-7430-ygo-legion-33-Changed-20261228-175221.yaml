@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.33` in place of `v1.55.1-legion.28`.
+  A room's update log now records no base, so the first commit after a room loads no longer
+  encodes the document's whole state. The releases in between also add the per-item child reads
+  `YXmlFragment.EachChildItem` and `YXmlFragment.ChildrenHolding`, the persistence hook
+  `PersistenceAdapterLoadDocument`, and the websocket options `Server.StateAnswerStateless` and
+  `ConnectionConfig.AuthenticatedStateless`; Dispatch uses none of them yet. The fork's go.mod is
+  unchanged, so no other module version moves.
+time: 2026-12-28T17:52:21Z
+custom:
+  Issue: INFRA-7430
