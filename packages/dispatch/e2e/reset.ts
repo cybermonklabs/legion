@@ -5,10 +5,10 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { dispatchProcesses, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
-import { controlPort, restoreProcesses } from "./process-control";
+import { controlPort, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
@@ -53,6 +53,7 @@ const tables = [
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
+  "check_state_pull_scope_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
@@ -91,9 +92,11 @@ const tables = [
   "issues_never_appended",
   "projects",
   "project_rank_orders",
+  "project_repository_ids",
   "core_outage_items",
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
+  "delivery_rank_order_wakes",
   "people",
   "priority_tuples",
   "priority_nodes",
@@ -187,6 +190,10 @@ const tables = [
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
+  "repository_default_branches",
+  "repository_default_branch_read_retries",
+  "workflow_task_readiness_base_tips",
+  "workflow_task_readiness_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
   "check_run_verdicts",
@@ -204,6 +211,10 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  "user_agent_unread",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -294,6 +305,7 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
+const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -302,7 +314,6 @@ const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
-const keptTablesAnOlderBuildLacks: ReadonlySet<string> = new Set(["index_build_declarations"]);
 
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
@@ -351,8 +362,6 @@ const kept: Readonly<Record<string, string>> = {
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
-  index_build_declarations:
-    "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go), and the version-zero row of a search or meaning-vector build's first try (internal/dispatch/store/background_first_try.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes a step's row again, since it applies no version it holds, while a first try's row would come back with a later time",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   search_word_counts: keptWordCounts,
@@ -382,6 +391,17 @@ const kept: Readonly<Record<string, string>> = {
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+  qualified_need_legacy_instances:
+    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+  qualified_need_activation:
+    "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+};
+
+const keptIfPresent: Readonly<Record<string, string>> = {
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
+  index_build_declarations:
+    "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go), and the version-zero row of a search or meaning-vector build's first try (internal/dispatch/store/background_first_try.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes a step's row again, since it applies no version it holds, while a first try's row would come back with a later time",
 };
 
 const slowStatementMs = 1000;
@@ -628,19 +648,34 @@ ${rewrites
   );
 }
 
+async function resetQuietDatabase(): Promise<void> {
+  if (serversHaveTestHooks) {
+    await quiesceDocuments();
+    await resetDatabaseOnce();
+    await quiesceDocuments();
+    return;
+  }
+  // Only a hook quiets the document rooms of a running server, and a room could write into the
+  // emptied tables.
+  const servers = dispatchProcesses.slice(0, harnessProcessCount);
+  for (const server of servers) await stopProcess(server);
+  try {
+    await resetDatabaseOnce();
+  } finally {
+    for (const server of servers) await startProcess(server);
+  }
+}
+
 export async function resetDatabase(): Promise<void> {
   if (
+    serversHaveTestHooks &&
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
   ) {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () =>
-      quiesceDocuments()
-        .then(resetDatabaseOnce)
-        .then(() => quiesceDocuments())
-    ),
+    measured("reset-sql", resetQuietDatabase),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
@@ -658,7 +693,11 @@ export async function resetDatabase(): Promise<void> {
 
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
-  const keptTables = `(${recordedTables(Object.keys(kept).filter((table) => !keptTablesAnOlderBuildLacks.has(table)))} || ${presentTables([...keptTablesAnOlderBuildLacks])})`;
+  const keptTables = `(${recordedTables(Object.keys(kept))} || array_remove(ARRAY[${Object.keys(
+    keptIfPresent
+  )
+    .map((name) => `to_regclass(${sqlLiteral(name)})`)
+    .join(", ")}]::regclass[], NULL))`;
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
