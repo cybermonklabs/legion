@@ -550,9 +550,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{"PUT /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}", reportCases(false)},
+		{reportWriteRow, reportCases(false)},
+		{latestReportReadRow, reportCases(false)},
+		{receiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
