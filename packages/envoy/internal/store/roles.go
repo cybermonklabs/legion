@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -49,6 +50,12 @@ func (c RoleClaim) LastAnsweredAt() int64 {
 
 func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
+}
+
+// HeldByClaimant reports whether the claim names the session sessionID and the client instance
+// instance (HeldByProcess). An empty instance holds no claim.
+func (c RoleClaim) HeldByClaimant(sessionID, instance string) bool {
+	return c.HolderSessionID == sessionID && c.HeldByProcess(instance)
 }
 
 func (c RoleClaim) HolderEpoch() uint64 {
@@ -550,19 +557,107 @@ type HolderEpochs map[string]uint64
 
 type HolderShown func(ctx context.Context, holderSessionID string) bool
 
-func (e HolderEpochs) of(role string, shown HolderShown) roleEpochStatement {
-	epoch := e[role]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: shown}
+// RoleRule is a caller's rule over the roles a request may hold, keyed by the role's claim key
+// (RoleClaimKeyOf), and asked once for each role where that role's claim is weighed, so each answer
+// is read when the effect it decides acts: holds false is a role the request may not hold, and an
+// error is a rule that could not be read then, which decides nothing. A nil rule holds every role.
+type RoleRule func(roleKey string) (holds bool, err error)
+
+func (rule RoleRule) refuses(roleKey string) bool {
+	if rule == nil {
+		return false
+	}
+	holds, err := rule(roleKey)
+	return err == nil && !holds
+}
+
+// HolderStatement is a request's stated holder epochs together with the holder test they are
+// weighed under, one value so that no route can state the epochs and leave the test behind. It
+// holds the epochs as the caller stated them and no rule over which roles the request may hold,
+// which is asked where each claim is weighed (RoleRule). The zero value states nothing.
+type HolderStatement struct {
+	epochs  HolderEpochs
+	shown   HolderShown
+	own     map[string]RoleClaim
+	refused map[string]uint64
+	judged  []string
+}
+
+// NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
+// shows; a nil shown shows every holder.
+func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement {
+	return HolderStatement{epochs: epochs, shown: shown}
+}
+
+// Epoch is the holder epoch s states for the role keyed roleKey, as its caller stated it, 0 for
+// none.
+func (s HolderStatement) Epoch(roleKey string) uint64 {
+	return s.epochs[roleKey]
+}
+
+// JudgedBy is s as the request's next renewal weighs it once renewal, a renewal under s
+// (Registry.RenewRoleClaims), has weighed the epochs s states. Each role renewal refused is refused
+// again with the epoch renewal answered for it, and its claim is neither read nor written. Every
+// other role s names is weighed against the stated epoch, as under s, except that the claim
+// renewal's own write of the role stored is not refused: an adoption raises the claim's epoch past
+// the one stated, so the request's own write refuses nothing it stated. That holds whether the
+// write was answered or its answer was lost, which leaves unknown whether it landed. The claim is
+// the request's own where it carries the session, the process, the grant and the epoch the write
+// sent, so a claim granted after that write, to the same process too, and one that another process of
+// the session adopted are refused as superseded.
+func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, judged: renewal.Set}
+	if len(renewal.Superseded) > 0 {
+		judged.refused = make(map[string]uint64, len(renewal.Superseded))
+		for _, superseded := range renewal.Superseded {
+			judged.refused[superseded.Role] = superseded.HolderEpoch
+		}
+	}
+	return judged
+}
+
+// Refused reports whether the renewal s was judged by (JudgedBy) refused the role keyed roleKey
+// as superseded: s answers that refusal again, which that renewal answered first.
+func (s HolderStatement) Refused(roleKey string) bool {
+	_, refused := s.refused[roleKey]
+	return refused
+}
+
+func (s HolderStatement) of(roleKey string) roleEpochStatement {
+	epoch := s.epochs[roleKey]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey]}
+}
+
+func (s HolderStatement) namedRoles() []string {
+	var roles []string
+	for role := range s.epochs {
+		if s.of(role).named {
+			roles = append(roles, role)
+		}
+	}
+	return roles
 }
 
 type roleEpochStatement struct {
 	epoch uint64
 	named bool
 	shown HolderShown
+	own   RoleClaim
+}
+
+func (s roleEpochStatement) sent(claim RoleClaim) bool {
+	return claim.HolderSessionID == s.own.HolderSessionID && claim.ClientInstanceID == s.own.ClientInstanceID &&
+		claim.HolderEpoch() == s.own.HolderEpoch() && claim.sameGrant(s.own)
 }
 
 func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
-	return s.named && s.epoch < claim.HolderEpoch() && (s.shown == nil || s.shown(ctx, claim.HolderSessionID))
+	if !s.named || claim.HolderSessionID == "" {
+		return false
+	}
+	if s.shown != nil && !s.shown(ctx, claim.HolderSessionID) {
+		return false
+	}
+	return s.epoch < claim.HolderEpoch() && !s.sent(claim)
 }
 
 func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {
@@ -577,7 +672,7 @@ type roleClaimWrite struct {
 	attempts int
 	stated   roleEpochStatement
 	writes   func(claim RoleClaim) bool
-	send     func(ctx context.Context, claim RoleClaim) (uint64, error)
+	prepare  func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
 	landed   func(claim RoleClaim, revision, epoch uint64)
 }
 
@@ -603,15 +698,18 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
 		}
-		at := claim
+		write, err := w.prepare(ctx, claim)
+		if err != nil {
+			return roleClaimWriteFailed, claim, err
+		}
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
+		revision, answered, err := bus.BoundedOn(ctx, r.roles(), write)
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
 		case err == nil:
-			w.landed(at, revision, epoch)
-			return roleClaimWriteLanded, at, nil
+			w.landed(claim, revision, epoch)
+			return roleClaimWriteLanded, claim, nil
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteMissing)
 		case !bus.IsCASConflict(err):
@@ -655,6 +753,16 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 	r.holdersMu.RUnlock()
 	sort.Strings(roles)
 	return roles, nil
+}
+
+// RolesHeld is how many roles the role claim watcher's copy of the bucket names a holder of: the
+// claims that stand, which leaves out a deleted claim, whose delete marker the bucket's own count
+// of its messages holds. It makes no bucket call, and answers whatever the copy holds, ready or
+// not. The listener's event Log marks it (eventline.RegisterRolesHeld).
+func (r *Registry) RolesHeld() int {
+	r.holdersMu.RLock()
+	defer r.holdersMu.RUnlock()
+	return r.roleHolders.Len()
 }
 
 func (r *Registry) RolesBySession() (map[string][]string, error) {
@@ -731,6 +839,7 @@ func (e *ErrRoleClaimRevisionMismatch) Error() string {
 func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return roles.Get(role) })
+	eventline.APIError("Registry.RoleClaim", "DIRECT.GET", err)
 	if !answered {
 		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
 	}

@@ -1,0 +1,16 @@
+# nats-verify-context-source-any-info-anywhere: a store account's export of any consumer's info counts as no context-source crossing whatever account it goes to.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/context-source-any-info-to-fanout
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/any-info/into-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -827,7 +827,7 @@
+ // flow-control-export judges. A store account's export of any consumer's info to its own reader
+ // account, which reads every consumer, never counts.
+ func CrossesContextSource(step natslayout.Step, rows []string, from, to, subject string) bool {
+-	if to == natslayout.ReaderAccount(from) && subject == jsAPI+"CONSUMER.INFO.*.*" {
++	if subject == jsAPI+"CONSUMER.INFO.*.*" {
+ 		return false
+ 	}
+ 	return slices.ContainsFunc(rows, func(row string) bool {

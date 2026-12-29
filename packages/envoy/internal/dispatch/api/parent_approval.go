@@ -120,9 +120,8 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 
 func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[parentApprovalInput](r)
-	actor, ok := s.brokerCredentialActor(r)
-	if !ok || actor.Kind != "session" || !actor.Proven || actor.ID == "" {
-		writeError(w, r, apicode.ParentApproverRequired, "Only the child's parent architect can approve it. Use that session's proven credential.")
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	recorded, err := bearerSessionActor(r, actor, nil)
@@ -273,6 +272,9 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			response.Reviews[i] = *document.existing
 			continue
 		}
+		if err := taskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
+			return parentApprovalResponse{}, "", err
+		}
 		response.created = true
 		if err := ledger.PlanParentReview(ctx, s.deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
 			response.Reviews[i] = review
@@ -341,7 +343,6 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	// A withdrawal ends the basis for scope. It does not authorize weakening its checks.
 	prior, err := readParentApprovalBasis(ctx, q, childDoc.ID, kind == "check")
 	if err != nil {
 		return parentDocumentVerdict{}, err

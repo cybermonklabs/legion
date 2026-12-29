@@ -1,74 +1,68 @@
 package daemon
 
 import (
-	"errors"
-	"strings"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
+func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		state     supervise.ClaimState
-		source    supervise.SuspendSource
-		phaseTask bool
-		resumed   bool
-		hold      error
+		name string
+		task bool
 	}{
-		{name: "its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, resumed: true},
-		{name: "the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator},
-		{name: "the controller", state: supervise.StateSuspended, source: supervise.SuspendedByController},
-		{name: "the daemon", state: supervise.StateSuspended, source: supervise.SuspendedByDaemon},
-		{name: "a resume that came first", state: supervise.StateIdle},
-		{name: "a phase task's start, its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, phaseTask: true, resumed: true},
-		{name: "a phase task's start, the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator, phaseTask: true,
-			hold: supervise.ErrHeldByOperator},
-		{name: "a phase task's start, the controller", state: supervise.StateSuspended, source: supervise.SuspendedByController, phaseTask: true,
-			hold: supervise.ErrHeldByController},
+		{name: "a message's start"},
+		{name: "a task's start", task: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newNewsReconcileRig(t)
-			r.member(reconcileRoot, "", phase.Implementing)
-			token := r.holder(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
-			machine := r.machine(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
-			start := record.SuperviseRequest{
-				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
-				Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
-			}
-			if tc.phaseTask {
-				start = record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: "review the issue"}
-			}
-			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, start, time.Now()))
-
-			err := r.runner.execute(r.ctx, row)
-			resumes := resumesOf(r.rt, token)
-			if tc.resumed {
-				if err != nil || len(resumes) != 1 {
-					t.Fatalf("the start: error %v, %d resumes of the architect's session; want it resumed once", err, len(resumes))
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := exitedRootArchitect(t, sup)
+			machine, _ := sup.Machine(token)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
+				tokens: outboxTokens{}, stateDir: t.TempDir(), now: time.Now,
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
+				}}}
+			root := readIssue(t, pool, "LEGION-1")
+			taskStart := record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, Task: "review the issue"}
+			wakeStart := workflow.SessionWakeRow(*root, pods.WakeRoleMessage, string(token))
+			run := func(start record.SuperviseRequest) record.OutboxRow {
+				t.Helper()
+				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, start, time.Now()))
+				if err := runner.execute(ctx, row); err != nil {
+					t.Fatalf("run the start %+v: %v", start, err)
 				}
-				return
+				testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
+				return row
 			}
-			testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
-			held := machine.Claim()
-			if tc.hold != nil && (!errors.Is(err, tc.hold) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
-				t.Fatalf("the start of an architect %s by %q: error %v; want it waiting on the hold: %v", tc.state, tc.source, err, held.RuleHoldError())
+
+			called := len(rt.Calls())
+			start := wakeStart
+			if tc.task {
+				start = taskStart
 			}
-			if tc.hold == nil && err != nil {
-				t.Fatalf("the start of an architect %s by %q: error %v; want it finished without acting", tc.state, tc.source, err)
+			run(start)
+			launches := launchesSince(rt, token, called)
+			if len(launches) != 1 || launches[0].Method != "Resume" ||
+				(launches[0].Spec.ResumeSessionFile != "/tmp/root.jsonl" && launches[0].Spec.ResumeSession != "ses-root") {
+				t.Fatalf("the start launched %+v, want one resume of the session the exit kept, ses-root (/tmp/root.jsonl)", launches)
 			}
-			if len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
-				t.Fatalf("the start of an architect %s by %q: %d resumes, claim %s, start row %d, task %+v; "+
-					"want no resume, no start and no task", tc.state, tc.source, len(resumes), held.State, held.LastStartRow, held.Pending)
+			if held := machine.Claim(); held.Session != "ses-root" || held.Pending == nil || held.Pending.Task != start.Task {
+				t.Fatalf("the started architect records session %q and task %+v; want its kept session ses-root and the start's task %q",
+					held.Session, held.Pending, start.Task)
 			}
 		})
 	}

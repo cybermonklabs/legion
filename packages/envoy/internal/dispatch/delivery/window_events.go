@@ -49,14 +49,14 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-func windowJournal(ctx context.Context, db windowDB, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+func windowJournal(ctx context.Context, tx pgx.Tx, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
 	case "pr":
 		return windowPullRequestEvents(e, formerBase, queueAt)
 	case "review":
 		return windowReviewEvents(e)
 	case "push":
-		return windowMainPush(ctx, db, e)
+		return windowMainPush(ctx, tx, e)
 	}
 	return nil, nil
 }

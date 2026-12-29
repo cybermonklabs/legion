@@ -113,7 +113,10 @@ export function decisionsParts({
   view,
 }: {
   readonly asks: readonly DecisionsAsk[] | undefined;
-  readonly changes?: ReadonlyMap<string, ChangeComment & Pick<CommentWithTrees, "body_tree">>;
+  readonly changes?: ReadonlyMap<
+    string,
+    ChangeComment & Pick<CommentWithTrees, "body_tree" | "question_document">
+  >;
   readonly decisions: IssueDecisions | undefined;
   readonly issueKey: string;
   readonly nodeIdOf: (reference: string) => string | undefined;
@@ -165,7 +168,7 @@ export function decisionsParts({
         node.state === "declined" && closing !== undefined
           ? {
               by: closing.actor,
-              source: { id: askId, issue: issueKey, kind: "ask" },
+              source: { document: node.source?.document, id: askId, issue: issueKey, kind: "ask" },
               ...(note === "" ? {} : { note }),
               ...(note === "" || closing.reason_tree === undefined
                 ? {}
@@ -210,7 +213,12 @@ export function decisionsParts({
               editedAt: asked.edited_at,
               id: asked.id,
               path: buildIssuePath({ id: asked.id, key: issueKey, kind: "comment" }),
-              source: { id: asked.id, issue: issueKey, kind: "comment" },
+              source: {
+                document: asked.question_document,
+                id: asked.id,
+                issue: issueKey,
+                kind: "comment",
+              },
               ...(asked.body_tree === undefined ? {} : { tree: asked.body_tree }),
             },
           }),

@@ -56,6 +56,7 @@ func lastSettlement(t *testing.T, pub *recPub) (Summary, string) {
 }
 
 func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -115,6 +116,7 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 }
 
 func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -167,6 +169,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -254,6 +257,7 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 }
 
 func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -357,6 +361,7 @@ const (
 
 // If this test fails because it is brittle, delete it.
 func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
+	t.Parallel()
 	t.Run("a head with no status settles in today's bytes", func(t *testing.T) {
 		env, err := settlementEnvelope(todaysHead(), 1)
 		if err != nil {
@@ -575,6 +580,7 @@ func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, field
 
 // If this test fails because it is brittle, delete it.
 func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
+	t.Parallel()
 	t.Run("a status past the bound is not recorded", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -668,13 +674,13 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		together := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 			switch i {
 			case 0:
-				return s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z")))
 			case 1:
 				changed, err := writeStatusRead(context.Background(), s, status)
 				statusChanged = changed
 				return err
 			default:
-				return s.Record(context.Background(), h.check("small-b", 2, "completed", "success", "2026-11-17T05:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("small-b", 2, "completed", "success", "2026-11-17T05:00:00Z")))
 			}
 		})
 		together.behind(entered, 3)

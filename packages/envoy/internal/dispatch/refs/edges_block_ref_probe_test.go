@@ -40,7 +40,7 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 	ctx := context.Background()
 	document := seedBlockRefProbe(t, ctx, database.Pool)
 	createViewBefore(t, ctx, database.Pool)
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	for _, node := range []struct {
 		kind, id string
 		citers   int

@@ -17,11 +17,10 @@ const ReadFanout = 25
 
 type WaitReads struct {
 	IssueKeys, ParentKeys []string
-	MergeReads            map[string][]string
 }
 
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time, readMerges bool,
+	now time.Time,
 ) (WaitReads, error) {
 	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
@@ -41,32 +40,14 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	if readMerges {
-		takeLinks := func(key string, ordinary bool) {
-			row := rows[key]
-			for _, link := range row.Blockers {
-				kind := row.Accepted[link]
-				if kind == "merge" || kind != "done" && (!ordinary || rows[link].Status == record.DoneStatus) {
-					continue
-				}
-				if reads.MergeReads == nil {
-					reads.MergeReads = make(map[string][]string)
-				}
-				add(link)
-				reads.MergeReads[link] = append(reads.MergeReads[link], key)
-			}
-		}
-		for _, issue := range issues {
-			takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
-		}
-		for _, entry := range line {
-			if !Exempt(entry.Issue) {
-				takeLinks(entry.Issue.Key, true)
-			}
-		}
-		for key, dependents := range reads.MergeReads {
-			slices.Sort(dependents)
-			reads.MergeReads[key] = slices.Compact(dependents)
+	declared := facts.BlockerWaiters
+	slices.Sort(declared)
+	if rows, err = loadMissing(ctx, tx, store, project, declared, rows); err != nil {
+		return WaitReads{}, err
+	}
+	for _, key := range declared {
+		for _, blocker := range Unfinished(rows, key) {
+			add(blocker)
 		}
 	}
 	parents := record.StartedParents(issues, facts.Owed)

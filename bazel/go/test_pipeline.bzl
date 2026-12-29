@@ -42,6 +42,8 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         run_data = merge_data([":" + inner], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
+        if shards:
+            declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(len(inner_args))
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
         if services:
             _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
@@ -72,9 +74,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_data = merge_data(run_data, data)
     env_inherit = public.get("env_inherit", [])
     if tools or images or race_memory_limit_kb != None:
-        declared = tool_attributes(tools)
-        capped = race_memory_attributes(race_memory_limit_kb)
         loaded = image_attributes(images)
+        declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+        capped = race_memory_attributes(race_memory_limit_kb)
         run_env.update(declared.env)
         run_env.update(capped.env)
         run_env.update(loaded.env)

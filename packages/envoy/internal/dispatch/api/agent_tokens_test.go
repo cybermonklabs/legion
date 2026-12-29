@@ -525,7 +525,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	`, reader.ID).Scan(&aged); err != nil {
 		t.Fatalf("age the token's last use: %v", err)
 	}
-	entries.Advance(identity.IdentityCacheTTL)
+	entries.Advance(identity.TokenUseInterval)
 	resolve()
 	third, writingAfter := lastUsed()
 	if third == nil || !third.After(aged) {

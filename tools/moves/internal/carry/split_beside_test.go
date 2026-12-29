@@ -16,18 +16,6 @@ func besideGuideMap() manifest.Manifest {
 	return splittest.Beside(splittest.JoinedMap(splitID, splitShared, "docs", "^entry "), "docs/entry-*")
 }
 
-func docsFiles(t *testing.T, s split, rev string) map[string]string {
-	t.Helper()
-	r := openRepo(t, s.dir)
-	files := map[string]string{}
-	for _, p := range testrepo.Paths(t, s.dir, rev) {
-		if strings.HasPrefix(p, "docs/") {
-			files[p], _ = splitShow(r, rev, p)
-		}
-	}
-	return files
-}
-
 func TestCarryAcrossABesideSplit(t *testing.T) {
 	t.Parallel()
 	m := besideGuideMap()
@@ -54,7 +42,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 			"docs/guide.md":    "# The guide.\nRead each entry twice.\n\n@entry docs/entry-alpha\n@entry docs/entry-beta\n@entry docs/entry-delta\n@entry docs/entry-gamma\n",
 			"docs/index.md":    "index, by the branch\n",
 		}
-		if got := docsFiles(t, s, "HEAD"); !maps.Equal(got, want) {
+		if got := filesUnder(t, s.repo, "HEAD", "docs/"); !maps.Equal(got, want) {
 			t.Fatalf("the carried files under docs are\n%q\nwant\n%q", got, want)
 		}
 	})
@@ -73,7 +61,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 		}
 		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+splitShared+": base lines 5-10\n")
 		checkSplitOf(t, s, "HEAD", m, edited(t, boundaryMain, "  value 1c\n", "  value 1c by the branch\n"))
-		got := docsFiles(t, s, "HEAD")
+		got := filesUnder(t, s.repo, "HEAD", "docs/")
 		if index := got["docs/index.md"]; index != "index, by the branch\n" {
 			t.Fatalf("docs/index.md = %q, want the branch's", index)
 		}

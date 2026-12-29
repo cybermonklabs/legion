@@ -61,7 +61,7 @@ func writeRead(ctx context.Context, s *Store, runs []contracts.CIObservation) (b
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byHeld, func(st *State) bool {
 		changed := false
 		for _, run := range runs {
-			if s.applyCheckRun(st, run) {
+			if applied, _ := s.applyCheckRun(st, run); applied {
 				changed = true
 			}
 		}
@@ -79,7 +79,8 @@ func EarlierDispatchRead(t *testing.T, conn *natsgo.Conn, c clock.Clock, runs ..
 
 func writeSuiteRead(ctx context.Context, s *Store, observation contracts.CIObservation) (bool, error) {
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byHeld, func(st *State) bool {
-		return s.applySuite(st, observation)
+		applied, _ := s.applySuite(st, observation)
+		return applied
 	}))
 }
 
@@ -89,7 +90,7 @@ func writeStatusRead(ctx context.Context, s *Store, observation contracts.Status
 	}))
 }
 
-func sameStream(ctx context.Context, s *Store, kv bus.KeyValue, stream int64) error {
+func sameRecordStream(ctx context.Context, s *Store, kv bus.KeyValue, stream int64) error {
 	read, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	state, err := kv.ReadStreamState(read)
@@ -112,7 +113,7 @@ func casHead(ctx context.Context, s *Store, kv bus.KeyValue, head contracts.CIHe
 }
 
 func writeAnswer(ctx context.Context, s *Store, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	if err := sameStream(ctx, s, s.kv(), stream); err != nil {
+	if err := sameRecordStream(ctx, s, s.kv(), stream); err != nil {
 		return false, err
 	}
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
@@ -129,7 +130,7 @@ func writeAnswer(ctx context.Context, s *Store, head contracts.CIHead, revision 
 
 func writeHold(ctx context.Context, s *Store, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
 	kv := s.kv()
-	if err := sameStream(ctx, s, kv, stream); err != nil {
+	if err := sameRecordStream(ctx, s, kv, stream); err != nil {
 		return false, err
 	}
 	at := s.clock.Now().UnixMilli()
@@ -148,7 +149,7 @@ func writeHold(ctx context.Context, s *Store, head contracts.CIHead, revision ui
 
 func writeStop(ctx context.Context, s *Store, request listedVerifyRequest) (bool, uint64, error) {
 	kv := s.kv()
-	if err := sameStream(ctx, s, kv, request.Stream); err != nil {
+	if err := sameRecordStream(ctx, s, kv, request.Stream); err != nil {
 		return false, 0, err
 	}
 	if request.ClaimID == "" {

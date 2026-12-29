@@ -2,7 +2,6 @@ import {
   controllerToken,
   legionControllerNoticeSubject,
   legionProjectToken,
-  slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
@@ -38,8 +37,8 @@ import {
   requiredEnvironment,
   requiredSecret,
 } from "./classify";
+import { daemonLaunchedController } from "./controller-process";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
-import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
@@ -179,7 +178,6 @@ export function createControllerSession(
     if (launched) recordBootstrappedSession(sessionFile);
 
     const project = requiredEnvironment(process.env, "LEGION_PROJECT");
-    const slackChannels = supervised ? daemonControllerSlackChannels(process.env) : [];
     const client = daemon();
     const served = await client.health();
     const servedRole = controllerToken(legionProjectToken(served.project, "the daemon's project"));
@@ -327,14 +325,6 @@ export function createControllerSession(
       envoyContext,
       registration.claimToken
     ).catch(heardStop);
-    for (const channel of slackChannels) {
-      await subscribeLegionNotice(
-        sessionID,
-        slackMentionTopic(channel),
-        envoyContext,
-        registration.claimToken
-      ).catch(heardStop);
-    }
     if (supervised) {
       markStartupTurnSent(sessionID);
       startTurnSession = sessionID;
@@ -451,8 +441,8 @@ export function createControllerSession(
     } catch (error) {
       notify(
         progress.registered
-          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, so the \`legion\` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.`
-          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.`,
+          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.`
+          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's operations that call the daemon have no controller grant to mint and fail.`,
         "warning"
       );
     } finally {

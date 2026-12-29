@@ -2,7 +2,10 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -18,15 +21,19 @@ export interface HandoffReportInput {
   readonly completionPhase?: LegionIssue["completionPhase"];
   readonly step?: StepCopy;
   readonly role: LegionStepRole;
-  readonly pullRequest?: StepCopy["pullRequest"];
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
+  readonly deferMissingBookmark?: boolean;
+  readonly mergedPullForBranch?: (
+    branch: string,
+    head: string
+  ) => Promise<{ state: "merged"; head: string } | { state: "unverified" } | undefined>;
   readonly jj?: JjRunner;
 }
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "pullRequest" | "step"
+  "phase" | "completionPhase" | "step" | "deferMissingBookmark" | "mergedPullForBranch"
 >;
 
 export type HandoffReporter = (
@@ -63,15 +70,19 @@ export const pathJj: JjRunner = async (args, cwd) => {
   }
 };
 
-export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
+export function paneHandoffReport(env: NodeJS.ProcessEnv, jj: JjRunner = pathJj): HandoffReporter {
   return (issue, role, report) =>
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
-      pullRequest: issue.pullRequest,
+      ...(issue.deferMissingBookmark ? { deferMissingBookmark: true } : {}),
+      ...(issue.mergedPullForBranch === undefined
+        ? {}
+        : { mergedPullForBranch: issue.mergedPullForBranch }),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
+      jj,
       ...(report === undefined ? {} : { report }),
     });
 }
@@ -107,7 +118,7 @@ const FOR_STEP = "the working copy of this session's step cannot be found";
 
 export function stepCopy(
   env: NodeJS.ProcessEnv,
-  record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
+  record: Pick<LegionIssue, "phase" | "tasks">,
   token: string
 ): StepCopy {
   const own = issueBranch(env, FOR_STEP);
@@ -119,12 +130,7 @@ export function stepCopy(
       (task.state === "held" || (task.state === "running" && task.wait === undefined))
   );
   if (task === undefined) {
-    return {
-      workspace,
-      bookmark: own.bookmark,
-      phase: record.phase,
-      ...(record.pullRequest === undefined ? {} : { pullRequest: record.pullRequest }),
-    };
+    return { workspace, bookmark: own.bookmark, phase: record.phase };
   }
   const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
   const phase =
@@ -135,11 +141,27 @@ export function stepCopy(
     );
   }
   const bookmark = task.branch ?? own.bookmark;
+  return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
+}
+
+export function taskReportStepCopy(
+  env: NodeJS.ProcessEnv,
+  phase: LegionPhase,
+  branch: string | undefined,
+  pullRequest: StepCopy["pullRequest"]
+): StepCopy {
+  const own = issueBranch(env, FOR_STEP);
+  const bookmark = branch ?? own.bookmark;
+  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+  const dir = env["LEGION_WORKSPACE"] ?? "";
   return {
-    workspace: taskDir(dir, own, bookmark),
+    workspace:
+      phase === "reviewing" || dir === "" || bookmark === own.bookmark
+        ? dir
+        : taskDir(dir, own, bookmark),
     bookmark,
     phase,
-    ...(task.pullRequest === undefined ? {} : { pullRequest: task.pullRequest }),
+    pullRequest,
   };
 }
 
@@ -180,6 +202,9 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
+  if (stateDir === "/vws") {
+    return path.join("/legion", "workspaces", owner, repository, `${name}.${part}`);
+  }
   return `${workspace}.${part}`;
 }
 
@@ -205,9 +230,11 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
+/** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
+ * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
-function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
+function reportHead(report: string): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(report);
@@ -216,7 +243,7 @@ function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && pattern.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID_PATTERN.test(head) ? head : undefined;
 }
 
 export async function findPushedBranchHead(input: {
@@ -250,7 +277,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
   if (of === "step" && input.step?.phase === "step" && report !== undefined) {
-    const head = reportHead(report, COMMIT_ID_PATTERN);
+    const head = reportHead(report);
     if (head === undefined) {
       throw new Error("Set report.head to the commit you checked.");
     }
@@ -261,12 +288,11 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   }
   const works = of === at;
   const own = issueBranch(env, FOR_HANDOFF);
-  const { issue } = own;
   const bookmark = input.step?.bookmark ?? own.bookmark;
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
     throw new Error(
-      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give`
+      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the commit the work it reports was done against, ${HEAD_WORDS}, and the fields your role's instructions give`
     );
   }
   const head = reportHead(report);
@@ -275,7 +301,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (head === undefined) {
     if (role !== "implementer") return { report };
     throw new Error(
-      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
+      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the commit you pushed as \`@-\`, ${HEAD_WORDS}, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
   if (role !== "implementer" || !works) return { commit: head, report };
@@ -287,38 +313,51 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
-    const pullRequest = (input.step ?? input).pullRequest;
-    const merged =
-      pullRequest?.state === "merged" &&
-      pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
-        ? pullRequest.head
+    const known = input.step?.pullRequest;
+    const knownHead =
+      known?.state === "merged" && known.head !== undefined && COMMIT_ID_PATTERN.test(known.head)
+        ? known.head
+        : undefined;
+    const origin =
+      knownHead !== undefined || input.deferMissingBookmark || input.mergedPullForBranch !== undefined
+        ? await readPushedBranch(jj, bookmark, workspace)
+        : undefined;
+    const lookup =
+      origin === "" && knownHead === undefined
+        ? await input.mergedPullForBranch?.(bookmark, stands)
         : undefined;
     const mergedHead =
-      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
-        ? merged
-        : undefined;
+      origin === "" ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined)) : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
-        const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
+          `the pull request on ${bookmark} merged at ${mergedHead}, as this task's pull request names it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. ` +
+            `Preserve the newer work in its checkout. Record checkout ${JSON.stringify(workspace)}, branch ${bookmark}, and commit ${stands} in the task thread. ` +
+            "Ask the architect for the assignment that covers that work. " +
+            `When instructed to finish the original handoff, use its assigned checkout at ${mergedHead} and set report.head to that commit.`
         );
       }
       if (head !== mergedHead) {
         throw new Error(
-          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
+          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as this task's pull request names it: complete again with the report's \`head\` set to ${mergedHead}`
         );
       }
       return { commit: mergedHead, report };
     }
-    throw new Error(
-      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
-    );
+    if (lookup?.state === "unverified") {
+      throw new Error(
+        `Dispatch has no verified merge for this launch on ${bookmark}. Nothing was recorded. Retry when Dispatch can verify its assigned pull request.`
+      );
+    }
+    if (origin !== "" || !input.deferMissingBookmark) {
+      throw new Error(
+        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+      );
+    }
   }
   if (head !== stands) {
     throw new Error(
-      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}, which ${bookmark}@origin carries: complete again with the report's \`head\` set to ${stands}`
+      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}${tip === "" ? "" : `, which ${bookmark}@origin carries`}: complete again with the report's \`head\` set to ${stands}`
     );
   }
   return { commit: head, report };

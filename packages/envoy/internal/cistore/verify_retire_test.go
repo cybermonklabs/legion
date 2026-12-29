@@ -122,6 +122,7 @@ func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 }
 
 func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, 24*time.Hour, 0)
 	const minute = time.Minute
 	for i, backoff := range []time.Duration{5 * minute, 10 * minute, 20 * minute, 30 * minute, 30 * minute} {
@@ -151,6 +152,7 @@ func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
+	t.Parallel()
 	t.Run("a refresh during the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
 		h.fake.Advance(verifyTimeout)
@@ -338,7 +340,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the listeners published %d and %d settlements after retirement", h.pub.count(), pubB.count())
 		}
 
-		if err := h.s.Record(t.Context(), recordRunsCheck("ci-ok", 2, "completed", "success", h.fake.Now().Format(time.RFC3339))); err != nil {
+		if _, err := h.s.Record(t.Context(), recordRunsCheck("ci-ok", 2, "completed", "success", h.fake.Now().Format(time.RFC3339))); err != nil {
 			t.Fatalf("record a new check run on the same head: %v", err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Hash() != stopped.VerifyStopped }, h.s, b)

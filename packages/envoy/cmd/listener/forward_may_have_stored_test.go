@@ -14,12 +14,13 @@ import (
 
 func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	server, url := testnats.Start(t)
 	client, err := bus.Connect([]string{url}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	t.Cleanup(server.Freeze(t))
 	client.Connection().Close()
 	item := listenerTestEnvelope("notifications.role.may-have-stored", "may-have-stored")
 	unsent := client.PublishStoredAs(bus.WithLockHeld(testwait.Context(t)), "notifications.agent.ses_may_have_stored", item, "may-have-stored-1")

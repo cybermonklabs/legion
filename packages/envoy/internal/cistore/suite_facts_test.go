@@ -2,12 +2,15 @@ package cistore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -31,12 +34,13 @@ func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEven
 // attempt with its start. The fold moves neither the listener's settlement nor its quiet period,
 // which Checks alone decides, and a delivery whose facts the record holds writes nothing.
 func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
 	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	ctx := context.Background()
-	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "131569172323")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "131569172323")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	before, _ := recordRunsStored(t, s)
@@ -44,8 +48,8 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	long := ".github/workflows/" + strings.Repeat("a", 981) + "é.yaml"
 	delivery := suiteEvent("131569172323", 1, "2026-12-10T23:00:35Z")
 	delivery.Path = long
-	if err := s.RecordSuiteEvent(ctx, delivery); err != nil {
-		t.Fatalf("fold the delivery: %v", err)
+	if decision, err := s.RecordSuiteEvent(ctx, delivery); err != nil || decision != DecisionNew {
+		t.Fatalf("fold the delivery: decision %q, error %v, want new", decision, err)
 	}
 	after, revision := recordRunsStored(t, s)
 	want := SuiteFacts{Path: long[:999], Event: "pull_request", RunID: "48668129440", Attempts: []Attempt{{Number: 1, StartedAt: "2026-12-10T23:00:35Z"}}}
@@ -55,8 +59,8 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	if after.Hash() != before.Hash() || after.Generation != before.Generation || after.LastEventAt != before.LastEventAt {
 		t.Fatalf("the fold moved the settlement or the quiet period: before %+v, after %+v", before, after)
 	}
-	if err := s.RecordSuiteEvent(ctx, delivery); err != nil {
-		t.Fatalf("fold the delivery again: %v", err)
+	if decision, err := s.RecordSuiteEvent(ctx, delivery); err != nil || decision != DecisionRepeat {
+		t.Fatalf("fold the delivery again: decision %q, error %v, want repeat", decision, err)
 	}
 	if _, again := recordRunsStored(t, s); again != revision {
 		t.Fatalf("a delivery whose facts the record holds wrote the record: revision %d -> %d", revision, again)
@@ -66,10 +70,11 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 // A suite's facts folded into a record its listener has settled leave it settled: the facts move
 // neither the settlement nor its generation, which Checks alone decides.
 func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
+	t.Parallel()
 	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
 	st.SettledEmitted, st.SettledHash = true, st.Hash()
 	generation := st.Generation
-	if !applySuiteEvent(st, suiteEvent("100", 1, "2026-12-10T23:00:35Z")) {
+	if changed, _ := applySuiteEvent(st, suiteEvent("100", 1, "2026-12-10T23:00:35Z")); !changed {
 		t.Fatal("the fold of a suite the record lacks changed nothing")
 	}
 	if !st.SettledEmitted || st.SettledHash == "" || st.Generation != generation {
@@ -82,13 +87,14 @@ func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 // first's, attempt 2 before attempt 1 leaves both, a delivery with no start records its attempt
 // with none and a later start sets it, and the record keeps the newest 100 attempts.
 func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
 	fold := func(suite string, attempt int, startedAt string) []Attempt {
 		t.Helper()
-		if err := s.RecordSuiteEvent(ctx, suiteEvent(suite, attempt, startedAt)); err != nil {
+		if _, err := s.RecordSuiteEvent(ctx, suiteEvent(suite, attempt, startedAt)); err != nil {
 			t.Fatalf("fold attempt %d of suite %s: %v", attempt, suite, err)
 		}
 		st, _ := recordRunsStored(t, s)
@@ -124,21 +130,125 @@ func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
 // A delivery of a suite that a record of the release before holds as listed with no facts
 // (SuiteFacts.Listed) fills the suite's facts and takes the mark away.
 func TestADeliveryOfASuiteHeldAsListedFillsItAndTakesTheMarkAway(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
-	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "200")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "200")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	putRecord(t, s, head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}, func(st *State) {
 		st.SuiteFacts = map[string]SuiteFacts{"200": {Listed: true}}
 	})
-	if err := s.RecordSuiteEvent(ctx, suiteEvent("200", 1, "2026-12-10T23:01:00Z")); err != nil {
+	if _, err := s.RecordSuiteEvent(ctx, suiteEvent("200", 1, "2026-12-10T23:01:00Z")); err != nil {
 		t.Fatalf("fold the delivery: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
 	if got := st.SuiteFacts["200"]; got.Listed || !got.Known() {
 		t.Fatalf("the listed suite after its delivery = %+v, want its facts and no mark", got)
+	}
+}
+
+func TestSuiteEventDecisionsExcludeMarkOnlyAndSkippedFacts(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	delivery := suiteEvent("100", 1, "2026-12-10T23:00:35Z")
+	h := head{delivery.Owner, delivery.Repo, delivery.Number, delivery.SHA}
+	putRecord(t, s, h, func(st *State) {
+		st.SuiteFacts = map[string]SuiteFacts{"100": {
+			Path: delivery.Path, Event: delivery.Event, RunID: delivery.RunID,
+			Attempts: []Attempt{{Number: 1, StartedAt: delivery.RunStartedAt}},
+		}}
+		st.RepositoryID, st.RepositoryNodeID = "100", "R_initial"
+	})
+	before := getRecord(t, s, h.key())
+	delivery.Repository = contracts.RepositoryIDs{ID: "200", NodeID: "R_delivered"}
+	if decision, err := s.RecordSuiteEvent(t.Context(), delivery); err != nil || decision != DecisionRepeat {
+		t.Fatalf("mark-only delivery: decision %q, error %v, want repeat", decision, err)
+	}
+	marked := getRecord(t, s, h.key())
+	if marked.revision == before.revision || !marked.state.Webhook || marked.state.RepositoryID != "200" || marked.state.RepositoryNodeID != "R_delivered" {
+		t.Fatalf("mark-only delivery did not preserve its metadata write: before %+v, after %+v", before, marked)
+	}
+	delivery.Repository = contracts.RepositoryIDs{ID: "300", NodeID: "R_repeated"}
+	if decision, err := s.RecordSuiteEvent(t.Context(), delivery); err != nil || decision != DecisionRepeat {
+		t.Fatalf("identity-only repeat: decision %q, error %v, want repeat", decision, err)
+	}
+	if repeated := getRecord(t, s, h.key()); repeated.revision != marked.revision || repeated.state.RepositoryID != "200" {
+		t.Fatalf("repository identity alone wrote the record: before %+v, after %+v", marked, repeated)
+	}
+	delivery.Attempt = 2
+	if decision, err := s.RecordSuiteEvent(t.Context(), delivery); err != nil || decision != DecisionTransition {
+		t.Fatalf("changed attempt: decision %q, error %v, want transition", decision, err)
+	}
+	for _, invalid := range []contracts.SuiteEventObservation{
+		{Owner: h.owner, Repo: h.repo, Number: "43", SHA: h.sha, Event: "pull_request"},
+		{Owner: h.owner, Repo: h.repo, Number: "44", SHA: h.sha, SuiteID: "100"},
+	} {
+		if decision, err := s.RecordSuiteEvent(t.Context(), invalid); err != nil || decision != "" {
+			t.Fatalf("invalid suite facts %+v: decision %q, error %v, want no contribution", invalid, decision, err)
+		}
+		st := getRecord(t, s, Key(invalid.Owner, invalid.Repo, invalid.Number, invalid.SHA)).state
+		if !st.Webhook || len(st.SuiteFacts) != 0 {
+			t.Fatalf("invalid facts changed legacy marking behavior: %+v", st)
+		}
+	}
+}
+
+func TestSuiteEventDecisionComesFromTheAcceptedRetry(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	concurrent := openStore(t, conn)
+	delivery := suiteEvent("100", 2, "2026-12-10T23:00:35Z")
+	h := head{delivery.Owner, delivery.Repo, delivery.Number, delivery.SHA}
+	putRecord(t, s, h, func(st *State) { st.Webhook = true })
+	calls := 0
+	s.casHook = func(key string) {
+		if key != h.key() {
+			return
+		}
+		calls++
+		if calls != 1 {
+			return
+		}
+		if decision, err := concurrent.RecordSuiteEvent(t.Context(), delivery); err != nil || decision == "" {
+			t.Fatalf("concurrent suite facts: decision %q, error %v, want a contribution", decision, err)
+		}
+	}
+	decision, err := s.RecordSuiteEvent(t.Context(), delivery)
+	if err != nil || decision != DecisionRepeat || calls != 1 {
+		t.Fatalf("suite delivery after concurrent facts answered %q, %v after %d CAS attempts, want repeat after the rejected new attempt", decision, err, calls)
+	}
+	if got := getRecord(t, s, h.key()).state.SuiteFacts["100"]; len(got.Attempts) != 1 || got.Attempts[0].Number != 2 {
+		t.Fatalf("accepted retry lost suite facts: %+v", got)
+	}
+}
+
+func TestHeldSuiteFactsRefuseABoundedHeadAndKeepCompletedRecords(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	first := head{"acme", "widgets", "7", heldCommit}
+	bounded := head{"acme", "widgets", "8", heldCommit}
+	putRecord(t, s, first, func(*State) {})
+	putRecord(t, s, bounded, func(st *State) {
+		st.SuiteFacts = map[string]SuiteFacts{"padding": {Event: strings.Repeat("x", maxRecordBytes)}}
+	})
+	observation := contracts.SuiteEventObservation{
+		Owner: first.owner, Repo: first.repo, SHA: first.sha, SuiteID: "9021", Event: "pull_request", Attempt: 2,
+	}
+	records, err := s.RecordSuiteEventHeld(t.Context(), observation)
+	want := []HeldRecord{{CIHead: contracts.CIHead{Owner: first.owner, Repo: first.repo, Number: first.number, SHA: first.sha}, Decision: DecisionNew, Changed: true}}
+	if !errors.Is(err, bus.ErrTooLarge) || !slices.Equal(records, want) {
+		t.Fatalf("held suite beside a bounded head answered %+v, %v, want %+v beside ErrTooLarge", records, err, want)
+	}
+	if facts := getRecord(t, s, first.key()).state.SuiteFacts["9021"]; facts.Event != "pull_request" {
+		t.Fatalf("the completed head lost its suite facts: %+v", facts)
+	}
+	if st := getRecord(t, s, bounded.key()).state; !st.Overflowed || st.SuiteFacts["9021"].Event != "" {
+		t.Fatalf("bounded head accepted refused suite facts or lost its overflow marker: %+v", st)
 	}
 }

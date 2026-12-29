@@ -27,12 +27,18 @@ func roleDescendants(self int) ([]descendant, error) {
 		return nil, fmt.Errorf("list the role's processes: %w", err)
 	}
 	read := make(map[int]descendant, len(pids))
+	var unread error
 	for _, pid := range pids {
-		if state, ppid, _, ok := statStateParentAndGroup("/proc", pid); ok {
-			read[pid] = descendant{pid: pid, parent: ppid, live: liveTask("/proc", pid, state) != 0}
+		state, ppid, _, ok, err := readStat("/proc", pid)
+		unread = cmp.Or(unread, err)
+		if !ok {
+			continue
 		}
+		task, err := readLiveTask("/proc", pid, state)
+		unread = cmp.Or(unread, err)
+		read[pid] = descendant{pid: pid, parent: ppid, live: task != 0}
 	}
-	return descendantsIn(read, self), nil
+	return descendantsIn(read, self), unread
 }
 
 func descendantsIn(read map[int]descendant, self int) []descendant {
@@ -93,11 +99,7 @@ func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (
 }
 
 func signalDescendants(self int, sig syscall.Signal) error {
-	listed, err := roleDescendants(self)
-	if err != nil {
-		return err
-	}
-	var first error
+	listed, first := roleDescendants(self)
 	for _, process := range listed {
 		if !process.live {
 			continue
@@ -127,44 +129,38 @@ func reapDescendants(self int) (bool, error) {
 	return remaining, nil
 }
 
-func killDescendants(cfg RoleInitConfig, self int) {
+func killDescendants(self int) error {
 	for {
 		listed, err := roleDescendants(self)
 		if err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
+			return err
 		}
 		if len(listed) == 0 {
-			return
+			return nil
 		}
 		for _, process := range listed {
 			if !process.live {
 				continue
 			}
 			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
-				roleLogf(cfg, "role-init: %v", err)
-				return
+				return err
 			}
 		}
 		if _, err := reapDescendants(self); err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
+			return err
 		}
 		time.Sleep(namespaceReapPoll)
 	}
 }
 
 func endUnheldRoleInit(roleInit int) error {
-	var ended error
+	var ended, unread error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
 		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
 	}
 	for ended == nil {
-		listed, err := roleDescendants(roleInit)
-		if err != nil {
-			ended = err
-			break
-		}
+		var listed []descendant
+		listed, unread = roleDescendants(roleInit)
 		live := false
 		for _, process := range listed {
 			if !process.live {
@@ -181,6 +177,7 @@ func endUnheldRoleInit(roleInit int) error {
 		}
 		time.Sleep(namespaceReapPoll)
 	}
+	ended = cmp.Or(ended, unread)
 	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
 		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
 	}
@@ -228,13 +225,13 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 }
 
 func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
-	state, _, _, ok := statStateParentAndGroup("/proc", pid)
-	if !ok {
-		return false, nil
+	state, _, _, ok, err := readStat("/proc", pid)
+	if err != nil || !ok {
+		return false, err
 	}
-	task := liveTask("/proc", pid, state)
-	if task == 0 {
-		return false, nil
+	task, err := readLiveTask("/proc", pid, state)
+	if err != nil || task == 0 {
+		return false, err
 	}
 	link := "/proc/" + strconv.Itoa(pid) + "/ns/user"
 	if task != pid {

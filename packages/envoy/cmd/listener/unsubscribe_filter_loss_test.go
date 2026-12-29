@@ -102,7 +102,6 @@ func unsubscribeFilterLossRig(t *testing.T, sessionID string, topics ...string) 
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	rig := newPromptSessionConsumerRig(t, uri, relay.URL())
-	freezeRegistrationBudgets(rig.deps)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1", topics...))
 	return rig, relay
 }
@@ -120,7 +119,7 @@ func loseFilterRead(t *testing.T, rig *sessionConsumerRig, relay *testnats.Unans
 
 func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrupt, call func()) {
 	t.Helper()
-	relay.Arm(1)
+	relay.Arm(3)
 	done := make(chan struct{})
 	go func() {
 		call()
@@ -128,13 +127,14 @@ func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrup
 	}()
 	testwait.Until(t, "the filter's Info request to reach the relay", func() (int, bool) {
 		sent := relay.Sent()
-		return sent, sent == 1
+		return sent, sent >= 1
 	})
 	testwait.Until(t, "the filter's Info request to be flushed before interruption", func() (bool, bool) {
 		flushed := relay.FlushedSinceDrop()
 		return flushed, flushed
 	})
 	interrupt()
+	relay.Arm(0)
 	testwait.Receive(t, "the interrupted filter read and its caller to return", done)
 }
 

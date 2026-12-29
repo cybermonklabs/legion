@@ -1,7 +1,3 @@
-// gate_results_record_test.go holds the merge bot's results read at a head (GateReader.ResultsAt)
-// to its CI evidence: a check CI proves is answered from Dispatch's CI record of that head, by the
-// one selection the routes and the settler apply, and GitHub is asked for no CI. The routes' reads
-// ask GitHub for no CI either.
 package api
 
 import (
@@ -73,7 +69,7 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{}, nil, nil)
+	body, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -414,4 +410,28 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
 	}
 	r.github.requireNoCIRead(t, "the gate's answer for the body claim")
+}
+
+func (r gateRig) listed(numbers ...int) map[int]int {
+	counts := make(map[int]int, len(numbers))
+	for _, number := range numbers {
+		counts[number] = r.legacy.requests(r.repo, gateHeadOf(number))
+	}
+	return counts
+}
+
+func (r gateRig) listings() int {
+	total := 0
+	for _, count := range r.listed(gateTwelveHeads...) {
+		total += count
+	}
+	return total
+}
+
+func (r gateRig) logged() (gateRig, *logtest.Buffer) {
+	logs := &logtest.Buffer{}
+	deps := r.served.deps
+	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	r.gate = NewGateReader(deps, nil)
+	return r, logs
 }

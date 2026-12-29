@@ -90,7 +90,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
-	store.locking = threeAttempts
+	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	_, pid := holdWrite(t, store)

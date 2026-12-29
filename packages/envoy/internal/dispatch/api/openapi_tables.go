@@ -6,7 +6,6 @@
 package api
 
 import (
-	"maps"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -29,6 +28,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(openAskOwner{}):                    "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issueWorkflowRead{}):               "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
@@ -44,6 +44,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
+	reflect.TypeOf(carryCheckResultInput{}):    "CarryCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
 	reflect.TypeOf(definitionRead{}):           "Definition",
 	reflect.TypeOf(reviewer.Definition{}):      "DefinitionMeaning",
@@ -110,9 +111,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(measures.LeadTimeTiming{}):            "DeliveryLeadTimeTiming",
 	reflect.TypeOf(delivery.DeliveryPRView{}):            "DeliveryPR",
 	reflect.TypeOf(delivery.DeliveryRunView{}):           "DeliveryRun",
-	reflect.TypeOf(delivery.DeliveryRunDetailView{}):     "DeliveryRunDetail",
 	reflect.TypeOf(delivery.DeliveryRunJobView{}):        "DeliveryRunJob",
-	reflect.TypeOf(delivery.DeliveryRunJobDetailView{}):  "DeliveryRunJobDetail",
 	reflect.TypeOf(delivery.DeliveryRunProductionView{}): "DeliveryRunProduction",
 	reflect.TypeOf(measures.Result{}):                    "DeliveryMeasures",
 	reflect.TypeOf(delivery.SessionGroup{}):              "DeliverySessionGroup",
@@ -127,10 +126,6 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
-
-	reflect.TypeOf(telemetry.CIJob{}):    "ProjectCIJob",
-	reflect.TypeOf(telemetry.CIRun{}):    "ProjectCIRun",
-	reflect.TypeOf(telemetry.LeadTime{}): "ProjectLeadTime",
 
 	reflect.TypeOf(telemetry.IssueSegment{}): "IssueSegmentFigure",
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
@@ -257,52 +252,45 @@ var (
 	}}
 )
 
-var openAPIMultipartSchema = map[string]any{
-	"type":       "object",
-	"properties": openAPIMultipartProperties,
-	"required":   []any{"file"},
-}
-
-var openAPIMultipartProperties = map[string]any{
-	"file": map[string]any{
-		"type": "string", "format": "binary",
-		"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-	},
-	"name": map[string]any{
-		"type":        "string",
-		"description": "the artifact's name, trimmed",
-	},
-	"summary": map[string]any{
-		"type":        "string",
-		"description": "what this version changed, trimmed",
-	},
-	"actor": map[string]any{
-		"type":        "string",
-		"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-	},
-	"precondition": map[string]any{
-		"type": "string",
-		"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-			"`precondition` field",
-	},
-	contracts.DispatchUploadSourceField: map[string]any{
-		"type": "string",
-		"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-			"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-	},
-}
-
-func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
-	if !writesContent {
-		return openAPIMultipartSchema
+func MultipartSchema(writesContent bool) map[string]any {
+	properties := map[string]any{
+		"file": map[string]any{
+			"type": "string", "format": "binary",
+			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
+		},
+		"name": map[string]any{
+			"type":        "string",
+			"description": "the artifact's name, trimmed",
+		},
+		"summary": map[string]any{
+			"type":        "string",
+			"description": "what this version changed, trimmed",
+		},
+		"actor": map[string]any{
+			"type":        "string",
+			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
+		},
+		"precondition": map[string]any{
+			"type": "string",
+			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
+				"`precondition` field",
+		},
+		contracts.DispatchUploadSourceField: map[string]any{
+			"type": "string",
+			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
+		},
 	}
-	properties := maps.Clone(openAPIMultipartProperties)
-	properties["delete_count"] = map[string]any{
-		"type": "integer", "minimum": 0,
-		"description": "the document's count of deletes the file was made at, as the JSON body's " +
-			"`delete_count` field",
+	if writesContent {
+		properties["delete_count"] = map[string]any{
+			"type": "integer", "minimum": 0,
+			"description": "the document's count of deletes the file was made at, as the JSON body's " +
+				"`delete_count` field",
+		}
 	}
-	schema := maps.Clone(openAPIMultipartSchema)
-	schema["properties"] = properties
-	return schema
+	return map[string]any{
+		"type":       "object",
+		"properties": properties,
+		"required":   []any{"file"},
+	}
 }

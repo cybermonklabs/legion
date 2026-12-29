@@ -486,17 +486,7 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
 	github.deliver(t, "acme/widgets", ciEachHeadH1, completedRun(95, "go-checks", "success"))
 	github.deliver(t, "acme/infra", ciEachHeadH3, completedRun(96, "go-checks", "success"))
-	if _, err := database.Pool.Exec(t.Context(), `
-		with version as (
-			insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
-			values ('acme/widgets', $1, 'blob-undecodable', null, '{"CodeQL": "57789"}', '{}', '{}')
-			returning id
-		)
-		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
-		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
-	`, ciMapCommit); err != nil {
-		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
-	}
+	storeUndecodableCIChecksMap(t, database)
 
 	read := readResults(t, handler, issue.Key)
 	check := checkOf(t, read, "c1")
@@ -511,4 +501,19 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 	ciEachHeadWants(t, "the head whose map does not decode", subjects, ciEachHeadH1, "unknown", "read_failed")
 	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "unknown", "read_failed")
 	github.requireNoCIRead(t, "the reads of heads whose maps were not read")
+}
+
+func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		with version as (
+			insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
+			values ('acme/widgets', $1, 'blob-undecodable', null, '{"CodeQL": "57789"}', '{}', '{}')
+			returning id
+		)
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
+	`, ciMapCommit); err != nil {
+		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
+	}
 }

@@ -113,7 +113,6 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	return s
 }
 
-// notReadYet is Snapshot.Unread for a repository with no complete read.
 const notReadYet = "GitHub not read yet"
 
 // GiveWayUnreadSince applies GitHubReadBound to a repository not read yet (Unread notReadYet): it
@@ -126,18 +125,10 @@ func GiveWayUnreadSince(s Snapshot, watched, now time.Time) Snapshot {
 	return s
 }
 
-// giveWay makes s unread as a whole since since, the time GitHubReadBound counts from, and gives
-// way (GiveWay). Both bounds, the last complete read's and watched_at's, give way through it.
 func giveWay(s *Snapshot, since time.Time) {
 	s.Unread, s.GiveWay = "GitHub not read since "+since.UTC().Format(time.RFC3339), true
 }
 
-// giveWayAt is the first moment s gives way unless a complete read comes first: the first moment
-// more than GitHubReadBound after the start of its last complete read, or, before any complete
-// read (Unread notReadYet), after watched (GiveWayUnreadSince). It is the zero time where s gives
-// way already, and where BuildSnapshot did not build s, which then never gives way. No event marks
-// the moment a repository gives way, so a pass is due then (Evaluator.Pass); a complete read before
-// it wakes the evaluator itself, and the snapshot that pass reads has a later bound.
 func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
@@ -150,7 +141,6 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	return time.Time{}
 }
 
-// rankOf is p's delivery rank from the issues Dispatch holds.
 func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 	unread := DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", p.Number)}
 	if p.LinkReadOwed {

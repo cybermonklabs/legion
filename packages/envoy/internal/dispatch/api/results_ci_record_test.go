@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func workflowRunsFixture(t *testing.T, name string, count int) []ciWorkflowRun {
@@ -146,6 +147,84 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 	})
 }
 
+type ciOneAnswerRow struct {
+	name          string
+	repo          string
+	job           string
+	runs          []map[string]any
+	workflows     []ciWorkflowRun
+	alone         bool
+	state, ciCase string
+	result        string
+}
+
+func ciOneAnswerRows(t *testing.T) []ciOneAnswerRow {
+	t.Helper()
+	twoWorkflows := checkRunsFixture(t, "check-runs-two-workflows.jsonl", 155)
+	twoWorkflowRuns := append(workflowRunsFixture(t, "workflow-runs-two-workflows.jsonl", 3),
+		workflowRunsFixture(t, "workflow-run-attempts-rerun.jsonl", 2)...)
+	partial := checkRunsFixture(t, "check-runs-partial-rerun.jsonl", 314)
+	return []ciOneAnswerRow{
+		{name: "LINUX-3358 with no workflows entry", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
+			state: model.CIStatePass, ciCase: "success", result: "ci-run:149587544943"},
+		{name: "LINUX-3358 with run-required-jobs.yaml named", repo: "acme/entries", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
+			state: model.CIStatePass, ciCase: "success", result: "ci-run:149586833002"},
+		{name: "BET-2252", repo: "acme/widgets", job: ciSkippedTasksJob, runs: skippedRunRuns(t), workflows: skippedRunWorkflows(t),
+			state: model.CIStatePass, ciCase: "success", result: fmt.Sprintf("ci-run:%d", ciSkippedTasksPass)},
+		{name: "INFRA-6274 with no workflows entry", repo: "acme/widgets", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
+			state: model.CIStateNoResult, ciCase: "skipped"},
+		{name: "INFRA-6274 with ci.yaml named", repo: "acme/entries", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
+			state: model.CIStatePass, ciCase: "success", result: fmt.Sprintf("ci-run:%d", ciSkippedSharePass)},
+		{name: "the re-run of workflow run 48668129440", repo: "acme/widgets", job: "select", runs: twoWorkflows, workflows: twoWorkflowRuns,
+			state: model.CIStatePass, ciCase: "success", result: "ci-run:149598942422"},
+		{name: "the partial re-run of suite 124668340223", repo: "acme/widgets", job: "superfans-scanners / test", runs: partial,
+			workflows: workflowRunsFixture(t, "workflow-run-attempts-partial-rerun.jsonl", 2),
+			state:     model.CIStatePass, ciCase: "success", result: "ci-run:140785496313"},
+		{name: "a record that holds no suite's facts", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, alone: true,
+			state: model.CIStateUnread, ciCase: ciCaseReadFailed},
+	}
+}
+
+func storeOneAnswerMap(t *testing.T, database *store.Store) {
+	t.Helper()
+	storeCIChecksMapWith(t, database, "acme/entries", ciMapCommit, nil, nil, nil, map[string]string{
+		"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml",
+		ciSkippedShareJob:     ciDispatchedFile,
+	})
+}
+
+func requireOneAnswer(t *testing.T, row ciOneAnswerRow, check displaymodel.CheckBlock, answers map[string]checkStateCI, err error) {
+	t.Helper()
+	if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
+		t.Fatalf("the results read answers c1's ci %+v, want %s for %s from %q", check.CI, row.state, row.ciCase, row.result)
+	}
+	if err != nil {
+		t.Fatalf("the settler's read of %s: %v", row.repo, err)
+	}
+	settled, held := answers["c1"]
+	if !held || settled.ci == nil {
+		t.Fatalf("the settler answers %+v, want c1's ci", answers)
+	}
+	result := ""
+	if settled.result != nil {
+		result = settled.result.ID
+	}
+	if settled.ci.State != check.CI.State || settled.ci.Case != check.CI.Case || settled.ci.Result != check.CI.Result || result != check.CI.Result {
+		t.Fatalf("the settler answers c1's ci %+v with the result %q, want the results read's %s for %s from %q",
+			*settled.ci, result, check.CI.State, check.CI.Case, check.CI.Result)
+	}
+}
+
+func ciSettlerBlockOf(t *testing.T, database *store.Store, repo string, check displaymodel.CheckBlock) (displaymodel.CheckBlock, cichecks.Map) {
+	t.Helper()
+	maps, err := cichecks.ReadHeads(t.Context(), database.Pool, []string{repo})
+	if err != nil {
+		t.Fatalf("read the CI checks map of %s: %v", repo, err)
+	}
+	check.Results, check.CI, check.PassStands = nil, nil, displaymodel.CheckPassStands{}
+	return check, maps[repo]
+}
+
 // TestTheResultsReadAndTheSettlerGiveOneAnswer: one selection decides each check CI proves for the
 // results read and for the check-state settler (checkStatesCIAt), each reading Dispatch's CI record
 // of the head in the server's database (cievents.StoreReader), so at a head whose record holds the
@@ -165,38 +244,7 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 	t.Parallel()
 	repos := map[string]bool{"acme/widgets": true, "acme/entries": true}
-	twoWorkflows := checkRunsFixture(t, "check-runs-two-workflows.jsonl", 155)
-	twoWorkflowRuns := append(workflowRunsFixture(t, "workflow-runs-two-workflows.jsonl", 3),
-		workflowRunsFixture(t, "workflow-run-attempts-rerun.jsonl", 2)...)
-	partial := checkRunsFixture(t, "check-runs-partial-rerun.jsonl", 314)
-	for index, row := range []struct {
-		name          string
-		repo          string
-		job           string
-		runs          []map[string]any
-		workflows     []ciWorkflowRun
-		alone         bool
-		state, ciCase string
-		result        string
-	}{
-		{name: "LINUX-3358 with no workflows entry", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
-			state: model.CIStatePass, ciCase: "success", result: "ci-run:149587544943"},
-		{name: "LINUX-3358 with run-required-jobs.yaml named", repo: "acme/entries", job: "unit-tests-2 / test", runs: twoWorkflows, workflows: twoWorkflowRuns,
-			state: model.CIStatePass, ciCase: "success", result: "ci-run:149586833002"},
-		{name: "BET-2252", repo: "acme/widgets", job: ciSkippedTasksJob, runs: skippedRunRuns(t), workflows: skippedRunWorkflows(t),
-			state: model.CIStatePass, ciCase: "success", result: fmt.Sprintf("ci-run:%d", ciSkippedTasksPass)},
-		{name: "INFRA-6274 with no workflows entry", repo: "acme/widgets", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
-			state: model.CIStateNoResult, ciCase: "skipped"},
-		{name: "INFRA-6274 with ci.yaml named", repo: "acme/entries", job: ciSkippedShareJob, runs: skippedUIRuns(t), workflows: skippedUIWorkflows(t),
-			state: model.CIStatePass, ciCase: "success", result: fmt.Sprintf("ci-run:%d", ciSkippedSharePass)},
-		{name: "the re-run of workflow run 48668129440", repo: "acme/widgets", job: "select", runs: twoWorkflows, workflows: twoWorkflowRuns,
-			state: model.CIStatePass, ciCase: "success", result: "ci-run:149598942422"},
-		{name: "the partial re-run of suite 124668340223", repo: "acme/widgets", job: "superfans-scanners / test", runs: partial,
-			workflows: workflowRunsFixture(t, "workflow-run-attempts-partial-rerun.jsonl", 2),
-			state:     model.CIStatePass, ciCase: "success", result: "ci-run:140785496313"},
-		{name: "a record that holds no suite's facts", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, alone: true,
-			state: model.CIStateUnread, ciCase: ciCaseReadFailed},
-	} {
+	for index, row := range ciOneAnswerRows(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			serving := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
@@ -206,10 +254,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			project := "RESOA"
 			if row.repo == "acme/entries" {
 				project = "RESOE"
-				storeCIChecksMapWith(t, database, "acme/entries", ciMapCommit, nil, nil, nil, map[string]string{
-					"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml",
-					ciSkippedShareJob:     ciDispatchedFile,
-				})
+				storeOneAnswerMap(t, database)
 			}
 			issue := issueInRepository(t, handler, project, row.repo, row.name)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -223,33 +268,11 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			}
 
 			check := checkOf(t, readResults(t, handler, issue.Key), "c1")
-			if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
-				t.Fatalf("the results read answers c1's ci %+v, want %s for %s from %q", check.CI, row.state, row.ciCase, row.result)
-			}
-			maps, err := cichecks.ReadHeads(t.Context(), database.Pool, []string{row.repo})
-			if err != nil {
-				t.Fatalf("read the CI checks map of %s: %v", row.repo, err)
-			}
-			block := check
-			block.Results, block.CI, block.PassStands = nil, nil, displaymodel.CheckPassStands{}
+			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
 			answers, err := checkStatesCIAt(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
 				checkStateHead{repo: row.repo, sha: head, checks: []displaymodel.CheckBlock{block},
-					pullRequests: []checkStatePullRequest{{number: number}}, ciMap: maps[row.repo]})
-			if err != nil {
-				t.Fatalf("the settler's read of %s at %s: %v", row.repo, head, err)
-			}
-			settled, held := answers["c1"]
-			if !held || settled.ci == nil {
-				t.Fatalf("the settler answers %+v, want c1's ci", answers)
-			}
-			result := ""
-			if settled.result != nil {
-				result = settled.result.ID
-			}
-			if settled.ci.State != check.CI.State || settled.ci.Case != check.CI.Case || settled.ci.Result != check.CI.Result || result != check.CI.Result {
-				t.Fatalf("the settler answers c1's ci %+v with the result %q, want the results read's %s for %s from %q",
-					*settled.ci, result, check.CI.State, check.CI.Case, check.CI.Result)
-			}
+					pullRequests: []checkStatePullRequest{{number: number}}, ciMap: ciMap})
+			requireOneAnswer(t, row, check, answers, err)
 		})
 	}
 }

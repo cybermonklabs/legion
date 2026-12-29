@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -96,10 +97,11 @@ type boundGitHubApp struct {
 
 // githubInstallation is one released value of a granted installation slot.
 type githubInstallation struct {
-	token        string
-	slot         string
-	account      string
-	installation int64
+	token             string
+	slot              string
+	account           string
+	installation      int64
+	valueInstallation int64
 }
 
 // ErrRepositoryUnknown means no installation of the bound App could read the repository.
@@ -122,18 +124,24 @@ type githubName struct {
 }
 
 // spelled is the name's account and repository as a refusal writes them: OWNER/REPO, the account
-// alone where the name holds no repository, or the repository's id while its owner is unknown.
+// alone where the name holds no repository, or the repository's id while its owner is unknown. The
+// caller's own text can be as long as its GraphQL body, so each part is cut (answer.Clip).
 func (n githubName) spelled() string {
 	switch {
 	case n.account == "":
 		return "repository id " + strconv.FormatInt(n.repositoryID, 10)
 	case n.repository == "":
-		return "the account " + n.account
+		return "the account " + answer.Clip(n.account)
 	}
-	return githubname.Entry(n.account, n.repository)
+	return githubname.Entry(answer.Clip(n.account), answer.Clip(n.repository))
 }
 
-// githubGraphQL holds the bounded parse shared by account binding, operation checks and logging.
+// githubGraphQL is a body as GitHub reads a GraphQL request (parseGitHubGraphQL). A graphQLCall is
+// the request GitHub runs as one: the body of a POST to /graphql on the API host, attempted once
+// the proxy has read that body for it, whole within the bound or not. readGitHubGraphQL and
+// graphQLCapture.call alone make one, so account binding, the route and the call log, which read
+// a graphQLCall and nothing else, read no GraphQL a REST call's body holds. An operation row's
+// check reads the call of a request that is one, and its own parse of any other request's body.
 type githubGraphQL struct {
 	body          []byte
 	document      string
@@ -142,25 +150,29 @@ type githubGraphQL struct {
 	operationName string
 	// read says the body is a JSON object with a string query, and so that document, variables
 	// and tokens are its.
-	read      bool
+	read bool
+}
+
+type graphQLCall struct {
+	githubGraphQL
 	attempted bool
 }
 
-// readGitHubGraphQL parses an API GraphQL POST without consuming its forwarded body.
-func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
+// readGitHubGraphQL is r's graphQLCall: for a POST to /graphql on the API host, its body parsed
+// without consuming what r forwards, attempted whether or not the body was read whole within the
+// bound; for every other request, the zero call, whatever its body holds.
+func readGitHubGraphQL(r *http.Request, apiHost, host string) graphQLCall {
 	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != githubGraphQLPath {
-		return githubGraphQL{}
+		return graphQLCall{}
 	}
 	if r.Body == nil || r.Body == http.NoBody {
-		return githubGraphQL{attempted: true}
+		return graphQLCall{attempted: true}
 	}
 	body, whole := readBoundedBody(r)
 	if !whole {
-		return githubGraphQL{attempted: true}
+		return graphQLCall{attempted: true}
 	}
-	graphql := parseGitHubGraphQL(body)
-	graphql.attempted = true
-	return graphql
+	return graphQLCall{githubGraphQL: parseGitHubGraphQL(body), attempted: true}
 }
 
 // readBoundedBody reads r's body once, bounded by maxGraphQLBody, and puts it back on r for the
@@ -208,7 +220,7 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 
 // bindGitHubAccount resolves names and IDs within app. All must name the same account,
 // and its installation slot must already be part of the grant.
-func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql githubGraphQL, app boundGitHubApp, owners githubOwnerLookup) (githubAccount, *accountRefusal) {
+func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQLCall, app boundGitHubApp, owners githubOwnerLookup) (githubAccount, *accountRefusal) {
 	var subscriptionID string
 	if host == s.gitHubAPIHost {
 		if id, byID := eventSubscriptionIDOf(r); byID {
@@ -264,7 +276,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql githubG
 	first := names[0]
 	for _, name := range names[1:] {
 		if name.account != first.account {
-			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + first.account + " and " + name.account + "; one call goes under one account's installation"}
+			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + answer.Clip(first.account) + " and " + answer.Clip(name.account) + "; one call goes under one account's installation"}
 		}
 	}
 	if _, held := app.slots[requests.GitHubSlot(first.account)]; !held {
@@ -292,7 +304,7 @@ var githubRepositoryHeader = http.CanonicalHeaderKey(proxyrules.CipherRepository
 
 // namedAccounts reads a request's repository header, path, GraphQL names and search
 // qualifiers in that order. A malformed repository header is refused.
-func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL) ([]githubName, *accountRefusal) {
+func namedAccounts(r *http.Request, host, apiHost string, graphql graphQLCall) ([]githubName, *accountRefusal) {
 	var names githubNames
 	// On create the parsed resource is the repository we will record, not a routing hint.
 	if eventSubscriptionCreate(r, host, apiHost) {
@@ -305,7 +317,7 @@ func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL)
 	for _, value := range r.Header[githubRepositoryHeader] {
 		owner, repository, ok := splitRepository(strings.TrimSpace(value))
 		if !ok {
-			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
+			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(answer.Clip(value)) + " is no OWNER/REPO; " + accountUnnamed}
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}
@@ -414,7 +426,7 @@ func searchNames(query string) []githubName {
 // (searchNames); and its variables' own owner with repo, name or repository (the first of them
 // held), repo or repository written OWNER/REPO, and login. A name: of no owner: names a label, a
 // branch or a file as often as a repository, and is read as none.
-func graphQLNames(graphql githubGraphQL) []githubName {
+func graphQLNames(graphql graphQLCall) []githubName {
 	if !graphql.read {
 		return nil
 	}
@@ -607,9 +619,9 @@ func graphQLArguments(tokens []graphQLToken) []map[string]string {
 // nodeIDNames is the repositories the node ids of a GraphQL request hold, by id and each once: in
 // every string of its variables, at any depth, and in every string literal of its document, in
 // that order. It stops one past maxNodeRepositories, which is all the refusal of too many needs.
-func nodeIDNames(graphql githubGraphQL) []githubName {
+func nodeIDNames(graphql graphQLCall) []githubName {
 	var names githubNames
-	visitGraphQLStrings(graphql, func(text string) bool {
+	visitGraphQLStrings(graphql.githubGraphQL, func(text string) bool {
 		if id, holds := repositoryIDOfNodeID(text); holds {
 			names.add(githubName{repositoryID: id, source: sourceNodeID})
 		}

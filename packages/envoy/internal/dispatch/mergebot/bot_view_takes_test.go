@@ -17,18 +17,13 @@ import (
 
 // The bot's view keeps each WouldTake answer that read every fact (mergebot.TakeCache), so a pass
 // that judges the repository again with nothing of #1 changed reads none of #1's results, and a
-// change of #1's issue reads them again. An event of the issue's conversation (a comment) moves
-// no input, so the window judges nothing. A view that keeps no answer reads #1's results at every
-// judging pass; a revision that counts every event judges the repository at the comment.
+// change of #1's issue reads them again. An event of the issue's conversation (a comment) moves no input, so the window judges nothing. A view that keeps no
+// answer reads #1's results at every judging pass; a revision that counts every event judges the
+// repository at the comment.
 func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-	}
+	w := takesWindow(t)
 	asked := func() int {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -60,15 +55,50 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	}
 }
 
+func TestMergeBotViewRereadsCIWithTheSameIssueRevision(t *testing.T) {
+	t.Parallel()
+	r, evidence := ciGateStaging(t)
+	r.b.Modes[stagingRepo] = mergebot.ModePrint
+	view := mergebot.View{Bot: r.b, Store: r.s, Takes: new(mergebot.TakeCache)}
+	ctx := t.Context()
+	snapshot := r.readiness.Snapshot
+	pr := snapshot.PullRequests[0]
+	facts, err := view.Facts(ctx, snapshot)
+	if err != nil {
+		t.Fatalf("read the merge window's facts: %v", err)
+	}
+	revision := facts.Revisions[pr.Number]
+	if revision == "" {
+		t.Fatal("the merge window did not read the issue revision")
+	}
+	snapshot.Bot = facts
+	if got := view.WouldTake(ctx, snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with an available CI record at %s, WouldTake = %+v; want ready", pr.Head, got)
+	}
+
+	evidence.unavailable.Store(true)
+	uncached := mergebot.View{Bot: r.b, Store: r.s}
+	if got := uncached.WouldTake(ctx, snapshot, pr); got.Take || got.Unread == "" || !got.ResultsUnread || evidence.failures.Load() != 1 {
+		t.Fatalf("control with the failed CI read: WouldTake = %+v, failed reads = %d; want an unread answer of the results",
+			got, evidence.failures.Load())
+	}
+	current, err := view.Facts(ctx, snapshot)
+	if err != nil {
+		t.Fatalf("read the merge window's facts during the CI outage: %v", err)
+	}
+	if got := current.Revisions[pr.Number]; got != revision {
+		t.Fatalf("the issue revision moved from %q to %q during a CI-only read failure", revision, got)
+	}
+	if got := view.WouldTake(ctx, snapshot, pr); got.Take || got.Unread == "" {
+		t.Fatalf("WouldTake reused a ready answer at %s after the CI read failed with the same issue revision %q: %+v",
+			pr.Head, revision, got)
+	}
+}
+
 func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T) {
 	t.Parallel()
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
+	w := takesWindow(t)
 	pool := w.h.Store.Pool
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, pool, repo, now)
-	}
 	ctx := t.Context()
 	step := workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: "ACME-1", Task: new("build"), Place: new(1),
@@ -113,6 +143,38 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 	check("the daemon names #1", 1, 2)
 	step.EndedAt, step.Result = new(w.h.Clock.Now()), new(workflowstore.ResultPassed)
 	check("the daemon finishes the same linked step", 0, 2)
+}
+
+// The bot's view keeps no WouldTake answer that a check the listener's CI record cannot decide yet
+// decided (IssueResults.RecordUndecided): the record's late facts change no input of the kept
+// answer's digest, so a pass that judges the repository again with nothing of #1 changed reads #1's
+// results again.
+func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
+	t.Parallel()
+	w := takesWindow(t)
+	w.undecided = true
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	w.h.Evaluator.Build = "another release"
+	w.h.Pass()
+	w.requireHooked(t, "the pass of another release", 2)
+	w.mu.Lock()
+	reads := w.asked
+	w.mu.Unlock()
+	if reads != 2 {
+		t.Fatalf("two judging passes over a record gap read #1's results %d times; want 2, none kept", reads)
+	}
+}
+
+func takesWindow(t *testing.T) *botWindow {
+	t.Helper()
+	w := newBotWindow(t, mergebot.ModePrint)
+	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+	}
+	return w
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.

@@ -23,6 +23,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	streamInfo := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket

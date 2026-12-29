@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +17,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const chainValue = "chain-test-value"
@@ -639,6 +644,49 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 	})
 }
 
+func TestNoFormSendsToTheProxyThatASpellingOfLocalhostNames(t *testing.T) {
+	t.Parallel()
+	binary := chainBinary(t)
+	named := map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "metadata", "AGENT_SECRETS_MACHINE_AUDIENCE": "forced-audience"}
+	unnamed := func(*testing.T, *chainRig) {}
+	namedIdentity := func(_ *testing.T, r *chainRig) { maps.Copy(r.env, named) }
+	keyDirectory := func(t *testing.T, r *chainRig) { copyKeyDir(t, newKeyDir(t), r.keyDir()) }
+	for _, row := range []struct {
+		name, address string
+		source        func(*testing.T, *chainRig)
+		proxied       bool
+	}{
+		{"no source named, LOCALHOST", "http://LOCALHOST:8443", unnamed, false},
+		{"a named identity, LOCALHOST", "http://LOCALHOST:8443", namedIdentity, false},
+		{"a named identity, localhost with its root's dot", " http://localhost.:8443", namedIdentity, false},
+		{"a key directory, LOCALHOST", "http://LOCALHOST:8443", keyDirectory, false},
+		{"control: a named identity, a host on the network", "http://broker.example.test", namedIdentity, true},
+		{"control: a key directory, a host on the network", "http://broker.example.test", keyDirectory, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+			r := newChainRig(t, binary, broker)
+			metadata := r.withMetadata()
+			row.source(t, r)
+			r.env["AGENT_SECRETS_URL"], r.env["HTTP_PROXY"] = row.address, broker.URL()
+
+			code, stdout, stderr := r.use()
+			if row.proxied {
+				if broker.callCount() == 0 {
+					t.Fatalf("exit %d, stderr %q, and the proxy received nothing; the rows above need a form that calls the broker", code, stderr)
+				}
+				return
+			}
+			if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
+				t.Errorf("the metadata server saw %d requests and the proxy %d calls, want none", n, calls)
+			}
+			if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_URL") || !strings.Contains(stderr, "HTTP_PROXY") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, naming the setting and the proxy", code, stdout, stderr, exitUsageError)
+			}
+		})
+	}
+}
+
 func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -959,6 +1007,14 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: unfinished("an enrollment with no key.pem"),
+				},
+				{
+					name: "a key directory with an enrollment.wait and no key.pem",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment.wait")
+						return r.withMetadata()
+					},
+					check: unfinished("an enrollment.wait with no key.pem"),
 				},
 				{
 					name: "a key directory whose enrollment.pending is a link to nothing",
@@ -1319,5 +1375,76 @@ func writeSignInFixture(t *testing.T, r *chainRig, person string) string {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { endSignInRenewers(t, store.RenewalDir(person)) })
 	return thumbprint
+}
+
+// endSignInRenewers removes the sign-in's renewal directory before the test's directories go, and
+// leaves no sign-in renewer that can add to it. A renewer adds to that directory only while it
+// holds its lock, and a renewer that finds the lock held or gone exits having added nothing, so
+// the cleanup sends SIGTERM to each renewer the directory notes until it holds the lock itself, and
+// removes the directory before it lets the lock go.
+func endSignInRenewers(t *testing.T, dir string) {
+	t.Helper()
+	if !renewalSupported {
+		return
+	}
+	var release func()
+	var signalled []int
+	testwait.Until(t, "the renewal lock in "+dir+" after SIGTERM to each renewer it notes (the renewers signalled)", func() ([]int, bool) {
+		lock, held, err := tryRenewerLock(filepath.Join(dir, renewalLockFile), false)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			release = func() {}
+			return signalled, true
+		case err != nil:
+			t.Fatalf("lock %s: %v", dir, err)
+		case !held:
+			release = lock
+			return signalled, true
+		}
+		noted, err := os.ReadDir(filepath.Join(dir, renewalRenewersDir))
+		if err != nil {
+			t.Fatalf("read the renewers %s notes: %v", dir, err)
+		}
+		for _, entry := range noted {
+			pid, err := strconv.Atoi(entry.Name())
+			if err != nil {
+				t.Fatalf("%s notes a renewer %q that is no process number", dir, entry.Name())
+			}
+			if !slices.Contains(signalled, pid) && signalNotedRenewer(t, dir, pid) {
+				signalled = append(signalled, pid)
+			}
+		}
+		return signalled, false
+	})
+	defer release()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove the renewal directory %s: %v", dir, err)
+	}
+}
+
+// signalNotedRenewer sends SIGTERM to the renewer whose process number a renewal directory notes,
+// and reports whether it sent it. It finds the process before it checks that the note is still
+// there, so where Linux gives os.FindProcess a pidfd, the signal reaches the renewer that wrote the
+// note, which removes it before it exits, and no process that reused its number.
+func signalNotedRenewer(t *testing.T, dir string, pid int) bool {
+	t.Helper()
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("find the renewer %d that %s notes: %v", pid, dir, err)
+	}
+	defer process.Release()
+	if _, err := os.Lstat(filepath.Join(dir, renewalRenewersDir, strconv.Itoa(pid))); errors.Is(err, fs.ErrNotExist) {
+		return false
+	} else if err != nil {
+		t.Fatalf("read the note of renewer %d in %s: %v", pid, dir, err)
+	}
+	switch err := process.Signal(syscall.SIGTERM); {
+	case errors.Is(err, os.ErrProcessDone):
+		return false
+	case err != nil:
+		t.Fatalf("signal the renewer %d that %s notes: %v", pid, dir, err)
+	}
+	return true
 }

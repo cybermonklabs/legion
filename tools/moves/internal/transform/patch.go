@@ -71,9 +71,11 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			}
 			declared, err := r.ApplyPatch(ctx, preimage.tree, data)
 			if err != nil || !declared.Clean {
-				reason := fmt.Sprintf("the patch does not apply cleanly to its declared kind-transformed patches_base: %v", err)
-				if err == nil {
-					reason = "the patch does not apply cleanly to its declared kind-transformed patches_base: it conflicts at " + refuse.Paths(declared.Conflicted)
+				reason := "the patch does not apply cleanly to its declared kind-transformed patches_base: "
+				if err != nil {
+					reason += err.Error()
+				} else {
+					reason += "it conflicts at " + refuse.Paths(declared.Conflicted)
 				}
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p,
 					Reason: reason,

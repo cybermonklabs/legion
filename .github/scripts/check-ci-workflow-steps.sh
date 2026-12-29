@@ -11,48 +11,88 @@ root = Path(sys.argv[1])
 CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
-SAVE = "Save Bazel repository cache on main"
+MAIN_CACHE_JOBS = {
+    "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
+    "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
+}
+SETUP_BAZEL = "./.github/actions/setup-bazel"
+# The ci job starts without the shared repository cache. A part restores it before its build starts,
+# so that the build's time limit does not hold the downloads of the whole graph's repositories.
+# This one input may differ; every other setting of the step must still match.
+CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
+# Each part uploads its own Bazel records, and a run holds one artifact of a name.
+CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
 
 
-def steps(path, job):
+def job_settings(path, job):
     try:
         doc = yaml.safe_load((root / path).read_text())
-        found = doc["jobs"][job]["steps"]
+        settings = doc["jobs"][job]
+        timeout = settings["timeout-minutes"]
+        found = settings["steps"]
     except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
-        sys.exit(f"::error::{path}: cannot read job {job}'s steps: {error!r}")
+        sys.exit(f"::error::{path}: cannot read job {job}'s timeout-minutes and steps: {error!r}")
     if not isinstance(found, list) or not found:
         sys.exit(f"::error::{path}: job {job} lists no steps")
-    return found
+    return timeout, found
 
 
 def label(step):
-    return step.get("name") or step.get("uses") or str(step.get("run", ""))[:60]
+    return step.get("name") or step.get("uses") or str(step.get("run") or step)[:60]
 
 
 def shared(path, job, own):
-    listed = steps(path, job)
+    timeout, listed = job_settings(path, job)
     names = [step.get("name") for step in listed]
     for name in own:
         if names.count(name) != 1:
             sys.exit(f"::error::{path}: job {job} has {names.count(name)} steps named {name!r}, not 1")
-    return [step for step in listed if step.get("name") not in own]
+    return timeout, [step for step in listed if step.get("name") not in own]
 
 
-ci = shared(CI, "ci", {OWN_BASE})
-main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
+def permits_ci_cache_skip(ci_step, cache_step):
+    if ci_step.get("uses") != SETUP_BAZEL:
+        return False
+    name, value = CI_ONLY_SETUP_INPUT
+    inputs = ci_step.get("with")
+    if not isinstance(inputs, dict) or inputs.get(name) != value:
+        return False
+    shared_inputs = {key: setting for key, setting in inputs.items() if key != name}
+    return {**ci_step, "with": shared_inputs} == cache_step
+
+
+def mirrors(ci_step, cache_step):
+    inputs = ci_step.get("with")
+    if isinstance(inputs, dict) and inputs.get("name") == CI_ARTIFACT:
+        return {**ci_step, "with": {**inputs, "name": PART_ARTIFACT}} == cache_step
+    return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
+
+
+ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 problems = []
-for index in range(max(len(ci), len(main_cache))):
-    left = ci[index] if index < len(ci) else None
-    right = main_cache[index] if index < len(main_cache) else None
-    if left != right:
-        names = [label(step) if step else "no step" for step in (left, right)]
-        if names[0] == names[1]:
-            problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")
+mirrored = set()
+for job, own in MAIN_CACHE_JOBS.items():
+    timeout, steps = shared(MAIN_CACHE, job, own)
+    if job == "main-cache" and timeout != ci_timeout:
+        problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({timeout})")
+    last = -1
+    for step in steps:
+        found = next((index for index, ci_step in enumerate(ci) if mirrors(ci_step, step)), None)
+        if found is None:
+            problems.append(f"{MAIN_CACHE}: job {job}'s step {label(step)} equals no step of {CI}")
+        elif found <= last:
+            problems.append(f"{MAIN_CACHE}: job {job} runs {label(step)} after {label(ci[last])}, and {CI} before it")
         else:
-            problems.append(f"shared step {index + 1} is {names[0]} in {CI} and {names[1]} in {MAIN_CACHE}")
+            last = found
+            mirrored.add(found)
+problems += [
+    f"{CI}'s step {label(step)} is in no job of {MAIN_CACHE}"
+    for index, step in enumerate(ci)
+    if index not in mirrored
+]
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
-    sys.exit(f"{MAIN_CACHE}'s main-cache steps must equal {CI}'s ci steps but for {OWN_BASE!r} and {SAVE!r}")
-print(f"{MAIN_CACHE} runs {CI}'s {len(ci)} shared ci steps, plus its own {OWN_BASE!r} and {SAVE!r}")
+    sys.exit(f"{MAIN_CACHE}'s jobs must match {CI}'s timeout and hold its ci steps")
+print(f"{MAIN_CACHE} matches {CI}'s job timeout ({ci_timeout}), and its jobs hold {CI}'s {len(ci)} shared steps")
 PY

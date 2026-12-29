@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 func TestCommandSessionHelper(t *testing.T) {
@@ -35,7 +36,7 @@ func startSessionCommand(t *testing.T) *sessionCommand {
 	c := &sessionCommand{cancel: cancel, done: make(chan struct{})}
 	dir := t.TempDir()
 	go func() {
-		_, c.err = command(ctx, dir, nil, exe, fixture.Args("TestCommandSessionHelper", "group")...)
+		_, c.err = command(ctx, run.Work{Step: "test"}, dir, nil, exe, fixture.Args("TestCommandSessionHelper", "group")...)
 		close(c.done)
 	}()
 	t.Cleanup(func() {

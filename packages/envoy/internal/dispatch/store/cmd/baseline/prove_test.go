@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,8 +52,8 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := "-- pgmigrate:baseline\n-- pgmigrate:from " + side + "\n-- pgmigrate:release " + onMain + "\n" +
-		pgmigrate.CoveredRecord(loaded[0]).Line() + "\ncreate table a (id integer primary key);\n"
+	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
+		"create table a (id integer primary key);\n"
 	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, "git fetch origin main") {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and git fetch origin main", code, exitNoAnswer, side)
 	}
@@ -69,12 +70,12 @@ func checkoutRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// embeddedSources is the source builds the two proofs of the embedded set share, so the source
-// commit's driver is built once for both. TestMain makes its directory and removes it.
 var embeddedSources = &sourceBuilds{}
 
-// embeddedHistoryRepo is the proof part's declared Git fixture. Native tests use the checkout.
-var embeddedHistoryRepo string
+var (
+	embeddedHistoryRepo    string
+	embeddedHistoryDrivers string
+)
 
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
@@ -84,18 +85,28 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 		t.Fatalf("the embedded set: %v", err)
 	}
 	repo := embeddedHistoryRepo
-	toolchain := "local"
 	if repo == "" {
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the Bazel proof requires its BASELINE_HISTORY runfile")
 		}
 		repo = checkoutRoot(t)
-		toolchain = "auto"
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, toolchain: toolchain}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if embeddedHistoryDrivers != "" {
+		release := baselines[len(baselines)-1].Baseline.Release
+		if err := requireDriverOf(filepath.Join(embeddedHistoryDrivers, "release-driver-"+release), release); err != nil {
+			t.Fatal(err)
+		}
+		for _, baseline := range baselines {
+			source := baseline.Baseline.From
+			if err := requireDriverOf(filepath.Join(embeddedHistoryDrivers, "source-driver-"+source), source); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	return p, baselines
 }

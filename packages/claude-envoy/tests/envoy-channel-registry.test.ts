@@ -21,6 +21,7 @@ import {
 import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
+  type ChannelNotification,
   type ChannelSession,
   executeEnvoyTool,
   startChannelSession,
@@ -536,7 +537,11 @@ async function registrationsThroughOutage(
     readonly atMs: number
     readonly run: (session: OutageSession) => unknown
   }[] = [],
-): Promise<{ readonly sent: readonly Sent[]; readonly stderr: readonly string[] }> {
+): Promise<{
+  readonly sent: readonly Sent[]
+  readonly stderr: readonly string[]
+  readonly told: readonly ChannelNotification[]
+}> {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
   const claudePid = 994
@@ -555,6 +560,7 @@ async function registrationsThroughOutage(
   timeline.every(SESSION_HEARTBEAT_MS, () => writeSessionHandoff(handoff, identity.id), tickAtMs)
   for (const event of events) timeline.at(event.atMs, () => event.run({ nats, handoff }))
   const stderr: string[] = []
+  const told: ChannelNotification[] = []
   const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     stderr.push(String(chunk))
     return true
@@ -564,6 +570,11 @@ async function registrationsThroughOutage(
     sessionOptions(identity, stateDirectory, {
       connection: nats,
       client,
+      notifier: {
+        notification: async (notification) => {
+          told.push(notification)
+        },
+      },
       heartbeatMs: SESSION_HEARTBEAT_MS,
       handoffPid: claudePid,
       scheduleRetry: (run, delayMs) => timeline.after(delayMs, run),
@@ -584,7 +595,7 @@ async function registrationsThroughOutage(
         before = sent.length
       },
     )
-    return { sent: sent.filter((each) => each.atMs >= 0), stderr }
+    return { sent: sent.filter((each) => each.atMs >= 0), stderr, told }
   } finally {
     draws.mockRestore()
     await session.shutdown()
@@ -611,6 +622,19 @@ test("a session told that a registration reached no listener is told it register
     "envoy-channel: registry heartbeat failed (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
   ])
   expect(stderr.filter((line) => line.includes("every heartbeat"))).toEqual([])
+})
+
+test("a registration that reached no listener, and the end of that outage, are told as status lines, which start no turn", async () => {
+  const { told } = await registrationsThroughOutage(0)
+  expect(
+    told.map(({ content, status }) => ({
+      notice: /notice: (.*)/.exec(content)?.[1],
+      status,
+    })),
+  ).toEqual([
+    { notice: "Envoy inbound unavailable", status: true },
+    { notice: "Envoy inbound restored", status: true },
+  ])
 })
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {

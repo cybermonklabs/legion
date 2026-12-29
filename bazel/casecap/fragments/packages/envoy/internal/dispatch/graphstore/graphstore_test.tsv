@@ -43,4 +43,3 @@
 ["TestTheStoreHoldsATriggerToALensInvokedBefore"]	300
 ["TestTheStoreHoldsEachPointerToItsTypeRule"]	300
 ["TestTheStoreRefusesAStateOrVisibilityOutsideItsValues"]	300
-["TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit"]	300

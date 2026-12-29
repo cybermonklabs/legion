@@ -167,9 +167,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}
 
 	readyProbes := []string{
-		"embeddings_project_key", "search_items", "search_indexes", "priority_members",
-		"priority_members_fields", "priority_members_order", "issue_resolved",
-		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
+		"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
@@ -529,10 +527,13 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			defer close(done)
 			legionfacts.Run(running, deps)
 		}()
-		stop := sync.OnceFunc(func() {
-			cancel()
-			testwait.Receive(t, "the actual facts consumer to stop", done)
-		})
+		var stopOnce sync.Once
+		stop := func() {
+			stopOnce.Do(func() {
+				cancel()
+				testwait.Receive(t, "the actual facts consumer to stop", done)
+			})
+		}
 		t.Cleanup(stop)
 		defer stop()
 		testwait.Until(t, "the actual facts consumer to commit its mark, drain and read through every feed", func() (bool, bool) {

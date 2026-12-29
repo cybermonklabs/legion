@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "writequeue",
+    srcs = ["writequeue.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/writequeue",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "writequeue_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "rollback_cancellation_test.go",
+        "writequeue_test.go",
+    ],
+    embed = [":writequeue"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/poolguard",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

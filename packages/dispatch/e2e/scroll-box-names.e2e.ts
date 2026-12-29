@@ -41,29 +41,48 @@ const SWEEP_SIZES = [
   { height: 844, width: 390 },
 ] as const;
 
-// SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, drawn and swept at
-test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
+for (const size of SWEEP_SIZES) {
+  for (const part of [0, 1]) {
+    const routes = scannedRoutes.filter((_route, at) => at % 2 === part);
+    // SLOW(>=2s): the review corpus seeded once, then half the scanned pages loaded, drawn and swept
+    test(`on each page at ${size.width} px wide, part ${part + 1} of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
+      browser,
+    }) => {
+      test.setTimeout(600_000);
+      const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+      await withAlice(browser, async (page) => {
+        const refusals: string[] = [];
+        await page.setViewportSize(size);
+        let holdingControl = 0;
+        for (const route of routes) {
+          const where = `${route.name} at ${size.width}`;
+          await page.goto(route.path(seed));
+          await waitForRouteDrawn(page, route);
+          const sweep = await sweepScrollBoxes(page, where);
+          logSweep(where, sweep);
+          holdingControl += sweep.holdingControl;
+          refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
+        }
+        expect(
+          holdingControl,
+          `boxes that scroll and hold a control the sweep found at ${size.width} px`
+        ).toBeGreaterThan(0);
+        expect(
+          refusals,
+          `${refusals.length} box(es) that scroll and can take the focus with no fitting role or no name, or are kept out of the tab order with no way to reach their content`
+        ).toEqual([]);
+      });
+    });
+  }
+}
+
+// SLOW(>=2s): an issue seeded with a comment, a spec note, an ask and a handoff, each page at two widths
+test("on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
   browser,
 }) => {
   test.setTimeout(600_000);
-  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
     const refusals: string[] = [];
-    const unread: number[] = [];
-    for (const size of SWEEP_SIZES) {
-      await page.setViewportSize(size);
-      let holdingControl = 0;
-      for (const route of scannedRoutes) {
-        const where = `${route.name} at ${size.width}`;
-        await page.goto(route.path(seed));
-        await waitForRouteDrawn(page, route);
-        const sweep = await sweepScrollBoxes(page, where);
-        logSweep(where, sweep);
-        holdingControl += sweep.holdingControl;
-        refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
-      }
-      if (holdingControl === 0) unread.push(size.width);
-    }
     const own = await seedOwnIssue();
     const unreadWords: string[] = [];
     for (const size of SWEEP_SIZES) {
@@ -76,10 +95,6 @@ test("on each page, every box that scrolls, found by computed style, has a name 
         refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
       }
     }
-    expect(
-      unread,
-      "widths at which the sweep found no box that scrolls and holds a control"
-    ).toEqual([]);
     expect(
       unreadWords,
       "pages at which the sweep found no box that scrolls, holds no control, runs past its box and is a Tab stop in a node's words"

@@ -50,6 +50,12 @@ test2json="$TEST_SRCDIR/_main/bazel/go/test2json"
   say "no test2json at $test2json: the check's target holds //bazel/go:test2json in its data"
   exit 2
 }
+pinned_jq="$envoy/scripts/pinned-jq"
+[[ -x $pinned_jq/jq ]] || {
+  say "no jq at $pinned_jq/jq: the check's target holds //packages/envoy/scripts:pinned_jq in its data"
+  exit 2
+}
+export PATH="$pinned_jq:$PATH"
 events=$(mktemp)
 trap 'rm -f "$events"' EXIT
 "$test2json" -p "github.com/sjawhar/envoy/$package" <"$log" >"$events"

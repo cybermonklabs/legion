@@ -27,7 +27,7 @@ func signOffHoldWords(code, issue, names, back string) string {
 		return fmt.Sprintf("%[1]s is not accepted while these issues beneath it are still in the workflow: %[2]s. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying, on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. ",
 			issue, names, back) + endChildrenFirst("acceptance")
 	}
-	return fmt.Sprintf("%[1]s is not accepted while these Dispatch children of it are open: %[2]s. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. ",
+	return fmt.Sprintf("%[1]s is not accepted while these Dispatch children of it are open: %[2]s. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. "+StartChildWords+" ",
 		issue, names) + otherProjectChild +
 		fmt.Sprintf(" Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[2]s; otherwise sign off again. ", issue, back) +
 		ownTreeChildMover + " " + endChildrenFirst("acceptance")
@@ -42,8 +42,8 @@ func signOffWaitingWords(issue string, t Task, open []OpenChild) string {
 		return fmt.Sprintf("%s waits in awaiting_children, holding the start of %s, and no Dispatch child of it is open now: at the next admission pass it %s. It stands in no phase that sign_off acts on, so this sign_off changed nothing",
 			issue, startNamed(t, t.At), goesBackWords(t))
 	}
-	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Act on the children: release one that should run, or move one out from under %[1]s to an issue outside its tree or to no parent. ",
-		issue, openChildNames(open), goesBackWords(t)) + otherProjectChild + " " + endChildWords
+	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Act on the children. ",
+		issue, openChildNames(open), goesBackWords(t)) + StartChildWords + " " + RedistributeChildWords + " " + otherProjectChild + " " + endChildWords
 }
 
 func signOffOutsideWords(issue string, p Phase) string {

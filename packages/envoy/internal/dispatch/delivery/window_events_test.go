@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -96,7 +99,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	push := func(ref, after string) map[string]any {
 		return map[string]any{"kind": "push", "repo": "acme/widgets", "ref": ref, "before": "base", "after": after, "pushed_at": "2026-01-01T00:16:30Z"}
 	}
-	settlement := func(number int, head string, runs ...cistore.CheckRunRef) map[string]any {
+	settlement := func(number int, head string, runs ...cirecord.CheckRunRef) map[string]any {
 		return map[string]any{"kind": "checks", "repo": "acme/widgets", "number": strconv.Itoa(number), "sha": head,
 			"check_runs": runs, "generation": 1}
 	}
@@ -157,7 +160,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		{name: "a listener's settlement journals no check run",
 			setup: []map[string]any{pr(20, "opened", headC, "main", "open", "2026-01-01T00:19:00Z")},
 			runs:  []contracts.CIObservation{run(20, headC, "ci-ok", 901, "completed", "success", "2026-01-01T00:20:00Z")},
-			event: settlement(20, headC, cistore.CheckRunRef{Name: "ci-ok", ID: 901, Conclusion: "success"}),
+			event: settlement(20, headC, cirecord.CheckRunRef{Name: "ci-ok", ID: 901, Conclusion: "success"}),
 			want:  []string{"acme/widgets #20 push head=" + headC + " github:" + headC + " at=2026-01-01T00:19:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,7 +169,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				route(t, fields)
 			}
 			for _, observation := range tc.runs {
-				if err := listener.Record(ctx, observation); err != nil {
+				if _, err := listener.Record(ctx, observation); err != nil {
 					t.Fatalf("record run %d: %v", observation.CheckRunID, err)
 				}
 			}
@@ -377,11 +380,11 @@ func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	}
 }
 
-func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
+func openJournalCIStore(t *testing.T, ctx context.Context) (*cirecordtest.Store, *cirecord.Reader) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cirecordtest.Open(ctx, envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -393,7 +396,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := cistore.OpenReader(conn, js)
+	records, err := cirecord.OpenReader(conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

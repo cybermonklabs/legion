@@ -33,10 +33,15 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope         *KnownScope
-	layout        kvchunk.Layout
-	keyThumbprint string
-	proofHash     string
+	scope *KnownScope
+	// shared is the entry that sharedExtras holds weakly. A row whose extra is its own keeps it here,
+	// since the scope alone does not keep the entry from the garbage collector.
+	shared                 *knownRowExtra
+	layout                 kvchunk.Layout
+	keyThumbprint          string
+	keyPrincipal           string
+	keyPrincipalThumbprint string
+	proofHash              string
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -48,10 +53,12 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
-		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "":
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
+			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash}
 		if record.Scope != nil {
-			extra.scope = sharedScopeExtra(record.Scope).scope
+			extra.shared = sharedScopeExtra(record.Scope)
+			extra.scope = extra.shared.scope
 		}
 		row.extra = &extra
 	case record.Scope != nil:
@@ -71,7 +78,8 @@ func (r knownRow) session() KnownSession {
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
-		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
+		record.KeyThumbprint, record.KeyPrincipal, record.KeyPrincipalThumbprint = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.keyPrincipalThumbprint
+		record.ProofHash = r.extra.proofHash
 	}
 	return record
 }

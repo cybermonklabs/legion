@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
@@ -8,8 +9,8 @@ import type {
   ArchitectureTreeRetired,
 } from "../../api/types";
 import { returnFromPlaceOf } from "../../components/focus-place";
-import { heldOrDisabled, heldPress } from "../../components/held-press";
-import { StatusPill } from "../../components/Pill";
+import { armHeldClick } from "../../components/held-press";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -20,7 +21,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -36,8 +36,6 @@ import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
-
-const secondaryButton = secondaryButtonCompact;
 
 function RowError({ error }: { error: string | null }): ReactNode {
   return error === null ? null : (
@@ -247,7 +245,7 @@ function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
           {issue.key} · {issue.title}
         </TruncatedText>
       </Link>
-      <StatusPill>{statusText(issue.status)}</StatusPill>
+      <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
     </div>
   );
 }
@@ -286,14 +284,17 @@ function UnassignedRow({
         >
           Attach to…
         </ComponentPicker>
-        <button
+        <Button
           aria-expanded={reasonOpen}
-          className={secondaryButton}
-          {...heldPress(write.pending, () => setReasonOpen((open) => !open))}
-          type="button"
+          onClick={(event) => {
+            armHeldClick(event);
+            setReasonOpen((open) => !open);
+          }}
+          pending={write.pending}
+          variant="secondary-compact"
         >
           Not architectural…
-        </button>
+        </Button>
         {write.pending ? <SavingNote /> : null}
       </div>
       {reasonOpen ? (
@@ -312,13 +313,14 @@ function UnassignedRow({
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <button
-            className={secondaryButton}
-            {...heldOrDisabled(write.pending, false)}
+          <Button
+            onClick={armHeldClick}
+            pending={write.pending}
             type="submit"
+            variant="secondary-compact"
           >
             Save reason
-          </button>
+          </Button>
         </form>
       ) : null}
       <RowError error={write.error} />
@@ -351,13 +353,16 @@ function NotArchitecturalRow({
             </Link>
           </span>
         ) : (
-          <button
-            className={secondaryButton}
-            {...heldPress(write.pending, () => void write.submit({ mode: "inherit" }))}
-            type="button"
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              void write.submit({ mode: "inherit" });
+            }}
+            pending={write.pending}
+            variant="secondary-compact"
           >
             Reconsider
-          </button>
+          </Button>
         )}
         {write.pending ? <SavingNote /> : null}
       </div>

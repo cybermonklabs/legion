@@ -16,6 +16,9 @@ func (p Property) ChecksAt(depth string) bool {
 func InputAt(inputDepth, depth string) bool { return inputDepth == "ci" || depth == "deep" }
 
 func (p Property) ChecksStage(stage string) bool {
+	if stage == "inductive" {
+		return p.Stage == stage
+	}
 	return p.GoTest == "" && p.Theorem == "" && (p.Stage == "" || p.Stage == stage) &&
 		(stage == "exhaustive" || stage == "simulate" && !p.Temporal)
 }
@@ -45,7 +48,7 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	if s.Module != "" {
 		e.Module = s.Module
 	}
-	if stage == "simulate" && p.Kind != "hold" && !p.Temporal && s.TraceModule != "" {
+	if stage == "simulate" && (p.Kind != "hold" || p.Stage == "inductive") && !p.Temporal && s.TraceModule != "" {
 		e.Module, e.ModuleField = s.TraceModule, "trace_module"
 	}
 	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
@@ -75,8 +78,27 @@ func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bo
 	return SameQuintEntry(sim.Main, sim.Module, tlc.Main, tlc.Module)
 }
 
-func SimulatesFault(p Property, f Fault) bool {
-	return p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness"
+// SearchesFault reports whether the search stage stage searches planted fault f of property p. A
+// fault with tests runs in the test stage instead, and only TLC searches a witness's fault. The
+// search stages search an inductive hold's faults as they search an unstaged hold's.
+func SearchesFault(p Property, f Fault, stage string) bool {
+	if f.InTest() || f.Stage != "" && f.Stage != stage {
+		return false
+	}
+	if p.Stage == "inductive" {
+		p.Stage = ""
+	}
+	return p.ChecksStage(stage) && (stage == "exhaustive" || p.Kind != "witness")
+}
+
+// SimulatesFault reports whether the simulate stage runs planted fault f of property p.
+func SimulatesFault(p Property, f Fault) bool { return SearchesFault(p, f, "simulate") }
+
+// FaultModuleDecides reports whether a depth's fault module decides planted fault f of property p
+// in place of its patch. The module's one call does not wait for the inductive row that an
+// inductive hold's fault searches read as their base, so such a fault keeps its patch.
+func FaultModuleDecides(p Property, f Fault) bool {
+	return SimulatesFault(p, f) && p.Stage != "inductive"
 }
 
 func FaultWitness(fault string) string { return "caught_" + strings.ReplaceAll(fault, "-", "_") }

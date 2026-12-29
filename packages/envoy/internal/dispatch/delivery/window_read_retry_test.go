@@ -8,8 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+type windowLegacyRead func() (cirecord.State, bool, error)
+
+func (read windowLegacyRead) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	return read()
+}
 
 func TestATransientReviewFailureIsRetried(t *testing.T) {
 	t.Parallel()
