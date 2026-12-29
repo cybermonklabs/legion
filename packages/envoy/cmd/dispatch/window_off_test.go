@@ -69,11 +69,11 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	listening := pprofListening.FindStringSubmatch(process.Output.String())
-	if listening == nil {
+	address, listening := pprofListeningAddress(process.Output.String())
+	if !listening {
 		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

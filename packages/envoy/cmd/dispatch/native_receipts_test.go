@@ -6,10 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,16 +55,19 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("boot to healthy")
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	stepDone("API request")
-	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(map[string]any) bool { return true })
+	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(dispatchlog.Line) bool { return true })
 	stepDone("sampled pass")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")
 	stepDone("terminate and drain")
 	raw := process.Output.String()
 	var opened, closed githubrate.Receipt
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range dispatchlog.ServerLines(raw) {
+		if line.Message != githubrate.ReceiptMsg {
+			continue
+		}
 		var receipt githubrate.Receipt
-		if json.Unmarshal([]byte(line), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+		if json.Unmarshal([]byte(line.Raw), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
 			continue
 		}
 		if receipt.Kind == "open" {
