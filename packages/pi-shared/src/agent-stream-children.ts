@@ -100,7 +100,8 @@ export class AgentStreamChildren {
         sessionID,
         { read: async () => (await source.read()) ?? NO_RECORD },
         () => true,
-        child.secret
+        child.secret,
+        `${CHILD_PREFIX}${child.token}.`
       );
       child.pages = { publisher, sessionID };
     }
