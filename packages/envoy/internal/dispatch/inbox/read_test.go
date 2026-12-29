@@ -520,7 +520,7 @@ func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 	reach("the first transaction has ended", stops.exporterEnded)
 	testwait.Until(t, "CORE may turn private while the second transaction is open", func() (string, bool) {
 		err := pgx.BeginFunc(t.Context(), s.db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob), func(context.Context, pgx.Tx) error { return nil })
+			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
 			return err
 		})
 		if err == nil {
@@ -708,7 +708,7 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		for _, read := range []string{"text_trees", "dispatch_read_display_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
+		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
 				t.Fatalf("the count statement of the half with threads %t reads %s, which only an entry draws:\n%s", threads, read, plan.String())

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,8 @@ import (
 )
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
+
+var errKeptListLacksProject = errors.New("the list of projects could not be read again, and the one that the socket has lacks this project")
 
 type liveSubscription interface{ stop() }
 
@@ -194,14 +197,25 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if deliveryLiveKinds[kind].reads == viewReadsLegion {
-			readerEpoch = s.socketAccess.Epoch()
-			caller = socket.caller
-			var viewer model.Viewer
-			viewer, err = s.resolveSocketViewer(ctx, caller)
-			caller.Viewer = &viewer
-		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+		caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+		unlisted := func() bool {
+			project := frame.View.Project
+			return kind == legionBoardView && project != nil && !slices.Contains(caller.Viewer.Sees, strings.TrimSpace(*project))
+		}
+		switch {
+		case err != nil:
+		case !socket.viewerReadIn(readerEpoch):
+			// The socket kept an older viewer, so the hub reads it again before the next frame.
+			readerEpoch = endedEpoch
+			if unlisted() {
+				err = errKeptListLacksProject
+			}
+		case deliveryLiveKinds[kind].reads == viewReadsLegion && (!s.nothingRestricted() || unlisted()):
+			// A Legion view names one project, which the kept list can still hold, or lack, where no notice of a change came.
+			var fresh model.Viewer
+			if fresh, err = s.readSocketViewer(ctx, caller); err == nil {
+				caller.Viewer = &fresh
+			}
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)

@@ -39,13 +39,14 @@ import (
 )
 
 type hubRig struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	hub      *deliveryHub
-	relay    *eventStreamRelay
-	hubStore *store.Store
-	clock    *fakeHubClock
+	handler     http.Handler
+	database    *store.Store
+	deps        Deps
+	hub         *deliveryHub
+	relay       *eventStreamRelay
+	hubStore    *store.Store
+	hubRequests *store.Store
+	clock       *fakeHubClock
 
 	mu    sync.Mutex
 	notes []deliveryHubNote

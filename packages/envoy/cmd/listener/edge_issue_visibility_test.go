@@ -196,7 +196,7 @@ func TestFramesNameNoSessionTheirReaderMayNotKnow(t *testing.T) {
 	type reader func(subject string, data []byte) frameVerdict
 	edge := func(projects ...string) reader {
 		return func(subject string, data []byte) frameVerdict {
-			return edgeFrameVerdict(nil, payloadSession, projects, subject, data)
+			return edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data))
 		}
 	}
 	shared := func(private ...string) reader {
