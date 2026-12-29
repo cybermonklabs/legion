@@ -808,7 +808,7 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	if len(entry.Headers) != 0 {
 		headers := map[string]any{}
 		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			headers[name] = map[string]any{"description": description, "style": "simple", "schema": map[string]any{"type": "string"}}
 		}
 		response["headers"] = headers
 	}
@@ -1024,27 +1024,32 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
-	OfINFRA979              bool
-	Resource                string
-	Kind                    ResourceKind
-	Key                     string
-	TimeFields              []string
-	Position                PositionField
-	CrossProject            bool
-	OwnProjectOnly          bool
-	CacheControl            string
-	List                    ListBounds
-	Refusals                []apicode.Refusal
-	CLI                     []CLIBinding
-	NoCommand               string
-	DataChecks              []DataCheck
-	Freshness               Freshness
-	Deadline                Deadline
-	StatusChangeForm        bool
-	AnswersLatency          bool
-	RefusesCut              bool
-	RefusesClosedOwner      bool
-	AbsentFields            []absent.Field
+	// Undecoded says the server's decoder does not read this operation's request; its module's
+	// input reader does (Binding.WithInputReader).
+	Undecoded bool
+	// TestHook says the operation is a test hook: served only with the test-hooks flag, at its
+	// path's twin under /api/v2/_test (TestHookV2Path), and read by its module, not the decoder.
+	TestHook           bool
+	Resource           string
+	Kind               ResourceKind
+	Key                string
+	TimeFields         []string
+	Position           PositionField
+	CrossProject       bool
+	OwnProjectOnly     bool
+	CacheControl       string
+	List               ListBounds
+	Refusals           []apicode.Refusal
+	CLI                []CLIBinding
+	NoCommand          string
+	DataChecks         []DataCheck
+	Freshness          Freshness
+	Deadline           Deadline
+	StatusChangeForm   bool
+	AnswersLatency     bool
+	RefusesCut         bool
+	RefusesClosedOwner bool
+	AbsentFields       []absent.Field
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
@@ -1343,6 +1348,8 @@ type RequestBody struct {
 	Opaque      string
 	TextChecked bool
 	Sensitive   bool
+	// WritesContent says an upload writes a document's content, which its stated form says.
+	WritesContent bool
 }
 
 type BodyLimit struct {
