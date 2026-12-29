@@ -23,6 +23,7 @@ type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
+	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 

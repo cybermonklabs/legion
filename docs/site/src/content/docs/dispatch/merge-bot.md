@@ -87,7 +87,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `merge-window:held` while their verdict is held. After each decision there the window adds the
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
-  session the bot's writes use; a write GitHub refused is sent again by the next pass. A pass
+  session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
+  leaves a pull request's label alone until its peer-read deadline has passed. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
   start with no broker, or whose broker does not serve that profile with a token that reads each
   gated repository, refuses startup. When a repository that the window still serves leaves the setting, the window removes the
@@ -1037,7 +1038,7 @@ It leaves the candidate out in these cases:
 
 `merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
-3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
+3 UNKNOWN for evidence that is unreadable, empty, incomplete or cannot settle the answer. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks the selected ruleset, the rules GitHub applies to the selected branch,
@@ -1124,7 +1125,9 @@ retains the collected evidence, including an unsuccessful check.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the
   repository and UTC day. Without that capture, or if the credited pull request list changes
   between pages, the check reports UNKNOWN. A captured event missing from the checker's timing
-  inputs fails the check, unless something else makes it UNKNOWN.
+  inputs fails the check, unless something else makes it UNKNOWN. While Dispatch writes
+  `merge-window:held`, it also checks that label, or the App's repair of it, for every decision,
+  unchanged verdicts included.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

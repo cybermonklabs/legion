@@ -153,7 +153,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 		}
 	}
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
-	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
+	if _, err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
 		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
 	}
 }
@@ -431,14 +431,14 @@ func TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError(t *testing.T) {
 	var reads atomic.Int64
 	unread.Before(func(bustest.StoredRead) { reads.Add(1) })
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
-	if err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || reads.Load() > 3 {
+	if _, err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || reads.Load() > 3 {
 		t.Errorf("the note of a job onto a record the leader lists and does not read = %v, want bus.ErrUnreadableSubject at the write's own read and two of a listed key, not %d reads", err, reads.Load())
 	}
 	unread.Heal()
 	if got := attempt(); got != 0 {
 		t.Fatalf("after the refused note %s names attempt %d of the job, want none", h.key(), got)
 	}
-	if err := store.NoteJobAttempt(ctx, job); err != nil {
+	if _, err := store.NoteJobAttempt(ctx, job); err != nil {
 		t.Fatalf("the note of a job onto a record the leader reads again: %v", err)
 	}
 	if got := attempt(); got != job.Attempt {
@@ -461,7 +461,7 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 		t.Fatalf("put %s: %v", broken.key(), err)
 	}
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 917, Attempt: 2}
-	if err := store.NoteJobAttempt(ctx, job); err != nil {
+	if _, err := store.NoteJobAttempt(ctx, job); err != nil {
 		t.Fatalf("the note of a job beside a record that does not decode: %v", err)
 	}
 	if err := record(store, h.check("build", 914, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
