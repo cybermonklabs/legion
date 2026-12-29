@@ -172,7 +172,8 @@ var itemRowLockTable = []itemRowLockCase{
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
 //
-// It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
+// The census is the other half of this: it names every writer, and this proves the lock of the
+// writers it lists.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {

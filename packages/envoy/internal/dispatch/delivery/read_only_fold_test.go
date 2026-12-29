@@ -15,20 +15,38 @@ import (
 
 type resultsHeadsRead struct {
 	read      string
+	function  string
 	statement string
 	text      string
 }
 
 var resultsHeadsReads = []resultsHeadsRead{
-	{read: "headsAttributedQuery", statement: "headsAttributedQuery", text: headsAttributedQuery},
-	{read: "sharedPullRequestHeadRepoQuery", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
-	{read: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
-	{read: "mergeOfIssueQuery", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
-	{read: "mergeInQuery", statement: "mergeInQuery", text: mergeInQuery},
-	{read: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
-	{read: "LandingOf", statement: "landingQuery", text: landingQuery},
-	{read: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
-	{read: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
+	{read: "sharedPullRequestHeadRepoQuery", function: "Attributor.HeadsAttributedTo", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
+	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
+	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
+	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
+	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
+	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
+	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+}
+
+var answeredReads = []string{
+	"readMerged",
+	"Attributor.ReadPullRequestHead",
+	"Branches.PrefetchDefaultBranchCommit",
+	"Branches.ObserveCommitOnBranch",
+	"Branches.ApplyCommitOnBranch",
+	"Branches.readCommitOnBranch",
+	"mergeLearnedOnBranch",
+}
+
+var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
+
+var processHolds = map[string][]string{
+	"Branches":        {"mu", "known"},
+	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
 // If this test fails because it is brittle, delete it.
