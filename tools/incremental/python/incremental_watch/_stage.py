@@ -145,12 +145,13 @@ class Seen:
         self.wrote: set[str] = set()
         self.made: set[str] = set()  # files that were not there before
         self.folders: set[str] = set()  # and directories
-        self.listed: set[str] = set()  # what it saw in a list before it wrote there
+        self.listed: set[str] = set()  # what it saw in a list before it wrote or removed it
         self.absent: set[str] = set()  # what it saw that is not there before it made the file
         self.again: set[str] = set()  # what it wrote and then read
         self.programs: collections.Counter[str] = collections.Counter()
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
+        self.of_process: set[str] = set()  # of these, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
         # The names in a directory before the stage changed them, if they were those of its begin.
@@ -198,10 +199,9 @@ class Seen:
         if not is_there and (not anew or self.got.get(path) == _hooks.NOTHING):
             self.absent.add(path)
         if (is_first and anew) or not is_there:
+            if is_there:
+                self._can_be_listed(path)
             self.made.add(path)
-            folder = _folder(path)
-            if is_there and (folder in self.lists or folder in _earlier.lists):
-                self.listed.add(path)
         elif is_first:
             self.reads[path] = None
             _find_askers(path)
@@ -253,6 +253,12 @@ class Seen:
     def remove(self, path: str) -> None:
         self._changes(path)
         self.removed.add(path)
+        self._can_be_listed(path)
+
+    def _can_be_listed(self, path: str) -> None:
+        folder = _folder(path)
+        if path not in self.made and (folder in self.lists or folder in _earlier.lists):
+            self.listed.add(path)
 
     def _changes(self, path: str) -> None:
         folder = path.rpartition("/")[0] or "/"
@@ -572,9 +578,10 @@ def _settle() -> Seen | None:
         _find_searches(seen)
         _find_modules(seen)
         if replaced := _hooks.replaced():
-            seen.missed[_hooks.REPLACED.format(replaced)] = None
+            seen.of_process.add(_hooks.REPLACED.format(replaced))
         if _held is None and (unheard := _c_code.unheard()):
-            seen.missed[unheard] = None
+            seen.of_process.add(unheard)
+        seen.missed.update(dict.fromkeys(sorted(seen.of_process)))
     _notes = None
     return seen
 
@@ -648,21 +655,22 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     if kind == "r":
         seen.read(path)
     elif kind == "w":
+        if _is_new(seen, path):  # what the stage's own process did with it came after
+            seen.listed.discard(path)
         if path not in seen.wrote:
             seen.wrote.add(path)
             if path not in seen.reads:
                 seen.made.add(path)
                 if seen.got.get(path) == _hooks.NOTHING:
                     seen.absent.add(path)
-                folder, _, name = path.rpartition("/")
-                if folder in seen.lists and name in (seen.names.get(folder) or ()):
+                is_there = _is_new(seen, path) is False and path not in seen.removed
+                if is_there and _folder(path) in seen.lists:
                     seen.listed.add(path)
     elif kind == "a":
         seen.append(path, is_log=False)
-        folder, _, name = path.rpartition("/")
-        names = seen.names.get(folder)
-        if names is not None and name not in names:
+        if _is_new(seen, path):
             seen.made.add(path)
+            seen.listed.discard(path)
     elif kind == "b":
         seen.read(path)
         seen.wrote.add(path)
@@ -681,6 +689,12 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     else:
         seen.ask(path)
         seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
+
+
+def _is_new(seen: Seen, path: str) -> bool | None:
+    """Whether it was not there before the stage changed its directory, or None: not known."""
+    names = seen.names.get(_folder(path))
+    return None if names is None else path.rpartition("/")[2] not in names
 
 
 class _Programs:
@@ -980,7 +994,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     of_libraries = seen.variables.keys() - seen.of_project - seen.named_in
     _earlier.variables.update(dict.fromkeys(of_libraries))
     asked = [name for name in seen.variables if name not in of_libraries]
-    takes_all = _ALL_VARIABLES in seen.missed
+    said = [one for one in seen.missed if one not in seen.of_process]
     paths = [
         (found, [path for path in found if counts(path)], left)
         for found, left in (
@@ -990,7 +1004,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
         )
     ]
     is_any = any(counted for _, counted, _ in paths) or asked or seen.before_python
-    if not (is_any or seen.searched or takes_all or _files or _dirs):
+    if not (is_any or seen.searched or said or _files or _dirs):
         return
     # A module of the project can have got all that the stage had, the values of the host too. One
     # that the stage only imported has what was looked at for that.
@@ -1019,5 +1033,4 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.of_project |= seen.of_project
     _earlier.named_in |= seen.named_in
     _earlier.searched |= seen.searched
-    if takes_all:
-        _earlier.missed[_ALL_VARIABLES] = None
+    _earlier.missed.update(dict.fromkeys(said))

@@ -10,6 +10,7 @@ import os
 import pathlib
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import textwrap
@@ -21,7 +22,7 @@ from collections.abc import Callable, Iterator
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _hooks, _kept, _stage
+from incremental_watch import _c_code, _hooks, _kept, _library, _stage
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -920,6 +921,54 @@ def test_a_copy_of_all_variables_is_said_later_if_a_module_has_it(
     assert stage(lambda: None)["missed"] == []
     stage(lambda: settings.variables.update(settings.use()))
     assert stage(lambda: None)["missed"] != []
+
+
+def at_the_end() -> object:
+    with open("own.txt", "a") as file:
+        return file.tell()
+
+
+def in_a_fork() -> object:
+    child = os.fork()
+    if not child:
+        os._exit(os.path.getsize("own.txt"))
+    return os.waitpid(child, 0)[1]
+
+
+NOTICES = {
+    "the end of a file": (at_the_end, _hooks.AT_ITS_END.format("own.txt")),
+    "a fork": (
+        in_a_fork,
+        _library.UNWATCHED.format("a process that it forked", _library.NO_LIBRARY),
+    ),
+    "the network": (
+        lambda: socket.socket().connect_ex(("127.0.0.1", 1)),
+        "it used the network; what came back is not compared",
+    ),
+}
+
+
+@pytest.mark.parametrize("used", NOTICES)
+def test_what_nobody_could_hear_is_said_later_if_a_module_has_it(
+    used: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    work, said = NOTICES[used]
+    settings = load("answers = []", "settings")
+    assert stage(work)["missed"] == [said]
+    assert stage(lambda: None)["missed"] == []
+    stage(lambda: settings.answers.append(work()))
+    after = stage(lambda: None)
+    assert after["missed"] == after["earlier_missed"] == [said]
+
+
+def test_what_nobody_could_hear_between_two_stages_is_said_later(
+    root: pathlib.Path, tmp_path: pathlib.Path, stage: Finish
+) -> None:
+    stage(lambda: None)
+    watch.before_stages(str(root), str(tmp_path))
+    at_the_end()
+    said = _hooks.AT_ITS_END.format("own.txt")
+    assert [stage(lambda: None)["missed"] for _ in range(2)] == [[said], [said]]
 
 
 def test_a_class_that_came_without_its_module_keeps_what_it_read(root: pathlib.Path) -> None:

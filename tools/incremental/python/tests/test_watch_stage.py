@@ -377,6 +377,35 @@ def test_the_names_that_it_made_in_a_listed_directory_are_said(
     assert used(stage(work)) == {"dirs": ["notes"], "made_in": {"notes": ["more", "own.txt"]}}
 
 
+@pytest.mark.parametrize(
+    ("steps", "is_own"),
+    [
+        ("look write", False),
+        ("look remove write", False),
+        ("remove look write", True),
+        ("remove write look", True),
+        ("write look remove write", True),
+        ("look leave make", False),
+        ("leave look make", True),
+    ],
+)
+def test_a_name_that_it_saw_before_it_made_it_anew_is_not_its_own(
+    steps: str, is_own: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes/sub").mkdir(parents=True)
+    (root / "notes/own.txt").write_text("old")
+    ways = {
+        "look": lambda: os.listdir("notes"),
+        "write": lambda: (root / "notes/own.txt").write_text("new"),
+        "remove": lambda: os.remove("notes/own.txt"),
+        "leave": lambda: os.rmdir("notes/sub"),
+        "make": lambda: os.mkdir("notes/sub"),
+    }
+    record = stage(lambda: [ways[step]() for step in steps.split()])
+    names = ["sub" if "make" in steps else "own.txt"]
+    assert record["made_in"] == ({"notes": names} if is_own else {})
+
+
 def test_a_name_that_it_failed_to_make_is_not_said(root: pathlib.Path, stage: Finish) -> None:
     def work() -> None:
         with pytest.raises(FileNotFoundError):
@@ -1931,7 +1960,8 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
     name = "a process that it forked" if way == "fork" else sys.executable
     said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
     assert said in stage(work)["missed"]
-    after = [_stage._GOES_ON.format(sys.executable)] if way == "forkserver" else []
+    # The server goes on, and the module that started it holds it.
+    after = [_stage._GOES_ON.format(sys.executable), said] if way == "forkserver" else []
     try:
         assert stage(lambda: None)["missed"] == after
     finally:

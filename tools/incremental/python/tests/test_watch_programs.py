@@ -330,12 +330,16 @@ PUTS = {
 def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
     way: str, root: pathlib.Path, stages: Stages
 ) -> None:
-    """In its first run, and in a later one, which finds the file that it put there before."""
-    for _ in range(2):
+    """In its first run, and in a later one, which finds the file that it put there before: that
+    is a name in the list for the ways that list before they write."""
+    for is_later in (False, True):
         os.utime(root / "notes", (1, 1))
         (one,) = stages(PUTS[way])
-        assert (one["dirs"], one["made_in"]) == (["notes"], {"notes": ["own.txt"]})
-        assert (one["files"], one["left"], one["links"]) == ([], [], ["notes/no"])
+        is_listed = is_later and way in ("a shell that lists first", "the stage after a program")
+        assert one["dirs"] == ["notes"]
+        assert one["made_in"] == ({} if is_listed else {"notes": ["own.txt"]})
+        assert (one["files"], one["links"]) == ([], ["notes/no"])
+        assert one["left"] == [path for path in one["got"] if path == "notes/own.txt"]
         assert one["as_of"].keys() == {"notes", "notes/no"}
         assert one["missed"] == []
 
