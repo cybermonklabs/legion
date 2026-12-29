@@ -2,16 +2,29 @@ load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+_SRC_TESTS = glob(
+    ["src/**/*.test.ts"],
+)
+
 _HOST_TESTS = glob(["test/host/**/*.test.ts"])
+
+_HOST_DATA = glob(
+    ["**"],
+    exclude = _SRC_TESTS,
+) + [
+    "//:.claude-code-pin",
+    "//:.codex-pin",
+]
 
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(
-        ["**/*.test.ts"],
+    srcs = _SRC_TESTS,
+    bun_args = _SRC_TESTS,
+    data = glob(
+        ["**"],
         exclude = _HOST_TESTS,
     ),
-    data = glob(["**"]),
     script = None,
 )
 
@@ -19,7 +32,8 @@ bun_test(
     name = "bun_test_host",
     size = "small",
     srcs = _HOST_TESTS,
-    data = glob(["**"]),
+    bun_args = _HOST_TESTS,
+    data = _HOST_DATA,
     script = None,
     tools = [
         "claude",
