@@ -121,13 +121,6 @@ func (r heldChildRig) resumed(when string, todo int64) {
 	}
 }
 
-// TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume: Dispatch sequences are per issue, so a
-// todo compares only with the event that holds the issue in the issue's own log. writeChild applied
-// its log through 4. A person's todo is at its own 5. Then writeRoot's stop, at writeRoot's own 8,
-// marked it on its walk (stop_seq 0) and took the fence, and Dispatch wrote writeChild's notice of
-// that stop at writeChild's own 6. The todo at 5 was made before the stop and must leave the hold,
-// whether the issue worker takes the events or the listing hands them over. The notice at 6 records
-// the hold's own sequence though its fence claim is a duplicate, and the todo at 7 clears the hold.
 func TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -175,8 +168,6 @@ func TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume(t *testing.T) {
 	}
 }
 
-// TestANativeIssuesOwnBacklogHoldsUntilItsOwnLaterTodo: a hold from the issue's own backlog at its
-// own 3 records 3, and its todo at 4 clears it.
 func TestANativeIssuesOwnBacklogHoldsUntilItsOwnLaterTodo(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -189,10 +180,6 @@ func TestANativeIssuesOwnBacklogHoldsUntilItsOwnLaterTodo(t *testing.T) {
 	r.resumed("after its own todo at 4", 4)
 }
 
-// TestANativeHeldChildResumesOnlyOnItsOwnMoveToTodo: writeChild is held at todo, its person's todo at
-// its own 5 kept by the notice at 6 of writeRoot's stop. Only the issue's own authorized move back
-// to todo clears that hold: a person's retitle at 8 while at todo leaves it, and the person's move
-// to todo at 9 clears it and re-enters the child on that move.
 func TestANativeHeldChildResumesOnlyOnItsOwnMoveToTodo(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -218,11 +205,6 @@ func TestANativeHeldChildResumesOnlyOnItsOwnMoveToTodo(t *testing.T) {
 	r.resumed("after the person's move to todo at 9", 9)
 }
 
-// TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold is the live cross-project-stop run's
-// order (diag-run-ddc3, finding 1). writeChild applied its log through its person's todo at its own
-// 5. writeRoot's stop marked it on its walk, and the notice at its own 11 applied while its cursor
-// stayed at 5. Then the stream delivers the todo at 5 again. That todo is older than the event that
-// holds writeChild, so the hold stays.
 func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -245,15 +227,10 @@ func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 	r.held("after its todo at 5 came again", writeRoot, 11)
 }
 
-// TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog: a hold from before stop_seq existed,
-// or a walk mark whose own notice applied before the notice recorded its sequence, records 0. A todo
-// meets it, and the issue worker reads the issue's own log for the event that holds it: the issue's
-// newest issue.stopped notice of the stop that holds it, or its own newest stop event where it holds
-// itself. A todo after that event records it and resumes; a todo before it, or a log that shows none,
-// leaves the hold. The listing hands the todo to the issue worker, which proves it the same way.
 func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
 	fields := func() map[string]any { return map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}} }
 	todo := func(seq int64) json.RawMessage { return nativeStatusMove(writeChild, seq, person, "todo", fields()) }
 	notice := func(seq int64) json.RawMessage {
@@ -261,6 +238,11 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	}
 	hidden := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
+	}
+	removedLabel := func(seq int64) json.RawMessage {
+		payload := fields()
+		payload["changed"], payload["legion_label_change"] = []string{"labels"}, "removed"
+		return nativeStatusMove(writeChild, seq, person, "todo", payload)
 	}
 	heldBy := func(by string) func(context.Context, pgx.Tx, *record.Postgres) error {
 		return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -275,16 +257,22 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		}
 	}
 	for _, tc := range []struct {
-		name          string
-		by            string
-		log           []json.RawMessage
-		applied, todo int64
-		listing       bool
-		resumes       bool
+		name                  string
+		by                    string
+		log                   []json.RawMessage
+		applied, todo, notice int64
+		known                 int64
+		listing               bool
+		resumes               bool
 	}{
 		{name: "its notice below the todo", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)}, applied: 6, todo: 7, resumes: true},
 		{name: "its notice below the todo, which the listing hands over", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)},
 			applied: 6, todo: 7, listing: true, resumes: true},
+		{name: "an ancestor notice below todo ignores a later managing parent park", by: writeRoot,
+			log: []json.RawMessage{notice(4), todo(5), nativeStatusMove(writeChild, 6,
+				dispatch.Actor{Kind: "session", ID: "ses-parent"}, "backlog",
+				map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}, "status_role": "managing_parent"})},
+			applied: 4, todo: 5, resumes: true},
 		{name: "its notice above the todo", by: writeRoot, log: []json.RawMessage{todo(5), notice(6)}, applied: 4, todo: 5},
 		{name: "its notice above the todo, and the listing hands the todo over first", by: writeRoot, log: []json.RawMessage{todo(5), notice(6)},
 			applied: 4, todo: 5, listing: true},
@@ -299,21 +287,201 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			log: []json.RawMessage{todo(5), hidden(6)}, applied: 4, todo: 5},
 		{name: "a notice with no source below the todo, held by an issue of its own project", by: writeRoot,
 			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7},
+		{name: "an applied hidden notice at 4 cannot date the own park at 6 before todo 5", by: writeChild,
+			log:     []json.RawMessage{hidden(4), todo(5), nativeStatusMove(writeChild, 6, daemon, "backlog", fields())},
+			applied: 3, todo: 5, notice: 4},
+		{name: "a named notice at 4 leaves the unknown own hold of park 6", by: writeChild,
+			log:     []json.RawMessage{notice(4), todo(5), nativeStatusMove(writeChild, 6, daemon, "backlog", fields())},
+			applied: 3, todo: 5, notice: 4},
+		{name: "no notice can date the own park at 6 before todo 5", by: writeChild,
+			log: []json.RawMessage{todo(5), nativeStatusMove(writeChild, 6, daemon, "backlog", fields())}, applied: 3, todo: 5},
+		{name: "an older own park does not hide the later own park at 6", by: writeChild,
+			log: []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), hidden(4), todo(5),
+				nativeStatusMove(writeChild, 6, daemon, "backlog", fields())}, applied: 3, todo: 5},
+		{name: "the own park below todo ignores a later applied note", by: writeChild,
+			log:     []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), todo(5), commentEvent(6)},
+			applied: 6, todo: 5, resumes: true},
+		{name: "the own park below todo ignores a cursor at the todo", by: writeChild,
+			log:     []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), todo(5)},
+			applied: 5, todo: 5, resumes: true},
+		{name: "control the cursor stands before the todo", by: writeChild,
+			log:     []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), todo(5)},
+			applied: 4, todo: 5, resumes: true},
+		{name: "control the own park already names its event below the todo", by: writeChild,
+			log:     []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), todo(5), commentEvent(6)},
+			applied: 6, known: 2, todo: 5, resumes: true},
+		{name: "an own hold still reads the later label removal", by: writeChild,
+			log: []json.RawMessage{todo(5), removedLabel(6)}, applied: 4, todo: 5},
+		{name: "control a stored stop later than the log still holds", by: writeChild,
+			log:     []json.RawMessage{nativeStatusMove(writeChild, 2, person, "backlog", fields()), todo(5)},
+			applied: 4, known: 6, todo: 5},
+		{name: "an own-key hidden notice at 6 is later than todo 5", by: writeChild,
+			log: []json.RawMessage{todo(5), hidden(6)}, applied: 3, todo: 5},
+		{name: "an applied hidden notice at 6 is later than todo 5", by: writeChild,
+			log: []json.RawMessage{todo(5), hidden(6)}, applied: 3, todo: 5, notice: 6},
+		{name: "an own-key named notice at 6 is later than todo 5", by: writeChild,
+			log: []json.RawMessage{todo(5), notice(6)}, applied: 3, todo: 5},
+		{name: "an applied named notice at 6 is later than todo 5", by: writeChild,
+			log: []json.RawMessage{todo(5), notice(6)}, applied: 3, todo: 5, notice: 6},
+		{name: "an applied named notice at 4 permits the later todo 5 without a later park", by: writeChild,
+			log: []json.RawMessage{notice(4), todo(5)}, applied: 3, todo: 5, notice: 4, resumes: true},
+		{name: "an applied hidden notice at 4 permits the later todo 5 without a later park", by: writeChild,
+			log: []json.RawMessage{hidden(4), todo(5)}, applied: 3, todo: 5, notice: 4, resumes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldChildRig(t, tc.log, tc.applied, heldBy(tc.by))
-			r.held("as the hold stood before stop_seq", tc.by, 0)
+			r := newHeldChildRig(t, tc.log, tc.applied, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if err := heldBy(tc.by)(ctx, tx, records); err != nil {
+					return err
+				}
+				if tc.known > 0 {
+					_, err := records.HoldStopSeq(ctx, tx, writeChild, tc.by, tc.known)
+					return err
+				}
+				return nil
+			})
+			r.held("before the delivered events", tc.by, tc.known)
+			if tc.notice > 0 {
+				r.notice(tc.notice)
+			}
 			if tc.listing {
 				r.listing(tc.todo)
 			} else {
 				r.event("todo", tc.todo)
 			}
 			if tc.resumes {
-				r.resumed("after its todo, which its log proves later than the event that holds it", tc.todo)
+				if tc.applied < tc.todo {
+					r.resumed("after its todo, which its log proves later than every stop", tc.todo)
+				} else if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != "" || got.StopSeq != 0 ||
+					got.LastDispatchSeq != tc.applied || got.Generation != 1 {
+					t.Fatalf("the late todo left %+v, want its hold cleared without replaying an outdated status or lowering its cursor", got)
+				}
 				return
 			}
-			r.held("after its todo, which its log does not prove later than the event that holds it", tc.by, 0)
+			r.held("after its todo, which its log does not prove later than every stop", tc.by, tc.known)
+		})
+	}
+}
+
+func TestANativeSessionTodoKeepsTheAncestorStopThatReachedItsOwnPark(t *testing.T) {
+	t.Parallel()
+	const middle, grandchild = "CAPTURE-872", "CAPTURE-873"
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-parent"}
+	for _, tc := range []struct {
+		name       string
+		source     string
+		walk       bool
+		descendant bool
+	}{
+		{name: "a named ancestor notice", source: "OTHER-1"},
+		{name: "a hidden ancestor notice", source: writeChild},
+		{name: "the own-project walk takes the notice fence first", source: middle, walk: true},
+		{name: "a named notice reaches a parked intermediate", source: "OTHER-1", descendant: true},
+		{name: "a hidden notice reaches a parked intermediate", source: writeChild, descendant: true},
+		{name: "control no ancestor stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			if tc.walk {
+				parent = middle
+			}
+			fields := func() map[string]any { return map[string]any{"parent": parent, "rank": "B", "labels": []string{}} }
+			log := []json.RawMessage{nativeStatusMove(writeChild, 4, session, "backlog", fields())}
+			if tc.source != "" {
+				payload := map[string]any{"cause": "backlog"}
+				if tc.source != writeChild {
+					bySeq := int64(14)
+					if tc.walk {
+						bySeq = 5
+					}
+					payload["by"], payload["by_seq"] = tc.source, bySeq
+				}
+				log = append(log, issueEvent(writeChild, 6, intake.StopReachedEventType, person, payload))
+			}
+			log = append(log, nativeStatusMove(writeChild, 7, session, "todo", fields()),
+				nativeStatusMove(writeChild, 8, person, "todo", fields()))
+			r := newHeldChildRig(t, log, 3, nil)
+			r.queue.ready = make(chan struct{})
+			if tc.walk || tc.descendant {
+				board := &nativeStopBoard{Client: r.w.dispatch, events: map[int64]json.RawMessage{
+					1004: log[0], 1006: log[1], 1007: log[2], 1008: log[3],
+				}, children: map[string][]dispatch.IssueSummary{}}
+				if tc.walk {
+					putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: middle, Tree: writeRoot, Project: "CAPTURE", Title: middle,
+						Parent: record.ParentOf(writeRoot), Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+						DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+					child := *readIssue(t, r.w.pool, writeChild)
+					child.Parent = record.ParentOf(middle)
+					putOutboxIssue(t, r.w.pool, r.w.records, child)
+					r.snaps.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: middle, TaskKey: "default/child"}
+					board.events[1005] = nativeStatusMove(middle, 5, person, "backlog",
+						map[string]any{"parent": writeRoot, "rank": "A", "labels": []string{}})
+					board.children[middle] = []dispatch.IssueSummary{{Key: writeChild, Parent: record.ParentOf(middle), Status: "backlog"}}
+				}
+				if tc.descendant {
+					putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: grandchild, Tree: writeRoot, Project: "CAPTURE", Title: grandchild,
+						Parent: record.ParentOf(writeChild), Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+						DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+					board.children[writeChild] = []dispatch.IssueSummary{{Key: grandchild, Parent: record.ParentOf(writeChild), Status: "in_progress"}}
+				}
+				r.w.dispatch = board
+			}
+			r.event("backlog", 4)
+			r.held("after the session's own park", writeChild, 4)
+			if actor := backlogStopActor(t, r.w.pool, writeChild); actor != "session:ses-parent" {
+				t.Fatalf("the session's park kept actor %q, want session:ses-parent", actor)
+			}
+			if tc.walk {
+				snapshot := dispatch.WorkflowSnapshot{Issue: middle, Project: "CAPTURE", Open: true, Status: "backlog", Revision: 5,
+					Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/middle"}}
+				if _, err := r.queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(middle, 5)); err != nil {
+					t.Fatal(err)
+				}
+				r.held("after the real own-project walk", writeChild, 4)
+				seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					seen, err := records.StopsSeen(ctx, tx, writeChild)
+					if err == nil && seen[middle].BySeq != 5 {
+						t.Fatalf("the walk left fence %+v, want the middle issue's stop at 5 claimed on the child", seen)
+					}
+					return err
+				})
+				if actor := backlogStopActor(t, r.w.pool, writeChild); actor != "session:ses-parent" {
+					t.Fatalf("the walk changed the earlier park's actor to %q before its notice arrived", actor)
+				}
+			}
+			stopSeq := int64(4)
+			if tc.source != "" {
+				r.notice(6)
+				r.notice(6)
+				stopSeq = 6
+			}
+			r.held("after the ancestor stop or its control", writeChild, stopSeq)
+			actor := backlogStopActor(t, r.w.pool, writeChild)
+			switch {
+			case tc.source != "" && actor != record.StopActorUnnamed:
+				t.Errorf("the ancestor notice left actor %q, want no session's permission to clear the stop", actor)
+			case tc.source == "" && actor != "session:ses-parent":
+				t.Errorf("without an ancestor stop the park kept actor %q, want session:ses-parent", actor)
+			}
+			r.event("todo", 7)
+			if tc.source == "" {
+				if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != "" || !record.InWorkflow(*got) || got.Generation != 2 {
+					t.Fatalf("the session's own todo without an ancestor stop left %+v, want its child resumed at generation 2", got)
+				}
+				return
+			}
+			r.held("after the session's todo at 7", writeChild, stopSeq)
+			r.event("todo", 8)
+			r.resumed("after the person's own todo at 8", 8)
+			r.notice(6)
+			r.resumed("after the ancestor notice was replayed below the readmission", 8)
+			if tc.descendant {
+				if got := readIssue(t, r.w.pool, grandchild); got.StoppedBy != writeChild || got.Generation != 1 {
+					t.Fatalf("resuming the parked intermediate changed its descendant to %+v, want the original park retained", got)
+				}
+			}
 		})
 	}
 }

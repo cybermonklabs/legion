@@ -394,7 +394,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact)}
+		in := record.StopInput{Issue: issue.Key, By: issue.Key, Source: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact)}
 		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 			return err == nil, err
 		}
@@ -426,7 +426,7 @@ func (e *Engine) managingParentPark(ctx context.Context, tx pgx.Tx, issue record
 	if !fact.ManagingParentPark || fact.Status != "backlog" || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
-	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact),
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Source: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact),
 		LeaveStatus: fact.Status, SparesIssue: true}
 	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 		return err == nil, err

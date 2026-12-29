@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,5 +182,39 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
 		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
+	}
+}
+
+func TestAStoppedQueuedRootKeepsItsPlaceWithoutMisattributingItsStop(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-10"
+	for _, tc := range []struct {
+		name string
+		by   string
+	}{
+		{name: "a hold under its own key allows its own stop or an unseen ancestor's", by: key},
+		{name: "control: a hold under a known ancestor names it", by: "OTHER-7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := lineIssue(key, key, "todo", phase.Admitted, "A")
+			issue.StoppedBy, issue.StopSeq = tc.by, 3
+			got, err := Project(t.Context(), Inputs{Store: projectionStore{issues: []record.Issue{issue}}, Project: "LEGION", Now: projectedAt})
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			if !reflect.DeepEqual(got.Admission.Waiting, []string{key}) || len(got.Admission.Active) != 0 {
+				t.Fatalf("the stopped root stands with waiting %v and active %v, want its place kept and no slot", got.Admission.Waiting, got.Admission.Active)
+			}
+			view := got.Issues[key]
+			if view.WaitingLine != nil || view.Slot != nil || view.Why == nil || view.Why.State != api.WhyWaiting {
+				t.Fatalf("the stopped root projects %+v, want it waiting with a reason, no slot and no place that promotion can take", view)
+			}
+			reason := view.Why.Reason
+			if own := tc.by == key; strings.Contains(reason, "Dispatch does not show") != own || !strings.Contains(reason, tc.by) ||
+				own && !strings.Contains(reason, "itself or an ancestor") {
+				t.Errorf("the reason under the stop recorded by %s = %q, want that key named and an unseen ancestor allowed %t", tc.by, reason, own)
+			}
+		})
 	}
 }

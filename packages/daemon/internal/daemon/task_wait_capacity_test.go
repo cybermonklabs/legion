@@ -127,6 +127,10 @@ func TestStoppedArchitectRetryRequiresOwnResume(t *testing.T) {
 				if !errors.Is(err, supervise.ErrLaunchWaits) {
 					t.Fatalf("new architect process returned %v while the stop from %s still holds", err, tc.stoppedBy)
 				}
+				own := tc.stoppedBy == tc.issue
+				if strings.Contains(err.Error(), "Dispatch does not show") != own || !strings.Contains(err.Error(), tc.stoppedBy) {
+					t.Errorf("the refusal under the stop recorded by %s = %q, want that key named and an unseen ancestor allowed: %t", tc.stoppedBy, err, own)
+				}
 			} else if err != nil {
 				t.Fatalf("the cleared stop still refuses the architect process: %v", err)
 			}
@@ -209,8 +213,12 @@ func TestArchitectStartOrdersTheLocalChildStop(t *testing.T) {
 		if got := readIssue(t, pool, key).StoppedBy; got != root {
 			t.Fatalf("the retried stop of %s recorded %q", key, got)
 		}
-		if _, err := w.orderArchitectStart(ctx, key, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
+		_, err := w.orderArchitectStart(ctx, key, nil)
+		if !errors.Is(err, supervise.ErrLaunchWaits) {
 			t.Fatalf("start after stop of %s = %v", key, err)
+		}
+		if own := key == root; strings.Contains(err.Error(), "Dispatch does not show") != own || !strings.Contains(err.Error(), root) {
+			t.Errorf("the start of %s under the stop recorded by %s = %q, want that key named and an unseen ancestor allowed: %t", key, root, err, own)
 		}
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
