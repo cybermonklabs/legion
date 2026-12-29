@@ -70,7 +70,7 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
-        self.assertIn('attr(size, "^small$"', query)
+        self.assertNotIn('attr(size,', query)
         self.assertIn('except attr(tags,', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
@@ -97,6 +97,17 @@ service_test rule //packages/envoy/sub:smoke
     def test_empty_diff_runs_no_query(self):
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_non_small_shards_stay_selected(self):
+        self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
+        result = self.select(self.commit(), '''source file //packages/envoy/internal/dispatch/api:BUILD.bazel
+go_test rule //packages/envoy/internal/dispatch/api:api_test_shard_44
+go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
+''')
+        self.assertIn('//packages/envoy/internal/dispatch/api:api_test_shard_44', result.stdout.splitlines())
+        self.assertNotIn('api_alone_test', result.stdout)
+        self.assertIn('api_alone_test', result.stderr)
+        self.assertNotIn('attr(size,', (self.root / 'query').read_text())
 
     def test_changed_boundary_keeps_a_surviving_old_package(self):
         self.write('pkg/promoted/old')
