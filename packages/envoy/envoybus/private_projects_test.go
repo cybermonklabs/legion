@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -48,7 +49,7 @@ func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 }
 
 func dispatchGrant(write bool) testnats.Grant {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	if write {
 		grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	}

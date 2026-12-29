@@ -298,7 +298,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		}
 		sessionGrant.Publish = append(sessionGrant.Publish, contracts.RoleTopicPrefix+originProject+".*", contracts.AgentTopicPrefix+originProject+".*")
 		server := testnats.StartGranted(t,
-			testnats.GrantedUser{Public: listenerPublic, Grant: grantOf(natsgrant.Listener(machine))},
+			testnats.GrantedUser{Public: listenerPublic, Grant: grantOf(natsgrant.Listener(machine, storeWords))},
 			testnats.GrantedUser{Public: sessionPublic, Grant: grantOf(sessionGrant)},
 		)
 		bustest.ProvisionURL(t, server.AdminURL, 1)
