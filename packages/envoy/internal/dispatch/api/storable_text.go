@@ -29,6 +29,9 @@ func unstorableTextReader(field string, value interface {
 }) (*apiError, error) {
 	units := 0
 	buffered, _ := value.(*bufio.Reader)
+	if buffered == nil {
+		return nil, nil
+	}
 	for {
 		if buffered != nil {
 			if err := unstorableBufferedRunes(buffered, &units); err != nil {
