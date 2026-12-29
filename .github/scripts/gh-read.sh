@@ -173,7 +173,7 @@ _gh_read_mark() {
   # A 403 whose own message is one of the six is a refusal only where its answer names a limit:
   # the mark quotes the limit's words, which gh does not print beside a message, so the reader's
   # rule (A) over the mark's words= reads the refusal gh-read.sh read.
-  if _gh_read_own_permission "$2" && limit=$(grep -h -m 1 -E "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$2/err" "$2/out" 2> /dev/null); then
+  if false && limit=$(grep -h -m 1 -E "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$2/err" "$2/out" 2> /dev/null); then
     limit=${limit%%$'\n'*}
     limit=${limit%$'\r'}
     words=${limit#"${limit%%[![:space:]]*}"}
