@@ -14,6 +14,10 @@ cases by a -test.run or -test.skip of their own, such as the parts of a go_test 
 whose declaration requires exactly the cases that selection takes. A selected run that a further
 filter narrowed fails as missing the cases it left out. selected_cases_check declares a selected
 check with its declaration written from the lists the targets are made from.
+
+A check with `refuse_skips` also fails a run whose test.xml holds any skipped case, a subtest of a
+required case among them. Only such a check may leave `cases` out, for a target whose tests no list
+names, such as the go_test that runs what its parts leave: it then needs one passed case.
 """
 
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
@@ -31,17 +35,21 @@ def _required_cases_check_impl(ctx):
     for variable in ctx.attr.refuse_test_env:
         if not _is_variable(variable):
             fail("%s: refuse_test_env holds %r, which is no environment variable name" % (ctx.label, variable))
+    if not ctx.file.cases and not ctx.attr.refuse_skips:
+        fail("%s: a check with no cases and no refuse_skips holds a test to nothing" % ctx.label)
     command = [
         _runfile(ctx, ctx.file._check),
         "--name",
         _quote(ctx.label.name.replace("_", "-")),
-        "--cases",
-        _runfile(ctx, ctx.file.cases),
     ]
+    if ctx.file.cases:
+        command += ["--cases", _runfile(ctx, ctx.file.cases)]
     for variable in ctx.attr.refuse_test_env:
         command += ["--refuse-env", variable]
     if ctx.attr.selected:
         command.append("--selected")
+    if ctx.attr.refuse_skips:
+        command.append("--refuse-skips")
     launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         output = launcher,
@@ -51,7 +59,7 @@ def _required_cases_check_impl(ctx):
     return [DefaultInfo(
         executable = launcher,
         files = depset([launcher]),
-        runfiles = ctx.runfiles(files = [ctx.file._check, ctx.file.cases]),
+        runfiles = ctx.runfiles(files = [ctx.file._check] + ctx.files.cases),
     )]
 
 required_cases_check = rule(
@@ -60,16 +68,20 @@ required_cases_check = rule(
     attrs = {
         "cases": attr.label(
             allow_single_file = [".json"],
-            mandatory = True,
             doc = "The declaration: a JSON object that maps each label of a Go test this check " +
-                  "serves to the cases its test.xml must hold as passed, a subtest's spaces as _.",
+                  "serves to the cases its test.xml must hold as passed, a subtest's spaces as _. " +
+                  "Only a check with refuse_skips may have none.",
+        ),
+        "refuse_skips": attr.bool(
+            doc = "Fail a run whose test.xml holds any skipped case, at any depth.",
         ),
         "refuse_test_env": attr.string_list(
             doc = "The variables whose being set fails the check, as a run that does not prove the cases.",
         ),
         "selected": attr.bool(
             doc = "Accept the -test.run and -test.skip a target passes its test: each target this " +
-                  "check serves selects its cases by name, and its declaration names each case it selects.",
+                  "check serves selects its cases by name, and its declaration, where it has one, " +
+                  "names each case it selects.",
         ),
         "_check": attr.label(
             default = "//bazel/go:required-cases-check.sh",

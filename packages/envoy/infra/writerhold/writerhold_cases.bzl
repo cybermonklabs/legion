@@ -11,12 +11,13 @@ cases each part's run must pass: its top-level tests, or its test and subtest, w
 (writerhold_parts_check) requires, so a test or subtest a part names that the binary no longer
 runs fails that part. writerhold_test itself runs the rest by SKIP, its -test.skip argument, which
 takes the tests of PARTS whole and of each test of SUBTESTS the listed subtests alone, so a
-subtest added to such a test runs in writerhold_test until a part names it.
+subtest added to such a test runs in writerhold_test until a part names it. Both checks,
+writerhold_parts_check and writerhold_test's writerhold_rest_check, fail a run that skips any case.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
-load("//bazel/go:required_cases.bzl", "selected_cases_check")
+load("//bazel/go:required_cases.bzl", "required_cases_check", "selected_cases_check")
 
 PARTS = [
     [
@@ -373,10 +374,16 @@ REQUIRED = {name: cases for name, (_, cases) in _SELECTIONS.items()}
 
 def writerhold_test_parts():
     """Declare each part of RUNS as a shared part of writerhold_test, written before it in the
-    package, with the check that it passes the cases REQUIRED names."""
+    package, with the check that it passes the cases REQUIRED names, and writerhold_test's check."""
     selected_cases_check(
         name = "writerhold_parts_check",
         cases = REQUIRED,
+        refuse_skips = True,
+    )
+    required_cases_check(
+        name = "writerhold_rest_check",
+        refuse_skips = True,
+        selected = True,
     )
     for name, args in RUNS.items():
         go_test_part(

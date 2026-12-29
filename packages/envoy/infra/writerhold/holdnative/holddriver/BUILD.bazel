@@ -115,6 +115,7 @@ go_test(
         "-test.skip",
         RUNTIME_SKIP,
     ],
+    check = ":holddriver_rest_check",
     data = [
         "testdata/nats-server-releases.json",
         ":hub_image_nats_server",

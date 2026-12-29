@@ -6,10 +6,11 @@ stack (writerhold/holdtest): a broker over a test Postgres, a cluster of nats-se
 clustered hub's Kubernetes objects. The other parts' tests were dealt by their measured run times,
 so that each part stays within its 60 s deadline. Each part's check, buckets_parts_check, requires
 each test it names to pass, so a test a part names that the binary no longer runs fails that part.
+That check and buckets_test's own, buckets_rest_check, fail a run that skips any test or subtest.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
-load("//bazel/go:required_cases.bzl", "selected_cases_check")
+load("//bazel/go:required_cases.bzl", "required_cases_check", "selected_cases_check")
 
 _PARTS = {
     "buckets_commands_test": [
@@ -70,10 +71,15 @@ RUNS = {
 }
 
 def buckets_test_parts():
-    """Declares the parts, after buckets_test, with their check."""
+    """Declares the parts, after buckets_test, with their check, and buckets_test's check."""
     selected_cases_check(
         name = "buckets_parts_check",
         cases = REQUIRED,
+        refuse_skips = True,
+    )
+    required_cases_check(
+        name = "buckets_rest_check",
+        refuse_skips = True,
     )
     for name in _PARTS:
         go_test_part(

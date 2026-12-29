@@ -165,6 +165,7 @@ go_test(
         "-test.skip",
         SKIP,
     ],  # keep
+    check = ":writerhold_rest_check",  # keep
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":writerhold"],

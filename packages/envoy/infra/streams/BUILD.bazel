@@ -47,6 +47,7 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS),
     ],  # keep
+    check = ":streams_rest_check",  # keep
     deadline = 60,  # keep
     embed = [":streams"],
     race = "on",  # keep

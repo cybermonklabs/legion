@@ -1,9 +1,10 @@
 """TestRuntimeExclusion's parts: a target for each case of the driver's case table under each
 nats-server release, one for each form of a case that runs its forms apart, the check that each
-part's case or form ran and passed, and the census target that holds the parts to the table."""
+part's case or form ran and passed, the census target that holds the parts to the table, and the
+check of the go_test they share."""
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
-load("//bazel/go:required_cases.bzl", "selected_cases_check")
+load("//bazel/go:required_cases.bzl", "required_cases_check", "selected_cases_check")
 
 _RELEASES = [
     "2.15.4",
@@ -74,7 +75,8 @@ RUNTIME_SKIP = "|".join([anchored(["TestEachRuntimeCaseRunsInOnePart"])] + [_pat
 
 def runtime_exclusion_parts(prefix, of, env, tags):
     """One part of `of` for each case of _CASES under each release of _RELEASES, or for each of the
-    case's forms where _FORMS lists them, `<prefix>_parts_check` and `<prefix>_census_test`.
+    case's forms where _FORMS lists them, `<prefix>_parts_check`, `<prefix>_census_test` and
+    `<prefix>_rest_check`.
 
     The parts under a release of _EARLIER_RELEASES, which no hub runs, are manual: CI runs none of
     them, and a run names each one.
@@ -94,7 +96,8 @@ def runtime_exclusion_parts(prefix, of, env, tags):
     fails it unless its test.xml holds the subtest its `-test.run` selects, passed:
     `TestRuntimeExclusion/<release>/<case>` for a case's part and
     `TestRuntimeExclusion/<release>/<case>/<form>` for a form's, so a part whose case or form did
-    not run, or skipped, fails.
+    not run, or skipped, or skipped any subtest, fails. It holds the census target to its test too.
+    `<prefix>_rest_check` is the check of `of`, which fails it when it skips any test or subtest.
 
     The census target runs TestEachRuntimeCaseRunsInOnePart with HOLDDRIVER_RUNTIME_PARTS listing
     every part's pattern, so a case or form of the driver's caseTable that no part runs, or a part
@@ -130,17 +133,26 @@ def runtime_exclusion_parts(prefix, of, env, tags):
         patterns.append(pattern)
         required[part] = ["/".join(["TestRuntimeExclusion"] + levels)]
         first += ports
+    census = prefix + "_census_test"
+    required[census] = ["TestEachRuntimeCaseRunsInOnePart"]
     selected_cases_check(
         name = prefix + "_parts_check",
         cases = required,
+        refuse_skips = True,
+    )
+    required_cases_check(
+        name = prefix + "_rest_check",
+        refuse_skips = True,
+        selected = True,
     )
     go_test_part(
-        name = prefix + "_census_test",
+        name = census,
         of = of,
         args = [
             "-test.run",
-            anchored(["TestEachRuntimeCaseRunsInOnePart"]),
+            anchored(required[census]),
         ],
+        check = ":%s_parts_check" % prefix,
         env = dict(env, HOLDDRIVER_RUNTIME_PARTS = " ".join(patterns)),
         services = [],
         shared = True,

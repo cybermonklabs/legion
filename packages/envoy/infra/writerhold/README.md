@@ -464,6 +464,9 @@ requires, 2.15.4, the release the clustered hub runs. Its cases run in parts
 included. `streams_test` and `buckets_test` split the same
 way (`test_parts.bzl` beside each). Each part's required-cases check fails it when a test or
 subtest it names did not run and pass, so a renamed case cannot drop out unnoticed.
+That check also fails a part that skips any subtest. `writerhold_test`, `streams_test`,
+`buckets_test`, `holdnative_test`, `holddriver_test` and `holddriver_census_test` each carry a check
+that fails them on any skipped test or subtest (`refuse_skips` in `bazel/go/required_cases.bzl`).
 
 `//packages/envoy/infra/writerhold/race2153` runs `./writerhold/` and `./buckets/` under `-race` on
 2.15.3, the hub's earlier release: one cached action (`race_2153_binaries`) builds both race test

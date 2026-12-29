@@ -6,23 +6,24 @@ set -euo pipefail
 name=required-cases-check
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 usage() {
-  say "usage: required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... [--selected] -- <test log> <test arguments>..."
+  say "usage: required-cases-check.sh --name <name> [--cases <declaration>] [--refuse-env <variable>]... [--selected] [--refuse-skips] -- <test log> <test arguments>...; --cases may be left out only with --refuse-skips"
   exit 2
 }
 
-named='' declared='' refused=() selected=''
+named='' declared='' refused=() selected='' refuse_skips=''
 while [[ $# -gt 0 && $1 != -- ]]; do
   case $1 in
     --name) [[ $# -ge 2 ]] || usage; named=$2 ;;
     --cases) [[ $# -ge 2 ]] || usage; declared=$2 ;;
     --refuse-env) [[ $# -ge 2 && $2 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || usage; refused+=("$2") ;;
     --selected) selected=1; shift; continue ;;
+    --refuse-skips) refuse_skips=1; shift; continue ;;
     *) usage ;;
   esac
   shift 2
 done
 [[ -n $named ]] && name=$named
-[[ -n $named && -n $declared && $# -ge 2 ]] || usage
+[[ -n $named && -n $declared$refuse_skips && $# -ge 2 ]] || usage
 shift 2
 if [[ ${GO_TEST_WRAP_TESTV:-} != 1 ]]; then
   if [[ -n ${CI:-} ]]; then
@@ -65,7 +66,7 @@ label=${label#@@}
 label=${label#@}
 report=${XML_OUTPUT_FILE:?Bazel sets XML_OUTPUT_FILE to the report rules_go writes}
 
-python3 - "$name" "$declared" "$label" "$report" "$skipped" <<'PY'
+python3 - "$name" "$declared" "$label" "$report" "$skipped" "$refuse_skips" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -74,6 +75,7 @@ import xml.etree.ElementTree as ET
 
 name, declared, label, report = sys.argv[1:5]
 skipped = set(sys.argv[5].split("|")) - {""}
+refuse_skips = bool(sys.argv[6])
 
 def refuse(message, status=2):
     print(f"{name}: {label}: {message}", file=sys.stderr)
@@ -106,8 +108,8 @@ if shard_list or declared_list:
     if not shard_tests or not shard_tests <= binary_tests:
         refuse("the shard's test list is empty or names tests absent from the binary")
 
-required = json.load(open(declared)).get(declaration_label)
-if not required:
+required = json.load(open(declared)).get(declaration_label) if declared else []
+if declared and not required:
     print(f"{name}: {declared} names no required case of {declaration_label}", file=sys.stderr)
     sys.exit(2)
 if skipped and shard_tests is None:
@@ -133,12 +135,15 @@ if root.tag != "testsuites":
     print(f"{name}: {report} is not rules_go's testsuites report", file=sys.stderr)
     sys.exit(2)
 cases = {}
+skips = []
 for case in root.iter("testcase"):
     case_name = case.get("name")
     if not case_name or case_name in cases:
         print(f"{name}: {report} has an unnamed or repeated testcase {case_name!r}", file=sys.stderr)
         sys.exit(2)
     cases[case_name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
+    if case.find("skipped") is not None:
+        skips.append(case_name)
 if shard_tests is not None:
     observed = {case for case in cases if "/" not in case}
     if observed != shard_tests:
@@ -150,7 +155,14 @@ if failed:
     print(f"{name}: {label}: required assertions were skipped or failed: " + ", ".join(failed), file=sys.stderr)
 if missing:
     print(f"{name}: {label}: missing passing assertions: " + ", ".join(missing), file=sys.stderr)
-if failed or missing:
+if refuse_skips and skips:
+    print(f"{name}: {label}: skipped cases, which this check refuses: " + ", ".join(sorted(skips)), file=sys.stderr)
+if failed or missing or refuse_skips and skips:
     sys.exit(1)
-print(f"{name}: {label}: all {len(required)} required cases passed")
+if not declared and not any(cases.values()):
+    refuse("test.xml holds no passed case", 1)
+held = [f"all {len(required)} required cases passed"] if declared else []
+if refuse_skips:
+    held.append(f"none of the {len(cases)} reported cases was skipped")
+print(f"{name}: {label}: " + ", ".join(held))
 PY
