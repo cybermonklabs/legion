@@ -153,15 +153,11 @@ def registry_head_files(read):
 
 def _registry_head_bazel_impl(rctx):
     workspace = rctx.path(Label("//:MODULE.bazel")).dirname
-    for name in ["go.work", "go.sum"]:
-        rctx.watch(workspace.get_child(name))
 
     def read(name):
         path = workspace.get_child(name)
-        if not path.exists or path.is_dir:
-            return None
         rctx.watch(path)
-        return rctx.read(path)
+        return rctx.read(path) if path.exists and not path.is_dir else None
 
     ci_tools = read(".github/ci-tools.yaml")
     if ci_tools == None:
