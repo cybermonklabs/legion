@@ -1,13 +1,11 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import { readWithinBound } from "../../api/read-bound";
 import type { Subscriber } from "../../api/types";
-import { useCachedAgentText } from "../refs/AgentName";
+import { subscribedIssue, useUnsubscribe } from "../issue/useUnsubscribe";
 import { standsFailed } from "../refs/reference-target";
-import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
+import type { ListedWrite } from "../writes/useListedWrite";
 import { retryRead } from "./details-error";
-import { CONTROL_LABELS } from "./page-words";
 
 export interface IssueSubscribers {
   readonly counted: boolean;
@@ -17,26 +15,16 @@ export interface IssueSubscribers {
   readonly fetching: boolean;
   readonly refetch: () => void;
   readonly rows: readonly Subscriber[];
-  readonly unsubscribe: KeyedWriteResult<void, string, unknown>;
+  readonly unsubscribe: ListedWrite;
 }
 
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
-  const queryClient = useQueryClient();
-  const agentText = useCachedAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),
   });
   const rows = subscribers.data ?? [];
-  const unsubscribe = useKeyedWrite({
-    write: (sessionId: string, bounds) => api.unsubscribeIssueSession(issueKey, sessionId, bounds),
-    method: "DELETE",
-    inline: true,
-    label: (sessionId) =>
-      `${agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title)} ${CONTROL_LABELS.unsubscribed_from} ${issueKey}`,
-    reread: () =>
-      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issueKey] })),
-  });
+  const unsubscribe = useUnsubscribe(subscribedIssue(issueKey), rows);
   return {
     counted: subscribers.data !== undefined,
     error: standsFailed(subscribers),

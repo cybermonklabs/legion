@@ -1962,8 +1962,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     const [removable, wider] = scope.getAllByRole("listitem");
-    expect(removable?.textContent).not.toContain(STATE_LINES.subscription_wider);
-    expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
+    const widerLine = /cannot be unsubscribed from this one alone\./u;
+    expect(removable?.textContent).not.toMatch(widerLine);
+    expect(wider?.textContent).toMatch(widerLine);
+    expect(scope.getByRole("button", { description: widerLine, name: "Unsubscribe" })).toBeTruthy();
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
 

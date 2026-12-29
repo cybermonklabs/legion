@@ -760,6 +760,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
       if (route.request().method() !== "POST" || answers === "through") return route.fallback();
       if (answers === "hold") return;
       await route.fulfill({
+        headers: { "Idempotency-Key": keys.at(-1) ?? "" },
         json: { code: "ARTIFACT_INPUT", error: "invalid multipart body: unexpected EOF" },
         status: 400,
       });

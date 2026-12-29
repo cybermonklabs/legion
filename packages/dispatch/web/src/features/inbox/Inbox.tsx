@@ -2,7 +2,6 @@ import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type ComponentProps,
   type FocusEvent,
   Fragment,
   memo,
@@ -48,7 +47,6 @@ import {
   compactInboxRowAge,
   InboxRowShell,
   ShortRowFrame,
-  type ShortRowPart,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl } from "../../components/list/priority";
@@ -57,7 +55,6 @@ import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PageError } from "../../components/PageError";
 import { pillClassName } from "../../components/Pill";
-import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useReadButton } from "../../components/read-button";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
@@ -147,7 +144,6 @@ import {
 } from "../threads/quote-reply";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
-import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import {
   isLive,
   ofKind,
@@ -157,8 +153,7 @@ import {
   type Write,
 } from "../writes/write-store";
 import { AskCard } from "./AskCard";
-import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { replyRefusal } from "./AskThread";
+import { AskOwnerLink, InboxOwnerLink } from "./AskOwnerLink";
 import {
   AskAssignWritesContext,
   AskAssignWritesProvider,
@@ -170,7 +165,7 @@ import { answerFailure, clarificationFailure } from "./answer-failure";
 import { focusAnswerField } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
-import { type AskOrdinal, askOrdinals } from "./ask-name";
+import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
@@ -222,10 +217,7 @@ import {
   rowId,
   rowIssueKey,
   rowLastActivityAt,
-  rowPriority,
   rowType,
-  rowUrgency,
-  threadReferenceRoute,
 } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
@@ -284,7 +276,14 @@ import type { PlacedRow } from "./selection-place";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
-import { ThreadTitle } from "./ThreadTitle";
+import {
+  type InboxRowProps,
+  RowWriteNote,
+  type ShortRowProps,
+  shortRowMark,
+  shortRowMarks,
+  ThreadShortRow,
+} from "./ThreadShortRow";
 import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
@@ -444,67 +443,8 @@ function rowAround(node: Element | null): HTMLElement | null {
 
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
-/** What every row layout is given: the row, where it sits, and the reader's marks on it. */
-interface InboxRowProps {
-  /** The band this row is drawn under, for the fold and the held-row rule. */
-  group: string;
-  /** Whether the reader has marked this row for a bulk action. */
-  marked: boolean;
-  /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
-   *  ways in. A shift-click on that checkbox takes the range from the anchor to
-   *  this row (`useInboxSelection`'s `markRange`). */
-  onMark: (id: string, range: boolean) => void;
-  /** Set on the held row - one the server dropped or moved to another band that stays where
-   *  the reader last saw it while they are still on it; called when their focus or pointer
-   *  leaves it. */
-  onRelease?: () => void;
-  /** This ask's place among its owner's rows, when the owner has more than one listed. */
-  ordinal: AskOrdinal | undefined;
-  row: InboxListRow;
-  section: InboxSection;
-}
-
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
-
-/** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
- *  and the one the reading column shows is drawn as selected. */
-interface ShortRowProps {
-  /** The reader's pick of this row: beside the reading column it selects the row, and below
-   *  that width it opens the row's reading view in place of the list. */
-  onSelect: (id: string, event?: Event) => void;
-  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
-   *  text (`ShortRowFrame`). */
-  phone: boolean;
-  /** Whether this is the row the reading column is showing. */
-  selected: boolean;
-}
-
-/** What a short row says of a write the column made for its row - an answer, a decline, a
- *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
- *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
- *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
- *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
- *  otherwise; else that it is out (`out`); else nothing. */
-function RowWriteNote({
-  held,
-  out,
-  refusal,
-}: {
-  held?: HeldRetryRefusal;
-  out: string | undefined;
-  refusal: string | undefined;
-}): ReactNode {
-  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
-  if (message !== undefined) {
-    return (
-      <div className="pl-6">
-        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
-      </div>
-    );
-  }
-  return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
-}
 
 function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
   const more = useReadButton({
@@ -524,22 +464,6 @@ function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>)
       {more.label}
     </button>
   );
-}
-
-function shortRowMarks(
-  row: InboxListRow
-): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "urgency"> {
-  return {
-    at: rowLastActivityAt(row),
-    id: rowId(row),
-    priority: rowPriority(row),
-    urgency: rowUrgency(row),
-  };
-}
-
-function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
-  if (part === "approval") return <RowApprovalMark gate={rowApprovalGate(row)} />;
-  return part === "kind" ? <RowKindIcon type={rowType(row)} /> : null;
 }
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
@@ -705,115 +629,6 @@ function AskShortRow({
               />
             ) : (
               <span className="min-w-0 grow truncate text-sm">{question}</span>
-            );
-          default:
-            return shortRowMark(row, part);
-        }
-      }}
-    </ShortRowFrame>
-  );
-}
-
-/** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
- *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
- *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
- *  phone a Reply row names who replied under them: the thread's words are its subject, line
- *  one. An Agent row's owner already names the session that answered. */
-function ThreadShortRow({
-  group: groupKey,
-  marked,
-  onMark,
-  onRelease,
-  onSelect,
-  phone,
-  row,
-  section,
-  selected,
-  thread,
-  titleOpensRow,
-}: InboxRowProps &
-  ShortRowProps & {
-    thread: MyReplyRow;
-    /** Below 1280 px a plain click on the title opens the row in place, as a click anywhere
-     *  else on the row does; a modified or middle click still follows the link. */
-    titleOpensRow: boolean;
-  }): ReactNode {
-  const reference = threadReferenceRoute(thread);
-  // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
-  // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
-  // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
-  // thread again. It says too Dispatch's refusal of the composer's own Retry of a kept reply,
-  // which the Inbox holds with the ask (`AskRetryRefusals`). The row is the one alert only when
-  // the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-  // A remounted composer may announce instead. Later row and composer displays are plain text.
-  const replies = useInboxWrites(AskReplyWritesContext);
-  const reply = replies.of(thread.thread_id);
-  const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
-  const after = (
-    <>
-      {selected || thread.kind !== "ask" ? null : (
-        <RowWriteNote
-          held={replyRefused}
-          out={reply.isPending ? "Replying…" : undefined}
-          refusal={reply.error === null ? undefined : replyRefusal(reply)}
-        />
-      )}
-    </>
-  );
-  return (
-    <ShortRowFrame
-      age="relative"
-      {...shortRowMarks(row)}
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      section={section}
-      selected={selected}
-    >
-      {(part) => {
-        switch (part) {
-          case "after":
-            return after;
-          case "check":
-            return (
-              <ThreadMarkCheckbox
-                marked={marked}
-                onMark={onMark}
-                pressSquare
-                row={row}
-                thread={thread}
-              />
-            );
-          case "owner":
-            return (
-              <>
-                <ThreadOwnerLine
-                  className={`truncate text-sm ${textMutedOnCanvas}`}
-                  sizedByKey
-                  thread={thread}
-                />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {reference === undefined ? null : <CopyRefButton route={reference} />}
-                  <DismissControl shown={selected} thread={thread} />
-                </div>
-              </>
-            );
-          case "text":
-            return phone && thread.kind !== "agent" ? (
-              <p className="truncate">
-                <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
-                replied
-              </p>
-            ) : null;
-          case "title":
-            return (
-              <ThreadTitle
-                className="min-w-0 grow truncate text-sm"
-                href={thread.ref}
-                onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
-                thread={thread}
-              />
             );
           default:
             return shortRowMark(row, part);
