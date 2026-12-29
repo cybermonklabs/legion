@@ -2396,14 +2396,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
   grant with the envoy-infra plugin release that carries it: until that release is applied, a
-  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
-  confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
-  grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
-  listing shows behind their log, and the hold poller releases them on the consumer's own count
-  (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
-  both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  consumer whose oldest message the daemon does not hold is `unavailable`.
+
+Before admission releases the roots it held for the Dispatch consumer to catch up, the daemon asks
+the stream, through a short-lived probe consumer, whether a message still waits for that consumer.
+When the probe gets no answer within its bound, the daemon reads the consumer as not idle, keeps the
+roots held until a later read answers, and logs the WARN line `intake: the Dispatch consumer's next
+stored message could not be read, so the consumer reads as not idle, which can hold the roots
+longer`, with the consumer and the error.
 
 ## A message the intake gave up
 
@@ -2932,18 +2932,13 @@ A person can end the repeated line with an edit or move that writes the issue's 
   consumers was gone when the daemon opened it, for example after the stream was recreated,
   and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
-  delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
+  delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
+  hours of messages, so where `start` is older than that, the messages between may be gone. The
+  daemon reads every issue from Dispatch again at each start and each reconnect, which repairs what
+  a lost Dispatch event would have changed. Nothing to do. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
   no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
-- **`intake: a missing durable consumer's last applied message is older than the stream's first
-  message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
-  of messages, and the last message the consumer applied is older than the oldest it still holds.
-  Only an applied event, or one the daemon gave up, moves that position, not one the daemon
-  acknowledged without acting on, so on a quiet project the consumer may have handled every event
-  between `start` and `stream_first` before it went missing. Any it had not reached may have been
-  missed. An issue one of them would have moved waits for its next Dispatch event or for the
-  daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and

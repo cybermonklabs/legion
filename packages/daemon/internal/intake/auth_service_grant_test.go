@@ -31,13 +31,13 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and StreamPoint (js.Stream), DispatchTarget's count of a filter that reads as empty (Stream.Info)",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake reads the info of no stream",
+		"TestTheIntakeReadsTheInfoOfNoStream"},
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg), DispatchTarget (GetLastMsgForSubject)",
+	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "Consumer at the reopen, Lag, DispatchTarget, DispatchPosition",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "stream.Consumer at the reopen, Lag, DispatchPosition",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer",
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer, the probes of DispatchTarget and DispatchPosition",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -205,9 +205,6 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
 	}
-	if _, err := consumers.ReconcilePosition(ctx); err != nil {
-		t.Fatalf("ReconcilePosition with the Dispatch event waiting: %v\n%s", err, refusals())
-	}
 
 	var calls atomic.Int32
 	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -226,9 +223,6 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
 		t.Errorf("DispatchPosition once every event is acknowledged = %+v, %v; want idle at ack floor %d, which reaches the target %d\n%s",
 			caught, err, dispatchSent.Sequence, target, refusals())
-	}
-	if reconciled, err := consumers.ReconcilePosition(ctx); err != nil || !reconciled.Idle {
-		t.Errorf("ReconcilePosition once every event is acknowledged = %+v, %v; want idle, confirmed by the stream's store\n%s", reconciled, err, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)

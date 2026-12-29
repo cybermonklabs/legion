@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -405,9 +406,9 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var read []uint64
-			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, stream: numberedStream{get: func(seq uint64) *jetstream.RawStreamMsg {
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, messages: standInMessages{get: func(_ context.Context, seq uint64) (*nats.RawStreamMsg, error) {
 				read = append(read, seq)
-				return &jetstream.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}
+				return &nats.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}, nil
 			}}}
 			progress := newConsumerProgress("the consumer")
 			for _, seq := range row.held {
@@ -454,13 +455,13 @@ func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
-type numberedStream struct {
-	jetstream.Stream
-	get func(seq uint64) *jetstream.RawStreamMsg
+type standInMessages struct {
+	nats.JetStreamContext
+	get func(context.Context, uint64) (*nats.RawStreamMsg, error)
 }
 
-func (s numberedStream) GetMsg(_ context.Context, seq uint64, _ ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-	return s.get(seq), nil
+func (s standInMessages) GetMsg(_ string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	return s.get(opts[0].(nats.ContextOpt), seq)
 }
 
 type standInAcks struct {
