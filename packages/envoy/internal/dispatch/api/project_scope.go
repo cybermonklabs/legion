@@ -360,12 +360,12 @@ func (s *server) projectScopeRefusal(
 	}
 	reads, err := viewer(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
 	belongsTo, private, err := resolve(ctx, q, path)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
 	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || hidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
@@ -377,7 +377,7 @@ func (s *server) projectScopeRefusal(
 	if second := s.secondProjectResolverFor(*route); second != nil {
 		checkProject, checkPrivate, err := second(ctx, q, path)
 		if err != nil {
-			return err
+			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
 			route.HidesRow != nil && !viewerReads(reads, checkProject) {

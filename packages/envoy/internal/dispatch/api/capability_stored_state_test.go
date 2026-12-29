@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -173,22 +174,9 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 	requireRename("beside no private project", wantAllowed())
 }
 
-// No command that the check plans answers an ask, so the step is built here.
-func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
-	t.Parallel()
-	rig := newCapabilityRig(t, testServerOptions{})
+func askStateJudge(t *testing.T, rig capabilityRig, class credentialClass) func(ask, body string) capabilityStepAnswer {
+	t.Helper()
 	const name = "PUT /api/v2/asks/{id}/state"
-	const open, resolved, hidden, missing = "ca5e0000-0000-4000-8000-000000000001", "ca5e0000-0000-4000-8000-000000000002",
-		"ca5e0000-0000-4000-8000-000000000003", "ca5e0000-0000-4000-8000-000000000004"
-	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
-		seedExec(t, twin.database, "the asks", `insert into asks (id, issue_key, author, question, state, resolution)
-			select id::uuid, issue_key, $1::jsonb, 'Which way?', state, resolution::jsonb from (values
-				($2, $5, 'open', null),
-				($3, $5, 'resolved', '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-12-28T00:00:00Z"}'),
-				($4, $6, 'open', null)) as ask(id, issue_key, state, resolution)`,
-			idPrefixAuthor, open, resolved, hidden, capabilityTitled, capabilityPrivateIssue)
-	}
-	class := rig.class(t, "approve-only")
 	var route *apiRoute
 	for _, mounted := range rig.check.served.routes() {
 		if mounted.Method+" "+mounted.Pattern == name {
@@ -203,29 +191,88 @@ func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the check's transaction: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	var asked *http.Request
 	withAPIVersion(apiV2, func(_ http.ResponseWriter, r *http.Request) { asked = r })(httptest.NewRecorder(), class.request(t, http.MethodPost, capabilityChecksPath, nil))
 	caller, err := checkCaller(rig.check.served, asked)
 	if err != nil {
-		t.Fatalf("resolve the approve-only token: %v", err)
+		t.Fatalf("resolve the caller: %v", err)
 	}
 	if caller, err = caller.withViewer(ctx, tx); err != nil {
 		t.Fatalf("read the projects its person reads: %v", err)
 	}
+	return func(ask, body string) capabilityStepAnswer {
+		t.Helper()
+		step, err := rig.check.served.judgeStep(ctx, tx, asked, caller, plannedStep{
+			route: route, path: strings.Replace(route.Pattern, "{id}", ask, 1), values: stepPath{"id": ask}, body: []byte(body),
+		}, judgedRoutes[name].judge)
+		if err != nil {
+			t.Fatalf("judge %s of ask %s: %v", body, ask, err)
+		}
+		return step
+	}
+}
+
+func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	class := rig.class(t, "browser")
+	judge := askStateJudge(t, rig, class)
+	for _, row := range []struct {
+		name, question, body string
+		status               int
+	}{
+		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK},
+		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK},
+		{"an answer of an open ask that names a former answer", matrixAskResolveOpen,
+			`{"state":"answered","text":"West.","expected_edited_at":null,"expected_answer_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict},
+		{"a decline of an answered ask", matrixAskAnswered, `{"state":"declined"}`, http.StatusConflict},
+		{"an answer of an answered ask that names no former answer", matrixAskAnswered,
+			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict},
+	} {
+		ask := rig.rowID(t, matrixAskBy(row.question)["ask"])
+		step := judge(ask, row.body)
+		request := class.request(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", json.RawMessage(row.body))
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		response := rig.call.serve(request)
+		if response.Code != row.status {
+			t.Errorf("%s: the call answered %d %s, want %d", row.name, response.Code, response.Body, row.status)
+		}
+		if row.status == http.StatusOK {
+			if step.Verdict != verdictAllowed {
+				t.Errorf("%s: the check is %+v, and the call was taken", row.name, step)
+			}
+			continue
+		}
+		if refusal := gateRefusalOf(response); step.Verdict != verdictDenied || step.Code != refusal.Code {
+			t.Errorf("%s: the check is %+v, and the call answered %d %s", row.name, step, response.Code, response.Body)
+		}
+	}
+}
+
+func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	const open, resolved, hidden, missing = "ca5e0000-0000-4000-8000-000000000001", "ca5e0000-0000-4000-8000-000000000002",
+		"ca5e0000-0000-4000-8000-000000000003", "ca5e0000-0000-4000-8000-000000000004"
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "the asks", `insert into asks (id, issue_key, author, question, state, resolution)
+			select id::uuid, issue_key, $1::jsonb, 'Which way?', state, resolution::jsonb from (values
+				($2, $5, 'open', null),
+				($3, $5, 'resolved', '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-12-28T00:00:00Z"}'),
+				($4, $6, 'open', null)) as ask(id, issue_key, state, resolution)`,
+			idPrefixAuthor, open, resolved, hidden, capabilityTitled, capabilityPrivateIssue)
+	}
+	class := rig.class(t, "approve-only")
+	judge := askStateJudge(t, rig, class)
 	for ask, want := range map[string]string{open: "APPROVE_ONLY_TOKEN", resolved: "APPROVE_ONLY_TOKEN", hidden: "ASK_NOT_FOUND", missing: "ASK_NOT_FOUND"} {
-		path := strings.Replace(route.Pattern, "{id}", ask, 1)
-		request := class.request(t, http.MethodPut, path, map[string]any{"state": "answered", "text": "West."})
+		request := class.request(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "answered", "text": "West."})
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		response := rig.call.serve(request)
 		if code := gateRefusalOf(response).Code; code != want {
 			t.Errorf("the answer of ask %s got %d %s, want %s", ask, response.Code, response.Body, want)
 		}
-		step, err := rig.check.served.judgeStep(ctx, tx, asked, caller,
-			plannedStep{route: route, path: path, values: stepPath{"id": ask}, body: []byte(`{"state":"answered","text":"West."}`)}, judgedRoutes[name].judge)
-		if err != nil {
-			t.Fatalf("judge the answer of ask %s: %v", ask, err)
-		}
+		step := judge(ask, `{"state":"answered","text":"West."}`)
 		if want == "ASK_NOT_FOUND" && step.Reason != reasonTargetNotReadable || want != "ASK_NOT_FOUND" && (step.Verdict != verdictDenied || step.Code != want) {
 			t.Errorf("the check of an answer of ask %s is %+v, and its call answers %s", ask, step, want)
 		}
