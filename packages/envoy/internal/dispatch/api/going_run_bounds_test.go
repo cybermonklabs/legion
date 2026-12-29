@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,20 +32,21 @@ type heldProse struct {
 	titles  string
 }
 
-func (h *heldProse) Write(ctx context.Context, _, input string) (string, int, error) {
+func (h *heldProse) Write(ctx context.Context, _, input string) (changeplan.Written, error) {
 	h.entered <- input
+	written := changeplan.Written{Words: h.titles, Tokens: proseTokens}
 	if h.deaf != nil {
 		select {
 		case <-h.release:
 		case <-h.deaf:
 		}
-		return h.titles, 7, nil
+		return written, nil
 	}
 	select {
 	case <-h.release:
-		return h.titles, 7, nil
+		return written, nil
 	case <-ctx.Done():
-		return "", 0, ctx.Err()
+		return changeplan.Written{}, ctx.Err()
 	}
 }
 
@@ -397,11 +399,11 @@ type panickingProse struct {
 	titles string
 }
 
-func (p panickingProse) Write(context.Context, string, string) (string, int, error) {
+func (p panickingProse) Write(context.Context, string, string) (changeplan.Written, error) {
 	if p.fault.CompareAndSwap(true, false) {
 		panic("a planted fault in a prose call")
 	}
-	return p.titles, 7, nil
+	return changeplan.Written{Words: p.titles, Tokens: proseTokens}, nil
 }
 
 func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {

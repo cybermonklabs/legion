@@ -241,6 +241,8 @@ type ClaimAnswer struct {
 	Run *ClaimedRun `json:"run"`
 }
 
+// Budget is what ONE period of work spent, which the server adds to the run's budget_used. A
+// worker reports it when the period ends the run and when it parks the run for its person.
 type Budget struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`
@@ -389,10 +391,14 @@ type DecisionRequest struct {
 	Questions map[string]agentloop.Question `json:"questions"`
 }
 
+// DecisionAnswer carries what the typed decision cost as well as its answers: CallsUsed is the
+// run's count of model calls after this one, and Tokens what the provider reported this call
+// spent, so a worker adds it to the tokens it reports when the run's period ends.
 type DecisionAnswer struct {
 	Answers   map[string]agentloop.Decision `json:"answers,omitempty"`
 	Fault     agentloop.Fault               `json:"fault,omitempty"`
 	CallsUsed int                           `json:"calls_used"`
+	Tokens    int                           `json:"tokens,omitempty"`
 }
 
 type CallAnswer struct {
