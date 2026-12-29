@@ -301,6 +301,9 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	for {
 		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
 		if repair.created && !repair.gone {
+			if m.bindingHeld() {
+				m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+			}
 			m.rewriteAfterCreate(ctx, d, sessionID)
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
@@ -1045,6 +1048,10 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 // registration answered before that (detached), it takes the create out of flight, keeping the
 // start of one that failed for the session's next registration (keptCreate) in the same step, so a
 // registration finds either the create in flight or its kept start, and lands it.
+//
+// A create still unconfirmed at its end can reach the stream later, where no registration waits
+// for it. Its landing starts the session's relay, which paused for the create in flight and now
+// looks for the consumer itself (sessionRelays.lookAgain).
 func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessionID string, create *bus.SessionConsumerCreate, creating *consumerCreate) {
 	sendCtx, cancelSend := m.clk().WithDeadline(ctx, creating.ends.Add(-consumerCreateInfoShare))
 	var landed bus.SessionConsumerStart
@@ -1099,6 +1106,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
+		if creating.unconfirmed && m.relay != nil {
+			m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+		}
 		return
 	}
 	m.granted()
@@ -1126,6 +1136,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 }
 
 func (m *sessionDelivery) rewriteAfterCreate(ctx context.Context, d *listenerDeps, sessionID string) {
+	if m.bindingHeld() {
+		return
+	}
 	_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
 	if outcome != session.RewriteLanded && outcome != session.RewriteEntryGone {
 		logRewriteFailed(m.logger, sessionID, outcome, err)
