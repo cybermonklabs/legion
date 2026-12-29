@@ -8,6 +8,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
+export type TextVariant = "text" | "text-muted" | "text-inherit";
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
@@ -23,11 +24,16 @@ const SMALL_SECONDARY =
 
 const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
+const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
   "secondary-small": SMALL_SECONDARY,
   link: `${TEXT_LINK} text-primary dark:text-accent`,
   "link-danger": `${TEXT_LINK} text-danger`,
+  text: `${TEXT_NAME} text-sm font-medium text-text`,
+  "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
+  "text-inherit": TEXT_NAME,
 };
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
@@ -63,7 +69,7 @@ type PressButtonProps = Omit<PressProps, "type" | "variant"> & { readonly childr
       }
     | {
         readonly square: false;
-        readonly variant?: StandardButtonVariant | OwnLookVariant;
+        readonly variant?: StandardButtonVariant | OwnLookVariant | TextVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly type?: "button" | "submit";
