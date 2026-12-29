@@ -2056,6 +2056,14 @@ Who leads and how many messages the lane holds are questions that a drain can go
 after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
 leader inside it goes unseen.
 
+A drain cannot go without the leader's answer on a lane that has no cursor yet. It claims a copy by
+writing the lane's cursor before it forwards the copy, and the first such write expects its subject
+empty, so it goes through the expected-empty guard (`bus.CreateIfAbsent`), which asks the leader about
+the cursor's subject with a `STREAM.INFO`. While the leader does not answer, the drain hands nothing
+over and writes no cursor, until `roleKeepDrainWindow` ends its walk; the next walk asks again. So a copy
+whose keep time ends before the leader answers is not handed over, and the next walk ends it as expired.
+A lane that has a cursor does not wait: its claim is written over the cursor that the drain read.
+
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
 then fails with its cursor before the damaged notice, until that notice can be read or a newer one stands.

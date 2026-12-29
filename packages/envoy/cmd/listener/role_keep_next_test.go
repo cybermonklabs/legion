@@ -650,34 +650,125 @@ func TestASearchOfARestoredStreamGoesOnPastItsFirstSlice(t *testing.T) {
 	}
 }
 
-func TestAClaimWhoseLeaderDoesNotSayThatItLeadsHandsOverItsCopyInItsKeep(t *testing.T) {
-	t.Parallel()
-	const role, holder, keepFor = "kept-silent-leader", "ses_kept_silent_leader", time.Minute
-	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	reads := bustest.StartUnreadableReads(t, infos.URL())
+type silentLeaderRig struct {
+	*keptLaneUnderClaim
+	reads         *bustest.UnreadableReads
+	leads, cursor *testnats.UnansweredRelay
+}
+
+// newSilentLeaderRig puts two relays before the server: cursor stands on the STREAM.INFO requests that
+// ask for lane's cursor, and leads on every other one on the notification stream.
+func newSilentLeaderRig(t *testing.T, lane keptLane) *silentLeaderRig {
+	t.Helper()
+	leads := testnats.StartUnansweredInfoRelaySparingOn(t, testnats.URL(t), bus.Stream, lane.cursorSubject())
+	cursor := testnats.StartUnansweredSubjectInfoRelayOn(t, leads.URL(), bus.Stream, lane.cursorSubject())
+	reads := bustest.StartUnreadableReads(t, cursor.URL())
 	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL(), bus.WithClock(clock.Real()), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)))
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	waiting := keepUnendedOn(t, harness.client, keptLane{role: role, keepFor: keepFor})
-	sweepAgain(t, *lane.deps.delivery, newKeptRoleSweep())
-	lane.register(t, holder)
-	var silent sync.Once
-	reads.Before(func(read bustest.StoredRead) {
+	return &silentLeaderRig{
+		keptLaneUnderClaim: newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil }),
+		reads:              reads, leads: leads, cursor: cursor,
+	}
+}
+
+func (r *silentLeaderRig) silenceFromTheReadOf(waiting uint64, relays ...*testnats.UnansweredRelay) <-chan struct{} {
+	began := make(chan struct{}, 1)
+	var once sync.Once
+	r.reads.Before(func(read bustest.StoredRead) {
 		if read.Seq == waiting {
-			silent.Do(func() { infos.Arm(1 << 10) })
+			once.Do(func() {
+				for _, relay := range relays {
+					relay.Arm(1 << 10)
+				}
+				began <- struct{}{}
+			})
 		}
 	})
+	return began
+}
 
-	lane.claim(t, holder, role)
-	_, handed := testwait.Within(lane.forwards, keepFor)
+func TestAClaimWhoseLeaderDoesNotSayThatItLeadsHandsOverItsCopyInItsKeep(t *testing.T) {
+	t.Parallel()
+	const holder, keepFor = "ses_kept_silent_leader", time.Minute
+	t.Run("while the leader answers about the lane's cursor", func(t *testing.T) {
+		t.Parallel()
+		lane := keptLane{role: "kept-silent-leader", keepFor: keepFor}
+		rig := newSilentLeaderRig(t, lane)
+		waiting := keepUnendedOn(t, rig.harness.client, lane)
+		sweepAgain(t, *rig.deps.delivery, newKeptRoleSweep())
+		rig.register(t, holder)
+		rig.silenceFromTheReadOf(waiting, rig.leads)
 
-	asked := infos.Sent()
-	infos.Arm(0)
-	if !handed {
-		t.Errorf("no copy was handed over within its keep time of %s while no server said who leads the stream", keepFor)
-	}
-	if asked == 0 {
-		t.Error("the claim asked nothing of the silent leader, so this test shows nothing")
-	}
+		rig.claim(t, holder, lane.role)
+		_, handed := testwait.Within(rig.forwards, keepFor)
+
+		asked := rig.leads.Sent()
+		rig.leads.Arm(0)
+		if !handed {
+			t.Errorf("no copy was handed over within its keep time of %s while no server said who leads the stream", keepFor)
+		}
+		if asked == 0 {
+			t.Error("the claim asked nothing of the silent leader, so this test shows nothing")
+		}
+	})
+	t.Run("but not while it answers nothing, on a lane with no cursor", func(t *testing.T) {
+		t.Parallel()
+		const role = "kept-mute-leader"
+		short, long := keptLane{role: role, keepFor: keepFor}, keptLane{role: role, keepFor: 3 * time.Hour}
+		rig := newSilentLeaderRig(t, short)
+		cfg, direct := *rig.deps.delivery, setupPublishTestClient(t)
+		waiting := keepUnendedOn(t, rig.harness.client, short)
+		keepUnendedOn(t, rig.harness.client, long)
+		sweepAgain(t, cfg, newKeptRoleSweep())
+		claimRoleWith(t, rig.harness, holder, role, liveRoleActEntry)
+		silent := rig.silenceFromTheReadOf(waiting, rig.leads, rig.cursor)
+
+		ctx, stop := context.WithCancel(testwait.Context(t))
+		defer stop()
+		ended := startDrain(ctx, cfg, role, time.Now)
+		testwait.Receive(t, "the leader to fall silent at the drain's read of the copy", silent)
+		testwait.Eventually(t, "the drain to ask about the lane's cursor, or to hand the copy over", func() bool {
+			return rig.cursor.Sent() > 0 || len(rig.forwards) > 0
+		})
+		if len(rig.forwards) > 0 {
+			t.Fatal("the drain handed a copy over, though the leader had not said that the lane has no cursor")
+		}
+		another := writeCursorOn(t, direct, short, bus.KeptRoleCursor{}, 0)
+		stop()
+		testwait.Receive(t, "the drain to end", ended)
+		if handed := len(rig.forwards); handed > 0 {
+			t.Fatalf("the drain handed %d copies over while the leader answered nothing, want none", handed)
+		}
+		for _, lane := range []struct {
+			keptLane
+			cursor uint64
+		}{{short, another}, {long, 0}} {
+			newest, err := direct.LastStoredSequence(testwait.Context(t), lane.cursorSubject())
+			if err != nil || newest != lane.cursor {
+				t.Errorf("the newest cursor on %s is the one at %d (%v), want %d: the drain must write none while the leader answers nothing", lane.cursorSubject(), newest, err, lane.cursor)
+			}
+		}
+
+		rig.leads.Arm(0)
+		rig.cursor.Arm(0)
+		if err := drainKeptRole(testwait.Context(t), cfg, role, func() time.Time { return time.Now().Add(keepFor) }); err != nil {
+			t.Fatalf("the drain after the leader answered again: %v\n%s", err, rig.harness.logs.String())
+		}
+
+		stored, err := direct.LastStoredMessage(testwait.Context(t), long.subject())
+		if err != nil {
+			t.Fatalf("read the copy on %s: %v", long.subject(), err)
+		}
+		var kept contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &kept); err != nil {
+			t.Fatalf("decode the copy on %s: %v", long.subject(), err)
+		}
+		if handed := len(rig.forwards); handed != 1 {
+			t.Fatalf("the drain after the silence handed %d copies over, want 1: the keep of %s ended in the silence, and the one of %s still runs", handed, short.keepFor, long.keepFor)
+		}
+		if handed := <-rig.forwards; handed.key != roleForwardDedupePrefix+kept.DedupeKey {
+			t.Fatalf("the drain after the silence handed over %s, want %s, the copy whose keep still runs", handed.key, roleForwardDedupePrefix+kept.DedupeKey)
+		}
+	})
 }
 
 func TestADrainWhoseWalkFailedGoesOnFromWhereItStopped(t *testing.T) {
