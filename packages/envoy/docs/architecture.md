@@ -192,6 +192,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, and every `notifications.legion.` subject but a project's controller notice lane.
   The send and publish routes hand a message to a Legion daemon only where its source may stand on the message's own subject, or where Dispatch's principal sent it under source `dispatch`.
   They treat any other message as if no daemon answered for its target, so a reader judges the copy they store.
+  No reader and no route hands a daemon a message whose `source_session`, as the daemon would read it, is a publisher's name (`mayHandOff`).
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.

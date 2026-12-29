@@ -157,6 +157,7 @@ func (e *handoffFailed) Unwrap() error { return e.err }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
+		(!h.client.SourceCheckEnabled() || !sourceSessionNamesPublisher(target.envelope.SourceSession)) &&
 		(target.roleToken == "" || workflowRoleToken(target.roleToken))
 }
 

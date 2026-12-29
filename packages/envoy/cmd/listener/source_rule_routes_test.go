@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -89,9 +90,11 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 			client, agent, holder := rig.harness.client, callerKeyName(), callerKeyName()
 			role := callerKeyStoppedAgent(t, rig, agent, []string{"aside", "btw", "steer"})
 			handed := uint64(0)
-			forgedSources := []string{"slack", "human", "whatsapp", "ghostwispr", "dispatch-repair"}
-			for _, source := range append(slices.Clone(forgedSources), "agent", "dispatch") {
-				credential := callerKeyCredential{}
+			type sender struct{ source, session string }
+			forged := []sender{{source: "slack"}, {source: "human"}, {source: "whatsapp"}, {source: "ghostwispr"}, {source: "dispatch-repair"}, {source: "agent", session: "Slack"}}
+			for _, sent := range append(slices.Clone(forged), sender{source: "agent"}, sender{source: "dispatch"}) {
+				source, credential := sent.source, callerKeyCredential{}
+				session := func() string { return cmp.Or(sent.session, callerKeyName()) }
 				if source == "dispatch" {
 					credential = dispatch
 				}
@@ -99,10 +102,10 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				marked := callerKeySendBody(callerKeyName(), id.New(), source)
 				marked["role"] = role
 				if source != "dispatch" {
-					direct["source_session"], marked["source_session"] = callerKeyName(), callerKeyName()
+					direct["source_session"], marked["source_session"] = session(), session()
 				}
 				kept := http.StatusOK
-				if on && slices.Contains(forgedSources, source) {
+				if on && slices.Contains(forged, sent) {
 					kept = http.StatusAccepted
 				} else {
 					handed += 3
@@ -112,12 +115,28 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				if source == "dispatch" {
 					callerKeyDispatchPublish(t, rig.deps, role, id.New(), kept)
 				} else {
-					body := callerKeyIdempotentBody(role, callerKeyName(), id.New())
+					body := callerKeyIdempotentBody(role, session(), id.New())
 					body["source"] = source
 					callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, credential), kept, false)
 				}
 				if count, _ := handoffs(t, client, agent); count != handed {
-					t.Fatalf("after source %s the daemon has %d hand-offs, want %d", source, count, handed)
+					t.Fatalf("after %+v the daemon has %d hand-offs, want %d", sent, count, handed)
+				}
+			}
+			durable := jetStreamDeliveryHandler(*rig.deps.delivery)
+			for _, secondKey := range []string{"", `,"Source_Session":"slack"`} {
+				item := contracts.AgentSendEnvelope(agent, id.New(), contracts.Message{Source: "agent", Text: "delivery message"})
+				item.SourceSession = callerKeyName()
+				data, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				durable(&natsgo.Msg{Subject: item.Topic, Data: []byte(strings.TrimSuffix(string(data), "}") + secondKey + "}")})
+				if !on || secondKey == "" {
+					handed++
+				}
+				if count, _ := handoffs(t, client, agent); count != handed {
+					t.Fatalf("after a stored message with the second key %q the daemon has %d hand-offs, want %d", secondKey, count, handed)
 				}
 			}
 			if !on {
@@ -135,19 +154,18 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				}
 			}
 			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
-			for _, source := range forgedSources {
-				requireSourceRuleCount(t, rig.harness, "forged_source", source, 2)
+			for _, sent := range forged {
+				requireSourceRuleCount(t, rig.harness, "forged_source", sent.source, 2)
 			}
 			stored := callerKeyStored(t, client, contracts.LegacyAgentSubject(agent))
-			if len(stored) != len(forgedSources) {
-				t.Fatalf("the agent's subject holds %d copies, want the %d forged sends", len(stored), len(forgedSources))
+			if len(stored) != len(forged) {
+				t.Fatalf("the agent's subject holds %d copies, want the %d forged sends", len(stored), len(forged))
 			}
-			durable := jetStreamDeliveryHandler(*rig.deps.delivery)
-			for _, forged := range stored {
-				durable(&natsgo.Msg{Subject: forged.Subject, Data: forged.Data})
+			for _, copied := range stored {
+				durable(&natsgo.Msg{Subject: copied.Subject, Data: copied.Data})
 			}
-			for _, source := range forgedSources {
-				requireSourceRuleCount(t, rig.harness, "forged_source", source, 3)
+			for _, sent := range forged {
+				requireSourceRuleCount(t, rig.harness, "forged_source", sent.source, 3)
 			}
 			callerKeyDrain(t, rig.deps, role, holder)
 			if got := len(callerKeyStored(t, client, contracts.LegacyAgentSubject(holder))); got != 0 {
