@@ -34,7 +34,7 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build) http.HandlerFunc {
+func readyzHandler(database *store.Store, release *readiness.Build, access natsAccesses) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +53,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 				writeReadyz(w, report.Missing)
 			default:
 				prerequisitesDone.Store(true)
-				writeReadyz(w, nil)
+				writeReadyz(w, access.missing())
 			}
 			return
 		}
@@ -61,7 +61,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			writeReadyz(w, []string{"database"})
 			return
 		}
-		writeReadyz(w, nil)
+		writeReadyz(w, access.missing())
 	}
 }
 
