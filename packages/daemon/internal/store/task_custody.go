@@ -509,10 +509,8 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 }
 
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := upsertClaimAndWork(ctx, tx, c)
-		return err
-	})
+	_, err := s.PutClaim(ctx, c)
+	return err
 }
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {

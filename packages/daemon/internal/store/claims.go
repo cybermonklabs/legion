@@ -206,6 +206,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, err
 	}
+	save := upsertClaimAndWork
 	if c.Issue != "" {
 		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
@@ -213,19 +214,19 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 			return false, err
 		}
 		if taskClaim {
-			return s.putTaskClaim(ctx, tx, c)
+			save = saveTaskClaimProcess
 		}
 	}
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	if !holders && state == nil && !left && worker == nil {
-		return upsertClaimAndWork(ctx, tx, c)
+		return save(ctx, tx, c)
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	over, err := upsertClaimAndWork(ctx, tx, c)
+	over, err := save(ctx, tx, c)
 	if err != nil {
 		return false, err
 	}
@@ -258,28 +259,6 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 		}
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
-	return over, nil
-}
-
-// putTaskClaim saves a claim a task launch holds. A write that leaves the claim's session behind queues
-// the release of that session's Dispatch claim, as putClaim does for every other claim of an issue.
-func (s *Store) putTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	left := s.queuesLeftSessionRelease(c)
-	var stored storedClaim
-	if left {
-		var err error
-		if stored, err = lockedClaim(ctx, tx, c, nil); err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-	}
-	over, err := saveTaskClaimProcess(ctx, tx, c)
-	if err != nil || !left || stored.session == "" || c.Session == stored.session {
-		return over, err
-	}
-	if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-	}
-	pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	return over, nil
 }
 

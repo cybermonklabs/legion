@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's board shows the state of a task's agent again. The daemon reports each start, change
+  of state and end of an agent that a task launched, with the holder of its role and the session's
+  launch and end, in the transaction that saves it, as it does for every other agent. It had
+  reported none of them, so the board showed that agent only as of its last whole read.
+time: 2026-12-29T06:25:00Z
+custom:
+  Issue: INFRA-7332
