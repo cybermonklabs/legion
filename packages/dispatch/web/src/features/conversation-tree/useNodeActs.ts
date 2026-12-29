@@ -29,11 +29,16 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly created?: StoredNode & { readonly line: string };
+  /** The write that takes this act back where node-operations cannot: a post's or a question's
+   *  own route. */
+  readonly request?: WriteRequest;
 }
 
 export interface EditSession {
   readonly row: string;
   readonly address: string;
+  /** A post or a question the reader wrote: its words go through its own route, not a node op. */
+  readonly stored?: StoredNode;
   readonly original: string;
   revision: string | undefined;
   saved: boolean;

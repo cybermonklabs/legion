@@ -8,6 +8,7 @@ export const VIEW_WORDS = {
   },
   /** Before how a check could fail, as in the outline the person chose. */
   failsWhen: "Fails when",
+  noFailsWhen: TREE_WORDS.noFailsWhen,
   noCheck: "No check yet",
   noDecisions: "No answered questions yet.",
   noRequirements: "No requirements yet.",

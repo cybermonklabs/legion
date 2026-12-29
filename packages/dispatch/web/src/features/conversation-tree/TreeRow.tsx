@@ -542,6 +542,13 @@ function CheckLines({
           ))}
         </Field>
       )}
+      {lines.some((line) => line.name === "negative_control") ? null : (
+        <Field name={TREE_WORDS.fields.failsWhen}>
+          <span className="text-page-failed" data-tree-no-fails="">
+            {TREE_WORDS.noFailsWhen}
+          </span>
+        </Field>
+      )}
       {lines.map((line) => (
         <Field key={line.name} name={line.label}>
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line.value}</span>

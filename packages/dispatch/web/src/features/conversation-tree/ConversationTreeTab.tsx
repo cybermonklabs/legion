@@ -665,6 +665,7 @@ export default function ConversationTreeTab({
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
+      typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
       type: (key: string, text: string) => {
         const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;

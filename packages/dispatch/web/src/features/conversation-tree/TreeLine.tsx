@@ -23,6 +23,12 @@ const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 const LINE_LOOK =
   "block w-full resize-none border-0 bg-transparent p-0 text-page-ink outline-none placeholder:text-page-quiet";
 
+/** True where the caret stands at the end of the words, so a press of ArrowDown leaves them. */
+function endOf(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+  const box = event.currentTarget;
+  return box.selectionStart === box.value.length && box.selectionEnd === box.value.length;
+}
+
 const LINE_FILL: Record<LineKind, string> = {
   check: "bg-page-check",
   post: "bg-page-person",
@@ -32,6 +38,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
   pickKind(key: string, kind: LineKind): void;
@@ -67,6 +74,15 @@ function TreeLineView({
   hands,
 }: TreeLineProps): ReactNode {
   const field = useRef<MentionFieldHandle | null>(null);
+  const negative = useRef<HTMLInputElement | null>(null);
+  /** A check holds two fields, so the line is left only once the focus stands outside both. */
+  const going = useRef<number | undefined>(undefined);
+  const leaveSoon = (): void => {
+    window.clearTimeout(going.current);
+    going.current = window.setTimeout(() => hands.leave(line.key), 0);
+  };
+  const stay = (): void => window.clearTimeout(going.current);
+  useLayoutEffect(() => () => window.clearTimeout(going.current), []);
   useLayoutEffect(() => {
     if (!live) return;
     const box = field.current?.textarea();
@@ -118,9 +134,17 @@ function TreeLineView({
             label={TREE_WORDS.fieldLabel}
             labelHidden
             look={LINE_LOOK}
-            onBlur={() => hands.leave(line.key)}
+            onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
-            onKeyDown={(event) => hands.keyDown(line.key, event)}
+            onFocus={stay}
+            onKeyDown={(event) => {
+              if (line.kind === "check" && event.key === "ArrowDown" && endOf(event)) {
+                event.preventDefault();
+                negative.current?.focus();
+                return;
+              }
+              hands.keyDown(line.key, event);
+            }}
             writing={WRITING}
           />
         ) : (
@@ -142,6 +166,30 @@ function TreeLineView({
               </Button>
             ))}
           </span>
+        )}
+        {line.kind !== "check" || !live ? null : (
+          <input
+            aria-label={TREE_WORDS.fields.failsWhen}
+            className={`${LINE_LOOK} basis-full pt-1 text-xs`}
+            data-tree-negative=""
+            onBlur={leaveSoon}
+            onFocus={stay}
+            ref={negative}
+            onChange={(event) => hands.typeNegative(line.key, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                field.current?.textarea()?.focus();
+                return;
+              }
+              if (event.key !== "Enter" && event.key !== "Escape") return;
+              event.preventDefault();
+              stay();
+              hands.leave(line.key);
+            }}
+            placeholder={TREE_WORDS.failsWhen}
+            value={line.negative ?? ""}
+          />
         )}
         {line.failed === undefined ? null : (
           <span

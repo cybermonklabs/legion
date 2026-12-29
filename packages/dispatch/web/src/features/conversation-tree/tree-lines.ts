@@ -23,6 +23,9 @@ export interface Line {
   readonly after: string | null;
   readonly kind: LineKind;
   readonly text: string;
+  /** How a check could fail: the words the server keeps as the check's negative_control, which a
+   *  check run before a merge must carry. */
+  readonly negative?: string;
   readonly create?: FrozenCreate;
   readonly stored?: StoredNode;
   readonly savedText?: string;
@@ -182,11 +185,20 @@ export function createRequest(
       return nodeOperationsRequest(issueKey, [
         { kind: "requirement", op: "create", text, ...place },
       ]);
-    case "check":
+    case "check": {
       if (!under.startsWith("dispatch://requirement/")) return undefined;
+      const negative = line.negative?.trim() ?? "";
       return nodeOperationsRequest(issueKey, [
-        { kind: "check", op: "create", serves: [under], text, ...place },
+        {
+          kind: "check",
+          op: "create",
+          serves: [under],
+          text,
+          ...(negative === "" ? {} : { fields: { negative_control: negative } }),
+          ...place,
+        },
       ]);
+    }
   }
 }
 

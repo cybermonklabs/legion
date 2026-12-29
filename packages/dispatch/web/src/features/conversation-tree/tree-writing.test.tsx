@@ -35,7 +35,12 @@ const ANSWER = `${Q1}/answer`;
 const Q1_ADDRESS = `dispatch://${KEY}/ask/${IDS.q1}`;
 
 interface Sent {
-  readonly body: { readonly body: string; readonly under: string; readonly after?: string };
+  readonly body: {
+    readonly body: string;
+    readonly under: string;
+    readonly after?: string;
+    readonly ops?: readonly Record<string, unknown>[];
+  };
 }
 
 interface Store {
@@ -118,10 +123,37 @@ async function withTree(
       );
       return null;
     }
+    const rewording = /^\/api\/v2\/asks\/([^/]+)$/u.exec(request.path);
+    if (request.method === "PATCH" && rewording !== null) {
+      const id = decodeURIComponent(rewording[1] ?? "");
+      const words = (request.body as { readonly question: string }).question;
+      store.reworded = [...(store.reworded ?? []), { id, words }];
+      store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
+      return { id };
+    }
+    const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
+    if (request.method === "PATCH" && editing !== null) {
+      const id = decodeURIComponent(editing[1] ?? "");
+      const words = (request.body as { readonly body: string }).body;
+      store.reworded = [...(store.reworded ?? []), { id, words }];
+      store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
+      return { id };
+    }
     if (request.path.endsWith("/asks")) {
       const asked = request.body as { readonly question: string; readonly under: string };
       store.asked = [...(store.asked ?? []), asked.question];
       return { id: `a-new-${(store.asked ?? []).length - 1}` };
+    }
+    if (request.path.endsWith("/node-operations")) {
+      const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
+      store.sent.push({ body: request.body as Sent["body"] });
+      return {
+        nodes: ops.map((op, index) => ({
+          address: `dispatch://${KEY}/${op.kind ?? "requirement"}/n-new-${index}`,
+          revision: "1",
+          state: "settled",
+        })),
+      };
     }
     if (!request.path.endsWith("/comments")) throw new ApiError(404, { code: "NOT_FOUND" });
     const sent = { body: request.body as Sent["body"] };
@@ -308,5 +340,148 @@ test("Enter after a row the writer tagged opens a plain row, not another of that
     });
     expect(next.getAttribute("data-tree-kind"), "the next row repeated the kind").toBe("post");
     await waitFor(() => expect(store.asked).toEqual(["Which writer leaves the row first?"]));
+  });
+});
+
+const MY_QUESTION = "a-ask-mine";
+
+function nodesWithMyQuestion(): ConversationNode[] {
+  const nodes = sampleNodes();
+  const post = nodes.find((node) => node.id === IDS.post);
+  if (post === undefined) throw new Error("the fixture holds no post of the reader");
+  return [
+    ...nodes,
+    treeNode(
+      {
+        author: [READER],
+        id: MY_QUESTION,
+        kind: "ask",
+        made_at: "2026-12-21T10:30:00Z",
+        text: "How wide should the map be on a phone?",
+      },
+      post
+    ),
+  ];
+}
+
+test("the reader edits her own saved post in place, and her own open question, each through its own route", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const post = row(`comment/${IDS.post}`);
+    act(() => post.focus());
+    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const field = await waitFor(() =>
+      within(post).getByRole("textbox", { name: TREE_WORDS.editLabel })
+    );
+    await user.type(field, " Keep it quiet.");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(store.reworded?.at(-1)).toEqual({
+        id: IDS.post,
+        words: expect.stringContaining("Keep it quiet."),
+      })
+    );
+
+    const question = row(`ask/${MY_QUESTION}`);
+    act(() => question.focus());
+    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const words = await waitFor(() =>
+      within(question).getByRole("textbox", { name: TREE_WORDS.editLabel })
+    );
+    await user.clear(words);
+    await user.type(words, "How wide is the map on a phone?");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(store.reworded?.at(-1)).toEqual({
+        id: MY_QUESTION,
+        words: "How wide is the map on a phone?",
+      })
+    );
+  });
+});
+
+test("a question a person already answered, and a row somebody else wrote, offer no edit", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const answered1 = row(`ask/${IDS.q1}`);
+    act(() => answered1.focus());
+    await waitFor(() => expect(answered1.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    expect(within(answered1).queryByRole("textbox", { name: TREE_WORDS.editLabel })).toBeNull();
+    const agents = row(`comment/${IDS.reply2}`);
+    act(() => agents.focus());
+    await waitFor(() => expect(agents.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    expect(within(agents).queryByRole("textbox", { name: TREE_WORDS.editLabel })).toBeNull();
+  });
+});
+
+const BARE_CHECK = "c-check-bare";
+
+function nodesWithBareCheck(): ConversationNode[] {
+  const nodes = sampleNodes();
+  const rule = nodes.find((node) => node.id === IDS.r3);
+  if (rule === undefined) throw new Error("the fixture holds no requirement r3");
+  return [
+    ...nodes,
+    treeNode(
+      {
+        attributes: { when: "before_merge" },
+        id: BARE_CHECK,
+        kind: "check",
+        made_at: "2026-12-21T10:20:00Z",
+        serves: [`dispatch://requirement/${IDS.r3}`],
+        state: "proposed",
+        text: "The map draws one row for each row of the tree.",
+      },
+      rule
+    ),
+  ];
+}
+
+test("a check written in the tree carries how it could fail, and a check with none says so in place", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("#check ");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    await user.keyboard("The map holds every row.");
+    const fails = await waitFor(() => {
+      const found = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+      if (found === null) throw new Error("a check line offers no Fails when field");
+      return found;
+    });
+    expect(fails.placeholder).toBe(TREE_WORDS.failsWhen);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(fails);
+    await user.keyboard("A row is left out and the map still says it is whole.{Enter}");
+    await waitFor(() =>
+      expect(store.sent.at(-1)?.body).toMatchObject({
+        ops: [
+          {
+            fields: { negative_control: "A row is left out and the map still says it is whole." },
+            kind: "check",
+            text: "The map holds every row.",
+          },
+        ],
+      })
+    );
+    /** The check in the tree that carries no negative_control says so in place. */
+    const standing = row(`check/${BARE_CHECK}`);
+    expect(standing.querySelector("[data-tree-no-fails]")?.textContent).toBe(
+      TREE_WORDS.noFailsWhen
+    );
+    /** The one that carries it draws its words instead. */
+    expect(row(`check/${IDS.c2}`).querySelector("[data-tree-no-fails]")).toBeNull();
   });
 });

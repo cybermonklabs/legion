@@ -71,6 +71,22 @@ test("each kind goes to its own create route, under the node it was written unde
   expect(createRequest(KEY, line({ key: "line:e", kind: "check", text: "A check." }), under)).toBe(
     undefined
   );
+  expect(
+    createRequest(
+      KEY,
+      line({
+        key: "line:f",
+        kind: "check",
+        negative: " It passes on a broken build. ",
+        text: "A check.",
+      }),
+      requirement
+    )
+  ).toMatchObject({
+    body: {
+      ops: [{ fields: { negative_control: "It passes on a broken build." }, kind: "check" }],
+    },
+  });
 });
 
 test("a create names the node right above its place, or its parent for the first place, and stays there after a reload", () => {
