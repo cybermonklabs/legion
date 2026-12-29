@@ -538,8 +538,9 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 			if data == nil && t.left[removed.ID] {
 				s.wasAnswered = false
 			}
-			if data == nil && removed.ID != "" && !t.ended[removed.ID] && !t.left[removed.ID] && !t.readings[at.Session].Ends(removed.ID) {
-				t.breaks("the answer of %s to %s goes, and the slice has read no end of that mark or of its list", at.Session, removed.ID)
+			next, _ := native.DecodeAnswer(data)
+			if removed.ID != "" && next.ID != removed.ID && !t.ended[removed.ID] && !t.left[removed.ID] && !t.readings[at.Session].Ends(removed.ID) {
+				t.breaks("the answer of %s to %s goes for %q, and the slice has read no end of that mark or of its list", at.Session, removed.ID, data)
 			}
 			t.mayFreeze(at.Session, data)
 			t.tellsTheTime(at.Session, data)
