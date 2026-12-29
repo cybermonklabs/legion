@@ -169,6 +169,15 @@ test("a text area is as high as its words, set from outside, at a new width or t
   });
 });
 
+test("a screen reader reads the words of a text area once", async ({ page }) => {
+  await open(page, 1440);
+  await page.getByRole("button", { name: "Edit the small words" }).click();
+  await expect(area(page, "The small words")).toBeFocused();
+  expect(await page.getByTestId("small-words").ariaSnapshot()).toBe(
+    '- textbox "The small words": Ship the weekly report'
+  );
+});
+
 test("forced colours draw the outline that a container replaces", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active" });
   await open(page, 1440);
