@@ -363,36 +363,36 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryOrdered(versions, ranksFirst, meaningEveryProject, searchNearestByIndex, kinds)
+	return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningEveryProject, 0, kinds)
 }
 
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryOrdered(versions, ranksFirst, meaningOneProject, searchNearestByIndex, kinds)
+	return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, 0, kinds)
 }
-
-func searchAsOfMeaningWholeQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryOrdered(versions, ranksFirst, meaningOneProject, searchNearestOfAll, kinds)
-}
-
-type searchNearest string
 
 const (
-	searchNearestByIndex searchNearest = "x.embedding <=> $9::vector"
-	searchNearestOfAll   searchNearest = "(x.embedding <=> $9::vector) + 0"
+	searchNearestByIndex = "x.embedding <=> $9::vector"
+	searchNearestOfAll   = "(x.embedding <=> $9::vector) + 0"
 )
 
-func searchAsOfMeaningQueryOrdered(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, nearest searchNearest, kinds searchKinds) string {
+func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole, kinds searchKinds) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, nearest, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, whole, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, nearest searchNearest, exclude string, seen int, kinds searchKinds) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, whole searchKinds, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
+	nearest := func(kind int) string {
+		if whole&(1<<kind) != 0 {
+			return searchNearestOfAll
+		}
+		return searchNearestByIndex
+	}
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, nearest, "", searchAsOfVisibleItem("issue", "e.id", seen),
+    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, nearest(searchIssueKind), "", searchAsOfVisibleItem("issue", "e.id", seen),
 		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
                 from (
                   with issue_row as materialized (
@@ -416,7 +416,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	ask := searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
-		searchAsOfPostWindows("ask_part", cut, scope, nearest,
+		searchAsOfPostWindows("ask_part", cut, scope, nearest(searchAskKind),
 			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from public.asks k
@@ -426,7 +426,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, scope, nearest,
+		searchAsOfPostWindows("message_block", cut, scope, nearest(searchMessageKind),
 			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
@@ -440,7 +440,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, nearest searchNearest, windowFilter, visible, kept, check, limit string) string {
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, nearest, windowFilter, visible, kept, check, limit string) string {
 	walk := ""
 	if scope == meaningOneProject {
 		walk = " and x.project_key = $2"
@@ -449,10 +449,10 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, neares
 		walk += " and " + windowFilter
 	}
 	windows := `
-              select x.id, x.covers, ` + string(nearest) + ` as distance
+              select x.id, x.covers, ` + nearest + ` as distance
                 from embeddings x
                where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by ` + string(nearest) + `
+               order by ` + nearest + `
               offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
@@ -469,36 +469,31 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, neares
     ) w`
 }
 
-const searchWholeTexts = 40_000
+const searchWholeTexts = 28_000
 
 func searchAsOfFewTexts(cut string, kinds searchKinds) string {
-	few := []string{"true"}
-	for _, texts := range []struct {
-		kind int
-		name string
-	}{{searchIssueKind, "issue"}, {searchAskKind, "ask_part"}, {searchMessageKind, "message_block"}} {
-		if kinds&(1<<texts.kind) != 0 {
-			continue
+	few := func(kind int, texts string) string {
+		if kinds&(1<<kind) != 0 {
+			return "0"
 		}
 		within := func(then string) string {
-			return "(select count(*) from (select from embeddings x where x.kind = '" + texts.name + "' and x.project_key = $1" + then + " limit $2 + 1) held) <= $2"
+			return "(select count(*) from (select from embeddings x where x.kind = '" + texts + "' and x.project_key = $1" + then + " limit $2 + 1) held) <= $2"
 		}
-		few = append(few, "("+within("")+" or "+within(" and x.embedding is not null and x.model = $3 and x.embedded_at <= "+cut)+")")
+		return "case when " + within("") + " or " + within(" and x.embedding is not null and x.model = $3 and x.embedded_at <= "+cut) + " then " + strconv.Itoa(1<<kind) + " else 0 end"
 	}
-	return "select " + strings.Join(few, " and ")
+	return "select " + few(searchIssueKind, "issue") + " + " + few(searchAskKind, "ask_part") + " + " + few(searchMessageKind, "message_block")
 }
 
-func (s *server) searchComparesWhole(ctx context.Context, tx pgx.Tx, parameters searchParameters) (bool, error) {
-	if parameters.project == "" {
-		return false, nil
+func (s *server) searchKindsWithFewTexts(ctx context.Context, tx pgx.Tx, parameters searchParameters) (few searchKinds, err error) {
+	if parameters.project == "" || parameters.kinds&searchMeaningIndexedKinds == searchMeaningIndexedKinds {
+		return 0, nil
 	}
-	var whole bool
-	err := tx.QueryRow(ctx, searchAsOfFewTexts(searchAsOfLiteral(*parameters.versions), parameters.kinds),
-		parameters.project, cmp.Or(s.searchWholeTexts, searchWholeTexts), s.deps.Embedder.Identity()).Scan(&whole)
+	err = tx.QueryRow(ctx, searchAsOfFewTexts(searchAsOfLiteral(*parameters.versions), parameters.kinds),
+		parameters.project, cmp.Or(s.searchWholeTexts, searchWholeTexts), s.deps.Embedder.Identity()).Scan(&few)
 	if err != nil {
-		return false, fmt.Errorf("count the embedded texts of %s at the cut: %w", parameters.project, err)
+		return 0, fmt.Errorf("count the embedded texts of %s at the cut: %w", parameters.project, err)
 	}
-	return whole, nil
+	return few, nil
 }
 
 func searchAsOfVisibleItem(kind, id string, seen int) string {
@@ -512,7 +507,7 @@ func searchAsOfHiddenNode(kind string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, nearest searchNearest, windowFilter, item, held, limit string) string {
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, nearest, windowFilter, item, held, limit string) string {
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, nearest, windowFilter, "true", "entry.kept", `
                   from (select (`+item+`
                  limit 1) as kept offset 0) entry, q
