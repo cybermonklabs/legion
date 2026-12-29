@@ -106,11 +106,11 @@ func TestARunThatRecordedNoSourceIsJudgedByTheWordsItWrote(t *testing.T) {
 			t.Errorf("after bob lost VAULT, a run that recorded no source still says %q:\n%s", word, says)
 		}
 	}
-	if !strings.Contains(says, goingWordsHidden) {
-		t.Errorf("after bob lost VAULT, a run that recorded no source says:\n%s\nwant the fixed line", says)
+	if strings.Contains(says, "event: reply\n") || strings.Count(says, "event: end\n") != 1 {
+		t.Errorf("after bob lost VAULT, a run that recorded no source says:\n%s\nwant its end without its answer", says)
 	}
-	if reply := barRunReply(t, w.bob, run); reply != goingWordsHidden {
-		t.Errorf("the read of a run that recorded no source holds %q, want the fixed line", reply)
+	if reply := barRunReply(t, w.bob, run); reply != "" {
+		t.Errorf("the read of a run that recorded no source holds %q, want no answer", reply)
 	}
 }
 
