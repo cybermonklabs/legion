@@ -439,7 +439,7 @@ for (const width of [1440, 390]) {
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 
-  for (const width of [1024, 390]) {
+  for (const width of [1440, 1024, 390]) {
     test(`at ${width} px each row of a Menu, a Select and a Combobox is 44 px high`, async ({
       page,
     }) => {

@@ -814,30 +814,35 @@ test("Add's menu opens where it is in view, and End, a name and Tab move in it a
   });
 });
 
-test("on a touch screen 1024 px wide each entry of Add's menu is 44 px high", async ({
-  browser,
-}) => {
-  const seeded = await seedDetailsIssue();
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1024 },
+for (const width of [1440, 1024]) {
+  test(`on a touch screen ${width} px wide each entry of Add's menu is 44 px high and the menu is whole in view`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+      await openDetails(page);
+      await addControl(page).tap();
+      const menu = openMenu(page);
+      const entries = menu.getByRole("menuitem");
+      await expect(entries.first()).toBeVisible();
+      const heights = await entries.evaluateAll((all) =>
+        all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
+      );
+      expect(heights).toEqual(heights.map(() => 44));
+      await expect(menu).toBeInViewport({ ratio: 1 });
+      await expect(entries.last(), "the last entry is cut off").toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
   });
-  try {
-    await withIssuePage(context, "alice");
-    const page = await context.newPage();
-    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
-    await openDetails(page);
-    await addControl(page).tap();
-    const entries = openMenu(page).getByRole("menuitem");
-    await expect(entries.first()).toBeVisible();
-    const heights = await entries.evaluateAll((all) =>
-      all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
-    );
-    expect(heights).toEqual(heights.map(() => 44));
-  } finally {
-    await context.close();
-  }
-});
+}
 
 test("a press in the composer while Add's menu is open shuts the menu and leaves the focus in the composer", async ({
   browser,
