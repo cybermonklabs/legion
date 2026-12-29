@@ -88,6 +88,40 @@ test("on a phone Close shuts a bar with no run open @phone-only", async ({ page 
   await expect(bar(page), "the bar after Close").toBeHidden();
 });
 
+test("on a phone the outline issue page keeps Details whole beside Search @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "HDWXIZ", name: "Headroom under a long key" });
+  const long = (await createIssue({ project: "HDWXIZ", title: "Davit swivel pin" })).key;
+  await page.goto(`/issues/${long}?issue_page=new`);
+  const details = page.locator('[data-testid="issue-details-control"]');
+  const search = page.getByRole("button", { name: "Search and actions" }).first();
+  await expect(details, "the Details of the outline issue page").toBeVisible();
+  await expect(search, "the Search of the outline issue page").toBeVisible();
+
+  const read = await search.evaluate((node) => {
+    const held = node.parentElement;
+    const shown = document.querySelector('[data-testid="issue-details-control"]');
+    if (held === null || shown === null) return null;
+    const drawn = shown.getBoundingClientRect();
+    let taken = 0;
+    for (let x = drawn.x + 1; x < drawn.right - 1; x += 3) {
+      for (let y = drawn.y + 1; y < drawn.bottom - 1; y += 3) {
+        const at = document.elementFromPoint(x, y);
+        if (at !== null && node.contains(at)) taken += 1;
+      }
+    }
+    return {
+      away: Math.abs(drawn.top - node.getBoundingClientRect().top),
+      height: held.getBoundingClientRect().height,
+      taken,
+    };
+  });
+  expect(read?.away, "how far Details sits from Search down the page").toBeLessThan(1);
+  expect(read?.height, "the height of the identity row both sit in").toBeLessThan(40);
+  expect(read?.taken, "the points of Details the header's Search answers for").toBe(0);
+});
+
 test("a wide page offers no Close in the bar", async ({ page }) => {
   await createProject({ key: "WIDE", name: "Wide" });
   await createIssue({ project: "WIDE", title: "Mainsheet block" });

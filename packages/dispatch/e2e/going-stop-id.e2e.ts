@@ -53,6 +53,10 @@ test("a correction stopped before the server names its run keeps its card and it
 
   const carried = bar(page).getByRole("region", { name: "Plan" }).last();
   await expect(planRow(carried, marker), "the row the correction asked for").toBeVisible();
+  await expect(
+    planRow(carried, buoy).or(card.getByText("Not carried", { exact: false })),
+    "the row of the earlier turn, or the line that says it was not carried"
+  ).toBeVisible();
   const approve = carried.getByRole("button", { name: /^Approve \d+ change/u });
   await expect(approve, "Approve once the continued plan can be read").toBeEnabled();
   await approve.click();
