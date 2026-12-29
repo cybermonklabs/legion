@@ -48,7 +48,7 @@ The release does five things, in this order:
      An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault`, `worker-stalled`, `stall-stopped` or `core-obligation-alert`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
      The queued workspace check of the close of a pod whose issue left the workflow is finished and acts on nothing more: the first idle pass after the next boot checks again each such pod that still stands.
      The daemon still serves its API, and `legion state --json` shows the release and its result as `projectRelease`.
-     The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane ([Rolling out and rolling back the release that publishes the daemon's state events](../rollbacks/20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
+     The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane.
      `projectRelease` is no part of what Dispatch observes of the daemon, so the release's start, its pods' lines and its end at the next boot publish no event of their own.
 
 2. It reads each issue pod's workspace through the shim of one running role other than the reviewer, each pod on its own and all pods at the same time.
@@ -198,7 +198,7 @@ A task stopped at the architect's acceptance stands at no role's step, so the bo
 A claim whose current session records a name it does not hold, which only a daemon from before the session hold can leave, is named by the same boot, and the hold refuses its start, so the boot does not start it ([Operator configuration](operator-configuration.md#operator-configuration) says how to settle it); a name only its abandoned session records holds nothing back, and the boot starts it.
 The release's ask is no task, and no daemon sends it again.
 Each new pod builds its workspace from the issue's pushed branch.
-The daemon keeps no copy of a workspace, so a new pod restores none ([Rolling back the release that keeps no saved workspace](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace)).
+The daemon keeps no copy of a workspace, so a new pod restores none.
 A delivery that waited reaches its claim after the start.
 Six deliveries wait until the new session holds the claim's role again: a notice, a role message, a phase-ended message, a hook prompt, a kept prompt to an agent of a task and a merge-queue removal message (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`).
 A role message published while nobody holds the role would end undelivered, and a phase-ended message, a hook prompt or a kept prompt to an agent of a task would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the four is published before then.
@@ -210,7 +210,7 @@ Nothing wakes a claim the release stopped before that start.
 While the wake pacing holds the start, every one of those deliveries looks again at its turn or five minutes later, whichever comes first.
 The wake the Envoy listener reports for a message to the claim's session or role starts nothing, since no wake starts again a claim the release stopped ([Liveness rules](liveness-rules.md#liveness-rules)), but for a closed tree's root architect while its tree takes a retro's wake: a message to its role queues that wake's start, which a release still running holds until the boot, and the boot writes no second start of it.
 The listener reads such a claim's session `gone` from the release's stop on, because that stop deletes the session's registration once the process has ended, as every stop of the daemon's own that ends a live process does ([Liveness rules](liveness-rules.md#liveness-rules)).
-Dispatch's role holders still name that session: a claim the release stopped holds its role (`supervise.HoldsRole`), so neither the stop nor the boot's start on the same session changes the set Dispatch reads ([Rolling back the release that publishes each issue's role sessions to Dispatch](../rollbacks/20261116165926_role_holders_publish.md#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch)).
+Dispatch's role holders still name that session: a claim the release stopped holds its role (`supervise.HoldsRole`), so neither the stop nor the boot's start on the same session changes the set Dispatch reads.
 The release and the starts charge no launch failure and no death.
 The release changes no claim that was queued or failed before it, except that it takes each claim of a pod it leaves out of its update round (below).
 A restart on the configuration of the release's own cluster also adopts each pod the release did not reach, as after any restart.
