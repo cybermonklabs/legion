@@ -319,10 +319,6 @@ Before the first owner sets a mark on a stack:
    Until then no soft claim takes a role from it once it is silent.
 
 Go back to a release that does not read the marks only once no owner sets marks here, and 65 minutes after the last mark has ended: by then this service has deleted the last key of a suspended role.
-Such a release cannot read a link that names an owner either, and a link stands for 30 days.
-There `successors`, and a claim that would write that link again, hear `unavailable`, and no clean-up deletes the link.
-So delete the links once no process of this release runs any more: `nats stream purge KV_envoy_role_succession --subject '$KV.envoy_role_succession.link.>'`.
-A session then no longer has the direct mail of the one that it replaced.
 
 ## HTTP routes
 

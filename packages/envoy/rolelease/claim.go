@@ -135,8 +135,8 @@ func (in ClaimInput) grant() ClaimDecision {
 	}}
 	d := in.won(next.Epoch)
 	d.Next = &next
-	if h := in.Lease.Holder; in.replaces(h) {
-		d.Link = &Link{Session: in.By.Session, Replaced: h.Session, Principal: in.By.Principal, Owner: h.Owner, At: in.Now}
+	if in.replaces(in.Lease.Holder) {
+		d.Link = &Link{Session: in.By.Session, Replaced: in.Lease.Holder.Session, Principal: in.By.Principal, At: in.Now}
 	}
 	return d
 }
