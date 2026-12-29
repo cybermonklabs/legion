@@ -549,3 +549,38 @@ func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Is
 	}
 	return stepReading{rows: rows, plans: plans, runs: runs}, nil
 }
+
+func TestAnActiveNativeReadAtTheCapQueuesNoArchitect(t *testing.T) {
+	t.Parallel()
+	const holder, waiting = "LEGION-904", "LEGION-905"
+	pool := migratedPool(t)
+	seedSlotted(t, pool, holder, "A")
+	seedWaiting(t, pool, waiting, "B")
+	seedNoRankRoute(t, pool)
+	admission := quiet(t, 1)
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 3, Status: "in_progress",
+			Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+	}, func(string) {})
+	admission.UseTaskGrantFence(func(_ context.Context, reservation record.SlotReservation) (int64, error) {
+		t.Errorf("the full-cap pass sent a grant for %+v", reservation)
+		return 3, nil
+	})
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{waiting})
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+		return err
+	}); err != nil {
+		t.Fatalf("apply admission with the only slot held: %v", err)
+	}
+	var starts int
+	var reserved bool
+	if err := pool.QueryRow(t.Context(), `select
+		(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'),
+		exists (select 1 from admission_slot_reservations where issue = $1)`, waiting).Scan(&starts, &reserved); err != nil {
+		t.Fatalf("read the waiting root's architect starts and reservations: %v", err)
+	}
+	if !holdsSlot(t, pool, holder) || holdsSlot(t, pool, waiting) || reserved || starts != 0 {
+		t.Fatalf("at full cap %s has %d architect starts and reservation %t, want no start or reservation and the slot still held by %s", waiting, starts, reserved, holder)
+	}
+}
