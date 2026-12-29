@@ -3,6 +3,30 @@
 This package decides a caller that presents an access token the secrets broker issued (`brokertoken.go`'s package comment says how).
 Its directory also holds `revocation.qnt`, the revocation model that `tests/models/manifest.json` registers as `revocation`.
 
+## Listener project checks
+
+A listener opts into effective project answers with `envoy_projects=current` on introspection.
+Cipher serves that form only to its configured `listener` account.
+The scalar request puts the option in its form; the batch request puts it in the URL query.
+Without that option, the response keeps the issued `projects` form.
+
+The opted-in answer contains `issued_projects` from the verified token and an effective `projects` list, including an explicit `[]` when the last project is removed.
+`Caller.Principal()` and token-shape checks use the issued list; authorization uses `Caller.Projects`, the effective list.
+The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
+An answer without `issued_projects` is read as the legacy form.
+
+Only an explicit Dispatch refusal removes a person's project.
+An unanswered project stays with the original time Dispatch was last asked, or without a usable time when it never answered.
+`projects_checked_at` is the oldest such time among retained projects, in Unix milliseconds.
+An empty effective list and a token without a person use the introspection time.
+A verifier cache preserves this field unchanged.
+
+The listener writes that time with a registration or landed role claim and gives private mail back once it is nine minutes old or missing.
+Renewal and preliminary claim refresh preserve it.
+The mail age does not change the scope used for lists, sends or role checks.
+New listeners reading an old Cipher answer wait on private mail until Cipher is upgraded; old listeners receive the old answer form from a new Cipher.
+Deploy both before enabling private-project switching.
+
 ## The revocation model
 
 `revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.

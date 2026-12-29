@@ -41,6 +41,11 @@ old listener refuses fails its attempt, which the delivery records. The listener
 `dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
 `ownReplyInbox`, `envoy-dispatch` gets the same machine id
 ([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
+The listener beside Dispatch serves its lists, role and session reads, claims, publishes and sends only to the verified `ENVOY_DISPATCH_PRINCIPAL`.
+It reads no private-project list, so those calls cannot fall back to its shared bearer.
+Keep the app's account token mounted and its audience equal to the listener URL.
+Shared listeners hold a caller without its own broker token to no private project.
+
 Dispatch's NATS user holds none of
 the session consumers' calls and no read of their selection bucket, so the listener's environment
 also carries `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, and the listener sends none of them, each of

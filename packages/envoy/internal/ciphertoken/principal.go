@@ -13,7 +13,11 @@ const (
 )
 
 func (c Caller) Principal() string {
-	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.Projects, c.ReadOnly)
+	projects := c.Projects
+	if c.IssuedProjects != nil {
+		projects = c.IssuedProjects
+	}
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, projects, c.ReadOnly)
 }
 
 func IdentityPrincipal(subject string) string {

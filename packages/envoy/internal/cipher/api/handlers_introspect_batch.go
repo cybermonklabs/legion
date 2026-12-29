@@ -24,10 +24,17 @@ type introspectionBatchResponse = oauthwire.IntrospectionBatch
 // BROKER_EXCHANGE_INTROSPECTORS binds to other accounts than reader, the listed account the
 // caller's token proved, is answered not live at its position. The request runs under
 // wire.RequestDeadline, as scalar introspection does.
+// A configured listener that asks envoy_projects=current in the URL query receives the same
+// effective-project answer as the scalar opt-in. Duplicate positions share project lookups;
+// those lookups share one second and preserve kept verdicts and their original asking times
+// when Dispatch does not answer. The JSON request body remains the tokens array.
 func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, reader identity.Account) {
 	var body introspectionBatchBody
 	if !readIntrospectionBatchBody(w, r, &body) {
 		return
+	}
+	if s.deps.APIAccounts[reader].Name == "listener" && r.URL.Query().Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
+		r = r.WithContext(oauth.WithMailProjects(r.Context()))
 	}
 	read, err := s.deps.OAuth.IntrospectBatch(r.Context(), body.Tokens, reader)
 	if err != nil {

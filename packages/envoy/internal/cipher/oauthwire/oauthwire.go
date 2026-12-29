@@ -87,6 +87,11 @@ const (
 	// the value FormPathStored.
 	FormPath       = "envoy_path"
 	FormPathStored = "stored"
+
+	// FormMailProjects opts a listener into current project access instead of the issued list.
+	FormMailProjects = "envoy_projects"
+	// FormMailProjectsCurrent is the current-project answer form.
+	FormMailProjectsCurrent = "current"
 )
 
 const (
@@ -470,7 +475,14 @@ type Introspection struct {
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
-	Projects []string `json:"projects,omitempty"`
+	// A listener asking FormMailProjectsCurrent receives its effective projects, including [].
+	Projects []string `json:"projects,omitzero"`
+	// IssuedProjects preserves the verified token's identity, and grants no project access.
+	// A broker answers it only to a listener asking FormMailProjectsCurrent.
+	IssuedProjects []string `json:"issued_projects,omitzero"`
+	// ProjectsCheckedAt is the oldest Dispatch check of Projects, in Unix milliseconds.
+	// An empty list or a token naming no person uses the time of this answer.
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names

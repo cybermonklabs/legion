@@ -122,6 +122,13 @@ Authentication and rate refusals also apply to the whole request.
 No answer or refusal echoes a token, and batch introspection never tries refresh-token storage.
 The route uses the existing 45-second request deadline.
 
+The listener asks for effective project access with `envoy_projects=current`, in the scalar form or the batch URL query.
+Only the configured `listener` account receives this form; older listeners and other readers receive the issued `projects` answer.
+The new answer keeps verified identity in `issued_projects` and gives access through `projects`, including an explicit `[]` after the last removal.
+`projects_checked_at` is the oldest original Dispatch project check in Unix milliseconds, or the current check for an empty list or a token without a person.
+An unanswered project stays with its original check time, or no usable time if it never answered; only an explicit refusal removes it.
+The [shared listener rules](../../README.md#private-projects-on-a-shared-listener) explain how old checks make private mail wait and give the deployment order.
+
 **The airlock's value cache**
 
 Each pod's airlock proxy holds the real values it read for a grant in memory, one entry per grant.

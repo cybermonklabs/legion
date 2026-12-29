@@ -284,7 +284,11 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 	if missing {
 		standing.Visibility, standing.Visible = "", false
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+	write := context.WithoutCancel(ctx)
+	if mail, _ := ctx.Value(mailReadKey{}).(bool); mail {
+		write = ctx
+	}
+	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
 	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing)
 	cancel()
 	c.mu.Lock()

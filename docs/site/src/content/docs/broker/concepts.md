@@ -122,6 +122,19 @@ If the shared database statement fails, the whole call returns `503 DATABASE_UNA
 The broker never echoes the tokens or tries refresh-token storage.
 This endpoint adds no NATS credential source and changes no consumer renewal path.
 
+The Envoy listener asks for effective project access with `envoy_projects=current` in the scalar form or the batch URL query.
+Cipher supplies that form only to the configured `listener` account that asks for it.
+Its `issued_projects` preserve the token's verified identity, while `projects` grants access and is an explicit `[]` after the last project is removed.
+Only a project Dispatch explicitly refuses leaves that list.
+A project Dispatch cannot answer stays with its original check time; an unanswered project with no kept verdict gives no usable time.
+`projects_checked_at` is the oldest original Dispatch project check among the effective projects, in Unix milliseconds.
+An empty list and a token without a person use the current check time.
+Cached answers and session or role renewal never restart that age.
+Shared listeners give private mail back without acknowledgement when its check is missing or at least nine minutes old, so a member's waiting messages arrive after a fresh registration.
+An agent with a fresh empty list drops private mail and continues to receive public mail.
+Deploy Cipher and every listener with this contract before enabling private-project switching; a new listener waits on private mail from an older Cipher that supplies no check time.
+Older listeners and other resource servers keep their issued-project answer because they do not opt in.
+
 The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
 Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.

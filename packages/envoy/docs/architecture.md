@@ -284,7 +284,21 @@ The bound is the longest role keep of any listener build that ran after that dep
 A role copy such a listener kept can be drained, and a forward it stored can be delivered, after it leaves; the drain's forward of a `legion-outbox:` copy, and each such forward's hand-off and wake, take the daemon's ids for one more duplicate window.
 A permissive writer that returns restarts that bound at its later departure.
 
-Every listener but an edge one and the one beside Dispatch holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no such list: its start refuses broker authentication beside the setting, so it takes no broker token, and it relays no session. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
+Every listener but an edge one and the one beside Dispatch holds requests to the private projects their broker token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included).
+Callers with no broker token of their own, including the listener's shared bearer, name no private project.
+Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps access for its lists, claims and sends.
+Wildcard interests stay accepted; an explicit private-project topic still requires that project.
+The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
+For mail alone, an entry with no original project check or one at least nine minutes old has unknown scope: private messages wait unacknowledged, while messages known to be public continue.
+Cipher supplies the oldest original Dispatch asking time among the effective projects; cached answers, heartbeats and role renewals do not advance it.
+An effective empty project list has a current check time and drops private messages instead of filling the pending window.
+More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
+Lists, sends and role checks use the recorded project scope without applying the mail age.
+The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list and relays no session.
+Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
+An edge listener ends a socket when its next token check returns a different effective list.
+During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
+The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
 
@@ -2985,6 +2999,10 @@ A session's own publishes and messages on private stream subjects raise no follo
 Edge listeners raise none, and earlier listener releases do not report this wake.
 The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
+A stopped follower is judged by the projects of its last registration or landed role claim, without applying the nine-minute mail age.
+A private message wakes only a follower whose last scope names its project.
+An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
 JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.

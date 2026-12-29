@@ -4,6 +4,7 @@ go_library(
     name = "projectaccess",
     srcs = [
         "kept.go",
+        "mail.go",
         "person.go",
         "projectaccess.go",
     ],
@@ -26,6 +27,7 @@ go_test(
         "export_test.go",
         "kept_project_test.go",
         "kept_test.go",
+        "mail_test.go",
         "person_test.go",
         "projectaccess_test.go",
         "slack_channels_test.go",

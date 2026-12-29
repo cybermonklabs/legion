@@ -192,13 +192,14 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        b.config.BrokerURL,
-		Account:          b.config.account(),
-		Origins:          b.config.origins(),
-		Replay:           spentProofs{kv: kv},
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		Logger:           b.logger,
+		BrokerURL:           b.config.BrokerURL,
+		Account:             b.config.account(),
+		Origins:             b.config.origins(),
+		Replay:              spentProofs{kv: kv},
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		Logger:              b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)

@@ -66,9 +66,8 @@ import (
 // Only an admitted registration stores the row again, so answering 503 for a hold would answer
 // every retry alike. Each listener's relay reads that entry through its session cache
 // (privateWithholds), so the refused project's frames are withheld once the cache holds the write,
-// although the held filter still matches them. A service entry names no projects to narrow and
-// keeps receiving every frame. A stored row instead has its refused topics removed from the
-// filter; its entry's projects wait for the session's next admitted registration.
+// although the held filter still matches them. A stored row instead has its refused topics removed
+// from the filter; its entry's projects wait for the session's next admitted registration.
 //
 // The narrowing ends before the answer, so a registration the session sends after that answer
 // writes its own scope after it. Its credential fence protects a registration admitted meanwhile
@@ -206,6 +205,7 @@ type privateProjects struct {
 	kv            bus.KeyValue
 	kvConn        *nats.Conn
 	listed        bus.StreamState
+	listedAt      time.Time
 	haveListed    bool
 	seenSynced    bool
 	leftAbsent    bool
@@ -407,9 +407,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
+	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) &&
+		p.now().Sub(p.listedAt) < 10*time.Second {
 		return view.projects, nil
 	}
+	listedAt := p.now()
 	listed, entries, err := p.kv.HeldEntries(ctx, ">")
 	if err != nil {
 		return nil, err
@@ -428,7 +430,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		return nil, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
-	p.listed, p.haveListed = listed, true
+	p.listed, p.listedAt, p.haveListed = listed, listedAt, true
 	return slices.Compact(projects), nil
 }
 
@@ -446,10 +448,10 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if _, edge := heldProjects(r); edge {
 		return nil
 	}
-	caller, ok := brokerCaller(r)
-	if !ok {
+	if dispatchPrivateRequest(r) {
 		return nil
 	}
+	caller, _ := brokerCaller(r)
 	return &privateHold{named: caller.Projects, source: p}
 }
 
@@ -542,16 +544,8 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 				return refused, err
 			}
 		}
-		return false, nil
 	}
-	if !hasWildcardToken(topic) || !reachesProject(topic, "*") {
-		return false, nil
-	}
-	unnamed, err := h.unnamed()
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }), nil
+	return false, nil
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
@@ -569,21 +563,6 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 	}
 	return refused, edgeTopicNotInProject, nil
-}
-
-func reachesProject(topic, project string) bool {
-	legion := strings.ToLower(project)
-	subjects := []string{
-		contracts.DispatchIssueTopicPrefix + project + ".>",
-		"notifications.dispatch.document." + project + ".>",
-		"notifications.dispatch.project." + project + ".>",
-		contracts.RoleTopicPrefix + project + ".>",
-		contracts.RoleTopicPrefix + "*",
-		contracts.LegionNoticeTopicPrefix + legion + ".>",
-	}
-	return slices.ContainsFunc(subjects, func(subject string) bool {
-		return bus.SubjectsOverlap(topic, subject) || bus.SubjectsOverlap(topic, bus.ExceptionTopicPrefix+subject)
-	})
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {

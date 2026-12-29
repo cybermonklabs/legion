@@ -43,6 +43,9 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 	if storedPath {
 		answer = p.withStoredPath(ctx, answer)
 	}
+	answers := []IntrospectionResult{{Answer: answer}}
+	p.mailProjects(ctx, answers)
+	answer = answers[0].Answer
 	return withValidity(answer, p.validityNow()), nil
 }
 

@@ -142,7 +142,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			}
 			if row.landed {
 				now.Advance(time.Second)
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true, 0); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}
 			}
@@ -217,7 +217,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker, 0); err != nil {
 					t.Fatalf("record the claim's credential: %v", err)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
@@ -275,7 +275,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			if projects == nil {
 				return
 			}
-			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker); err != nil {
+			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker, 0); err != nil {
 				t.Fatalf("record the claim's credential on %s: %v", sessionID, err)
 			}
 		}

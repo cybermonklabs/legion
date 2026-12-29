@@ -74,6 +74,8 @@ type SessionEntry struct {
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
 
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
+
 	unknown map[string]json.RawMessage
 }
 
@@ -1152,7 +1154,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		case found && stored.SessionID == "":
 			entry = stored
 			entry.SelfSubscribed, entry.Port, entry.unknown = selfSubscribed, 0, nil
-			entry.Projects, entry.BrokerToken, entry.CredentialAt = nil, false, 0
+			entry.Projects, entry.BrokerToken, entry.CredentialAt, entry.ProjectsCheckedAt = nil, false, 0, 0
 		}
 		if !keepMachine || entry.MachineID == "" {
 			entry.MachineID = machineID
@@ -1195,15 +1197,16 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
 }
 
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool, projectsCheckedAt int64) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
-		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) && entry.ProjectsCheckedAt == projectsCheckedAt {
 			return false
 		}
 		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
+		entry.ProjectsCheckedAt = projectsCheckedAt
 		return true
 	}, nil)
 }

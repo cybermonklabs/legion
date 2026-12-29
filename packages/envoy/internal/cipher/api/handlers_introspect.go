@@ -50,6 +50,13 @@ type introspectionResponse = oauthwire.Introspection
 // refuses nothing. Without the field, and with any other value, no path is read and the answer names
 // none.
 //
+// The configured listener account can request envoy_projects=current in the form. Its answer
+// separates issued_projects, which preserve verified identity, from the effective projects list,
+// including an explicit empty list. projects_checked_at is the oldest original Dispatch check
+// among retained projects, in Unix milliseconds; a failed lookup keeps its last verdict and time.
+// An empty list or a token without a person uses the current check time. Other readers, and a
+// listener that does not request this form, receive the issued-project answer.
+//
 // authenticate spends the source address's DefaultIntrospectionLimit bucket once before
 // verifying the caller's token. The handler spends nothing more, and an introspection flood
 // spends none of the account bucket that protects approval and sign-in traffic. The listed caller
@@ -64,6 +71,9 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 	if r.PostForm.Get("token") == "" {
 		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
 		return
+	}
+	if s.deps.APIAccounts[reader].Name == "listener" && r.PostForm.Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
+		r = r.WithContext(oauth.WithMailProjects(r.Context()))
 	}
 	read := s.deps.OAuth.IntrospectAs
 	if r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored {

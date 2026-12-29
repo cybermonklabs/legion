@@ -520,8 +520,10 @@ Only where the leader then still names another principal is the window taken: fi
 
 ## Private projects on a shared listener
 
-Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
-A token sees no private project unless it names it, whatever its project scope.
+Every shared listener holds requests to the private projects the caller's broker token names (`cmd/listener/private_projects.go`).
+A caller without its own broker token, including the shared bearer, an identity token and open loopback, names no private project.
+Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps access for its lists, claims and sends.
+The listener beside Dispatch reads no private list and serves its lists, role and session reads, claims, publishes and sends only to that identity.
 
 - **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
@@ -537,11 +539,11 @@ A token sees no private project unless it names it, whatever its project scope.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
   A role effect that states `holder_epochs` counts such a holder as hidden and gets the effect's own checks, with no `503`, and so does one whose read of the holder does not answer within `roleHolderReadTimeout`, so a stated epoch tells nothing of a holder the token may not see.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
-  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
-  a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
+  A claim that lands with a broker token writes that token's effective projects, broker-token mark and original project-check time on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
+  a claim made with no broker token keeps the entry's recorded projects, project-check time and known-session scope.
   Both writes are fenced to the registration the claim's refresh left - its admission token, which every registration mints afresh, and the registration time the refresh stamped - so a registration that replaced it since, a broker registration after a service claim or a narrower registration after a broad claim, keeps its own credential and scope, whatever millisecond it was stamped in.
   The known-session record's write reads the record from the bucket's leader first, then the session's live entry, then writes at the revision read, so a registration landing at any point between is caught by the live read or by the compare-and-swap, and judged again, never written over.
-  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential;
+  A heartbeat that takes the unchanged path writes its token's projects, broker-token mark and original project-check time with its own registration time as the credential's, so a changed project-check time alone needs no full registration;
   a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
   A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision;
   only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision.
@@ -552,7 +554,8 @@ A token sees no private project unless it names it, whatever its project scope.
 
 - **Publishes**: `POST /v1/messages/publish` refuses a subject of such a project, a role lane in either form among them, with `403 topic_not_in_project`, and nothing is stored or delivered.
 
-- **Topics**: `POST /v1/interests/subscribe` refuses a topic of such a project, a failed-delivery report of one (`notifications.envoy.exceptions.<subject>`), and a wildcard that reaches either (`notifications.dispatch.issue.>`), with `403 topic_not_in_project` naming each refused topic, so the client drops exactly those and registers the rest.
+- **Topics**: `POST /v1/interests/subscribe` refuses an explicit topic of such a project and a failed-delivery report of one (`notifications.envoy.exceptions.<subject>`), with `403 topic_not_in_project` naming each refused topic, so the client drops exactly those and registers the rest.
+  Wildcards such as `notifications.dispatch.issue.>` stay accepted, also while the private list is unknown, and each frame is judged at delivery.
   The listener's kept, resume and takeover lanes, the sessions' lists (`notifications.envoy.list.`), and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
   The topics the session's stored row already holds are held to the same rule at each registration, a registration refused `403` for its topics included: each one refused is removed from the row and from the session's consumer, and a stored registration's `warnings` name it.
   A refused registration decides what to remove on the row as the interest bucket's leader holds it, and reconciles the session's consumer filter and known-session record with the row each time, a row already clean included; a removal, a filter repair or a record write that fails - for the filter, a session lock that was not free or an update the server refused or the listener's grant denied among them - answers `503 registration_repair_failed` with `Retry-After: 1` in place of the `403`, naming no cause, which the listener logs, and the client's next registration repairs it, while the unsubscribe route keeps leaving such a filter failure to the session's next heartbeat.
@@ -561,7 +564,8 @@ A token sees no private project unless it names it, whatever its project scope.
   A missing row from the refusal's leader read is judged before either repair: consumer delivery records its hold, alert signals and full-registration request, while non-consumer delivery records no consumer hold. The entry that establishes the session is not gone supplies that delivery mode, including when the listener's cache misses and the leader supplies the entry.
   A confirmed hold skips both the filter repair and the known-session topic write, including when the filter repair itself first confirms the loss, by its own read or by its read after its filter write; it ends a strict repair before an earlier lost connection can trigger a retry, so a stale direct get cannot override that hold. The strict repair records consumer hold signals only when the entry its own judgement read is on consumer delivery; a bare entry still ends the repair held and is narrowed.
   If the first row read succeeds but the row is lost before the record stage, that stage judges the missing row even when the listener's session cache misses. It returns the judged entry's delivery mode to the refusal, which records a consumer hold once, skips the record and narrows the entry; other record writers keep their cache-miss behavior.
-  An entry a service credential wrote names no project to narrow, and its session is relayed every frame as before, and an entry left with none of its projects reads as one whose scope nothing recorded, hidden as a private project's and given back its private frames until a registration, or a role claim that lands with a broker token, records a scope, never shown as a token of no project's is.
+  An entry a caller without a broker token wrote names no private project and gets no private frame.
+  A narrowed broker entry left with none of its projects reads as one whose scope nothing recorded, hidden as a private project's and given back its private frames until a registration or landed broker claim records a scope.
   The narrowing ends before the refusal answers, and the refusal's line names it (`narrowed_projects`); it is fenced to the credential it read, so a registration admitted meanwhile, or a role claim's credential naming other projects recorded meanwhile, keeps its own token's projects, while one naming the same projects is narrowed with them; it changes nothing the session's state or its relay's owner reads, and a narrowing that fails answers the same `503 registration_repair_failed`.
   A refusal over a stored row narrows no entry: the consumer's filter no longer matches the refused topics, and the entry's projects wait for the session's next admitted registration.
   A registration, refused for its topics or not, also releases each claim the session holds of a role of such a project, one taken before the project became private among them, and a stored registration names it in `warnings`.
@@ -569,7 +573,8 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
   A live session is judged by its entry; a stopped one by one registration's scope, its gone entry's where that entry was written after its known-session record last was or the two agree, and otherwise by both, the session being hidden where either hides it.
   `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read, and so, on an edge listener, is a session of a project that it does not serve or whose known-session record names no project.
-  A successor read that fails keeps the answer the failure maps to - `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise; where the failure is of a successor's own records and the read is held to a scope (the edge, or a broker token the private rule may hide a session from), its text names only the session asked about, and the listener logs the cause; a service credential's read names the cause as it is.
+  A successor read that fails keeps the answer the failure maps to: `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise.
+  Where the edge or private rule holds the read to a scope, its text names only the session asked about, and the listener logs the cause.
   `GET /v1/registry/{session_id}`, in either view and with `include=stopped`, answers it word for word as a session no listener has heard of, and `GET /v1/interests/{session_id}` as a session the registry holds no row for.
   So is a session that neither an entry nor a known-session record places, while the rule may hide anything from the caller: its `404` tells no `last_seen`.
   `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/legion/agents/roles/{role_token}` and `GET /v1/legion/agents?issue={key}` leave out each agent whose issue, or else whose role token's claim, works for such a project, answering a single agent as one the registry does not hold, and name no answering flag of such a role.
@@ -584,11 +589,20 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
   The refusal costs the sender's limit what the same send to such a session costs: one message, and nothing where the target is a task subagent's address.
   A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
-  While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
+  While the rule may hide anything, a target whose Legion agent registry entry cannot be read is the `503` with `Retry-After: 1` before any hand-off, store or wake.
+  This includes a registry not open, a failed read and a read refused by the listener's NATS grant; the listener logs the cause.
   The send reads the target's own entry and no other agent's, and judges the caller before it reads whether the agent's project answers; an entry that does not decode is hidden as for a read.
 
-- **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
-  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
+- **Frames**: a session with a fresh known scope that does not name a private project gets none of its frames.
+  The relay acknowledges them undelivered and counts them in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`.
+  This holds for a registration without a broker token, a topic stored before the project became private, a wildcard, and a role claimed then (`cmd/listener/private_frames.go`).
+  The relay reads the session registry's replicated entry, which every registration and landed broker role claim writes, whichever replica took the request.
+  A registration refused for a private topic may narrow that entry's projects.
+  For mail alone, a broker entry with no original project check or one at least nine minutes old has unknown scope and gives private frames back without acknowledging them.
+  Cipher supplies the oldest original Dispatch asking time among the effective projects; cached answers, registrations, preliminary role refreshes and renewals do not start a new age.
+  An empty effective list gets a current check time and drops private frames, so public mail continues.
+  An aged scope keeps its messages until fresh registration; beyond 1,024 pending messages, later public mail waits too until registration recovers or the entry expires.
+  Lists, sends and role checks use the recorded scope without applying that mail age.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
   Both rules read one scope of a copy (`cmd/listener/copy_scope.go`): its session from the subject it is stored on, and its projects from the subject it was first read on, the stored subject or the `Envoy-Origin-Subject` of a listener's forward or keep where the listener trusts it; the private rule names no project of the session's own agent subject, and does name that of its own Dispatch form and of a trusted origin, so a successor's or a role holder's copy keeps its origin's rule.
@@ -621,10 +635,13 @@ A token sees no private project unless it names it, whatever its project scope.
   A registration whose known-session record write fails stands only where the record the bucket's leader holds names its principal and its projects; otherwise it is the retryable `503`.
 
 A public project, a role or a topic of no project, a GitHub topic and the token's own projects are served; a decision about a project the token does not name needs a list the listener may act on.
-The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
+The shared bearer, an identity token and open loopback present no broker token and are held to no private project.
+Dispatch's verified principal is exempt for its lists, claims and sends.
+Stopped-session followed wakes use the last recorded projects without the mail age; a message wakes no follower whose scope excludes its private project.
+The listener beside Dispatch raises no followed-topic wake, since shared listeners see the same stopped rows and judge them with the private list.
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key in it for each project that is private or turns private, beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
-The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
+The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again when the stream moved or ten seconds have passed since the last complete listing.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a listener has no absent state: the hub's operator makes the bucket, so a missing or unsynced one leaves no list the listener may act on from its first read.
@@ -632,13 +649,18 @@ After the first synced listing, a missing, unsynced or refused bucket leaves no 
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
-Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
+Without a list it may act on, a request for a project its caller does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer.
+An act for the token's own project or no project, and Dispatch's exempt requests, are served.
 A session or a Legion agent that the listener does not find gets the same `503` on `GET /v1/registry/{session_id}`, `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/sessions/{session_id}/successors`, `GET /v1/interests/{session_id}` and `POST /v1/messages/send`, a task subagent's address included, since a `404` or an empty list would say that no other project has it.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
-The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
+Deploy Cipher and every listener with the effective-project contract before enabling private-project switching.
+An old listener gets the old issued list from a new Cipher because it does not ask for `envoy_projects=current`.
+A new listener waits on private mail from an old or rolled-back Cipher because that answer has no original project-check time.
+The edge listener closes a connection when its next token check changes the effective projects; its accepted outage bound is 25 minutes, and it needs a freshness repair before deployment.
+The [deployment guide](deploy/README.md#private-projects-rollout) gives the rollout states and checks.
 
 Each Dispatch process compares the bucket with its database at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`).
 A key's value is the revision and the state of the switch it stands for, a row of `project_privacy_preparations`, and the switch, not the project's visibility, decides about the key:

@@ -500,6 +500,10 @@ func routes() []apiRoute {
 		// token's session as it is stored now. Mounted only when the broker runs its OAuth
 		// provider. Its declared readsTokensBack power selects the separate introspection bucket,
 		// once per request before verification.
+		// The configured listener account can ask envoy_projects=current in the form for effective
+		// projects, including [], with issued_projects for identity and projects_checked_at in
+		// Unix milliseconds. Only an explicit Dispatch refusal removes a project; an unanswered
+		// project keeps its last verdict and original check time, or has no usable check time.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
 		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
 		// per distinct person. Results preserve every input position, including duplicates,
@@ -508,6 +512,9 @@ func routes() []apiRoute {
 		// body is at most 32 MiB, with invalid input or an excess token refused 400. This spends
 		// the introspection bucket once before verification and runs under the existing 45-second
 		// request deadline.
+		// The configured listener account can ask envoy_projects=current in the URL query for the
+		// scalar route's effective-project answer. Distinct person/project lookups share one second,
+		// preserving kept verdicts and their original check times when Dispatch does not answer.
 		{http.MethodPost, "/v1/oauth/introspect/batch", introspectorAuth(readsTokensBack, (*server).introspectBatch)},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the

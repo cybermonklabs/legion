@@ -722,6 +722,13 @@ func registeringProjects(r *http.Request) []string {
 	return []string{}
 }
 
+func registeringProjectsCheckedAt(r *http.Request) int64 {
+	if caller, ok := brokerCaller(r); ok {
+		return caller.ProjectsCheckedAt
+	}
+	return 0
+}
+
 var edgeRefusedSettings = []string{
 	"ENVOY_API_TOKEN",
 	"ENVOY_DISPATCH_PRINCIPAL",

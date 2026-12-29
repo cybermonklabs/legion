@@ -44,7 +44,7 @@ func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistra
 	if err != nil {
 		t.Fatalf("refresh the session for the claim: %v", err)
 	}
-	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, projects, true); err != nil {
+	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, projects, true, 0); err != nil {
 		t.Fatalf("write the claim's credential: %v", err)
 	}
 	return registration

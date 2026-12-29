@@ -130,6 +130,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			results[i].Answer, results[i].Err = HoldAnswer(results[i].Answer, verdict)
 		}
 	}
+	p.mailProjects(ctx, results)
 	now := p.validityNow()
 	for i := range results {
 		results[i].Answer = withValidity(results[i].Answer, now)
