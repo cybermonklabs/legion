@@ -358,7 +358,8 @@ The host answers each one through `answer`, once:
 | `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
 
-A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through.
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through or the role is lost.
+An error that comes after the answer is logged each time.
 
 A gap cannot be refused, so the type of its `answer` has no `never`.
 One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.

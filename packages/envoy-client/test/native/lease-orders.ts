@@ -99,6 +99,7 @@ export interface LeaseWorld {
   readonly heardHold: boolean;
   readonly passedEpoch: number | undefined;
   readonly lostEpoch: number | undefined;
+  readonly namedEpoch: number | undefined;
   readonly earlierLives: boolean;
   readonly mode: "release" | "hand_back";
   readonly isRefused: boolean;
@@ -130,6 +131,7 @@ function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
     heardHold: false,
     passedEpoch: undefined,
     lostEpoch: undefined,
+    namedEpoch: undefined,
     earlierLives: false,
     mode: "release",
     isRefused: false,
@@ -150,7 +152,7 @@ function changed(world: LeaseWorld, change: LeaseChange): LeaseWorld {
   const mail = change.mail === "hold" ? (epoch ?? 0) : heldMail;
   let next: LeaseWorld = { ...world, lease: change.lease, mail };
   const { standing, leaving } = change.lease;
-  const isYetToRead = mail === undefined && (standing !== "held" || leaving !== undefined);
+  const isYetToRead = standing !== "held" || leaving !== undefined;
   if (mail !== epoch && !isYetToRead) {
     next = failed(next, epoch === undefined ? "mail outlives its hold" : "a hold reads no mail");
   }
@@ -281,6 +283,10 @@ function sentCall(library: LeaseLibrary, before: LeaseWorld, call: LeaseCall): L
     if (mayHaveWon && Number(call.epoch) === world.lostEpoch) {
       world = failed(world, "a lost epoch is released past a claim that can have won another");
     }
+    const held = ours(world.hold)?.epoch;
+    if (held !== undefined && held === world.namedEpoch && held !== Number(call.epoch)) {
+      world = failed(world, "a release goes for another epoch than a read has named");
+    }
     if (Number(call.epoch) === world.passedEpoch) {
       world = failed(world, "a release goes for an epoch that another holder has ended");
     }
@@ -363,6 +369,7 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
       heardHold: next.heardHold || isMine,
       isRefused: next.isRefused || read.result === "not_allowed",
       lostEpoch: read.result === "no_lease" ? numberOf(lease.epoch) : next.lostEpoch,
+      namedEpoch: isMine ? Number(read.holder_epoch) : undefined,
     };
     const after = changed(known, library.readAnswered(lease, read, now, least));
     const holder = read.result === "lease" ? read.holder?.session : undefined;
@@ -456,7 +463,12 @@ function leaseEvent(
       const left = library.giveUp(lease, mode);
       const isLost = lease.epoch !== undefined && numberOf(lease.epoch) === before.lostEpoch;
       const isRight = left.leaving === undefined || left.standing === (isLost ? "lost" : "held");
-      const heard = isRight ? before : failed(before, "the receipts before a release go astray");
+      const isHeld = ours(hold)?.handedBack === false && hold?.epoch === before.namedEpoch;
+      const isForgotten = isHeld && library.isGone(left);
+      const astray = isRight ? before : failed(before, "the receipts before a release go astray");
+      const heard = isForgotten
+        ? failed(astray, "a role that a read has named is forgotten")
+        : astray;
       return run(library, {
         ...heard,
         mode,

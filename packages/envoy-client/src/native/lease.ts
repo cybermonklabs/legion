@@ -141,7 +141,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   };
 }
 
-export function mayClaim({ host, isRefused }: Lease): boolean {
+function mayClaim({ host, isRefused }: Lease): boolean {
   return host.kind === "wish" && !(isRefused && host.state === "answered");
 }
 
@@ -332,7 +332,7 @@ export function readAnswered(
     return change({ ...lease, epoch, standing: "held" }, undefined, "hold");
   }
   if (!mayClaim(lease)) return change({ ...lease, stray: epoch });
-  return change(renewed);
+  return change({ ...renewed, epoch, standing: "kept" }, undefined, "hold");
 }
 
 function granted(host: Lease["host"]): Lease["host"] {
@@ -355,10 +355,9 @@ export function kept(lease: Lease, now: number): LeaseChange | undefined {
   const epoch = lease.stray ?? (lease.leaving === undefined ? undefined : lease.epoch);
   if (epoch === undefined || host.kind === "none" || lease.isRefused) return undefined;
   if (unansweredOf(lease, epoch) > 0) return undefined;
-  const wish = host.kind === "wish" ? host : undefined;
-  const isOwn = wish?.force?.seen === epoch;
+  const isOwn = host.force?.seen === epoch;
   return change({
-    ...(wish !== undefined && isOwn ? withWish(lease, wish.state) : lease),
+    ...(isOwn ? withWish(lease, host.state) : lease),
     epoch,
     over: undefined,
     standing: lease.standing === "lost" ? "lost" : "kept",

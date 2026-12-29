@@ -170,13 +170,7 @@ export class RoleMail {
     this.#questions.clear();
     this.#cancelBeat?.();
     this.#up = false;
-    this.#heartbeat = {
-      ...this.#heartbeat,
-      up: false,
-      ending: "done",
-      open: undefined,
-      presences: [],
-    };
+    this.#heartbeat = { ...this.#heartbeat, ending: "done" };
     this.#dropBeats();
     this.#options.wire.close();
   }

@@ -127,7 +127,7 @@ A lint rule in `biome.json` refuses them the usual globals and imports that woul
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
-  Each presence that has no answer yet can still be written after it, so the end goes once more after the last of them.
+  A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
 
