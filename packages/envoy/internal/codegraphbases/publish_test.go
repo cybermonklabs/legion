@@ -1,6 +1,7 @@
 package codegraphbases
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"google.golang.org/api/googleapi"
 )
 
@@ -37,6 +39,66 @@ func objectTestSealed(t *testing.T) (string, Entry) {
 
 func objectTestEngine() Engine {
 	return Engine{Hash: objectTestEngineHash, Release: "v1.0.0", Settings: map[string]string{}}
+}
+
+func TestPublishAndDownloadPreserveEngineOwnedResolutionInputs(t *testing.T) {
+	want := readObjectGolden(t, "manifest")
+	var manifest map[string]any
+	if err := json.Unmarshal(want, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	inputs, ok := manifest["resolutionInputs"].([]any)
+	if !ok || len(inputs) == 0 {
+		t.Fatal("fixture must contain resolver inputs")
+	}
+
+	schemaBytes, err := os.ReadFile(filepath.Join("testdata", "manifest.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document any
+	if err := json.Unmarshal(schemaBytes, &document); err != nil {
+		t.Fatal(err)
+	}
+	const location = "https://example.test/manifest.schema.json"
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource(location, document); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(manifest); err != nil {
+		t.Fatalf("manifest schema rejected the resolver inputs: %v", err)
+	}
+	manifest["resolutionInputs"] = []any{"not an object"}
+	if err := schema.Validate(manifest); err == nil {
+		t.Fatal("manifest schema accepted a non-object resolver input")
+	}
+	manifest["resolutionInputs"] = []any{map[string]any{}}
+	if err := schema.Validate(manifest); err != nil {
+		t.Fatalf("manifest schema imposed fields on an engine-owned resolver input: %v", err)
+	}
+
+	_, store := newObjectTestStore(t)
+	sealed, entry := objectTestSealed(t)
+	engine := objectTestEngine()
+	result, published, err := store.PublishGeneration(t.Context(), objectTestBucket, objectTestRepo, engine, entry, sealed)
+	if err != nil || result != "ok" {
+		t.Fatalf("PublishGeneration = %q, %v", result, err)
+	}
+	staging := t.TempDir()
+	if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, engine.Hash, published, staging); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(staging, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("published and downloaded manifest changed bytes:\n got %q\nwant %q", got, want)
+	}
 }
 
 func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *testing.T) {

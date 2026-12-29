@@ -24,13 +24,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["kind", "input", "detail", "answer"],
-        "properties": {
-          "kind": {"type": "string"},
-          "input": {"type": "string"},
-          "detail": {},
-          "answer": {"type": "string"}
-        }
+        "description": "Resolver input record defined by the engine."
       }
     },
     "files": {

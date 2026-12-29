@@ -6,6 +6,8 @@
   "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "engine": {"cli": "1.0.0", "extraction": 9, "schema": 8, "search": 1, "resolutionInputs": 3, "overlay": 2, "ambiguousNameCeiling": 64, "parseTimeoutMs": 1000, "valueReferences": true},
   "extractionInputs": [["src/main.go", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]],
-  "resolutionInputs": [],
+  "resolutionInputs": [
+    {"kind": "exists", "input": "vendor/example.ts", "detail": "", "answer": "false"}
+  ],
   "files": [{"path": "src/main.go", "size": 30, "contentHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "blob": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "language": "go"}]
 }
