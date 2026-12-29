@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
 // Store holds the lists and the looks in the login's database, in the tables of Schema. Looks is whether
@@ -26,13 +27,16 @@ type Store struct {
 	Looks  bool
 }
 
-// List is what a session's token may see: the token's project_scope claim as it stands, never its
-// OAuth scopes, the keys of its projects, and the person or service behind it (sessionpath.HolderOf).
-// The order of Projects and a key named twice say nothing, and nil is the empty list.
+// List carries a token's project scope in Access, its retained Projects and its person or service
+// in Identity (sessionpath.HolderOf). Verified Omitted keys compare the original request alone.
+// Member belongs to effective authority, not requested equality. Order and repeated keys do not
+// distinguish lists.
 type List struct {
 	Access   string
 	Projects []string
 	Identity string
+	Omitted  []string
+	Member   rights.Member
 }
 
 // Of is the list of a token that is introspected as answer.
@@ -70,22 +74,30 @@ func (l List) projects() []string {
 	return slices.Compact(keys)
 }
 
-const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`
+func (l List) requested() []string {
+	return (rights.Subject{Granted: l.Projects, Omitted: l.Omitted}).Requested()
+}
+
+const requestedProjects = `(case when held.requested_stamp = held.stamp then held.requested_projects else held.projects end)`
+const effectiveMember = `(case when held.requested_stamp = held.stamp then held.member else '' end)`
+const sameRequest = `(held.access = excluded.access and ` + requestedProjects + ` = excluded.requested_projects and held.identity = excluded.identity)`
+const same = `(` + sameRequest + ` and held.projects = excluded.projects and ` + effectiveMember + ` = excluded.member)`
 
 func (s Store) holdStatement() string {
-	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at)
-		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
+	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at, requested_projects, member, requested_stamp)
+		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval, $7, $8, gen_random_uuid())
 		on conflict (session) do update set
 			id = case when ` + same + ` then held.id else excluded.id end,
 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
-			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
-		where ` + same + ` or held.ends_at <= clock_timestamp()
+			ends_at = case when ` + sameRequest + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end,
+			requested_projects = excluded.requested_projects, member = excluded.member, requested_stamp = excluded.requested_stamp
+		where ` + sameRequest + ` or held.ends_at <= clock_timestamp()
 			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
 		returning id`
 }
 
 func (s Store) differsStatement() string {
-	return `select held.projects <> $2, held.access <> $3, held.identity <> $4 from ` + s.table() + ` as held
+	return `select ` + requestedProjects + ` <> $2, held.access <> $3, held.identity <> $4 from ` + s.table() + ` as held
 		where held.session = $1 and held.ends_at > clock_timestamp()`
 }
 
@@ -100,12 +112,11 @@ func (s Store) PrepareHold(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// Hold stores l as the session's list for lasts and the reserve, and answers its id. The same list
-// keeps its id and the later end. While another list is held, Hold stores no list, answers the parts
-// that differ and asks for a Look, or leaves the open one as it is. A finished Look lets one other list
-// in, where no login took the held one after its find: the stamp that both compare is read from the row
-// that this statement has locked. Hold answers an id, or the parts, or an error, and never none of them:
-// where the other list goes between the two statements it starts again, until ctx ends.
+// Hold stores l for lasts and the reserve. The same request keeps the greatest reservation end,
+// with a fresh id for changed retained projects or membership. Unchanged effective authority keeps
+// its id. Another request waits for expiry or a finished Look whose stamp is still current under
+// the row lock. Hold returns an id, differing parts or an error; a disappearing refusal is retried
+// until ctx ends.
 func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Duration) (id string, differs []string, err error) {
 	for {
 		id, err := s.store(ctx, session, l, lasts)
@@ -121,7 +132,12 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+	projects := l.projects()
+	requested := projects
+	if len(l.Omitted) != 0 {
+		requested = l.requested()
+	}
+	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, projects, l.Identity, lasts+reserve, requested, l.Member).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -146,7 +162,7 @@ func (s Store) refuse(ctx context.Context, session string, l List) ([]string, er
 
 func (s Store) differs(ctx context.Context, statement, session string, l List) ([]string, error) {
 	var projects, access, identity bool
-	err := s.Pool.QueryRow(ctx, statement, session, l.projects(), l.Access, l.Identity).Scan(&projects, &access, &identity)
+	err := s.Pool.QueryRow(ctx, statement, session, l.requested(), l.Access, l.Identity).Scan(&projects, &access, &identity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
