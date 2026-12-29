@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A test whose stop or restore gives up on its wait, or fails a check, now fails by itself with
+  its own message, and the other tests of its binary still run and report. Sixteen test helpers,
+  among them the stop of the CI intake rig in `internal/dispatch/delivery`, ran that work inside
+  `sync.OnceFunc`, `sync.OnceValue` or `sync.OnceValues`. A failure there calls `t.FailNow`, and
+  those wrappers turn its `runtime.Goexit` into a panic with a nil argument, which ended the whole
+  test binary and lost the result of every later test. They now run it once through
+  `sync.Once.Do`, which lets the goroutine end as `FailNow` means and returns at once on a later
+  call.
+time: 2026-12-28T01:12:35Z
+custom:
+  Issue: INFRA-8087
