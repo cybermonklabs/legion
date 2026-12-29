@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -226,7 +227,9 @@ func fileState(t *testing.T, w *callerWorld, mount callerMount, built callerBuil
 }
 
 // injected writes content that no build of this one's schema reads into a document's room, waits until the
-// document's settlement has passed it over, and closes the room.
+// document's settlement has passed it over, and closes the room. It then stores the whole document as each
+// of its updates: an update alone places its content beside items of the recorder's room, and a side's
+// document, which that side's own room wrote, holds none of them.
 func injected(inject func(documents docs.API, ctx context.Context, document string) error) func(t *testing.T, w *callerWorld, document string) {
 	return func(t *testing.T, w *callerWorld, document string) {
 		t.Helper()
@@ -236,6 +239,11 @@ func injected(inject func(documents docs.API, ctx context.Context, document stri
 		awaitQuietDatabase(t, w.database, false)
 		seedExec(t, w.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
 		w.set(t, sidebyside.State{Evicted: document})
+		whole, err := docs.NewPgVersioned(w.database).Load(t.Context(), document)
+		if err != nil {
+			t.Fatalf("read the stored document %s: %v", document, err)
+		}
+		seedExec(t, w.database, "the spoiled document stored whole", `update doc_updates set update = $2 where artifact_id = $1`, document, whole.Update)
 	}
 }
 
@@ -276,6 +284,44 @@ func spoiledDocumentState(spoil func(t *testing.T, w *callerWorld, document stri
 			for _, kept := range held {
 				seedExec(t, w.database, "an update of "+document.ID+" given back", `update doc_updates set update = $3 where artifact_id = $1 and version = $2 and update <> $3`,
 					document.ID, kept.Version, kept.Update)
+			}
+		}
+	}
+}
+
+// A side replays the recorder's rows over a document that the side's own room wrote, so each of them must
+// hold by itself what spoils the document.
+func TestEachStoredUpdateOfASpoiledDocumentSpoilsItAlone(t *testing.T) {
+	t.Parallel()
+	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	for want, spoil := range map[string]func(*testing.T, *callerWorld, string){
+		"test_newer_block": injected(docs.API.InjectUnknownElementForTest),
+		"callout":          injected(docs.API.InjectSchemaInvalidForTest),
+	} {
+		document := w.tour.document(t)
+		awaitSettled(t, w.database, document)
+		spoil(t, w, document)
+		rows, err := w.database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1 order by version`, document)
+		if err != nil {
+			t.Fatalf("list the updates of %s: %v", document, err)
+		}
+		updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil || len(updates) == 0 {
+			t.Fatalf("read the updates of %s: %d of them, %v", document, len(updates), err)
+		}
+		for k, update := range updates {
+			alone := crdt.New()
+			if err := crdt.ApplyUpdateV1(alone, update, nil); err != nil {
+				t.Fatalf("decode update %d of %s: %v", k+1, document, err)
+			}
+			var held []string
+			for _, child := range alone.GetXmlFragment("prosemirror").Children() {
+				if element, ok := child.(*crdt.YXmlElement); ok {
+					held = append(held, element.NodeName)
+				}
+			}
+			if !slices.Contains(held, want) {
+				t.Errorf("update %d of %d of the spoiled document alone holds %q, want %q among them", k+1, len(updates), held, want)
 			}
 		}
 	}

@@ -57,7 +57,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		{at: []string{"POST /issues/{key}/artifacts", "POST /projects/{key}/artifacts", "POST /agents/{session_id}/artifacts"},
 			ready: guardedUpload, read: uploadTokenRead, later: uploadedSince},
 	},
-	"precondition.blocks": {{at: guardedEdits, ready: guardedDocument, read: blockTokensRead, later: editedSince}},
+	"precondition.blocks": {{at: guardedEdits, ready: guardedPassage, read: blockTokensRead, later: editedSince}},
 	"delete_count": {
 		{at: guardedEdits, ready: deletedOnce(guardedDocument), read: deleteCountRead, later: deletedSince},
 		{at: []string{"POST /issues/{key}/artifacts", "POST /projects/{key}/artifacts"}, ready: deletedOnce(guardedUpload), read: deleteCountRead, later: deletedSince},
@@ -281,6 +281,17 @@ func guardedDocument(t *testing.T, g *guarding) {
 		map[string]string{"name": "guarded-" + uuid.NewString()[:8] + ".md", "content": guardedText}))
 	awaitSettled(t, g.w.database, document.ID)
 	g.built, g.record = named, document.ID
+}
+
+// guardedPassage makes the write one beside the document's passage: the server takes the tokens of blocks
+// only with an operation that names a block. The words it names the passage by stay through editedSince, so
+// that only the token refuses the stale write.
+func guardedPassage(t *testing.T, g *guarding) {
+	t.Helper()
+	guardedDocument(t, g)
+	g.changes(t, func(valid sidebyside.Template) sidebyside.Template {
+		return valid.WithMembers(map[string]any{"ops": []map[string]string{{"op": "insert", "after": "Its one passage", "markdown": "A line beside the passage."}}})
+	})
 }
 
 type guardedUploadAnswer struct {
