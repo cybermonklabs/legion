@@ -100,6 +100,31 @@ func TestAReadBehindTheHeadLoadsNothingWhole(t *testing.T) {
 	}
 }
 
+func TestAReadShowsAHistoryPrunedAndAppendedToAgainAtTheRoomsOwnVersion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "pruned")
+	writer, history := NewPgVersioned(database), newProofHistory(t, 601)
+	kept, pruned := history.write("Kept.\n"), history.write("Pruned.\n")
+	appendUpdates(t, writer, artifactID, kept, pruned)
+	reader := newBehindReader(t, database)
+	reader.open(t, artifactID)
+	if err := writer.PruneAfter(context.Background(), artifactID, 1, nil); err != nil {
+		t.Fatalf("prune the newest version: %v", err)
+	}
+	appendUpdates(t, writer, artifactID, newProofHistory(t, 602, kept).write("Appended.\n"))
+	if roomBehind(t, reader.Service, artifactID) {
+		t.Fatal("the stored head is not the room's own version, so the head alone shows the change")
+	}
+	text, token, _, err := reader.TextWithTokenAndBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	if storedToken := tokenOfStored(t, database, artifactID); text != "Appended.\n" || token != storedToken {
+		t.Fatalf("the read = %q (token %s), want the stored document %q (token %s)", text, token, "Appended.\n", storedToken)
+	}
+}
+
 func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	histories := map[string][]storedRow{}

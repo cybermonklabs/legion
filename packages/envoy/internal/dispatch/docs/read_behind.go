@@ -34,13 +34,13 @@ const rowsBehindStatement = catchUpBounds + `,
 		from guards join doc_updates stored on stored.artifact_id = (select $1::uuid) and stored.version = guards.version
 		where guards.version <= (select $2::bigint)
 	)
-	select bounds.low, bounds.high, wanted.version, wanted.update, guards.markers
+	select bounds.low, bounds.high, wanted.version, wanted.update, guards.markers, bounds.generation
 	from bounds
 	left join wanted on wanted.version <= bounds.high and ((select $2::bigint) = 0 or bounds.low <= (select $2::bigint))
 	left join guards on guards.version = wanted.version
 	order by wanted.version`
 
-func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (low, high int64, rows []storedRow, err error) {
+func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (bounds storedBounds, rows []storedRow, err error) {
 	return queryCatchUp(ctx, q, rowsBehindStatement, room, from, func(row *storedRow) any { return &row.markers })
 }
 
@@ -78,14 +78,14 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	low, high, rows, err := readBehind(ctx, checks, room, from)
+	bounds, rows, err := readBehind(ctx, checks, room, from)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, false, ctxErr
 		}
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if storedHistoryReplaced(from, low, high) {
+	if storedHistoryReplaced(roomStand{through: from, generation: cursor.historyGeneration()}, bounds) {
 		return nil, true, nil
 	}
 	if s.beforeRowsBehindDecode != nil {
@@ -94,8 +94,9 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	doc, err := copyWithRows(live, rows)
 	// The room can take a version, or drop a refused edit, up to the moment it is copied, so its
 	// cursor is judged after the copy. A room that held nothing when the rows were fetched can by
-	// then hold text of a history that a rebuild replaced.
-	if err != nil || cursor.droppedRefusal() || (from == 0 && cursor.countsBelow(low)) {
+	// then hold text of a history that a rebuild replaced, and the generation does not tell where a
+	// server of the release before it made the rebuild.
+	if err != nil || cursor.droppedRefusal() || (from == 0 && cursor.countsBelow(bounds.low)) {
 		return nil, true, nil
 	}
 	tree, err = treeOf(doc)

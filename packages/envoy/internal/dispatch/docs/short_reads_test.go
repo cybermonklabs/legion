@@ -377,12 +377,12 @@ func TestAJoinedReadNeverShowsARowThatRolledBack(t *testing.T) {
 	}
 	joined, ledger := pair.reader.Join(ctx, tx)
 	defer ledger.Discard()
-	seen, _, err := currentHeadAndDeletes(ctx, tx, pair.artifactID)
+	seen, _, err := currentHistoryHead(ctx, tx, pair.artifactID)
 	if err != nil {
 		t.Fatalf("read the head in the transaction: %v", err)
 	}
-	if committed := storedHead(t, pair.database, pair.artifactID); seen <= committed {
-		t.Fatalf("the transaction sees head %d and the committed head is %d, so the transaction leaves no room behind", seen, committed)
+	if committed := storedHead(t, pair.database, pair.artifactID); seen.head <= committed {
+		t.Fatalf("the transaction sees head %d and the committed head is %d, so the transaction leaves no room behind", seen.head, committed)
 	}
 	text, _, err := pair.reader.TextWithBlocks(joined, pair.artifactID)
 	if err != nil || strings.Contains(text, rolledBack) || !strings.Contains(text, "brown fox") {
