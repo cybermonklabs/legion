@@ -518,6 +518,7 @@ func (r *lateCompletionLive) implementerCompletes() {
 	call := r.implementerCall
 	if r.twoTreeInputs == nil {
 		r.deliverTheEntrysWork(implementer)
+		r.turnReaches(implementer, call, 35*time.Second)
 	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
 	if r.twoTreeInputs == nil {

@@ -180,7 +180,6 @@ func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session
 	locator, err := r.rt.Resume(context.Background(), nil, runtime.SpawnSpec{
 		Claim: token, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
 		Generation: 1, BootToken: boot, Backend: backend, Repository: repo, DefaultBranch: "main",
-		Model:             stepModelsClaudeSetModel,
 		ResumeSessionFile: file, ResumeSessionID: session,
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
 	})
@@ -302,6 +301,22 @@ func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
 	task := lateRepeatTask(lateImplementerEntry)
 	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
 		indentOutput(r.legionClaims("deliver", "--claim", string(token), "--task", task)))
+}
+
+func (r *lateCompletionLive) turnReaches(token claim.Token, call *paneCall, bound time.Duration) {
+	t := r.t
+	t.Helper()
+	select {
+	case <-call.reached:
+		return
+	case <-time.After(bound):
+		request := r.panes[token].lastRequest()
+		if len(request) > 1500 {
+			request = request[:1500]
+		}
+		t.Fatalf("the turn of %s did not reach the stand-in's armed call %q in %s: the claim stands %s; its last model request was %s",
+			token, call.marker, bound, r.retainedClaimStanding(token), request)
+	}
 }
 
 func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLaunch {
