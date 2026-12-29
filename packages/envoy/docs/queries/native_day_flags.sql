@@ -12,6 +12,9 @@
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
+-- The read knows a native session only by its head in KV_envoy_context_records. Where a native
+-- delivery without such heads runs, or ran in the 72 hours before a day, no row shows it, and the
+-- day must not be measured.
 
 SET TimeZone = 'UTC';
 

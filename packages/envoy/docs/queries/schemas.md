@@ -125,6 +125,8 @@ The JSON file names the request subject, the unchanged request body and the conn
 The connection uses the existing `natsgrant.JSRead()` grant and `natsgrant.JSReadInbox`, with no additional permission.
 The filter matches `h.<session>.<context>`, including its retained KV deletion marker, but not `h.sync`.
 A KV key listing cannot replace stream information: it omits deleted keys.
+The read knows a native session only by its head in `KV_envoy_context_records`.
+Where a native delivery without such heads runs, or ran in the 72 hours before a day, no row shows it, and the day must not be measured.
 
 ### Account choice
 
