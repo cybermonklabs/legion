@@ -953,13 +953,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -1104,13 +1102,11 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
+	read, reader, err := s.readIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, wantsDisplayTrees(r), resultsView{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

@@ -272,7 +272,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, false, resultsView{})
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)

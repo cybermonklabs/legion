@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -33,7 +35,6 @@ var treeIssueBranchCount = `with recursive ancestors as (
 )
 select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + visibleTreeIssue("c") + `)`
 
-// Page candidates before computing their subtree rollups or looking up their links or blockers.
 var treeIssueChildrenStatement = issueChildrenSelect(
 	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+visibleTreeIssue("c")+` order by c.key limit 20) page`,
 	`subtree s join issues i on i.parent_key=s.key and `+visibleTreeIssue("i"),
@@ -57,9 +58,6 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	if branch == "" {
 		branch = key
 	}
-	viewer, _ := viewerFrom(ctx)
-	project := access.VisibilityArgument(viewer)
-	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || !c.matchesBranch(branch) || c.SourceArtifact != "" {
@@ -72,6 +70,17 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	defer tx.Rollback(ctx)
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (displaymodel.IssueTreeRead, error) {
+		return s.issueChildPage(r.WithContext(ctx), tx, key, branch, after, asked, who)
+	})
+	return answer, err
+}
+
+func (s *server) issueChildPage(r *http.Request, tx pgx.Tx, key, branch, after string, asked treeQuery, who model.Actor) (displaymodel.IssueTreeRead, error) {
+	ctx := r.Context()
+	viewer, _ := viewerFrom(ctx)
+	project := access.VisibilityArgument(viewer)
+	reader := refs.VisibilityArg(who)
 	var admitted bool
 	var total int
 	if err := tx.QueryRow(ctx, treeIssueBranchCount, branch, reader, project, key, after).Scan(&admitted, &total); err != nil {
@@ -94,8 +103,6 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		ids = append(ids, child.Key)
 		blockers = append(blockers, child.Needs...)
 	}
-	// A child waits on the targets of its selected plan's stored qualified needs as on its
-	// blocked_by targets, and the reader sees each target as it sees a blocker.
 	planNeeds, err := workflowstore.QualifiedNeedsOf(ctx, tx, ids)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, fmt.Errorf("read the plan needs of an issue's children: %w", err)

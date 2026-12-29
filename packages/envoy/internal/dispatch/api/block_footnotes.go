@@ -47,12 +47,12 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 
-func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {
+func boundedBlockTreeUnder(ctx context.Context, mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {
 	if source.piece {
 		markdown = pmdoc.PieceMarkdown(markdown)
 	}
 	if len(source.labels) == 0 {
-		return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+		return boundedIssueTreeText(ctx, markdown, mode, allowance)
 	}
 	parsed := pmdoc.ReadForDisplay(pmdoc.WithStandInDefinitions(markdown, source.labels), mode)
 	kept := len(parsed.Children) - len(source.labels)
@@ -69,7 +69,7 @@ func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeS
 			return parsed.DisplayJSONBounded(allowance)
 		}
 	}
-	return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+	return boundedIssueTreeText(ctx, markdown, mode, allowance)
 }
 
 func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage, bool) {
