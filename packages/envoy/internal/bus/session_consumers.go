@@ -1593,6 +1593,13 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
 	first := none
 	for _, subject := range SessionOwnSubjects(sessionID) {
+		info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
+		if err != nil {
+			return 0, fmt.Errorf("read %s: %w", subject, err)
+		}
+		if *info.Total == 0 {
+			continue
+		}
 		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)
