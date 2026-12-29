@@ -273,6 +273,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyDispatchEndpointsGo } from "./gen-go-envoy-dispatch-endpoints";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
@@ -2345,6 +2346,11 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
     rendered: renderLegionWakeReportGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/dispatch_endpoints_generated.go"),
+    rendered: renderEnvoyDispatchEndpointsGo(),
     language: "go",
   },
   {

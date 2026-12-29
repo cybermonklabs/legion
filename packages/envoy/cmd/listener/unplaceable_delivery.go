@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -146,11 +148,32 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			return
 		}
 	}
+	verdict := framePasses()
+	if cfg.privateProjects != nil {
+		verdict = cfg.privateProjects.handOffVerdict(message.scope(sessionID))
+	}
+	if verdict.action == frameGiveBack && !cfg.lastTry(message) {
+		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
+		sendAgentMessageBack(cfg, message, item, sessionID)
+		return
+	}
+	if verdict.action != framePass {
+		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+		return
+	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
 	if offered {
 		return
 	}
 	reportNoRecordWake(cfg, message, item, sessionID, read)
+}
+
+func (message deliveryMessage) scope(reader string) copyScope {
+	var header nats.Header
+	if message.msg != nil {
+		header = message.msg.Header
+	}
+	return copyScopeOf(reader, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)
 }
 
 func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead) {
