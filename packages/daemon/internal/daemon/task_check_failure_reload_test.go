@@ -380,8 +380,6 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	}
 }
 
-// seedReloadRoot records the issue in the daemon and lets it read the issue's events. The daemon uses no workflow
-// before it has read each event that it missed up to the workflow's revision.
 func seedReloadRoot(r *busRig, issue string) {
 	root := r.rootAt(issue, phase.Implementing)
 	r.seedRoot(root)
@@ -391,11 +389,11 @@ func seedReloadRoot(r *busRig, issue string) {
 func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed bool) map[string]any {
 	project := r.cfg.Project
 	r.board.mu.Lock()
-	last := r.board.lastSeq(issue)
+	revision := r.board.lastSeq(issue)
 	r.board.mu.Unlock()
-	revision, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
+	cursor, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
 	if failed {
-		revision, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
+		cursor, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
 	}
 	if c.elsewhere {
 		head = reloadFailureOtherHead
@@ -407,7 +405,7 @@ func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed 
 		definition := map[string]any{"id": id, "block_id": key, "role": role, "needs": []string{}, "attests": []string{}, "merges": role == "merger"}
 		definitions = append(definitions, definition)
 		slot := map[string]any{"id": id, "key": key, "role": role, "serves": nil, "merge_occurrence": nil, "child": nil,
-			"readiness_revision": revision, "ready": false, "launch_ready": false, "cancelled": false}
+			"readiness_revision": cursor, "ready": false, "launch_ready": false, "cancelled": false}
 		if role == c.running {
 			attempt := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
 			slot["attempt"] = attempt
@@ -432,15 +430,15 @@ func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed 
 		if i > 0 && c.alsoPassed && failed {
 			st, re, ca = "yes", "pass", "job_recorded"
 		}
-		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
-			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": revision}}})
+		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": cursor, "current": !c.elsewhere,
+			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": cursor}}})
 		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
 			"state": "open", "base": "main", "protected": false})
 	}
 	return map[string]any{
-		"issue": issue, "project": project, "revision": last, "repository": liveRepo, "open": true,
+		"issue": issue, "project": project, "revision": revision, "repository": liveRepo, "open": true,
 		"status": "in_progress", "labeled": true,
-		"approval":  map[string]any{"required": false, "approved": true, "revision": revision, "cited": []any{}},
+		"approval":  map[string]any{"required": false, "approved": true, "revision": cursor, "cited": []any{}},
 		"admission": map[string]any{"eligible": true, "rank": nil, "blocked_by": []any{}},
 		"parent":    nil, "children": []any{}, "asks": []any{},
 		"plan":  map[string]any{"id": reloadFailurePlan, "issue": issue, "source": "default", "generation": 1, "tasks": definitions},
