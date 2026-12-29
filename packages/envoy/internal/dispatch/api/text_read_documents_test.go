@@ -122,9 +122,9 @@ func TestEachTextReadNamesItsDocumentKeptAnswersAndValidators(t *testing.T) {
 // TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec checks that changing the
 // visibility of reserved documents and changing it back, both between two reads and inside a kept
 // read, leaves no answer or 304 naming a document its reader may no longer see; that the live
-// feed's frame of a new comment names no document at all; and that on an issue whose spec is
-// reserved for its author, the decisions reads name that spec to its author and null to bob, and
-// link a decision to a block of that spec for its author alone.
+// feed's frame of a new comment names no document at all; that on an issue whose spec is
+// reserved for its author, the decisions reads name that spec to its author and null to bob; and
+// that they link a decision to a reserved block for that block's author alone.
 func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
