@@ -428,6 +428,26 @@ class BunTimeoutTest(TestCase):
             '{}("scope", () => {{\n  test("s", () => {{}});\n}});\n'
         )
         untouched = {"u.test.ts": renamed, "old.test.ts": source("60_000", row("two"))}
+        header = 'import {describe, setDefaultTimeout, test} from "bun:test";\nsetDefaultTimeout(60_000);\n'
+        hidden = {
+            "e": ('if (globalThis.off) {} else { test("e", () => {}); }\n', 'if (globalThis.off) { test("e", () => {}); }\n'),
+            "o": ('false && test("o", () => {});\n', 'true && test("o", () => {});\n'),
+            "t": ('try { throw 0; test("t", () => {}); } finally {}\n', 'try {} finally { test("t", () => {}); }\n'),
+            "i": ('import {off as enabled} from "./flags";\nif (enabled) { test("i", () => {}); }\n',
+                  'import {on as enabled} from "./flags";\nif (enabled) { test("i", () => {}); }\n'),
+            "r": ('describe("d", () => {\n  if (globalThis.off) return;\n  test("r", () => {});\n});\n',
+                  'describe("d", () => {\n  test("r", () => {});\n});\n'),
+            "v": ('let run = test;\nrun("v", () => {});\n', 'let run = test;\nrun("v", () => {});\n'),
+            "x": ('const cases = [] as number[];\ntest.each(cases)("x %s", () => {});\n',
+                  'const cases = [1, 2];\ntest.each(cases)("x %s", () => {});\n'),
+            "s": ('const xs = [] as number[];\ntest.each([...xs])("s %s", () => {});\n',
+                  'const xs = [1, 2];\ntest.each([...xs])("s %s", () => {});\n'),
+        }
+        resets = {
+            "h": ("60_000", 'reset();\ntest("h", () => {});\nfunction reset() { setDefaultTimeout(5_000); }\n'),
+            "q": ("50_000", 'if (globalThis.q) setDefaultTimeout(5_000);\ntest("q", () => {});\n'),
+            "n": ("40_000", 'describe("n", () => {\n  setDefaultTimeout(5_000);\n});\ntest("n", () => {});\n'),
+        }
         scenarios = [
             ("a true move, each new file with its own default and hook", old, split, {}, []),
             ("an added declaration with a changed value", old, {
@@ -483,21 +503,50 @@ class BunTimeoutTest(TestCase):
             ]),
             ("a row held by an untouched file and a deleted file moves", untouched,
              {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two"))}, {}, []),
+            ("a table of literal cases moves", {"y.test.ts": header + 'test.each([1, 2] as const)("y %s", () => {});\n'},
+             {"y2.test.ts": header + 'test.each([1, 2] as const)("y %s", () => {});\n'}, {}, []),
             ("the same copy with a 61 s limit", untouched,
              {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two", ", 61_000"))}, {}, None),
+            ("a row under a branch, an operator, a try, a rebound condition, a return, a let alias or a table it cannot count",
+             {f"{name}.test.ts": header + base for name, (base, _) in hidden.items()},
+             {f"{name}2.test.ts": header + head for name, (_, head) in hidden.items()}, {}, [
+                *(rose(f"{name}2.test.ts", 2, "default", default, 5000, 60000) for name in hidden),
+                rose("e2.test.ts", 3, "row", '["e",1]', 5000, 60000),
+                rose("o2.test.ts", 3, "row", '["o",1]', 5000, 60000),
+                rose("t2.test.ts", 3, "row", '["t",1]', 5000, 60000),
+                rose("i2.test.ts", 4, "row", '["i",1]', 5000, 60000),
+                rose("r2.test.ts", 4, "row", '["d","r",1]', 5000, 60000),
+                rose("v2.test.ts", 4, "row", '["v",1]', 5000, 60000),
+                rose("x2.test.ts", 4, "row", '["x %s","each",1]', 5000, 60000),
+                rose("s2.test.ts", 4, "row", '["s %s","each",1]', 5000, 60000),
+            ]),
+            ("a reset of the default in a function, under an if or in a describe, removed in the move", {
+                f"{name}.test.ts": f'import {{describe, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout({limit});\n{body}'
+                for name, (limit, body) in resets.items()
+            }, {
+                f"{name}2.test.ts": f'import {{setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout({limit});\ntest("{name}", () => {{}});\n'
+                for name, (limit, _) in resets.items()
+            }, {}, [
+                rose("h2.test.ts", 3, "row", '["h",1]', 5000, 60000),
+                rose("q2.test.ts", 3, "row", '["q",1]', 5000, 50000),
+                rose("n2.test.ts", 3, "row", '["n",1]', 5000, 40000),
+            ]),
         ]
         parsed = {}
+        scanner_calls = []
 
         def shared_parse(inputs, compiler):
             missing = list(dict.fromkeys(tuple(value) for value in inputs.values() if tuple(value) not in parsed))
             if missing:
+                scanner_calls.append(len(missing))
                 answers = parse_sources({str(i): list(value) for i, value in enumerate(missing)}, compiler)
                 parsed.update((value, answers[str(i)]) for i, value in enumerate(missing))
             return {key: copy.deepcopy(parsed[tuple(value)]) for key, value in inputs.items()}
 
         shared_parse({
-            f"{name}:{file}": [f"test/{file}", text]
-            for name, base, head, _, _ in scenarios for file, text in {**base, **head}.items()
+            f"{name}:{side}:{file}": [f"test/{file}", text]
+            for name, base, head, _, _ in scenarios
+            for side, files in (("base", base), ("head", head)) for file, text in files.items()
         }, compiler)
         commit = [
             "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -559,6 +608,8 @@ class BunTimeoutTest(TestCase):
                     self.assertNotIn(one, "\n".join(results[name]))
         with self.subTest(case="the same copy with a 61 s limit"):
             self.assertIn(rose("n.test.ts", 4, "row", two, 5000, 61000), results["the same copy with a 61 s limit"])
+        with self.subTest(case="the scanner runs once"):
+            self.assertEqual(len(scanner_calls), 1, scanner_calls)
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
