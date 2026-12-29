@@ -38,22 +38,42 @@ for dir in "${uses[@]}"; do
 done
 
 declare -A found=()
-declare -A count=()
+in_work=0 checked=0 unchecked=0 testdata=0
 for path in "$@"; do
   [[ $path == go.mod || $path == */go.mod ]] || continue
   if [[ /$path == */testdata/* ]]; then
-    count[testdata]=$((${count[testdata]:-0} + 1))
+    testdata=$((testdata + 1))
     continue
   fi
   dir=.
   [[ $path == go.mod ]] || dir=${path%/go.mod}
   found[$dir]=1
-  if [[ -z ${place[$dir]:-} ]]; then
-    printf '%s: a module outside go.work that neither //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy nor the unchecked list names\n' "$path" >&2
+  listed=${place[$dir]:-}
+  if [[ $listed == go.work ]]; then
+    in_work=$((in_work + 1))
+    continue
+  fi
+  local_replaces=$(go mod edit -json "$path" | jq '[.Replace // [] | .[] | select(.New.Version == null)] | length')
+  if ((local_replaces > 0)); then
+    class=checked
+    why="its go.mod replaces $local_replaces module(s) with a local directory, so it belongs in _TIDY_MODULES_OUTSIDE_WORK (bazel/go/BUILD.bazel), which //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy"
+  else
+    class=unchecked
+    why="its go.mod replaces no module with a local directory, so it belongs in the --unchecked arguments of //bazel/go:check_go_modules_listed"
+  fi
+  if [[ -z $listed ]]; then
+    printf '%s: a module outside go.work that no list names; %s\n' "$path" "$why" >&2
     status=1
     continue
   fi
-  count[${place[$dir]}]=$((${count[${place[$dir]}]:-0} + 1))
+  if [[ $listed != "$class" ]]; then
+    printf '%s: listed as %s; %s\n' "$path" "$listed" "$why" >&2
+    status=1
+  fi
+  case $listed in
+    checked) checked=$((checked + 1)) ;;
+    unchecked) unchecked=$((unchecked + 1)) ;;
+  esac
 done
 if ((${#found[@]} == 0)); then
   echo 'check-go-modules-listed: no go.mod outside a testdata directory was found, so nothing was compared' >&2
@@ -66,5 +86,5 @@ for dir in "${!place[@]}"; do
   fi
 done
 printf 'go.mod files: %d in go.work, %d checked, %d unchecked, %d under testdata\n' \
-  "${count[go.work]:-0}" "${count[checked]:-0}" "${count[unchecked]:-0}" "${count[testdata]:-0}"
+  "$in_work" "$checked" "$unchecked" "$testdata"
 exit "$status"

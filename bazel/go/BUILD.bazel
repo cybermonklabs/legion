@@ -294,7 +294,7 @@ tool_harness_test(
     ],
     data = [
         ":go_mod_files",
-        "//:go_work",
+        "//:go.work",
     ],
     tags = ["block-network"],
     tools = [
