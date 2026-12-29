@@ -543,14 +543,14 @@ func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
 }
 
 type v1Reader struct {
-	base   *dispatchProcess
-	added  v1Added
+	base  *dispatchProcess
+	added v1Added
 
 	// baseIsHead says that a control runs a build of the head on both sides.
 	baseIsHead bool
-	client *http.Client
-	login  string
-	agents atomic.Int64
+	client     *http.Client
+	login      string
+	agents     atomic.Int64
 }
 
 func newV1Reader(t *testing.T, login string) *v1Reader {
@@ -1081,6 +1081,16 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	writeV1Priority(t, database, v1EmptyPriority)
 	writeV1Priority(t, database, v1ClosedPriority, v1ClosedLeaf(t, database))
 	writeV1RosterNeeds(t, database, corpus.PinnedBy)
+	var cancelled string
+	if err := database.Pool.QueryRow(ctx, `
+		update events e set payload = e.payload || '{"close": {"disposition": "cancelled"}}'::jsonb
+		where e.id = (
+			select c.id from issues i join events c on c.issue_key = i.key and c.type = 'issue.closed' and c.seq <= i.last_seq
+			where i.project_key = $1 and i.status = 'done' order by i.key, c.seq desc limit 1)
+		returning e.issue_key`, corpus.LargestProject).Scan(&cancelled); err != nil {
+		t.Fatalf("cancel one close: %v", err)
+	}
+	t.Logf("ZA the close of %s is cancelled", cancelled)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
