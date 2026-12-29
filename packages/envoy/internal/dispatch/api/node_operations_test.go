@@ -271,19 +271,11 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		"fields": map[string]string{"when": "after_merge"},
 	}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 
-	var firstRank, secondRank string
-	for _, node := range []struct {
-		address string
-		rank    *string
-	}{{first.Address, &firstRank}, {second.Address, &secondRank}} {
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select to_id from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2 order by seq desc limit 1
-		`, node.address[len(node.address)-36:], graphstore.AttributeRank).Scan(node.rank); err != nil {
-			t.Fatalf("read the rank of %s: %v", node.address, err)
+	for _, node := range []nodeOperationAnswer{first, second} {
+		if ranks := countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2`,
+			node.Address[len(node.Address)-36:], graphstore.AttributeRank); ranks != 0 {
+			t.Fatalf("the requirement %s, written with no after, holds %d ranks, want none: it stands by its time", node.Address, ranks)
 		}
-	}
-	if firstRank >= secondRank {
-		t.Fatalf("the second requirement under one source ranks %q, not after the first's %q", secondRank, firstRank)
 	}
 }
 
