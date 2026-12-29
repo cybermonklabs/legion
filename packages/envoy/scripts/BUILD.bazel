@@ -226,17 +226,36 @@ exports_files(
     ],
 )
 
+_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+
 # Each mutant of airlock-mutants.sh checked against the unpatched tree with patch --dry-run, with
 # no test run (--apply-only), so a change that leaves a mutant that no longer applies fails here
-# and names it. Whether each mutant is still caught needs a full run, by hand (README.md).
-tool_harness_test(
+# and names it. Whether each mutant is still caught needs a full run, by hand (README.md). Each
+# part checks every fourth mutant (--part): as one test, the 906 mutants took 55.2 s of the 60 s
+# small-test limit on a CI runner.
+# keep
+[
+    tool_harness_test(
+        name = "airlock_mutants_apply_part_%d_test" % part,
+        size = "small",
+        src = "airlock-mutants.sh",
+        args = [
+            "--apply-only",
+            "--part=%d/%d" % (part, _AIRLOCK_MUTANTS_APPLY_PARTS),
+        ],
+        data = ["//packages/envoy:tree"],
+        tags = ["block-network"],
+        tools = ["patch"],
+    )
+    for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+]
+
+test_suite(
     name = "airlock_mutants_apply_test",
-    size = "small",
-    src = "airlock-mutants.sh",
-    args = ["--apply-only"],
-    data = ["//packages/envoy:tree"],
-    tags = ["block-network"],
-    tools = ["patch"],
+    tests = [
+        ":airlock_mutants_apply_part_%d_test" % part
+        for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+    ],
 )
 
 # keep

@@ -35,7 +35,7 @@ CALLOUTD_ROOT=""
 
 usage() {
 	cat <<'EOF'
-usage: airlock-mutants.sh [--skip-database-mutants] [--apply-only] [<name>...]
+usage: airlock-mutants.sh [--skip-database-mutants] [--apply-only [--part=<i>/<n>]] [<name>...]
 
 Applies each mutant of internal/cipher/proxyrules/testdata/mutants, of
 internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
@@ -87,13 +87,14 @@ ENVOY_TEST_BINARIES manifest.
                             BROKER_TEST_DATABASE_URL names no database: each is reported
                             SKIPPED and listed at the end, and they alone do not make the run
                             exit 3
-  --apply-only              only check that each mutant applies to the unpatched tree, with the
-                            patch of a full run and --dry-run (git apply --check without patch),
-                            and run no test, build or model: a mutant that does not apply prints
-                            FAIL:, one that does prints APPLIES:. The header checks still run; a
-                            requests-* or nats-session-path-* mutant needs no database here, and
-                            the run needs no go, lake, timeout, diff or flock. CI runs this as
-                            //packages/envoy/scripts:airlock_mutants_apply_test
+  --apply-only              only check that each mutant applies to the unpatched tree, with GNU
+                            patch --dry-run, and run no test, build or model: a mutant that does
+                            not apply prints FAIL:, one that does prints APPLIES:. The header
+                            checks still run; a requests-* or nats-session-path-* mutant needs no
+                            database here, and the run needs no go, lake, timeout, diff or flock.
+                            CI runs this as //packages/envoy/scripts:airlock_mutants_apply_test
+  --part=<i>/<n>            with --apply-only, check only every n-th mutant from the i-th
+                            (1 <= i <= n), and print `part <i> of <n>: <k> of the <all> mutants`
   <name>                    a patch's file name, with or without the .patch suffix (for example
                             go-carries-value or proxy-connect-carried); with no name, every
                             mutant of the four directories and every nats-*.patch
@@ -105,12 +106,14 @@ else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT or AIRLOCK_MUTANT_BASELINE_TIMEOUT it does not take, a
 nats-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
 both patch and git, timeout for the proxy, policy, requests and NATS mutants, diff and flock for
-the NATS mutants, lake for the model mutants; with --apply-only, only both patch and git).
+the NATS mutants, lake for the model mutants; with --apply-only, only GNU patch), or a --part it
+does not take.
 EOF
 }
 
 SKIP_DATABASE_MUTANTS=false
 APPLY_ONLY=false
+PART=""
 names=()
 for arg in "$@"; do
 	case "$arg" in
@@ -120,6 +123,7 @@ for arg in "$@"; do
 		;;
 	--skip-database-mutants) SKIP_DATABASE_MUTANTS=true ;;
 	--apply-only) APPLY_ONLY=true ;;
+	--part=*) PART="${arg#--part=}" ;;
 	-*)
 		echo "airlock-mutants: unexpected option $arg" >&2
 		usage >&2
@@ -128,6 +132,16 @@ for arg in "$@"; do
 	*) names+=("$arg") ;;
 	esac
 done
+
+if [[ -n "$PART" ]]; then
+	if [[ "$APPLY_ONLY" != true ]] || [[ ! "$PART" =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ ]] ||
+		((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+		echo "airlock-mutants: --part=$PART needs --apply-only and the form <i>/<n> with 1 <= i <= n" >&2
+		exit 2
+	fi
+	PART_INDEX=${BASH_REMATCH[1]}
+	PART_COUNT=${BASH_REMATCH[2]}
+fi
 
 if [[ "$APPLY_ONLY" != true ]] && ! command -v go >/dev/null 2>&1; then
 	echo "airlock-mutants: go is not on PATH" >&2
@@ -232,22 +246,24 @@ failed_hunks() {
 	echo "$text"
 }
 
-nats_mutant_files() {
+# Sets PATCH_FILE to the patch of mutant $1; for a nats-* name, to each NATS package's patch of that
+# name, one a line, so none or two read as such. It runs in this shell, not in a $(...) subshell,
+# so naming a mutant starts no process.
+locate_mutant() {
 	local dir
-	for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
-		if [[ -f "$ENVOY_DIR/$dir/testdata/mutants/$1.patch" ]]; then
-			echo "$ENVOY_DIR/$dir/testdata/mutants/$1.patch"
-		fi
-	done
-}
-
-mutant_file() {
+	PATCH_FILE=""
 	case "$1" in
-	proxy-*) echo "$PROXY_MUTANT_DIR/$1.patch" ;;
-	policy-*) echo "$POLICY_MUTANT_DIR/$1.patch" ;;
-	requests-*) echo "$REQUESTS_MUTANT_DIR/$1.patch" ;;
-	nats-*) nats_mutant_files "$1" ;;
-	*) echo "$MUTANT_DIR/$1.patch" ;;
+	proxy-*) PATCH_FILE="$PROXY_MUTANT_DIR/$1.patch" ;;
+	policy-*) PATCH_FILE="$POLICY_MUTANT_DIR/$1.patch" ;;
+	requests-*) PATCH_FILE="$REQUESTS_MUTANT_DIR/$1.patch" ;;
+	nats-*)
+		for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
+			if [[ -f "$ENVOY_DIR/$dir/testdata/mutants/$1.patch" ]]; then
+				PATCH_FILE+="${PATCH_FILE:+$'\n'}$ENVOY_DIR/$dir/testdata/mutants/$1.patch"
+			fi
+		done
+		;;
+	*) PATCH_FILE="$MUTANT_DIR/$1.patch" ;;
 	esac
 }
 
@@ -255,7 +271,8 @@ mutants=()
 if [[ ${#names[@]} -gt 0 ]]; then
 	for name in "${names[@]}"; do
 		name="${name%.patch}"
-		patch_file="$(mutant_file "$name")"
+		locate_mutant "$name"
+		patch_file="$PATCH_FILE"
 		if [[ -z "$patch_file" ]] || [[ "$patch_file" != *$'\n'* && ! -f "$patch_file" ]]; then
 			echo "airlock-mutants: no mutant named $name in $MUTANT_DIR, $PROXY_MUTANT_DIR, $POLICY_MUTANT_DIR, $REQUESTS_MUTANT_DIR or the testdata/mutants of ${NATS_MUTANT_PACKAGES[*]}" >&2
 			exit 2
@@ -265,16 +282,32 @@ if [[ ${#names[@]} -gt 0 ]]; then
 else
 	for patch_file in "$MUTANT_DIR"/*.patch "$PROXY_MUTANT_DIR"/proxy-*.patch "$POLICY_MUTANT_DIR"/policy-*.patch "$REQUESTS_MUTANT_DIR"/requests-*.patch; do
 		if [[ -e "$patch_file" ]]; then
-			mutants+=("$(basename "$patch_file" .patch)")
+			name="${patch_file##*/}"
+			mutants+=("${name%.patch}")
 		fi
 	done
 	for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
 		for patch_file in "$ENVOY_DIR/$dir/testdata/mutants"/nats-*.patch; do
 			if [[ -e "$patch_file" ]]; then
-				mutants+=("$(basename "$patch_file" .patch)")
+				name="${patch_file##*/}"
+				mutants+=("${name%.patch}")
 			fi
 		done
 	done
+fi
+
+# --part=<i>/<n> keeps every n-th mutant from the i-th, so each of CI's n tests stays within the
+# small-test limit as mutants are added. A part left with no mutant exits 3, as any run in which no
+# mutant ran does.
+if [[ -n "$PART" ]]; then
+	part=()
+	for index in "${!mutants[@]}"; do
+		if ((index % PART_COUNT + 1 == PART_INDEX)); then
+			part+=("${mutants[index]}")
+		fi
+	done
+	echo "part $PART_INDEX of $PART_COUNT: ${#part[@]} of the ${#mutants[@]} mutants"
+	mutants=("${part[@]+"${part[@]}"}")
 fi
 
 nats_plan() {
@@ -362,7 +395,8 @@ for name in "${mutants[@]}"; do
 	nats-*)
 		needs_timeout=true
 		needs_trees=true
-		patch_file="$(mutant_file "$name")"
+		locate_mutant "$name"
+		patch_file="$PATCH_FILE"
 		if [[ "$patch_file" == *$'\n'* ]]; then
 			echo "airlock-mutants: two patches are named $name: $(tr '\n' ' ' <<<"$patch_file")" >&2
 			exit 2
@@ -760,7 +794,8 @@ skipped=()
 for name in "${mutants[@]}"; do
 	started=$SECONDS
 	copy="$WORK_DIR/$name"
-	patch_file="$(mutant_file "$name")"
+	locate_mutant "$name"
+	patch_file="$PATCH_FILE"
 	log="$WORK_DIR/$name.log"
 	if [[ "$name" == nats-* && "$APPLY_ONLY" != true ]]; then
 		if ! leave_out_database_mutant "$name"; then

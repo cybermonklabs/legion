@@ -1442,8 +1442,8 @@ this repository.
 
 `--apply-only` runs no test, build or model. It checks each mutant against the unpatched tree with
 the GNU `patch` of a full run and `--dry-run`, which reads the tree, writes nothing and names each
-file it checks, and prints `APPLIES: <name>`, or `FAIL: <name>` with the reason, for a patch that
-does not apply the dry run's own words for the file and hunk that failed. One shared copy, patched
+file it checks. It prints `APPLIES: <name>`, or, for a patch that does not apply, `FAIL: <name>`
+with the dry run's own words for the file and hunk that failed. One shared copy, patched
 and reversed for each mutant, would not do: `patch` can reverse a hunk at another place than it
 applied it, both with exit 0, and the next mutant would then meet a changed tree. A dry run reads
 each section of a patch against the unpatched file, where a full run reads the file an earlier
@@ -1453,13 +1453,17 @@ source of a rename or copy, a file a full run's copy does not hold: one outside 
 or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant does either. The
 header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
 run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
-mutant fails, 2 without `patch`, 3 when it found no mutant, else 0.
-CI runs it as `//packages/envoy/scripts:airlock_mutants_apply_test`, a small test whose inputs are
-every file of `packages/envoy`. A pull request's own `ci` check runs it when the pull request
-changes a file of `packages/envoy/scripts`. The merge bot's `ci` run of a group selects the tests
-its change affects, so it runs this one when the group changes any file of `packages/envoy`, and a
-group that leaves a mutant that no longer applies fails there, naming the mutant. It does not show
-that a mutant is still caught: only a full run shows that.
+mutant fails, 2 without `patch` or for a `--part` it does not take, 3 when it found no mutant,
+else 0. `--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th and prints `part <i> of
+<n>: <k> of the <all> mutants`; a part left with no mutant exits 3. CI runs it as the test suite
+`//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
+`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, as one test took 55.2 s
+of the 60 s small-test limit on a CI runner, and the repository allows no new test more than one
+shard. Their inputs are every file of `packages/envoy`. A pull request's own `ci` check runs them
+when the pull request changes a file of `packages/envoy/scripts`. The merge bot's `ci` run of a
+group selects the tests its change affects, so it runs them when the group changes any file of
+`packages/envoy`, and a group that leaves a mutant that no longer applies fails there, naming the
+mutant. They do not show that a mutant is still caught: only a full run shows that.
 
 ## listener-deploy-probe.sh
 
