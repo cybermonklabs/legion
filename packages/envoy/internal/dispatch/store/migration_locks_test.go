@@ -220,8 +220,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
-<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
-=======
 		"20261225163000_request_roles":    {},
 		"20261225163001_viewer_functions": {},
 		"20261225163002_graph_edges_security_invoker": {
@@ -241,17 +239,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194953_issue_search_function":              {},
 		"20261227193000_priority_members_lock_shared_grant": {},
 		"20261228185300_rank_revision_readers":              {},
->>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
-<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
-=======
 		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
 		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
 		"20261229063508_delivery_rank_trigger_owners":                   {},
->>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -406,10 +400,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
-=======
 		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
->>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
@@ -433,13 +424,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-<<<<<<< ef198d9b976522e05bad1eccb9e8002b303764f4
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
-=======
 				isolatedIssueRowSecurity := name == issueRowSecurityMigration &&
 					m.Checksum == issueRowSecurityChecksum && rel == "issues"
 				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !isolatedIssueRowSecurity && !slices.Contains(lockForms, name) {
->>>>>>> 80fe9cd79f753dd8901e6c3f312110e0c6548a6b
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
