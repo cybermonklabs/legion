@@ -706,7 +706,7 @@ Such a search starts no hedge, for the reason the boot refuses the hedge beside 
 The header is no part of the HTTP API's contract, and is removed with the switch.
 
 After a restart of the database every graph is cold until a pass has read it again: the tables that record warm graphs are unlogged, so crash recovery empties them as it empties shared buffers, and after a clean restart their epoch no longer matches.
-Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots would fill within about 2 s at 2 searches a second.
+Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
 With the database's `track_io_timing` off, the prewarm's read seconds stay at 0.
