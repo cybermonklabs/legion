@@ -65,6 +65,8 @@ test.each([
   ["primary", "button"],
   ["secondary", "submit"],
   ["ghost", "button"],
+  ["success-outline", "button"],
+  ["danger-outline", "button"],
 ] as const)("a %s %s button is the markup of Button", (look, type) => {
   const { container } = render(
     <Button type={type} variant={look}>

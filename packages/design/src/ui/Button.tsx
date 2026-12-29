@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook, type StandardButtonVariant } from "./button-look";
+import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -63,7 +63,6 @@ export function PressButton({
     | { readonly square: true; readonly variant?: StandardButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
   ) & { readonly children: ReactNode }) {
-  const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
@@ -78,7 +77,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
