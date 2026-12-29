@@ -291,7 +291,11 @@ if [[ $group == all || $group == query-graph ]]; then
 echo "case: shard inventory does not count as another Go test runner"
 defaults
 extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
-  sh_test - - "$pkg:daemon_test_inner" "\$(rootpath :daemon_test_inner)" 8)"$'\n'
+  sh_test - - "$pkg:daemon_test_inner" '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_wrapped_shards_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' 8)"$'\n'
 run_check shard_inventory
 check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
 status=0
@@ -302,10 +306,36 @@ from go_name_lists import go_tests
 
 graph, package = sys.argv[1:]
 targets = go_tests(graph)
-print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in targets)
+print(*(f"{package}:{name}" in targets for name in (
+    "daemon_test", "daemon_tools_test", "daemon_shards_test", "daemon_wrapped_shards_test",
+)))
 PY
 ) || status=$?
-check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+check "the execution wrappers are present and both shard inventories are excluded" "$(is "$status:$out" '0:True True False False')"
+
+echo "case: holding the shard checker does not exclude a Go test runner"
+extra="$(RULE_SRCS='//bazel/go:wrapper.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_holds_checker_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' -test.skip "$skip")
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" \
+  rule "$pkg:daemon_tools_holds_checker_test" sh_test - - \
+  "$pkg:daemon_tools_test_inner,//bazel/tools:go,//bazel/go:shard-partition-check.sh" -test.run "$tools_run")"$'\n'
+graph "$work/held_checker.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/held_checker.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(targets.get(f"{package}:{name}_holds_checker_test") == targets[f"{package}:{name}_test"]
+        for name in ("daemon", "daemon_tools")))
+PY
+) || status=$?
+check "both runners keep the same Go test when they hold the shard checker" "$(is "$status:$out" '0:True True')"
 
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
 inner='$(rootpath :daemon_test_inner)'
@@ -1103,10 +1133,13 @@ run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
+$(rule //tools/lint:ghost_test "${ghost[@]}")
 "
-run_check rig_alone
+run_check inside
 check "the rig's test without its collector is a target, which fails naming it" \
   "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
+check "a test under //tools is a target, which fails naming it" \
+  "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
 extra=
 
 echo "case: a service test a rig collector holds takes its runner out with it"
@@ -1313,19 +1346,16 @@ extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]3$$/^abort$$')"$'\n'
 run_check disjoint_subtests
 check "different literal subtests cover their listed skips" "$(is "$status:$out" '0:')"
 skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]4$$/^release$$'
-extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]4$$/^release$$')"$'\n'
-run_check disjoint_subtest_versions
-check "one leaf name under two literal parents covers the skip under each" "$(is "$status:$out" '0:')"
 extra=
+run_check disjoint_subtest_versions
+check "one leaf name under two literal parents is two subtests, and a part that runs one leaves the other: exits 1" \
+  "$(is "$status" 1)"
+check "names only the subtest no part runs" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/2.15.4/release,")" '1:true')"
 skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$'
 group1_run="'^TestA\$\$/^2\\.15\\.3\$\$'"
 run_check escaped_dot
 check "a dot written [.] in the skip and \\. in the part's -test.run is one literal name" "$(is "$status:$out" '0:')"
-skip="'^(TestPackOne|TestPackTwo)\$\$|^TestA\$\$/'^a#c\$\$'|^TestA\$\$/'^a#d\$\$"
-group1_run="'^TestA\$\$/'^a#c\$\$"
-extra="$(part daemon_group2_test on "'^TestA\$\$/'^a#d\$\$")"$'\n'
-run_check hash_not_comment
-check "an unquoted # inside a tokenized selector is literal, not a comment" "$(is "$status:$out" '0:')"
 defaults
 skip='^(TestA|TestPackOne|TestPackTwo)$$'
 group1_run='^TestA$$'
@@ -1501,6 +1531,15 @@ check "exits 1" "$(is "$status" 1)"
 check "names the wrapper, its inner and both forms" \
   "$(contains "$out" "^$pkg:daemon_tools_test: its data holds the inner test $pkg:daemon_tools_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
 
+echo "case: a wrapper that holds another package's inner runs that package's tests"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+extra="$(rule //packages/daemon/scripts:daemon_b_test sh_test - - "$pkg:daemon_smoke_test_inner" \
+  "\$(rootpath $pkg:daemon_smoke_test_inner)" -test.run '^(TestB)$$')"$'\n'
+run_check foreign_inner
+check "its run of TestB covers the race wrapper's skip of it" "$(is "$status:$out" '0:')"
+extra=
+
 echo "case: an untimed service wrapper's list is checked under the public label"
 defaults
 service_run='^(TestGone)$$'
@@ -1509,6 +1548,19 @@ check "exits 1" "$(is "$status" 1)"
 check "names the public service target" \
   "$(contains "$out" "^$pkg:daemon_service_test: its -test.run names TestGone, which no _test.go file of $dir")"
 check "does not name its internal run" "$(is "$(contains "$out" "daemon_service_test_run:")" false)"
+
+echo "case: a service test with no deadline, whose runner is an sh_binary, has its skip held to the parts"
+defaults
+extra="$(RULE_TEST="$pkg:daemon_skip_service_test_run" rule "$pkg:daemon_skip_service_test" service_test - - \
+  "$pkg:daemon_skip_service_test_inner" '$(rootpath :daemon_skip_service_test_inner)' -test.skip '^(TestB)$$')
+$(rule "$pkg:daemon_skip_service_test_run" sh_binary - ci-service-inner "$pkg:daemon_skip_service_test_inner")
+$(rule "$pkg:daemon_skip_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.skip '^(TestB)$$')
+"
+run_check service_skip
+check "exits 1" "$(is "$status" 1)"
+check "names only the skipped test no part runs, under the public label" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
+extra=
 
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults
@@ -1541,6 +1593,15 @@ norace_run="'^TestPlainOnly\$\$'"
 service_run="'^TestD\$\$'"
 run_check quoted_plain_and_service
 check "quoted plain go_test and service_test selectors pass" "$(is "$status:$out" '0:')"
+
+echo "case: a # in a selector is part of a subtest's name, quoted in a skip and unquoted in the parts that cover it"
+defaults
+skip="'^(TestPackOne|TestPackTwo)\$\$|^TestA\$\$/^(a#c|a#d)\$\$'"
+group1_run="'^TestA\$\$/'^a#c\$\$"
+extra="$(part daemon_group2_test on "'^TestA\$\$/'^a#d\$\$")"$'\n'
+run_check hash_not_comment
+check "an unquoted # inside a tokenized selector is literal, not a comment" "$(is "$status:$out" '0:')"
+extra=
 
 echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
 telemetry_dir=packages/envoy/internal/dispatch/telemetry
