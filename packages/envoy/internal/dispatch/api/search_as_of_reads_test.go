@@ -345,7 +345,8 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				sent := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?"+query.Encode(), cut)
+				sent := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
+					func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
 				if sent.SQL != want {
 					t.Errorf("GET %s with %s the limit of %d texts of %s, of %v: the search does not compare the kinds %05b whole, and no other", target, name, limit, of.texts, held, whole)
 				}
