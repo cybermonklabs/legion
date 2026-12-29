@@ -778,8 +778,12 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		write(shapeRecordFile, shapeRec)
 		write("verbs.json", []any{})
 		write(shapeRunRecordFile, rec)
+		nth := map[string]int{}
 		for _, item := range strings.Split(argAfter(a, "--prewarm"), ",") {
 			if kind, _, _ := strings.Cut(item, ":"); kind == "restart" || kind == "stop" {
+				if nth[kind]++; nth[kind] > 1 {
+					kind += "-" + strconv.Itoa(nth[kind])
+				}
 				write("prewarm-"+kind+".json", map[string]any{})
 			}
 		}

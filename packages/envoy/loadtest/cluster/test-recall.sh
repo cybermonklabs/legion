@@ -104,6 +104,7 @@ EOF
     printf 'synthetic original %s\n' "$name" >"$source_dir/$name"
     [ "$name" = meaning-recall-check.sh ] || inputs+=(--check-input "$source_dir/$name")
   done
+  head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
   cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
   cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
@@ -383,6 +384,7 @@ EOF
     printf 'synthetic original %s\n' "$name" >"$source_dir/$name"
     inputs+=(--check-input "$source_dir/$name")
   done
+  head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
   cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
   cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
