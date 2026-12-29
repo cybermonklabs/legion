@@ -27,8 +27,9 @@ def unheard() -> str | None:
     """The packages with C code, without Python's own, in words for the user."""
     for name in [name for name in sys.modules.copy() if name not in _looked_at]:
         _looked_at.add(name)
-        module = sys.modules.get(name)
-        file = _names_in(module).get("__file__") if isinstance(module, types.ModuleType) else None
+        module: Any = sys.modules.get(name)
+        is_module = issubclass(type(module), types.ModuleType)  # and does not only say so
+        file = _names_in(module).get("__file__") if is_module else None
         if name.endswith("__mypyc"):  # a part of another package, under a name of its own
             continue
         if isinstance(file, str) and file.endswith(COMPILED) and not _is_of_python(file):
