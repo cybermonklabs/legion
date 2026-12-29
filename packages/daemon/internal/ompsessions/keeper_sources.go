@@ -73,7 +73,7 @@ func ReconcileKeeperSources(session string, saved []byte, pending bool, local Ke
 		return nil, true
 	case whole && len(list) > 0 && bytes.HasPrefix(list, known):
 		known = list
-	case whole && local.Comparison == KeeperTranscriptCovered && bytes.HasPrefix(known, list):
+	case whole && bytes.HasPrefix(known, list):
 	default:
 		known, loss = mergeKeeperSources(known, list), true
 	}
