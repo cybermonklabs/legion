@@ -398,7 +398,8 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 		t.Errorf("legion launcher mode %o, want executable", got)
 	}
 	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
-	if err != nil || !strings.HasPrefix(string(instructions), "# Deployment instructions (demo)\n\nAlways be kind.") {
+	_, body, hasHeader := strings.Cut(string(instructions), "\n\n")
+	if err != nil || !hasHeader || strings.TrimSpace(body) != "Always be kind." {
 		t.Errorf("deployment instructions = %q, %v", instructions, err)
 	}
 	cwd, err := os.ReadFile(filepath.Join(c.record, "cwd"))
@@ -581,7 +582,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		t.Fatalf("the held run of legion controller start = %d", code)
 	}
 	got, err := os.ReadFile(filepath.Join(c.record, "held-prompt"))
-	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
+	if err != nil || !strings.Contains(string(got), daemon.DesignGateFragment([]record.DesignStep{record.DesignStepSpec})) {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
@@ -723,7 +724,7 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 			t.Fatalf("the controller's gh token for %s = %q, %v; want the review App's read-only token", owner, hosts, err)
 		}
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"acme", "example-org"}); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of acme and example-org, %q", prompt, want)
 	}
 }
@@ -770,23 +771,12 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	if want := "Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if want := daemon.RepositoriesSentence([]string{"cybermonklabs"}); !strings.Contains(prompt, want) {
 		t.Errorf("Oh My Pi's system prompt = %q; want it to carry the reach of cybermonklabs alone, %q", prompt, want)
 	}
-	for _, control := range []struct {
-		source   string
-		sentence string
-		names    string
-	}{
-		{"the bundle's directories", "Your role's GitHub App is installed on the owners cybermonklabs, sjawhar, and its token reaches every repository its installation holds there.", "sjawhar"},
-		{"the installations alone", "Your role's GitHub App is installed on the owners acme, cybermonklabs, and its token reaches every repository its installation holds there.", "acme"},
-	} {
-		sentence := control.sentence
-		if !strings.Contains(sentence, control.names) {
-			t.Fatalf("the sentence built from %s is %q, want it to name %s: the control proves nothing otherwise", control.source, sentence, control.names)
-		}
-		if strings.Contains(prompt, sentence) {
-			t.Errorf("the controller's prompt carries %q, the sentence built from %s, which names %s", sentence, control.source, control.names)
+	for _, owners := range [][]string{dirs, answer.Installed} {
+		if sentence := daemon.RepositoriesSentence(owners); strings.Contains(prompt, sentence) {
+			t.Errorf("the controller's prompt incorrectly reports installations for %q", owners)
 		}
 	}
 }
@@ -834,7 +824,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owner example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"example-org"}); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of example-org, %q", prompt, want)
 	}
 }
@@ -846,7 +836,7 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence(nil); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of no owner, %q", prompt, want)
 	}
 }

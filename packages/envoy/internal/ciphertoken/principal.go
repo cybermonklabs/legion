@@ -8,29 +8,12 @@ import (
 
 const (
 	principalPerson    = "person:"
-	principalNamed     = "named:"
 	principalConsented = "consented:"
-	principalService   = "service:"
 	principalIdentity  = "oidc:"
-	principalReadOnly  = "read:"
 )
 
 func (c Caller) Principal() string {
-	var principal string
-	switch {
-	case c.Person == "":
-		principal = principalService + c.Service
-	case c.Consented != nil:
-		principal = oauthwire.ConsentedPrincipal(c.Person, c.SignIn)
-	case c.ProjectScope == ProjectScopePerson:
-		principal = principalPerson + c.Person
-	default:
-		principal = principalNamed + strings.Join(c.Projects, ",") + ":" + c.Person
-	}
-	if c.ReadOnly {
-		return principalReadOnly + principal
-	}
-	return principal
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.Projects, c.ReadOnly)
 }
 
 func IdentityPrincipal(subject string) string {

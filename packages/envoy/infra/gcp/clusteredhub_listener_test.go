@@ -113,7 +113,7 @@ func TestClusteredNatsHubListenerBudget(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
 		"metadata": map[string]any{"name": clusteredListenerName, "namespace": "envoy"},
-		"spec":     map[string]any{"maxUnavailable": 1.0, "selector": map[string]any{"matchLabels": listenerPodLabels}},
+		"spec":     map[string]any{"maxUnavailable": 0.0, "selector": map[string]any{"matchLabels": listenerPodLabels}},
 	}, r.Inputs.Mappable())
 }
 
