@@ -665,11 +665,13 @@ test("rule 13: a lower heartbeat checks the own list number with only unanswered
     whole: false,
     add: ["U"],
   });
-  state = saved(answer(state, { status: "changed", list: list(7, ["remote"]) }));
-  expect(state.base?.list_seq).toBe(7n);
-  expect(state.firstList?.list_seq).toBe(7n);
+  state = saved(answer(state, { status: "no_list" }));
+  expect(nextList(state, 0)).toMatchObject({ base: { list_seq: 10n }, whole: true });
+  state = saved(answer(state, stored(list(8))));
+  expect(state.base?.list_seq).toBe(8n);
+  expect(state.firstList?.list_seq).toBe(8n);
   expect(nextList(state, 0)?.add).toEqual(["U"]);
-  state = saved(answer(state, stored(list(8, ["remote", "U"]))));
+  state = saved(answer(state, stored(list(9, ["U"]))));
   expect(nextList(state, 0)).toBeUndefined();
 });
 
@@ -981,6 +983,40 @@ test("rule 13: a known-base whole answered changed adopts it without adding the 
   });
   state = saved(answer(state, stored(list(21, ["kept", "remote", "U"]))));
   expect(nextList(state, 0)).toBeUndefined();
+});
+
+test.each([
+  { what: "an ordinary call", isWhole: false },
+  { what: "a known-base whole", isWhole: true },
+])("rule 13: a lower list under the same log asks the host anew after $what", ({ isWhole }) => {
+  const known = newFollows({
+    changes: [follow("v", "V")],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
+  });
+  let state = answer(isWhole ? forgotten(known) : known, {
+    status: "changed",
+    list: list(12, ["U"], "l1"),
+  });
+  expect(state.news).toEqual([]);
+  expect(state.whole).toBe("wanted");
+  expect(nextList(state, 0)).toBeUndefined();
+  state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+  expect(nextList(state, 0)).toMatchObject({ base: null, whole: true, add: ["T", "U", "V"] });
+  state = saved(answer(state, stored(list(13, ["T", "U", "V"], "l1"))));
+  expect(state.base).toMatchObject({ log_id: "l1", list_seq: 13n });
+  expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("rule 13: a stored list with a lower number is taken as it is", () => {
+  const known = newFollows({
+    changes: [follow("v", "V")],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T"] },
+  });
+  const state = answer(known, stored(list(12, ["T", "V"], "l1")));
+  expect(state.whole).toBe("none");
+  expect(state.base).toMatchObject({ log_id: "l1", list_seq: 12n });
 });
 
 test("rule 13: an empty known list needs no host whole-list answer", () => {
