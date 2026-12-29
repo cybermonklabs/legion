@@ -16,10 +16,12 @@ body: |-
   No route moves an item between projects, and no searchable kind holds
   a block reserved for its author, so those writes are every write that hides a copy. The owner
   repair queue stays for a re-embed, an undelete and a cleared mark, which hide nothing.
-  Repairs copy one vector at a time in short transactions, releasing the owner's key between
-  batches, and leave unfinished or failed owners queued behind the others.
-  Their wait for older transactions of the Dispatch login leaves out maintenance backends,
-  VACUUM, CREATE INDEX CONCURRENTLY and REINDEX CONCURRENTLY, including their parallel workers. A
+  The repair copies a whole owner in one statement with a five-second limit.
+  An owner with some hundreds of windows to copy beside a built graph can exceed that limit and
+  stay first in the queue, holding up later repairs on every pass.
+  A source with a malformed id can cost another owner's copy.
+  The wait for older transactions of the Dispatch login leaves out VACUUM, concurrent index
+  builds and their parallel workers, and maintenance-named sessions with no transaction id. A
   background sweep (store.SweepStaleMeaningVectorCopies, progress in meaning_vectors_stale_sweep,
   migration 20261222230009) deletes the copies an earlier release left unreadable, in batches of
   whole owners that together hold at least 2,000 copies while owners are left, 10 batches a
