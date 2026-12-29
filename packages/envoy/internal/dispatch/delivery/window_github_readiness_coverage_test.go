@@ -88,6 +88,38 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 	}
 }
 
+func TestGitHubReadinessRepairsAnOwedPendingCandidate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pending := readinessTestPull("MERGEABLE", "base")
+	pending["potentialMergeCommit"] = nil
+	fake.pulls = []map[string]any{pending}
+	primeReadiness(t, r)
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r)["mergeability_pending"]; got != true {
+		t.Fatalf("the fresh pending observation was read again before its retry was due: %v", got)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = jsonb_set(
+		github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes'))
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	listed := fake.listReads
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r)["conflict"]; got != "MERGEABLE" {
+		t.Errorf("the pending candidate is still unread after its retry became due: %v", got)
+	}
+	if fake.listReads != listed {
+		t.Errorf("the pending candidate caused a repository census")
+	}
+}
+
 func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"close", "close_and_open", "merge_to_base", "uncovered_absent_from_confirmation", "count_changes_during_confirmation", "stale_head_retry", "stale_branch_retry", "base_moves_before_retry"} {

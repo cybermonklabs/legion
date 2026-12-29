@@ -78,10 +78,11 @@ func (state *startupState) configureWakes() {
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
-	var windowRefreshWake <-chan struct{}
+	var windowRefreshWake, windowReadinessGapWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
+		windowReadinessGapWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowReadinessBackstopChannel)
 		if runner.allows(jobMergeWindow) {
 			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 		}
@@ -125,6 +126,7 @@ func (state *startupState) configureWakes() {
 		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
+		windowReadinessGap:     windowReadinessGapWake,
 		mergeWindow:            mergeWindowWakes,
 		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,

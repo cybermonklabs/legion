@@ -20,6 +20,10 @@ const windowReadinessLandingMembers = `select (member->>'number')::int as number
 	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
 	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
 
+const windowReadinessPending = `f.github_readiness->>'mergeability_pending' = 'true'
+	and f.github_readiness->>'non_candidate' is distinct from 'true'
+	and f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref`
+
 type windowReadinessRepair struct {
 	number  int
 	landing bool
@@ -50,21 +54,44 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	}()
 	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
 		Pass: func(ctx context.Context) time.Time {
-			var more bool
+			var more, failed bool
+			var next time.Time
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
 				var err error
 				more, err = r.refreshGitHubReadiness(ctx)
 				if err != nil && ctx.Err() == nil {
+					failed = true
 					r.logger.Error("dispatch: merge window readiness repair", "error", err)
+				}
+				next, err = r.nextPendingGitHubReadiness(ctx)
+				if err != nil && ctx.Err() == nil {
+					r.logger.Error("dispatch: read the next pending readiness deadline", "error", err)
+					next = r.clock.Now().Add(windowReadinessRetry)
 				}
 			})
 			if more || !served {
 				return r.clock.Now().Add(windowWakeGap)
 			}
-			return time.Time{}
+			if retry := r.clock.Now().Add(windowReadinessRetry); failed && (next.IsZero() || next.Before(retry)) {
+				return retry
+			}
+			return next
 		},
 	})
 	return ordinary
+}
+
+func (r *WindowReconcile) nextPendingGitHubReadiness(ctx context.Context) (time.Time, error) {
+	var seconds *float64
+	err := r.pool.QueryRow(ctx, `select extract(epoch from
+			min((f.github_readiness->>'read_at')::timestamptz + $2::interval) - clock_timestamp())
+		from pull_request_window_facts f
+		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+		where f.repo = any($1) and `+windowReadinessPending, r.readiness, windowReadinessRetry).Scan(&seconds)
+	if err != nil || seconds == nil {
+		return time.Time{}, err
+	}
+	return r.clock.Now().Add(max(time.Duration(*seconds*float64(time.Second)), windowWakeGap)), nil
 }
 
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
@@ -88,10 +115,12 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			where f.repo = $1 and (
 				f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 				or f.github_readiness_fence->>'retry' = 'true'
+				or (`+windowReadinessPending+` and (f.github_readiness->>'read_at')::timestamptz <= clock_timestamp() - $3::interval)
 				or l.number is not null and h.base_ref = w.default_branch and (
 					f.github_readiness->>'base' is distinct from w.base_sha
 					or f.github_readiness->>'conflict' = 'UNKNOWN'))
-			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1)
+			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`,
+			full, windowRepairReads+1, windowReadinessRetry)
 		if err != nil {
 			errs = append(errs, err)
 			continue

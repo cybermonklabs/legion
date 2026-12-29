@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,7 +154,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	err = r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
 	if err != nil || elapsed >= windowReadinessSweepTimeout ||
-		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
+		max(windowReadinessRetry, elapsed)+elapsed >= 15*time.Minute {
 		t.Errorf("readiness census took %v (attempt bound %v; two healthy sweeps must fit 15 minutes): %v",
 			elapsed, windowReadinessSweepTimeout, err)
 	}
@@ -275,9 +276,7 @@ func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage advances the
-// schedule through incomplete, complete and then incomplete observations.
-func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
+func TestGitHubReadinessBackstopKeepsOnlyCompleteCoverage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const repo = "acme/widgets"
@@ -286,16 +285,18 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r.WithEventFeed(CaughtUpWindowEventFeed())
-	run := startWindowRun(t, r, nil)
-	first := windowTestStart.Add(windowReadinessSweepInterval)
-	run.clock.AwaitArmedAt(t, "first independent sweep", first)
-	waitForSweep := func(at time.Time) *time.Time {
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	waitForSweep := func(n int) *time.Time {
 		t.Helper()
-		run.clock.Set(at)
-		testwait.Until(t, "the scheduled readiness lease completed", func() (any, bool) {
-			served, err := duty.PeriodServed(ctx, r.pool, windowReadinessSweepLease, at, windowReadinessSweepInterval)
-			return err, served && err == nil
+		testwait.Until(t, "the readiness census completed", func() (any, bool) {
+			count := 0
+			for _, record := range loggedRecords(&buffer) {
+				if record["msg"] == "dispatch: merge window readiness census" {
+					count++
+				}
+			}
+			return count, count == n
 		})
 		var coverage *time.Time
 		if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at from merge_window_repositories
@@ -304,25 +305,38 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 		}
 		return coverage
 	}
-	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
-	fake.mu.Unlock()
-	if got := waitForSweep(first); got != nil {
-		t.Fatalf("a sweep with a missing alias stamped coverage at %v", got)
+	wake := make(chan struct{}, 1)
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.runGitHubReadinessSweep(ctx, leases, wake)
+	})
+	if got := waitForSweep(1); got != nil {
+		t.Fatalf("a census with a missing alias stamped coverage at %v", got)
 	}
 	fake.mu.Lock()
 	delete(fake.omitDirect, 7)
 	fake.mu.Unlock()
-	second := first.Add(windowReadinessSweepInterval)
-	covered := waitForSweep(second)
+	retry := windowTestStart.Add(windowReadinessRetry)
+	clock.AwaitArmedAt(t, "the incomplete readiness census retry", retry)
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories
+		set github_readiness_retry_at = clock_timestamp() where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	clock.Set(retry)
+	covered := waitForSweep(2)
 	if covered == nil {
-		t.Fatal("the complete scheduled sweep recorded no coverage")
+		t.Fatal("the complete readiness census recorded no coverage")
 	}
 	fake.mu.Lock()
 	fake.omitDirect[7] = true
 	fake.mu.Unlock()
-	if got := waitForSweep(second.Add(windowReadinessSweepInterval)); got == nil || !got.Equal(*covered) {
-		t.Fatalf("the next incomplete sweep replaced coverage %v with %v", covered, got)
+	if err := recordWindowGap(ctx, r.pool, repo, "new gap during the test"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(2 * windowWakeGap)
+	wake <- struct{}{}
+	if got := waitForSweep(3); got == nil || !got.Equal(*covered) {
+		t.Fatalf("the incomplete census for the gap replaced coverage %v with %v", covered, got)
 	}
 }
 
@@ -391,24 +405,161 @@ func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 		return swept
 	}
 	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
-	first := windowTestStart.Add(windowReadinessSweepInterval)
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
-		go r.runGitHubReadinessSweep(ctx, leases, first)
+		go r.runGitHubReadinessSweep(ctx, leases, nil)
 	})
-	clock.AwaitArmedAt(t, "the first sweep", first)
-	clock.Set(first)
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessSweepLease)
 	if covered() {
 		t.Fatal("a sweep covered the repository while the sibling held its lease")
 	}
 	release()
-	second := first.Add(windowReadinessSweepInterval)
-	clock.AwaitArmedAt(t, "the sweep after the skipped one", second)
-	clock.Set(second)
+	clock.Set(clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0])
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
 	if !covered() {
 		t.Fatal("the sweep that took the free lease did not cover the repository")
 	}
+}
+
+func TestReadinessBackstopSharesFailedCensusRetryAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	first, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := first.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.omitDirect = map[int]bool{7: true}
+	listReads := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.listReads
+	}
+	before := listReads()
+	start := func(r *WindowReconcile, reservation string) *clocktest.Fake {
+		t.Helper()
+		var logs lockedBuffer
+		r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		clock := startReadinessLoop(t, r, reservation, func(ctx context.Context, leases duty.Leases) {
+			go r.runGitHubReadinessSweep(ctx, leases, nil)
+		})
+		awaitLeaseLine(t, &logs, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+		return clock
+	}
+	start(first, "first readiness replica")
+	if got := listReads(); got != before+1 {
+		t.Fatalf("the first replica listed the repository %d times, want 1", got-before)
+	}
+	second := NewWindowReconcile(first.pool, first.github, first.ci, []string{repo}, nil).
+		WithGitHubReadiness([]string{repo}, nil)
+	clock := start(second, "second readiness replica")
+	if got := listReads(); got != before+1 {
+		t.Fatalf("the second replica repeated the failed census before the retry was due: %d listings", got-before)
+	}
+	retry := clock.AwaitArmed(t, "the sibling's recorded retry", 1)[0]
+	if !retry.After(clock.Now().Add(windowReadinessRetry - time.Minute)) {
+		t.Fatalf("the sibling armed the retry too early: %v", retry)
+	}
+	fake.mu.Lock()
+	delete(fake.omitDirect, 7)
+	fake.mu.Unlock()
+	if _, err := first.pool.Exec(ctx, `update merge_window_repositories
+		set github_readiness_retry_at = clock_timestamp() where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	clock.Set(retry)
+	testwait.Until(t, "the sibling to complete the census at its deadline", func() (any, bool) {
+		var covered bool
+		err := first.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
+			from merge_window_repositories where repo = $1`, repo).Scan(&covered)
+		return err, err == nil && covered
+	})
+	if got := listReads(); got != before+2 {
+		t.Fatalf("the replicas made %d listings through one retry, want 2", got-before)
+	}
+}
+
+func TestReadinessBackstopSkipsCoveredRepository(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	listed := fake.listReads
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	hub := &pglisten.Hub{Owner: "readiness-backstop-test", Dial: r.pool.Listener}
+	notifications := hub.Wake(MergeWindowReadinessBackstopChannel)
+	hubDone := make(chan struct{})
+	go func() {
+		defer close(hubDone)
+		hub.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "readiness gap hub shutdown", hubDone)
+	})
+	testwait.Receive(t, "the hub listening for gaps", notifications)
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.runGitHubReadinessSweep(ctx, leases, notifications)
+	})
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+	if fake.listReads != listed {
+		t.Errorf("a repository with no gap was listed %d more times", fake.listReads-listed)
+	}
+	clock.Advance(2 * windowWakeGap)
+	if err := recordWindowGap(ctx, r.pool, "acme/widgets", "readiness evidence may have been lost"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "a census for the committed gap", func() (any, bool) {
+		records := loggedRecords(&buffer)
+		return records, slices.ContainsFunc(records, func(record map[string]any) bool {
+			return record["scope"] == "recorded event gap" && record["outcome"] == "complete"
+		})
+	})
+}
+
+func TestReadinessBackstopKeepsUncoveredDeliveryGap(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	r.WithEventFeed(CaughtUpWindowEventFeed())
+	started := r.clock.Now()
+	coverage := started.Add(-windowGapKeep - 2*24*time.Hour)
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories
+		set github_readiness_complete_at = $2 where repo = $1`, repo, coverage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into merge_window_event_gaps (repo, reason, recorded_at)
+		values ($1, 'already covered', $2), ($1, 'still owed', $3)`,
+		repo, coverage.Add(-24*time.Hour), coverage.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	assertGaps := func(want []string) {
+		t.Helper()
+		rows, err := r.pool.Query(ctx, `select reason from merge_window_event_gaps where repo = $1 order by reason`, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("recorded gaps = %v, want %v: %v", got, want, err)
+		}
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertGaps([]string{"still owed"})
+	if _, err := r.readOwedGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertGaps(nil)
 }
 
 func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {

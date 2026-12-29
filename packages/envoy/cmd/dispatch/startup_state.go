@@ -160,6 +160,7 @@ type startupWakes struct {
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
+	windowReadinessGap                                <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}

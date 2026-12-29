@@ -51,6 +51,7 @@ type WindowReconcile struct {
 	repos               []string
 	every               []string
 	readiness           []string
+	readinessGapWake    <-chan struct{}
 	logger              *slog.Logger
 	attributor          *Attributor
 	broker              *events.Broker
@@ -134,9 +135,10 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 }
 
 // WithGitHubReadiness records GitHub readiness for these repositories without changing
-// which pull requests the evaluator admits.
-func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
+// which pull requests the evaluator admits. A gap wake checks for repositories that need a census.
+func (r *WindowReconcile) WithGitHubReadiness(repos []string, gapWake <-chan struct{}) *WindowReconcile {
 	r.readiness = slices.Clone(repos)
+	r.readinessGapWake = gapWake
 	return r
 }
 
@@ -259,8 +261,9 @@ const (
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
 //     subjects without waiting for the ordinary census and never advances the coverage clock.
-//   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule.
-//     Only a complete sweep advances repository coverage.
+//   - The readiness backstop wakes for initial coverage or a recorded event gap. An empty census
+//     records an attempt, and only a complete census that names a pull request advances coverage.
+//     The backstop uses sweepLeases independently of the named-subject repair.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -276,7 +279,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		if r.events != nil && wake != nil {
 			wake = r.splitReadinessWake(ctx, repairLeases, wake)
 		}
-		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
+		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.readinessGapWake)
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {

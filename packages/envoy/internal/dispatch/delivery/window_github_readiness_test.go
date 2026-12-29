@@ -29,9 +29,18 @@ func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile,
 func newReadinessTestReconcileWithClock(t *testing.T, clock clock.Clock, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, repos...)
-	r.WithGitHubReadiness([]string{"acme/widgets"})
+	r.WithGitHubReadiness([]string{"acme/widgets"}, nil)
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}
 	return r, fake
+}
+
+func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
+	for _, repo := range r.readiness {
+		if err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: repo}, "test census"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func primeReadiness(t *testing.T, r *WindowReconcile) {
@@ -41,6 +50,38 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	}
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGitHubReadinessEmptyCensusLeavesCoverageUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = nil
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	listed := fake.listReads
+	err := r.sweepGitHubReadiness(ctx)
+	if fake.listReads != listed+1 {
+		t.Fatalf("the readiness census made %d open pull listings, want 1", fake.listReads-listed)
+	}
+	var covered bool
+	if queryErr := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null from merge_window_repositories
+		where repo = 'acme/widgets'`).Scan(&covered); queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	if covered {
+		t.Error("the readiness census advanced coverage without enumerating a pull request")
+	}
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
+		t.Errorf("the empty readiness census reported %v, want UNKNOWN", err)
+	}
+	if _, err := r.readOwedGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.listReads != listed+1 {
+		t.Errorf("the same empty scope was listed again")
 	}
 }
 

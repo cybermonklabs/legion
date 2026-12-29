@@ -187,8 +187,17 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		if caughtUp, err = r.finishWindowEvents(ctx, through, stream); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's events: %w", err))
 		}
-		if _, err := duty.ExecFenced(ctx, r.pool, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
-			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
+		if _, err := duty.ExecFenced(ctx, r.pool, `with expired_gaps as (
+				delete from merge_window_event_gaps g where g.recorded_at < clock_timestamp() - $1::interval
+					and not exists (
+						select from merge_window_repositories w
+						where w.repo = any($2) and (g.repo is null or g.repo = w.repo)
+							and g.recorded_at > coalesce(greatest(w.github_readiness_complete_at, w.github_readiness_empty_at), '-infinity')
+					)
+			)
+			delete from merge_window_readiness_check_runs
+			where repo = any($2) and recorded_at < clock_timestamp() - $1::interval`, windowGapKeep, r.readiness); err != nil {
+			errs = append(errs, fmt.Errorf("forget old gaps and readiness check runs: %w", err))
 		}
 	}
 	if ctx.Err() == nil {

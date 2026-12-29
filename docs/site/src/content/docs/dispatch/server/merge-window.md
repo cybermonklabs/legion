@@ -114,9 +114,13 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 
 ### GitHub readiness observations
 
-GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
-A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
-This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
+GitHub's review aggregate, effective rules and check rollup can lag a delivery.
+Dispatch records which pull requests need another read and wakes the readiness repair when the delivery commits.
+When GitHub still needs to compute a candidate's mergeability, Dispatch schedules another read for that candidate.
+Dispatch lists the repository's open pull requests for readiness when it starts coverage or when the event intake records a gap.
+When a listing fails, Dispatch stores a five-minute retry deadline that every worker uses.
+It logs the interval and the number of pull requests it read.
+An empty list records an attempt with outcome `UNKNOWN` and leaves the coverage timestamp unchanged.
 
 ### The `merge-window` check run
 
