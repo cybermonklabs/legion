@@ -46,7 +46,7 @@ func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.S
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
-	spent := func() bool { return !m.clk().Now().Before(c.until) }
+	spent := func() bool { return !m.owned.Load() || !m.clk().Now().Before(c.until) }
 	if spent() {
 		return false, nil
 	}
@@ -239,6 +239,9 @@ func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string) e
 	})
 	var failed []error
 	for window := range slices.Chunk(running, expiryPositionReadsAtOnce) {
+		if !m.owned.Load() {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
 		}
