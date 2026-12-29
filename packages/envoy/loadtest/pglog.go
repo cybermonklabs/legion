@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -102,7 +101,7 @@ func readStepStageSlowStatements(step, stage string) stageSlowStatements {
 }
 
 func readSlowStatementsFile(path string, from, to time.Time, missing string) pgSlowStatements {
-	f, err := os.Open(path)
+	f, err := openStepLog(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return pgSlowStatements{Reason: missing}
 	}
