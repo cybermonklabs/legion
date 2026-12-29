@@ -48,7 +48,7 @@ func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	rank := pgx.Identifier{copyRankDatabase}.Sanitize()
-	if _, err := conn.Exec(ctx, "drop database if exists "+rank); err != nil {
+	if _, err := conn.Exec(ctx, "drop database if exists "+rank+" with (force)"); err != nil {
 		return fmt.Errorf("drop the ranking copy %s: %w", copyRankDatabase, err)
 	}
 	if !create {
