@@ -480,14 +480,7 @@ func attributionSendLine(w windowSeries) measure {
 	if w.Unmeasured {
 		return unmeasured(w.Reason)
 	}
-	served := false
-	for key := range w.Delta {
-		if name, _ := splitMetricKey(key); name == outboxSendMetric+"_count" {
-			served = true
-			break
-		}
-	}
-	if !served {
+	if !w.exports(outboxSendMetric) {
 		return unmeasured(attributionNoSignal)
 	}
 	h := aggregateHistogram(w.Delta, outboxSendMetric, func(map[string]string) bool { return true })

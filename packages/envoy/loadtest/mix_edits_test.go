@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -360,6 +363,202 @@ func TestAFallbackReplyFailurePreservesItsTransportTimestamp(t *testing.T) {
 	}
 	if _, now := newestVersion(t, h.database.Pool, h.doc); !sameText(now, h.texts[1]) {
 		t.Fatalf("refused fallback advanced: got %q, want %q", now, h.texts[1])
+	}
+}
+
+// TestAnEditItsDocumentCannotTakeGoesToAnother: an edit drawn for a document that no edit can be made
+// for, here one whose stored tree is gone, is sent to another prepared document, once for each
+// draw, and the counts say why; the document is not read again. With no other document prepared it
+// is not sent.
+func TestAnEditItsDocumentCannotTakeGoesToAnother(t *testing.T) {
+	t.Parallel()
+	h := fallbackEditHistory(t, false)
+	ctx := context.Background()
+	editTestOK(t, h.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": "Fill the queue", "spec": "# Spec\n\nThe service fills the queue.\n"})
+	var other string
+	if err := h.database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'ED-3' and is_primary`).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	editTestOK(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+other+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "fills", "with": "loads"}}})
+	if _, err := h.database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1::uuid`, h.doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, alone := range []bool{true, false} {
+		s := &mixSetup{edits: newMixEditWalks(h.url)}
+		t.Cleanup(s.edits.close)
+		ids := []string{h.doc}
+		if !alone {
+			ids = append(ids, other)
+		}
+		if err := s.edits.prepare(ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+		s.edits.movesAmong(ids)
+		drawnBefore, _ := newestVersion(t, h.database.Pool, h.doc)
+		otherBefore, _ := newestVersion(t, h.database.Pool, other)
+		answered := 0
+		for i := range 2 {
+			for _, r := range h.sent(t, ctx, s, h.replayed(t, s, uint64(i+1))) {
+				if r.status/100 != 2 {
+					t.Fatalf("edit %d was answered %d", i+1, r.status)
+				}
+				answered++
+			}
+		}
+		drawnAfter, _ := newestVersion(t, h.database.Pool, h.doc)
+		otherAfter, _ := newestVersion(t, h.database.Pool, other)
+		want := 2
+		if alone {
+			want = 0
+		}
+		c := s.edits.counts()
+		if answered != want || drawnAfter != drawnBefore || otherAfter != otherBefore+want || c.Moved != int64(want) || c.Unread != 1 || len(c.NoEditBy) != 1 {
+			t.Errorf("with the document alone %t, 2 draws gave %d answers, versions %d to %d and the other's %d to %d, counts %+v; want %d edits, each the other's, and one read of the document",
+				alone, answered, drawnBefore, drawnAfter, otherBefore, otherAfter, c, want)
+		}
+	}
+}
+
+// TestAnEditWhoseReplyWasLostLeavesItsDocumentEditable: where an edit's answer never came, was a 5xx
+// or says that its Idempotency-Key is in flight or committed, the document may hold it or not, so the next edit is made from the document's newest version:
+// it lands, whether the lost one was exact or a fallback and whether or not it landed.
+func TestAnEditWhoseReplyWasLostLeavesItsDocumentEditable(t *testing.T) {
+	t.Parallel()
+	for name, history := range map[string]func(*testing.T) editHistory{
+		"exact": func(t *testing.T) editHistory {
+			return writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
+		},
+		"fallback": func(t *testing.T) editHistory { return fallbackEditHistory(t, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := history(t)
+			s := &mixSetup{edits: newMixEditWalks(h.url)}
+			t.Cleanup(s.edits.close)
+			seed := uint64(0)
+			for _, c := range []struct {
+				lost   callResult
+				landed bool
+			}{{callResult{err: context.DeadlineExceeded}, true}, {callResult{err: context.DeadlineExceeded}, false}, {callResult{status: http.StatusBadGateway}, true},
+				{callResult{status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight}, true}, {callResult{status: http.StatusConflict, code: contracts.IdempotencyKeyCommitted}, true}} {
+				seed++
+				before, _ := newestVersion(t, h.database.Pool, h.doc)
+				if _, sent := h.replayed(t, s, seed).(*mixEdit).write(context.Background(), func(body any) callResult {
+					if c.landed {
+						editTestOK(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+h.doc+"/edits", "", body)
+					}
+					return c.lost
+				}); !sent {
+					t.Fatalf("%+v: the edit whose reply is lost was not sent", c)
+				}
+				held, _ := newestVersion(t, h.database.Pool, h.doc)
+				if landed := held == before+1; landed != c.landed {
+					t.Fatalf("UNKNOWN: %+v left version %d after %d", c, held, before)
+				}
+				seed++
+				if status := h.replay(t, s, h.replayed(t, s, seed)); status/100 != 2 {
+					t.Errorf("%+v: the next edit was answered %d", c, status)
+				}
+				if after, _ := newestVersion(t, h.database.Pool, h.doc); after != held+1 {
+					t.Errorf("%+v: the next edit left version %d, want %d", c, after, held+1)
+				}
+			}
+			if got := s.edits.counts(); got.Unanswered != 5 || got.NotLanded != 0 || got.Unread != 0 || got.Moved != 0 {
+				t.Errorf("the counts are %+v, want 5 unanswered edits, and none not landed, unread or moved", got)
+			}
+		})
+	}
+}
+
+// TestAWriteWhoseReplyWasLostCountsOnceAndLeavesItsDocumentEditable: Dispatch makes an edit or an
+// upload of a document's next version, and the connection closes with no answer. On a new
+// connection the client gives up; on a reused one it repeats the request under its Idempotency-Key
+// and gets the kept answer. Either way the write commits one version event with its marker, each
+// answered write counts as committed once, and the document takes the edits and uploads after it.
+func TestAWriteWhoseReplyWasLostCountsOnceAndLeavesItsDocumentEditable(t *testing.T) {
+	t.Parallel()
+	for _, upload := range []bool{false, true} {
+		for _, reused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("upload_%t_reused_%t", upload, reused), func(t *testing.T) {
+				t.Parallel()
+				h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
+				ctx := context.Background()
+				if _, err := h.database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+					t.Fatal(err)
+				}
+				var name string
+				if err := h.database.Pool.QueryRow(ctx, `select name from artifacts where id = $1::uuid`, h.doc).Scan(&name); err != nil {
+					t.Fatal(err)
+				}
+				var lose atomic.Bool
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					rec := httptest.NewRecorder()
+					h.handler.ServeHTTP(rec, r)
+					if lose.CompareAndSwap(true, false) {
+						if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+							_ = conn.Close()
+						}
+						return
+					}
+					maps.Copy(w.Header(), rec.Header())
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes())
+				}))
+				t.Cleanup(server.Close)
+				s := &mixSetup{edits: newMixEditWalks(h.url)}
+				t.Cleanup(s.edits.close)
+				mr := newMixRun(s, newLogger("test", io.Discard))
+				a := newAPI(server.URL, mixAgentToken, 1)
+				before, _ := newestVersion(t, h.database.Pool, h.doc)
+				const lost = 2
+				for i, upload := range []bool{false, upload, false, true, false} {
+					marker := int64(i + 1)
+					req := mixRequest{method: http.MethodPost, caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: marker,
+						entry: &mixEntry{Name: editRoute, Method: http.MethodPost, Route: "/api/v1/artifacts/{id}/edits", Kind: kindWrite},
+						path:  "/api/v1/artifacts/" + h.doc + "/edits", body: h.replayed(t, s, uint64(marker))}
+					if upload {
+						req.entry = &mixEntry{Name: mixUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite}
+						req.path = "/api/v1/issues/ED-2/artifacts"
+						req.body = &mixDocumentUpload{walks: s.edits, id: h.doc, name: name, marker: markerTag(7159, marker), actor: sessionActor(traceSession), again: true}
+					}
+					if marker == lost {
+						lose.Store(true)
+						if !reused {
+							a = newAPI(server.URL, mixAgentToken, 1)
+						}
+					}
+					recs := newCollector[reqRec](1)
+					mr.send(ctx, a, req, true, recs)
+					sent := recs.snapshot()
+					if len(sent) != 1 || sent[0].transport != (marker == lost && !reused) || !sent[0].transport && sent[0].status/100 != 2 {
+						t.Fatalf("write %d (an upload %t) was recorded as %+v, want an answer of 2xx, or for a lost one on a new connection a transport failure", marker, upload, sent)
+					}
+					if after, _ := newestVersion(t, h.database.Pool, h.doc); after != before+int(marker) {
+						t.Fatalf("write %d (an upload %t) left version %d, want %d", marker, upload, after, before+int(marker))
+					}
+				}
+				commits, err := readCommits(ctx, h.url, 7159, mr.markers())
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed := map[int64]int{}
+				for _, c := range commits {
+					if c.Type == evArtifactVersion {
+						committed[c.Marker]++
+					}
+				}
+				if want := map[int64]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1}; !maps.Equal(committed, want) {
+					t.Errorf("the version events by marker are %v, want one of each write, %v", committed, want)
+				}
+				answered := 5
+				if !reused {
+					answered--
+				}
+				if in := mr.effects(7159, commits, mixFrames{}); len(in.Writes) != answered || slices.ContainsFunc(in.Writes, func(w effectsWrite) bool { return w.DBCount != 1 }) {
+					t.Errorf("the effects count the writes %+v, want the %d answered ones, each committed once", in.Writes, answered)
+				}
+			})
+		}
 	}
 }
 

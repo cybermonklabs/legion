@@ -95,7 +95,7 @@ selects "$(doc_of Service stub-broker)" "$(printf '  template:\n    metadata:\n 
   fail "the Service stub-broker does not select the runner pod: $(doc_of Service stub-broker)"
 ! grep -qF -- "$broker_token" "$fake/kubectl-calls.log" "$tmp/out" 2>/dev/null || fail "the stub-broker token is on a recorded command line or in the output"
 
-FAKE_SERVED_ABANDONED=2 FAKE_SERVED_FAILED_PUBLISHES=3 \
+FAKE_SERVED_ABANDONED=2 FAKE_SERVED_FAILED_PUBLISHES=3 FAKE_SERVED_PUBLISHED=40 \
   run_cluster replay-mix --namespace "$ns" si --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 jq -e --slurpfile st "$run_dir/state.json" 'map_values(del(.served)) == {chat: $st[0].stub_chat, model_gateway: $st[0].stub_model_gateway, identity: $st[0].stub_identity,
@@ -105,7 +105,7 @@ jq -e --slurpfile st "$run_dir/state.json" 'map_values(del(.served)) == {chat: $
     legion: $st[0].stub_legion, file_store: $st[0].stub_file_store}
   and .model_gateway.answer_time == "sample" and .secrets_broker.answer_time == "sample" and .identity.answer_time == "fallback"
   and .chat.served == {alive: true, answered: 10, refused: 0, abandoned: 2, failed_publishes: 0}
-  and .legion.served == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 3}
+  and .legion.served == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 3, published: 40}
   and ([del(.chat, .legion)[].served] | all(. == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}))' \
   "$run_dir/steps/si/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name each stand-in's answer time and what it served: $(cat "$run_dir/steps/si/stand-ins.json" 2>/dev/null)"

@@ -108,6 +108,10 @@ func (r callResult) landed() bool {
 	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
 }
 
+func (r callResult) mayHaveLanded() bool {
+	return r.err != nil || r.status/100 == 5 || r.code == contracts.IdempotencyKeyInFlight || r.code == contracts.IdempotencyKeyCommitted
+}
+
 func (r callResult) transient() bool {
 	return r.err != nil || httpoutage.Is(r.status)
 }

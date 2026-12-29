@@ -152,11 +152,16 @@ func (st *step) prepareMix(ctx context.Context) error {
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
 	ids := planned.pools.content.uploadedAgain(max(1, s.copy.Multiple))
 	if pool := planned.pools.targets[mixEditRoute]; pool != nil {
+		var editable []string
 		pool.mu.Lock()
 		for _, target := range pool.held {
-			ids = append(ids, target.id)
+			editable = append(editable, target.id)
 		}
 		pool.mu.Unlock()
+		if planned.opt.phaseCopies == 0 {
+			planned.edits.movesAmong(editable)
+		}
+		ids = append(ids, editable...)
 	}
 	if err := planned.edits.prepare(ctx, ids); err != nil {
 		planned.edits.close()
@@ -285,12 +290,16 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		if mr.phaseReceipts != nil {
 			begin = phaseEvent()
 		}
+		path := req.path
+		if edit, ok := req.body.(*mixEdit); ok {
+			path = strings.Replace(path, edit.drawn, edit.id, 1)
+		}
 		key := ""
 		switch req.entry.Method + " " + req.entry.Route {
 		case mixUploadRoute, mixEditRoute, mixCommentRoute:
 			key = cryptorand.Text()
 		}
-		res := a.send(ctx, req.method, req.path, req.who, contentType, payload, key, opts)
+		res := a.send(ctx, req.method, path, req.who, contentType, payload, key, opts)
 		if in && res.wrote != 0 {
 			mr.sessionTraffic.wrote(req, body)
 		}
@@ -990,6 +999,13 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 
 type liveWrite struct{ sent, acked int64 }
 
+func liveWriteOf(c commitRow, w mixWrite, deadline int64) liveWrite {
+	if c.CreatedNs > w.acked+deadline {
+		return liveWrite{sent: c.CreatedNs - deadline, acked: c.CreatedNs + deadline}
+	}
+	return liveWrite{w.sent, w.acked}
+}
+
 func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int) mixFrames {
 	byMarker := map[int64]mixWrite{}
 	for _, w := range mr.writes.snapshot() {
@@ -999,14 +1015,14 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	for _, c := range commits {
 		written[c.EventID] = c
 	}
+	writeOf := func(c commitRow) liveWrite { return liveWriteOf(c, byMarker[c.Marker], int64(mr.deadline)) }
 	ordered := slices.SortedFunc(maps.Values(written), func(a, b commitRow) int {
-		return cmp.Or(cmp.Compare(byMarker[a.Marker].sent, byMarker[b.Marker].sent), cmp.Compare(a.EventID, b.EventID))
+		return cmp.Or(cmp.Compare(writeOf(a).sent, writeOf(b).sent), cmp.Compare(a.EventID, b.EventID))
 	})
 	bySent := make([]liveWrite, len(ordered))
 	index := make(map[int64]int, len(ordered))
 	for i, c := range ordered {
-		w := byMarker[c.Marker]
-		bySent[i], index[c.EventID] = liveWrite{w.sent, w.acked}, i
+		bySent[i], index[c.EventID] = writeOf(c), i
 	}
 	var lives []liveLife
 	if mr.live != nil {
