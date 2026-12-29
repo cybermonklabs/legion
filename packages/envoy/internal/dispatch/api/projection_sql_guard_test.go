@@ -726,6 +726,10 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
 		for _, unresolved := range report.unresolved {
+			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
+				continue
+			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
@@ -845,6 +849,10 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 				t.Errorf("%s %s unexpectedly holds dynamic DDL: %s", kind, r.label, dyn.command)
 			}
 			for _, unresolved := range report.unresolved {
+				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
+					continue
+				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
 			}
 		case r.language == "c" && r.extname != "" && r.probin != "" && r.prosrc != "":
@@ -1249,6 +1257,60 @@ end $$;`,
 				t.Errorf("dynamicResolved = %d, want %d (%+v)", len(report.dynamicResolved), tc.wantDynamic, report.dynamicResolved)
 			}
 		})
+	}
+}
+
+const openRoleFile = "20261225163006_open_role.up.sql"
+
+var (
+	formatConstant   = regexp.MustCompile(`(?i)\bformat\s*\(\s*'([^']*)'`)
+	requestRoleTexts = []string{" (%I)", "revoke all on %s from dispatch_open", "; grant %s on %s to dispatch_open",
+		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
+	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
+	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+)
+
+func changesOnlyRequestRoles(definition string) bool {
+	var texts []string
+	for _, match := range formatConstant.FindAllStringSubmatch(definition, -1) {
+		texts = append(texts, match[1])
+	}
+	return slices.Equal(texts, requestRoleTexts) && !otherTextSource.MatchString(definition) &&
+		slices.Equal(executedText.FindAllString(definition, -1), []string{"execute change"})
+}
+
+func requestRolesFunction(migration string) string {
+	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
+	definition, _, _ := strings.Cut(made, "$$;")
+	return definition
+}
+
+func openRoleRuns(migration, unresolved string) bool {
+	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
+		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
+	t.Parallel()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := requestRolesFunction(string(body))
+	if !changesOnlyRequestRoles(definition) {
+		t.Fatalf("the function's own text is not known:\n%s", definition)
+	}
+	for _, control := range []struct{ name, old, replacement string }{
+		{"another statement", "'drop policy dispatch_open_role on %s'", "'delete from %s'"},
+		{"one more statement", "execute change;", "execute 'delete from comments'; execute change;"},
+		{"another source of the text", "execute change;", "change := 'delete from comments'; execute change;"},
+	} {
+		if strings.Count(definition, control.old) != 1 {
+			t.Fatalf("control: %s: the function does not hold %q once", control.name, control.old)
+		}
+		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
+			t.Errorf("control: %s is taken for a right or a policy", control.name)
+		}
 	}
 }
 

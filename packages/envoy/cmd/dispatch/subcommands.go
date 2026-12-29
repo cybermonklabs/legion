@@ -114,6 +114,9 @@ var subcommands = []subcommand{
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "config", run: configCommand},
+	{name: "row-security", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "migrate", run: migrateCommand},
 	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)

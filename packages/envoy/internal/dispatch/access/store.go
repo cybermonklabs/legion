@@ -83,7 +83,8 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 	return model.MemberKind(kind), nil
 }
 
-// The lock order every access write takes, so no two of them wait on each other in a cycle: the
+// The lock order every access write takes, so no two of them wait on each other in a cycle: the lock
+// of a write that hides rows from somebody (store.LockRestriction), then the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
 // lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
@@ -111,6 +112,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
+// where hides says that the write makes the project private, the lock of a restriction, then
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
@@ -121,7 +123,12 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
-func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
+func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string, hides bool) (*string, error) {
+	if hides {
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	if removed != "" {
 		owes, err := RemovalOwes(ctx, tx, key, removed)
 		if err != nil {
@@ -316,13 +323,28 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-// (api's project_access.go). A switch from public to private records the project as one each
+// (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
+// still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
+// (LockForAccessWrite). It waits for the project before it shares the row of the row security switch: that
+// lock gives tx a transaction id, and the feed's horizon reads every lock of the server while an older id
+// is open. A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (projectMadePrivateFunctionBody), so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
+	}
+	if visibility == model.ProjectPrivate {
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := lockProject(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err

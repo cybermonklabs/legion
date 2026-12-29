@@ -300,6 +300,8 @@ const keptQuestionRevisions =
 const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
 const kept: Readonly<Record<string, string>> = {
+  row_security_switch:
+    "whether an operator has turned the row policies on (migration 20261225163007), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
   dashboard_build_assets: keptBuildAssets,
