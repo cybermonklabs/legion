@@ -389,6 +389,36 @@ func TestARequirementAnEarlierReleaseRankedStandsAtTheTimeItWasMade(t *testing.T
 }
 
 // If this test fails because it is brittle, delete it.
+func TestTheCreatesOfOneWriteStandInTheOrderOfTheirOps(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	question := rig.ask("dispatch://"+rig.issue, "")
+	rig.answer(question)
+	want := []string{rig.post("Yes.", question, "")}
+	for round := range 4 {
+		ops := make([]map[string]any, 6)
+		for index := range ops {
+			ops[index] = map[string]any{"op": "create", "kind": "requirement", "text": fmt.Sprintf("Rule %d of write %d.", index, round), "under": question}
+		}
+		for _, node := range rig.write(fmt.Sprintf("write %d of six requirements", round), "alice", ops...) {
+			want = append(want, node.Address)
+		}
+		rig.wantOrder(fmt.Sprintf("the six requirements of write %d, after those of the writes before it", round), question, want...)
+	}
+	rule := want[1]
+	checks := make([]map[string]any, 6)
+	for index := range checks {
+		checks[index] = map[string]any{"op": "create", "kind": "check", "text": fmt.Sprintf("Check %d.", index),
+			"serves": []string{rule}, "fields": map[string]string{"when": "after_merge"}}
+	}
+	var placed []string
+	for _, node := range rig.write("one write of six checks under the requirement they serve", "alice", checks...) {
+		placed = append(placed, node.Address)
+	}
+	rig.wantOrder("six checks of one write under the requirement they serve", rule, placed...)
+}
+
+// If this test fails because it is brittle, delete it.
 func TestTwoWritersAtOnePlaceAreBothStoredInAStableOrder(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
