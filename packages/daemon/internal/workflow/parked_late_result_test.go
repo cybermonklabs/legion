@@ -36,6 +36,7 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := parkedCheckRig(t)
+			mustTake(t, "the first look is pending", rig.report(waitChild, 1, "pending", parkedPending, nil))
 			rig.lastLook(waitChild)
 			rig.controllerMoves("backlog", 2)
 			rig.stands(waitChild, phase.Verifying, "backlog")
