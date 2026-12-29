@@ -10,7 +10,6 @@ import { refreshQueries } from "../../api/query-refresh";
 import type { IssueSteps } from "../../api/types";
 import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
 
-
 const NO_STEPS: IssueSteps = { issue: "CORE-1", tasks: [] };
 
 function Reader({ start }: { start: StepsCatchUpStart }) {

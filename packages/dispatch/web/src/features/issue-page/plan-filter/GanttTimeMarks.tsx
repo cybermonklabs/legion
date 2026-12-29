@@ -13,7 +13,6 @@ import { PLAN_WORDS } from "../page-words";
 import type { GanttAxis } from "./gantt-time";
 import type { GanttSpan } from "./plan-order";
 
-
 export function iso(at: number): string {
   return new Date(at).toISOString();
 }

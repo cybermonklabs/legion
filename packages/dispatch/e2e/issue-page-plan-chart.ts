@@ -6,7 +6,6 @@ import { withIssuePage } from "./issue-page-option";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-
 const ZONE = "America/Los_Angeles";
 
 const MINUTE = 60_000;
