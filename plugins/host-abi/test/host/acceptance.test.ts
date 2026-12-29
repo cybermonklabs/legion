@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
+import { processExists } from "../../src/peer-check";
 import { getPeerCredentials } from "../../src/peercred";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
@@ -216,8 +217,12 @@ describe("missing fixture is fatal", () => {
 });
 
 describe("real Claude Code host-spawned plugins (two sessions)", () => {
-  let mockApiProc: Subprocess;
+  let mockApiProc: Subprocess | undefined;
+  let claudeProc: Subprocess | undefined;
   let claudeHome: string;
+  let claudeStdoutDrain: Promise<string> | undefined;
+  let claudeStderrDrain: Promise<string> | undefined;
+  let claudeHostPid: number | undefined;
 
   beforeAll(async () => {
     const deadline = Date.now() + 4500;
@@ -248,7 +253,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       "dispatch-result.json"
     );
 
-    const claudeProc = Bun.spawn(
+    claudeProc = Bun.spawn(
       [
         CLAUDE_BIN,
         "--print",
@@ -274,21 +279,48 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       }
     );
 
+    claudeStdoutDrain = new Response(claudeProc.stdout as ReadableStream).text();
+    claudeStderrDrain = new Response(claudeProc.stderr as ReadableStream).text();
+    claudeProc.stdin.end();
+
     const ac = new AbortController();
     claudeProc.exited.then(() => ac.abort());
 
     const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, ac.signal);
     if (missing.length > 0) {
-      await claudeProc.exited;
+      claudeProc.kill();
+      await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
       throw new Error(`plugin data files not written: ${missing.join(", ")}`);
     }
 
-    await claudeProc.exited;
+    const envoyInfo = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
+    if (envoyInfo) {
+      claudeHostPid = envoyInfo.ppid;
+    }
+
+    const [exitCode] = await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
+    if (exitCode !== 0) {
+      const signal = claudeProc.signalCode;
+      throw new Error(
+        `claude --print exited ${signal ? `with signal ${signal}` : `code ${exitCode}`}`
+      );
+    }
   });
 
   afterAll(async () => {
-    mockApiProc.kill();
-    await mockApiProc.exited;
+    if (claudeProc) {
+      try {
+        claudeProc.kill();
+      } catch {}
+      await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
+    }
+    if (claudeHostPid && claudeHostPid > 0) {
+      expect(processExists(claudeHostPid)).toBe(false);
+    }
+    if (mockApiProc) {
+      mockApiProc.kill();
+      await mockApiProc.exited;
+    }
   });
 
   function readPluginData<T>(pluginName: string, fileName: string): T | undefined {
@@ -366,6 +398,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let envoyInfo: EnvoyInfo | undefined;
   let dispatchResult: DispatchResult | undefined;
   let codexPid: number;
+  let driverProc: Subprocess | undefined;
+  let stderrDrain: Promise<string> | undefined;
 
   beforeAll(async () => {
     codexHome = mkdtempSync(join(tmpdir(), "accept-codex-host-"));
@@ -397,7 +431,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const envoyPath = join(envoyDataDir, "envoy-info.json");
     const dispatchPath = join(dispatchDataDir, "dispatch-result.json");
 
-    const driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
+    driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
       env: {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
@@ -409,8 +443,9 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       stderr: "pipe",
     });
 
-    const driverOutput = await new Response(driverProc.stdout).text();
-    await driverProc.exited;
+    stderrDrain = new Response(driverProc.stderr as ReadableStream).text();
+
+    const driverOutput = await readFirstLine(driverProc.stdout as ReadableStream<Uint8Array>);
 
     const driverResult = JSON.parse(driverOutput.trim());
     if (driverResult.error) {
@@ -427,6 +462,20 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     dispatchResult = JSON.parse(readFileSync(dispatchPath, "utf8"));
   });
 
+  afterAll(async () => {
+    if (!driverProc) return;
+    const [exitCode] = await Promise.all([driverProc.exited, stderrDrain]);
+    expect(exitCode).toBe(0);
+    if (codexPid > 0) {
+      expect(processExists(codexPid)).toBe(false);
+    }
+    if (envoyInfo && envoyInfo.pid > 0) {
+      expect(processExists(envoyInfo.pid)).toBe(false);
+    }
+    if (dispatchResult && dispatchResult.pid > 0) {
+      expect(processExists(dispatchResult.pid)).toBe(false);
+    }
+  });
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
     expect(envoyInfo?.pid).toBeGreaterThan(0);
