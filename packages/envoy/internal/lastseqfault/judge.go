@@ -168,6 +168,7 @@ const (
 	ruleSecondSucceeded
 	ruleAnswerMissing
 	ruleAnnouncedRelease
+	ruleSourceDigestMissing
 	ruleReadNotMet
 	ruleReadMetNoRead
 	ruleReadCheckTook
@@ -198,47 +199,48 @@ const (
 
 // ruleNames name each rule, as a test of it does.
 var ruleNames = [ruleCount]string{
-	ruleShape:             "observed-shape",
-	ruleHubRuleInvalid:    "hub-rule-invalid",
-	ruleVariesNotLanded:   "varies-not-landed",
-	ruleVariesOtherKind:   "varies-other-kind",
-	ruleEnvoyHarm:         "envoy-harm",
-	ruleFixedBuild:        "fixed-build",
-	ruleAskUnrecorded:     "ask-unrecorded",
-	ruleMinimumPage:       "minimum-page",
-	rulePatchNotHeld:      "patch-not-held",
-	ruleMinimumNotPassed:  "minimum-not-passed",
-	ruleMinimumOtherLine:  "minimum-other-line",
-	ruleAskUnanswered:     "ask-unanswered",
-	ruleKindUnrecorded:    "kind-unrecorded",
-	ruleNotLanded:         "fault-not-landed",
-	ruleSecondSucceeded:   "second-succeeded-on-a-fixed-build",
-	ruleAnswerMissing:     "answer-missing",
-	ruleAnnouncedRelease:  "announced-release",
-	ruleReadNotMet:        "read-not-met",
-	ruleReadMetNoRead:     "read-met-no-read",
-	ruleReadCheckTook:     "read-check-took",
-	ruleReadHarm:          "read-harm",
-	ruleControlNoneHarmed: "control-none-harmed",
-	ruleControlNoHarm:     "control-no-harm",
-	ruleControlHarm:       "control-harm",
-	ruleControlsNotShown:  "controls-not-shown",
-	ruleNoShape:           "no-shape",
-	ruleNoNamedOutcome:    "no-named-outcome",
-	ruleCaseWriter:        "case-writer",
-	ruleOwnEnvoy:          "own-envoy",
-	ruleOwnFaultedRead:    "own-faulted-read",
-	ruleDeclaredWriter:    "declared-writer",
-	ruleDeclaredNoTrial:   "declared-no-trial",
-	ruleDeclaredVaries:    "declared-varies",
-	ruleDeclaredTwice:     "declared-twice",
-	ruleExpectNoTrial:     "expect-no-trial",
-	ruleExpectHarmName:    "expect-harm-name",
-	ruleExpectNoneHarms:   "expect-none-harms",
-	ruleEveryBuildNoNone:  "every-build-no-none",
-	ruleControlNoKind:     "control-no-kind",
-	ruleControlsShow:      "controls-show",
-	ruleReadsNoSubject:    "reads-no-subject",
+	ruleShape:               "observed-shape",
+	ruleHubRuleInvalid:      "hub-rule-invalid",
+	ruleVariesNotLanded:     "varies-not-landed",
+	ruleVariesOtherKind:     "varies-other-kind",
+	ruleEnvoyHarm:           "envoy-harm",
+	ruleFixedBuild:          "fixed-build",
+	ruleAskUnrecorded:       "ask-unrecorded",
+	ruleMinimumPage:         "minimum-page",
+	rulePatchNotHeld:        "patch-not-held",
+	ruleMinimumNotPassed:    "minimum-not-passed",
+	ruleMinimumOtherLine:    "minimum-other-line",
+	ruleAskUnanswered:       "ask-unanswered",
+	ruleKindUnrecorded:      "kind-unrecorded",
+	ruleNotLanded:           "fault-not-landed",
+	ruleSecondSucceeded:     "second-succeeded-on-a-fixed-build",
+	ruleAnswerMissing:       "answer-missing",
+	ruleAnnouncedRelease:    "announced-release",
+	ruleSourceDigestMissing: "source-digest-missing",
+	ruleReadNotMet:          "read-not-met",
+	ruleReadMetNoRead:       "read-met-no-read",
+	ruleReadCheckTook:       "read-check-took",
+	ruleReadHarm:            "read-harm",
+	ruleControlNoneHarmed:   "control-none-harmed",
+	ruleControlNoHarm:       "control-no-harm",
+	ruleControlHarm:         "control-harm",
+	ruleControlsNotShown:    "controls-not-shown",
+	ruleNoShape:             "no-shape",
+	ruleNoNamedOutcome:      "no-named-outcome",
+	ruleCaseWriter:          "case-writer",
+	ruleOwnEnvoy:            "own-envoy",
+	ruleOwnFaultedRead:      "own-faulted-read",
+	ruleDeclaredWriter:      "declared-writer",
+	ruleDeclaredNoTrial:     "declared-no-trial",
+	ruleDeclaredVaries:      "declared-varies",
+	ruleDeclaredTwice:       "declared-twice",
+	ruleExpectNoTrial:       "expect-no-trial",
+	ruleExpectHarmName:      "expect-harm-name",
+	ruleExpectNoneHarms:     "expect-none-harms",
+	ruleEveryBuildNoNone:    "every-build-no-none",
+	ruleControlNoKind:       "control-no-kind",
+	ruleControlsShow:        "controls-show",
+	ruleReadsNoSubject:      "reads-no-subject",
 }
 
 func (r rule) String() string { return ruleNames[r] }
@@ -286,6 +288,9 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	}
 	if release, whose := announcedRelease(out); out.NATSServer != release {
 		add(ruleAnnouncedRelease, "under %s the trial's servers announce %q, and %s", run, out.NATSServer, whose)
+	}
+	if out.SourceDigest == "" {
+		add(ruleSourceDigestMissing, "under %s the trial's record names no digest of the source tree its servers were built from", run)
 	}
 	fixed := fixedBuild(out, hub, records)
 	want = onBuild(run, want, out.Build)

@@ -937,6 +937,9 @@ func asRecorded(out Outcome) Outcome {
 	if out.HeadRelease == "" {
 		out.HeadRelease = out.NATSServer
 	}
+	if out.SourceDigest == "" {
+		out.SourceDigest = strings.Repeat("c", 64)
+	}
 	return out
 }
 
@@ -1001,12 +1004,16 @@ type ruleRow struct {
 // rule hub.
 func judged(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) ruleInput {
 	return func(*testing.T) []rule {
-		var broken []rule
-		for _, f := range problems(run, want, asRecorded(out), records, hub) {
-			broken = append(broken, f.rule)
-		}
-		return broken
+		return brokenRules(problems(run, want, asRecorded(out), records, hub))
 	}
+}
+
+func brokenRules(found []finding) []rule {
+	var broken []rule
+	for _, f := range found {
+		broken = append(broken, f.rule)
+	}
+	return broken
 }
 
 func caseJudged(c Case, records map[string]asks.Ask, hub natsversion.HubRule, outs ...Outcome) ruleInput {
@@ -1207,6 +1214,14 @@ func ruleRows() map[rule]ruleRow {
 				judging(lasting, Expectation{}, Outcome{Build: withoutFix, NATSVersion: "v2.15.3", NATSServer: "2.15.3", HeadRelease: "2.15.4"}, unset),
 				judging(lasting, Expectation{}, Outcome{Build: withoutFix, NATSVersion: "v2.0.0-20261224093000-abc1234def56", NATSCommit: "abc1234", NATSServer: "2.15.4", HeadRelease: "2.15.4"}, unset),
 			},
+		},
+		ruleSourceDigestMissing: {
+			breaks: func(*testing.T) []rule {
+				out := asRecorded(Outcome{})
+				out.SourceDigest = ""
+				return brokenRules(problems(lasting, Expectation{}, out, records, unset))
+			},
+			keeps: []ruleInput{judging(lasting, Expectation{}, Outcome{}, unset)},
 		},
 		ruleReadNotMet: {
 			breaks: judging(faultedRead, Expectation{}, Outcome{}, unset),
