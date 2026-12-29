@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A client that cannot connect to a `wss://` NATS server holds one connection at most, and none
+  once it is closed or its connect has returned an error. Before, each try whose TLS handshake,
+  WebSocket upgrade or, on a reconnect, login failed left its connection open until Go collected
+  memory. For Envoy and Dispatch the same now holds of a `nats://` server.
+  `envoy-infra fanout marks` gives up on a `wss://` server that never answers at its connect
+  timeout, 10 seconds. Before, it waited without end.
+time: 2026-12-29T03:40:04Z
+custom:
+    Issue: INFRA-7347

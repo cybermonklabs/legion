@@ -23,7 +23,7 @@ import (
 )
 
 func TestSuiteRepairMigrationRequiresASuspendedLaneAndDrainedReads(t *testing.T) {
-	const version = 20261225044021
+	const version = 20261229152657
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)

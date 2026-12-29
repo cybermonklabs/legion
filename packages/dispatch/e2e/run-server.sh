@@ -190,6 +190,7 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
+fake_model=0
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
@@ -201,6 +202,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     model_env+=("$name=$value")
   done
 elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
+  fake_model=1
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -367,6 +369,47 @@ if [ "$migrate_step" = "1" ]; then
   bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
+# A server is given only the DISPATCH_TEST_* settings its `settings` lists: dispatchd-test and a
+# build from before the testhooks tag list them, and a release's production build lists none and
+# refuses each one set. A build that cannot list its settings predates the settings table, and so
+# the tag, and is given them all. The IAP pair's server is the cmd/dispatch test binary, whose
+# `settings` would run its tests, and it takes them all. The RUM fixture and the fake model are each
+# one group: without the test setting that points it at its local stand-in, the rest of the group
+# would reach the real intake or fail the model's preflight, so a group goes whole or not at all.
+# only_listed runs between env and the server, so it filters the whole environment the server gets.
+probed=0
+listed_names=''
+if [ "$identity" != iap ] && listed_settings=$(env -i "$server_bin" settings 2>/dev/null); then
+  probed=1
+  # The names alone: the whole listing can pass the kernel's cap on one argument. A production
+  # build lists none, so grep's no-match is an empty list; any other failure stops the launcher.
+  listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
+fi
+listed() { [ "$probed" = 0 ] || [[ $listed_names == *"\"$1\""* ]]; }
+without_group() {
+  local what=$1
+  shift
+  [ "$#" -eq 0 ] || printf 'run-server.sh: the server lists no setting for %s, so it is started without: %s\n' "$what" "${*%%=*}" >&2
+}
+if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
+  without_group 'the RUM fixture' "${rum_env[@]}"
+  rum_env=()
+  rum_application_id=''
+fi
+if [ "$fake_model" = 1 ] && ! listed DISPATCH_TEST_MODEL_URL; then
+  without_group 'the fake model' "${model_env[@]}"
+  model_env=()
+fi
+only_listed=()
+if [ "$probed" = 1 ]; then
+  only_listed=(bash -c 'left_out=()
+  for name in $(compgen -e); do
+    [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }
+  done
+  [ "${#left_out[@]}" -eq 0 ] || printf "run-server.sh: the server lists no such setting, so it is started without: %s\n" "${left_out[*]}" >&2
+  shift
+  exec "$@"' only-listed "$listed_names")
+fi
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
@@ -422,4 +465,5 @@ exec "${listen[@]}" env \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
+  "${only_listed[@]}" \
   "$server_bin"

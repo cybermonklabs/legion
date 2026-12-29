@@ -55,7 +55,10 @@ func suitesWhole(st State, verdictApp string) bool {
 }
 
 func suiteGaps(st State, verdictApp string) []suiteGap {
-	runs := suiteRuns(st, verdictApp)
+	return suiteGapsOf(st, suiteRuns(st, verdictApp))
+}
+
+func suiteGapsOf(st State, runs map[string][]Check) []suiteGap {
 	var gaps []suiteGap
 	for id := range runs {
 		if _, held := st.Suites[id]; !held {
@@ -71,12 +74,16 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		case suite.RepairAttempt > 0 && (suite.RepairAttempt != n || !repairCoversChecks(st, suite, n, runs[id])),
 			n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
-		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
+		case !suite.coversTrimmedAttempt(n) && heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort, attempt: n})
 		}
 	}
 	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
+}
+
+func (suite Suite) coversTrimmedAttempt(attempt int) bool {
+	return suite.TrimmedAttempt > 0 && attempt <= suite.TrimmedAttempt
 }
 
 func shortReruns(gaps []suiteGap) []string {
@@ -168,14 +175,23 @@ func attemptOfSuite(st *State, next *Suite, repairAttempt int) bool {
 }
 
 func keepSuiteCounts(next *Suite, current Suite) {
-	if current.ObservedAt != next.ObservedAt {
+	if current.ObservedAt == next.ObservedAt {
+		next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
+		if current.CompletedAttempt > next.CompletedAttempt ||
+			(current.RepairAttempt > 0 && next.RepairAttempt == 0 && next.Status == current.Status) {
+			next.CompletedAttempt, next.RepairAttempt = current.CompletedAttempt, current.RepairAttempt
+		}
+	}
+	next.TrimmedThrough = current.TrimmedThrough
+	if current.TrimmedAttempt == 0 || next.Status != "completed" || next.CompletedAttempt > current.TrimmedAttempt {
 		return
 	}
-	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
-	if current.CompletedAttempt > next.CompletedAttempt ||
-		(current.RepairAttempt > 0 && next.RepairAttempt == 0 && next.Status == current.Status) {
-		next.CompletedAttempt, next.RepairAttempt = current.CompletedAttempt, current.RepairAttempt
+	if next.LatestRuns > current.LatestRuns {
+		next.TrimmedThrough = 0
+		return
 	}
+	next.TrimmedAttempt = current.TrimmedAttempt
+	next.LatestRuns = current.LatestRuns
 }
 
 func mergeNotes(merged *State, st State) {
@@ -206,7 +222,8 @@ func newestAttempt(st State, suiteID string) int {
 }
 
 func newestAttemptOf(st State, suiteID string, runs []Check) int {
-	n := 1
+	suite := st.Suites[suiteID]
+	n := max(1, suite.CompletedAttempt, suite.TrimmedAttempt)
 	for _, attempt := range st.SuiteFacts[suiteID].Attempts {
 		n = max(n, attempt.Number)
 	}

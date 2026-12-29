@@ -715,6 +715,7 @@ describe("the sender of a row this plugin delivered", () => {
     const publisher = new AgentStreamPublisher({
       now: () => 1_000,
       publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+      transcriptSources: () => ({ kind: "none" }),
     })
     publisher.noteViewer()
     const context = { model: undefined, paths: [] }

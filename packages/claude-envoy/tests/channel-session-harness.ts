@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type { DeliveryCapability } from "@legion/contracts"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
@@ -508,6 +509,7 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     ...extra,
   }
 }
