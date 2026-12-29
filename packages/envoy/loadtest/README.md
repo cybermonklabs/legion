@@ -303,7 +303,9 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
 These four runs use a seed: `tenfold --seed` writes the harness's seed into the copy's Postgres pod (as `cluster.sh seed` does), then copies it at multiple 1 (`--seed-multiple N` for more) with no private project, its creation time the snapshot; the mix is step 1's.
 With the stub embedder's flags the seed starts it and `seed-finish` waits ≤ 1 h for an empty embedding queue, so copies hold its vectors (step 0's floor 0); `replay-mix` reuses it.
-On a seed, `replay-mix` stages 120 pull requests at the window's start (`-attribution-stage`); delivery reconcile moves them in one 120-event transaction on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
+On a seed, `replay-mix` stages 120 pull requests at the window's start (`-attribution-stage`), crediting the issue with the longest repository-resolution parent chain among issues resolving to no repository; ties use project key, then issue number.
+Delivery reconcile moves them in one 120-event transaction on that issue.
+This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
 The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
 The seed's Postgres is smaller: Autopilot refuses over 30 CPU or 110Gi without a ComputeClass.
 

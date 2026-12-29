@@ -111,10 +111,14 @@ func parseAttributionRepos(text string) ([]string, error) {
 }
 
 var attributionStageIssueQuery = `
-	with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `
-	select i.key from issues i ` + refs.IssueRepoJoin + `
+	with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `,
+	issue_depths as (
+		select start, max(depth) as depth from repo_chain group by start
+	)
+	select i.key from issues i
+	join issue_depths d on d.start = i.key ` + refs.IssueRepoJoin + `
 	where not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is null
-	order by i.project_key, i.number
+	order by d.depth desc, i.project_key, i.number
 	limit 1`
 
 const attributionStageLastNumber = `
