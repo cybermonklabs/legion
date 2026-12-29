@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,6 +32,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatalf("take the document's room state row out: %v", err)
 		}
 		alice := pair.openReader(t, pair.serverA, "alice")
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, pair.taskA)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		cursor := pair.taskA.cursorOf(live)
@@ -115,6 +117,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatalf("a room loaded on the emptied history recorded generation %d, want the %d the delete wrote", got, generation)
 		}
 
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		runCatchUps(t, pair.taskA)
 		seed := newProofHistory(t, 951).write("The first row of the new history.\n")
 		if _, err := pair.taskB.persistence.AppendUpdate(ctx, pair.artifactID, seed); err != nil {

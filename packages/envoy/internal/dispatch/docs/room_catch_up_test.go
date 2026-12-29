@@ -243,6 +243,7 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 		waitNote(t, announced, pair.artifactID, "the append to announce its head")
 	}
 	types("Alice types once.\n")
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
 
 	for range 3 {
@@ -718,6 +719,22 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 	for range rooms {
 		testwait.Receive(t, "a catch-up to finish while the settlements hold the shared connections", caught)
 	}
+	for _, room := range rooms {
+		live := service.srv.GetDoc(room)
+		if live == nil {
+			t.Fatalf("room %s closed while its settlement holds a shared connection", room)
+		}
+		cursor := service.cursorOf(live)
+		if cursor == nil {
+			t.Fatalf("room %s has no cursor after its catch-up", room)
+		}
+		if through, head := cursor.heldThrough(), storedHead(t, database, room); through != head {
+			t.Fatalf("room %s holds version %d while its settlement holds a shared connection, want the stored head %d", room, through, head)
+		}
+	}
+	if held := shared.Stat().AcquiredConns(); held != 2 {
+		t.Fatalf("settlements hold %d shared connections after both catch-ups, want both", held)
+	}
 	releaseSettlements()
 	for range rooms {
 		result := testwait.Receive(t, "a settlement to finish after the catch-up", settled)
@@ -747,6 +764,85 @@ func (f failingReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 }
 
 func (failingReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestACompletedCatchUpKeepsANewerBusyRetry(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	pair := newResidentProcessPair(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	pair.leaveTaskABehind(t, 1, bob, "Bob's first paragraph.\n")
+	firstHead := storedHead(t, pair.database, pair.artifactID)
+	live := pair.taskA.srv.GetDoc(pair.artifactID)
+	cursor := pair.taskA.cursorOf(live)
+	catchUps := pair.taskA.catchUps
+	now := time.Now()
+	catchUps.now = func() time.Time { return now }
+	gate := holdCatchUps(pair.taskA, pair.artifactID)
+	gate.hold()
+	var workers sync.WaitGroup
+	testcleanup.Add(t, func() {
+		cancel()
+		gate.open()
+		workers.Wait()
+	})
+	caught := make(chan struct{})
+	workers.Go(func() {
+		defer close(caught)
+		catchUps.catchUpFor(ctx, pair.artifactID, catchUpNotified)
+	})
+	gate.awaitHeld(t, "the first stored head")
+
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, bob, appendBlocks(t, "Bob's newer paragraph.\n"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	latestHead := storedHead(t, pair.database, pair.artifactID)
+	if latestHead <= firstHead {
+		t.Fatalf("the newer write left head %d, want it past the first catch-up's %d", latestHead, firstHead)
+	}
+	pair.taskA.roomReread.perform(ctx, roomWorkKey{room: pair.artifactID}, roomWork{behind: true, head: latestHead})
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the catch-up that found the room busy armed no retry (wakeIn = %s)", wake)
+	}
+
+	gate.open()
+	testwait.Receive(t, "the first catch-up to finish after the newer retry was armed", caught)
+	if through := cursor.heldThrough(); through != firstHead {
+		t.Fatalf("the first catch-up reached version %d, want only the head it read, %d", through, firstHead)
+	}
+	counters, err := pair.taskA.RoomCounters(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the room counters after the first catch-up: %v", err)
+	}
+	if counters.NotifiedHead != firstHead || counters.SweptHead >= latestHead {
+		t.Fatalf("the first catch-up recorded notified head %d and swept head %d, want notified head %d and swept head below %d",
+			counters.NotifiedHead, counters.SweptHead, firstHead, latestHead)
+	}
+	wake := catchUps.wakeIn()
+	if wake <= 0 {
+		t.Fatalf("the completed catch-up erased the newer busy retry (wakeIn = %s)", wake)
+	}
+	now = now.Add(wake)
+	catchUps.woke(ctx)
+	if pair.taskA.srv.GetDoc(pair.artifactID) != live {
+		t.Fatal("the retry replaced the room")
+	}
+	if roomBehind(t, pair.taskA, pair.artifactID) {
+		t.Fatal("the retry left the room behind its latest stored head")
+	}
+	if text, stored := liveMarkdownOf(t, pair.taskA, pair.artifactID), storedMarkdown(t, pair.database, pair.artifactID); text != stored || !strings.Contains(text, "Bob's newer paragraph.") {
+		t.Fatalf("the retried room renders %q, want the latest stored text %q with the newer paragraph", text, stored)
+	}
+	counters, err = pair.taskA.RoomCounters(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the room counters after the retry: %v", err)
+	}
+	if counters.SweptHead != latestHead {
+		t.Fatalf("the retry recorded swept head %d, want the latest stored head %d", counters.SweptHead, latestHead)
+	}
+	if wake := catchUps.wakeIn(); wake != 0 {
+		t.Fatalf("the successful retry left another armed (wakeIn = %s)", wake)
+	}
+}
 
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()

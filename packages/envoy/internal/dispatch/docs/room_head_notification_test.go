@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,6 +25,7 @@ func TestAHeadSignalIsJudgedByItsGeneration(t *testing.T) {
 			t.Fatalf("load the document's room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
+		setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, service)
 		awaitCatchUpLane(t, service)
 		drain(notes.reads)
@@ -80,6 +82,7 @@ func TestAHeadSignalIsJudgedByItsGeneration(t *testing.T) {
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 			t.Fatalf("load the document's room on the pruned history: %v", err)
 		}
+		setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, service)
 		awaitCatchUpLane(t, service)
 		drain(notes.reads)

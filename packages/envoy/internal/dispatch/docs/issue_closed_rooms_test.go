@@ -63,7 +63,7 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 		select pg_sleep(greatest(0::double precision,
 			$2::double precision - extract(epoch from clock_timestamp() - closed_at)::double precision))
 		from issues where key = $1
-	`, issueKey, (closeMargin + 50*time.Millisecond).Seconds()); err != nil {
+	`, issueKey, (2*time.Second + 50*time.Millisecond).Seconds()); err != nil {
 		t.Fatalf("wait out issue %s's close margin: %v", issueKey, err)
 	}
 	var micros *int64
@@ -75,9 +75,9 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 	if micros == nil {
 		t.Fatalf("issue %s is open, so no close margin applies and nothing waits it out", issueKey)
 	}
-	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= closeMargin {
-		t.Fatalf("the database's clock stands %s past issue %s's close, want more than the gate's close margin of %s",
-			closedFor.Round(time.Millisecond), issueKey, closeMargin)
+	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= 2*time.Second {
+		t.Fatalf("the database's clock stands %s past issue %s's close, want more than two seconds",
+			closedFor.Round(time.Millisecond), issueKey)
 	}
 }
 
@@ -381,7 +381,18 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	requireRoomAnswers(t, alice, "with every wake and reread off the browser keeps its old admission")
 	head := storedHead(t, database, artifactID)
 	typeOver(t, alice, "before", "typed after the close")
-	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
+	testwait.Until(t, "the room to close the late writer without storing its edit", func() (string, bool) {
+		moved := storedHead(t, database, artifactID)
+		if moved != head {
+			t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue; stored text %q", head, moved, storedMarkdown(t, database, artifactID))
+		}
+		select {
+		case <-alice.Ended:
+			return "the socket ended and the stored head stayed unchanged", true
+		default:
+			return "the socket remains open and the stored head is unchanged", false
+		}
+	})
 	if moved := storedHead(t, database, artifactID); moved != head {
 		t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue", head, moved)
 	}

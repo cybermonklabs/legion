@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -169,6 +171,57 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 		t.Fatalf("Postgres awareness continued after recovery: %q, want no notifications", sent)
 	}
 	t.Logf("Postgres awareness stopped within 30 seconds of NATS recovery while cursors and presence still crossed both processes")
+}
+
+func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := newPair(t)
+	pair.startSettling(t, nil, time.Hour, time.Hour)
+	project := uniqueProjectKey(t, "IDLE")
+	pair.a.createProject(t, project, "An idle browser during a bus outage")
+	_, artifactID := pair.a.createIssueIn(t, project, "Only Alice types", outageText)
+	alice := currentRoomProofBrowser(t, pair.a, artifactID, "alice")
+	bob := currentRoomProofBrowser(t, pair.b, artifactID, "bob")
+	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
+	sentUpdates := func() int {
+		bob.mu.Lock()
+		defer bob.mu.Unlock()
+		count := 0
+		for _, frame := range bob.trace {
+			if frame.sent && frame.frame.kind == roomMessageSync && frame.frame.syncKind == ygsync.MsgUpdate {
+				count++
+			}
+		}
+		return count
+	}
+	bobUpdates := sentUpdates()
+	before := processRoomCounters(t, pair.b, artifactID)
+	pair.natsServer.Stop(t)
+	const marker = "outage-only-alice-types"
+	sent := time.Now()
+	alice.append(t, marker)
+	bob.contains(t, marker)
+	took := time.Since(sent)
+	if took > outageWithin {
+		t.Fatalf("Alice's edit reached idle Bob after %s with NATS down and settlements delayed, want within %s", took, outageWithin)
+	}
+	after := testwait.Until(t, "Bob's completed reread to record its swept head", func() (docs.RoomCounters, bool) {
+		counters := processRoomCounters(t, pair.b, artifactID)
+		return counters, counters.SweptHead > before.SweptHead
+	})
+	if after.NotifiedHead != before.NotifiedHead {
+		t.Fatalf("a notification reached idle Bob: notified head %d->%d", before.NotifiedHead, after.NotifiedHead)
+	}
+	if got := sentUpdates(); got != bobUpdates {
+		t.Fatalf("Bob sent %d updates during the outage, want none", got-bobUpdates)
+	}
+	for name, browser := range map[string]*roomProofBrowser{"alice": alice, "bob": bob} {
+		roomProofCountMarkers(t, []string{marker}, renderDocument(browser.doc), "in "+name+"'s browser during the outage")
+	}
+	roomProofCountMarkers(t, []string{marker}, storedText(t, pair, artifactID), "stored while Bob sent no edit")
+	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
+	t.Logf("idle receiver during outage: acknowledged=1 missing=0 duplicate=0 elapsed=%s swept-head=%d->%d settlement-delay=%s", took, before.SweptHead, after.SweptHead, time.Hour)
 }
 
 func awaitOutagePostgresAwareness(t *testing.T, listener *pgx.Conn, artifactID, sender string, client uint64, state any) {

@@ -2899,6 +2899,7 @@ An unanswered marker can be in the text or not.
 `-recount <dir>` makes the same count from the two files of an earlier run, with no Dispatch.
 As a control of the count, delete one acknowledged marker from a copy of `stored-text.jsonl`: `-recount` then names it.
 
+Without `-handover`, a recount states `handover not judged` unless `markers.json` retains earlier handover evidence.
 To qualify a handover, run `-recount <dir> -handover <handover.json>` with the run's `open-docs.json` in the same directory.
 The handover input contains `processes`, each with `process` and `ended`, and `owners`, each with `doc`, `at`, `owner` and `fence`.
 Process names match `X-Dispatch-Process`.
@@ -2908,6 +2909,8 @@ Owner observations come from `doc_room_state`: `artifact_id` becomes `doc`, `own
 The recount derives the measured window from `started`, `warmup_s` and `duration_s` in `open-docs.json`, and retains that window, the process lifetimes and the owner observations in `markers.json`.
 It keeps each document's processes whose socket lifetimes overlap the measured window.
 It fails when a process has no lifetime, a multi-socket document has only one serving process, or no multi-socket document changed owner with a raised fence between two observations inside the window.
+It also requires a process that served one of those documents to end strictly inside the window, and acknowledged markers strictly before and after the same document's observed owner move.
+Old marker files remain readable, but their qualification fails as unproven when they lack valid acknowledgement timestamps.
 Empty owners during release and observations outside the window cannot prove a move.
 Replaced processes remain in the evidence and need no live room at the final capture.
 A later plain `-recount` judges the retained handover evidence again.
@@ -3066,10 +3069,11 @@ drive never reached is `null`.
 | `connect_failures` | The dials that failed, by reason: `http <status>` for an upgrade the server refused (`http 503` past the server's caps; The bounds, below), `dial` for any other. |
 | `closes` | The connections the server ended, by close code (`1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
 | `updates` | `sent`; `acknowledged` and `refused`, the sent updates the room answered with SyncStatus 1 and 0; and `not_sent`, the updates due that were not sent, by reason (`disconnected`, `write failed`). Every socket types into its copy, so the editors' reason `no paragraph` never occurs here. |
-| `awareness_sent` | Successful awareness writes over the whole drive, including warm-up and reconnects. The cluster outage report copies this total. |
+| `awareness_sent` | Successful awareness writes over the whole drive, including warm-up and reconnects. This is not a count of server PostgreSQL notifications during an outage. |
 | `awareness_received` | Awareness frames the browser sockets received over the whole drive, including warm-up and reconnects. |
 
 `markers.json` holds the `nonce` of a `-markers` run and, for each document, its `id`, `sockets`, final `acknowledged`, `refused` and `unanswered` marker numbers, and its `copies`, each a `source`, `process` and `state_vector`.
+An optional `acknowledged_at` map holds the RFC 3339 receipt time of each acknowledged marker, keyed by marker number.
 `serving` names the processes serving the document at the live-copy capture.
 After a handover recount, `processes` names its processes during the measured window and `handover` retains the window, process lifetimes and owner observations.
 `stored-text.jsonl` has one line for each document, its `id` and its stored `text`.
@@ -3273,9 +3277,9 @@ not above 0, a step directory that exists, and a pod whose metadata server names
   The reset before the run turns Dispatch's test hooks on, and the next reset turns them off, so no other run measures a Dispatch with hooks.
   The drive checks every acknowledged marker, duplicate or foreign markers, the current serving processes' live copies and equal state vectors.
   After copying the evidence, the harness runs plain `loadgen open-docs -recount <dir>`.
-  This mode requires no owner movement and can run with `--nats-down`.
+  This mode states `handover not judged`, requires no owner movement and can run with `--nats-down`.
   Add `--qualify-handover` with `--markers` to qualify a roll, and run `cluster.sh roll` in a second shell during the measured window.
-  Qualification also requires two final serving processes for each document with multiple sockets and an observed owner change with an increasing fence.
+  Qualification also requires two final serving processes for each document with multiple sockets, an observed owner change with an increasing fence, a process end strictly inside the measured window and acknowledged markers before and after that change on the same document.
   It records process lifetimes and owner observations in `handover.json`, then runs `loadgen open-docs -recount <dir> -handover <dir>/handover.json`.
   A missing process end or owner move fails the step.
   `--qualify-handover` without `--markers` is refused before the harness reads the namespace.
@@ -3287,6 +3291,8 @@ not above 0, a step directory that exists, and a pod whose metadata server names
   A measurement requires the full requested outage, at least one whole minute, every whole minute sampled, a positive CPU limit and a merge with no sampler failure.
   Incomplete coverage fails the step and leaves `measurement_complete: false` and a null `postgres_cpu_p95_percent`.
   The report records the run, namespace, Dispatch commit, image and replica count alongside the requested and measured window.
+  `awareness_sent` is the summed increase of each serving process's `envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_awareness"}` counter across the outage.
+  A missing or invalid counter, changed process, counter reset or zero total fails the step.
   It applies no CPU budget threshold.
 
 - `--count-notifications` counts what Dispatch sends through Postgres: one `psql` session in the Postgres pod listens on the seven channels of Dispatch's document rooms for half of the measured time, 10 min at most, from the warm-up's end.
@@ -3324,7 +3330,8 @@ the step's own files, the step directory then holds:
 | `markers.json`, `stored-text.jsonl` | Only with `--markers`: the drive's two marker files (The files, above). |
 | `handover.json`, `owners.jsonl`, `process-ends.json` | Only with `--qualify-handover`: handover evidence, observed owner/fence rows and the container end timestamps used to assemble the handover. Recount retains the handover evidence in `markers.json`. |
 | `outage/meta.json`, `outage/cgroup.jsonl`, `outage/cgroup.json` | Only with `--nats-down`: the window without NATS, Postgres's samples and `cgroup-merge` of them over that window. |
-| `outage.json` | Only with `--nats-down`: the run, namespace, Dispatch commit, image and replicas; `window_start`, `window_end`, `requested_s`, `window_s`, `expected_minutes`, sampled `minutes` and `unsampled_minutes`; `postgres_limit_cores`, `measurement_complete`, `postgres_cpu_p95_percent` (nearest-rank p95 of 1-minute means, in percent of the CPU limit, or null without a complete measurement), `listener_restarts` and `awareness_sent` (successful writes over the whole drive). |
+| `outage/before/`, `outage/after/`, `outage/awareness-deltas.json` | Only with `--nats-down`: raw per-process metric readings and process identities at both boundaries, and the validated counter increases. |
+| `outage.json` | Only with `--nats-down`: the run, namespace, Dispatch commit, image and replicas; `window_start`, `window_end`, `requested_s`, `window_s`, `expected_minutes`, sampled `minutes` and `unsampled_minutes`; `postgres_limit_cores`, `measurement_complete`, `postgres_cpu_p95_percent` (nearest-rank p95 of 1-minute means, in percent of the CPU limit, or null without a complete measurement), `listener_restarts` and `awareness_sent` (the total server PostgreSQL awareness notifications during the outage). |
 | `notifications.json` | Only with `--count-notifications`: `began`, `ended`, `seconds`, the count of each of the seven `channels`, their `total`, and `pg_stat_activity_statements`, the statements that read `pg_stat_activity`, with query, database and counts. `pg_stat_activity_calls` retains their total call count for existing consumers. |
 | `pg-stat-statements.json` | Only with `--count-notifications`: each statement of that time with its database, calls, rows and total time. |
 | `judge.txt`, `open-docs-judge.json` | The judge's lines and its measures. |

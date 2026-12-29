@@ -71,6 +71,7 @@ COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json
+COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
 COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json

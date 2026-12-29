@@ -160,7 +160,10 @@ func TestALostWriteUsesAValidShareAfterAnInvalidShare(t *testing.T) {
 
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	seedServiceText(t, pair.taskA, pair.artifactID, lostEditDocument)
 	takeQueryOwner(t, pair.taskB, pair.artifactID)
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
@@ -289,18 +292,22 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 
 func TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	seedServiceText(t, pair.taskA, pair.artifactID, lostEditDocument)
 	if err := pair.taskB.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatal(err)
 	}
 	c := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), newBusRooms(t, pair.busServer.URL(), "silent-owner-c"), nil)
+	setRoomFaults(t, c, roombus.FaultSettings{RereadOff: true})
 	runRoomSync(t, newRoomSync(c))
 	testwait.Eventually(t, "C to answer before it becomes silent", func() bool {
 		return pair.taskA.roomBus.Probe(testwait.Context(t), c.processID) == nil
 	})
 	takeQueryOwner(t, c, pair.artifactID)
-	if err := c.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
+	if err := c.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
 		t.Fatal(err)
 	}
 	pair.taskA.roomAnswerWait = func() time.Duration { return roomQueryWait }

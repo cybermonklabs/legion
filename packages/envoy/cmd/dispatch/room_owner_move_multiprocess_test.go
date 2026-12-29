@@ -35,16 +35,13 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			c.waitHealthy(t)
 			other := currentRoomProofBrowser(t, c, id, "bob")
 			traffic := roomProofMoveTraffic{browsers: [2]*roomProofBrowser{a, other}, process: c, artifactID: id,
-				ctx: testwait.Context(t), phases: make(map[string]*roomProofMoveCounts)}
+				ctx: testwait.Context(t), phases: make(map[string]*roomProofMoveCounts),
+				markers: []string{"move-seed-ax", "move-seed-bx", "move-seed-cx"}, acknowledged: [3]int{3, 0, 0}}
 			a.append(t, "move-seed-cx")
 			pause := "/api/v1/artifacts/" + id + "/_test/compaction-pauses/after-fold"
 			pair.a.call(t, http.MethodPut, pause, "", http.StatusNoContent)
 			c.call(t, http.MethodPut, pause, "", http.StatusNoContent)
-			hold := 0
-			if move == "sigterm" {
-				hold = int((httpDrainBeforeDocuments - time.Second) / time.Millisecond)
-			}
-			compacted := roomProofStartCompaction(t, pair.a, id, hold, false)
+			compacted := roomProofStartCompaction(t, pair.a, id, 0, false)
 			roomProofAwaitCompaction(t, pair.a, pause)
 			if nowOwner, nowFence := roomProofOwner(t, pair, id); owner == "" || nowOwner != owner || nowFence != fence {
 				t.Fatalf("A's parked compaction changed ownership: before=%s/%d after=%s/%d", owner, fence, nowOwner, nowFence)
@@ -53,14 +50,29 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			if rowsBefore < 2 {
 				t.Fatalf("A folded only %d stored rows, want at least two", rowsBefore)
 			}
-			for range 10 {
-				traffic.finish(t, traffic.start(t, "before-move", false, 5), false)
+			for range 50 {
+				traffic.finish(t, traffic.start(t, "before-move", false, 1), false)
 			}
 			before := *traffic.phases["before-move"]
-			if before.acknowledged != [3]int{50, 50, 10} {
-				t.Fatalf("edits acknowledged while A's compaction was parked: %+v, want 50 from each browser and 10 from the agent", before)
+			if before.acknowledged != [3]int{50, 50, 50} {
+				t.Fatalf("edits acknowledged while A's compaction was parked: %+v, want 50 from each sender", before)
 			}
 			roomProofRequireCompactionPending(t, pair.a, compacted)
+			if move == "sigterm" {
+				pair.a.call(t, http.MethodDelete, pause, "", http.StatusOK)
+				roomProofCompactionOutcome(t, compacted, "compacted")
+				if nowOwner, nowFence := roomProofOwner(t, pair, id); nowOwner != owner || nowFence != fence {
+					t.Fatalf("A's completed compaction changed ownership: before=%s/%d after=%s/%d", owner, fence, nowOwner, nowFence)
+				}
+				pair.a.call(t, http.MethodPut, pause, "", http.StatusNoContent)
+				hold := int((httpDrainBeforeDocuments - time.Second) / time.Millisecond)
+				compacted = roomProofStartCompaction(t, pair.a, id, hold, false)
+				roomProofAwaitCompaction(t, pair.a, pause)
+				rowsBefore, firstBefore = roomProofStoredRows(t, pair, id)
+				if rowsBefore < 2 {
+					t.Fatalf("A's second compaction folded only %d stored rows, want at least two", rowsBefore)
+				}
+			}
 			closingA := move == "sigterm"
 			crossing := traffic.start(t, "at-trigger", false, 1)
 			moved := time.Now()
@@ -129,6 +141,35 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			rowsAfter, firstAfter := roomProofStoredRows(t, pair, id)
 			if firstAfter != firstBefore || rowsAfter < rowsBefore {
 				t.Fatalf("stored rows changed before C's compaction resumed: count=%d->%d first=%d->%d", rowsBefore, rowsAfter, firstBefore, firstAfter)
+			}
+			if move == "bus-cut" {
+				caughtUp := time.Now()
+				expired := time.NewTimer(15 * time.Second)
+				defer expired.Stop()
+				for waiting := true; waiting; {
+					a.mu.Lock()
+					text, readErr, changed := renderDocument(a.doc), a.readErr, a.changed
+					a.mu.Unlock()
+					missing := ""
+					for _, marker := range traffic.markers {
+						if !strings.Contains(text, marker) {
+							missing = marker
+							break
+						}
+					}
+					if readErr != nil {
+						t.Fatalf("A's browser closed before C's forced compaction while waiting for %s: %v; A output: %s", missing, readErr, pair.a.Output)
+					}
+					if missing == "" {
+						break
+					}
+					select {
+					case <-changed:
+					case <-expired.C:
+						t.Fatalf("A's browser did not catch up within 15s before C's forced compaction, missing %s; A output: %s", missing, pair.a.Output)
+					}
+				}
+				t.Logf("A's original browser caught up before C's forced compaction in %s", time.Since(caughtUp))
 			}
 			roomProofRequireCompactionPending(t, c, taken)
 			c.call(t, http.MethodDelete, pause, "", http.StatusOK)

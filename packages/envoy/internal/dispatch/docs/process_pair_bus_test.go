@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newBusProcessPair(t *testing.T) processPair {
+func newBusProcessPair(t *testing.T, prepare ...func(processPair)) processPair {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -52,6 +52,9 @@ func newBusProcessPair(t *testing.T) processPair {
 	}
 	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, taskA, artifactID)
+	for _, change := range prepare {
+		change(pair)
+	}
 	pair.runRoomSync(t)
 	ctx := testwait.Context(t)
 	testwait.Eventually(t, "process A's room bus to answer process B", func() bool {

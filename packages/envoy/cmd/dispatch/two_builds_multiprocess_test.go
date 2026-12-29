@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,6 +21,139 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestTwoBuildsNotifyAnIdlePreviousRoom(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
+	readHead := func(artifactID string) int64 {
+		t.Helper()
+		var head int64
+		if err := builds.database.Pool.QueryRow(testwait.Context(t),
+			`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, artifactID).Scan(&head); err != nil {
+			t.Fatalf("read the stored head of %s: %v", artifactID, err)
+		}
+		return head
+	}
+	currentOptions := builds.options(map[string]string{
+		"DISPATCH_MIGRATE_STEP":                  "on",
+		"DISPATCH_TEST_ROOM_REREAD":              "off",
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+	})
+	currentOptions.SettleDelay, currentOptions.WebDist = time.Hour, lanePage(t)
+	builds.b = builds.executable.start(t, builds.databaseURL(t), currentOptions)
+	current := builds.current()
+	waitTwoBuildReady(t, current)
+	setProcessRoomFaults(t, current, processRoomFaults{RereadOff: true})
+	project := uniqueProjectKey(t, "IDLE")
+	current.createProject(t, project, "An idle previous room receives a committed edit")
+	_, artifactID := createDocument(t, current, project, "Only the cutover writes", "Idle room.\n")
+	seedHead := readHead(artifactID)
+	if seedHead <= 0 {
+		t.Fatalf("the idle room has no stored seed head: %d", seedHead)
+	}
+
+	previousOptions := builds.options(map[string]string{
+		"DISPATCH_TEST_ROOM_REREAD":              "off",
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+	})
+	previousOptions.SettleDelay, previousOptions.WebDist = time.Hour, builds.build.path("web")
+	builds.a = builds.build.executable().start(t, builds.databaseURL(t), previousOptions)
+	previous := builds.previous()
+	waitTwoBuildHealthy(t, previous)
+	setProcessRoomFaults(t, previous, processRoomFaults{RereadOff: true})
+	rooms := connectRoomBus(t, builds.nats, "idle-room-readiness", auth.SingleSigningKey(multiprocessSigningKey))
+	asker := roombus.New(roombus.Over(rooms), "idle-room-readiness", roombus.Options{})
+	for _, process := range []*dispatchProcess{previous, current} {
+		process.WaitForOutput(t, `msg="dispatch: roles"`)
+		var id string
+		for line := range strings.SplitSeq(process.Output.String(), "\n") {
+			if !strings.Contains(line, ` msg="dispatch: roles"`) {
+				continue
+			}
+			if _, fields, ok := strings.Cut(line, " process="); ok {
+				id, _, _ = strings.Cut(fields, " ")
+				id = strings.Trim(id, `"`)
+			}
+		}
+		if id == "" {
+			t.Fatalf("the %s's roles log has no room process id", builds.buildName(process))
+		}
+		testwait.Eventually(t, "the "+builds.buildName(process)+" to answer on the room bus", func() bool {
+			return asker.Probe(t.Context(), id) == nil
+		})
+	}
+	sides := builds.documentSides(t)
+	page := roomProofSharedPage(sides[0].manifest, sides[1].manifest)
+	browser := openRoomProofBrowser(t, previous, artifactID, dispatchTestLogin,
+		"?"+page.query.Encode(), page.token, "read-write")
+	requireProcessRoomsEqual(t, artifactID, previous)
+	browser.contains(t, "Idle room.")
+	if head := readHead(artifactID); head != seedHead {
+		t.Fatalf("opening the idle previous room wrote document rows: head=%d want %d", head, seedHead)
+	}
+	sentUpdates := func() int {
+		browser.mu.Lock()
+		defer browser.mu.Unlock()
+		count := 0
+		for _, frame := range browser.trace {
+			if frame.sent && frame.frame.kind == roomMessageSync && frame.frame.syncKind == ygsync.MsgUpdate {
+				count++
+			}
+		}
+		return count
+	}
+	if sent := sentUpdates(); sent != 0 {
+		t.Fatalf("the previous browser sent %d document updates before the marked edit", sent)
+	}
+	before := processRoomCounters(t, previous, artifactID)
+
+	const marker = "cutover-to-idle-previous-room"
+	roomProofHTTPAppend(t, current, artifactID, marker)
+	committed := time.Now()
+	const within = 15 * time.Second
+	timer := time.NewTimer(time.Until(committed.Add(within)))
+	defer timer.Stop()
+	for {
+		browser.mu.Lock()
+		text, ended, changed := renderDocument(browser.doc), browser.readErr, browser.changed
+		browser.mu.Unlock()
+		if ended != nil {
+			t.Fatalf("the idle previous browser ended before receiving the cutover's edit: %v", ended)
+		}
+		if strings.Count(text, marker) == 1 {
+			break
+		}
+		select {
+		case <-changed:
+		case <-timer.C:
+			stored := storedDocumentText(t, builds, artifactID)
+			t.Fatalf("the idle previous browser did not receive %q within %s of the cutover's committed HTTP edit; browser=%q stored=%q stored marker count=%d",
+				marker, within, text, stored, strings.Count(stored, marker))
+		}
+	}
+	elapsed := time.Since(committed)
+	if elapsed > within {
+		t.Fatalf("the idle previous browser received the committed edit after %s, want at most %s", elapsed, within)
+	}
+	after := processRoomCounters(t, previous, artifactID)
+	if after.SweptHead != before.SweptHead {
+		t.Fatalf("the previous room caught up through a stored-state reread during bus receipt: before=%d after=%d",
+			before.SweptHead, after.SweptHead)
+	}
+	if head := readHead(artifactID); head <= seedHead {
+		t.Fatalf("the cutover's committed edit did not advance the stored head: seed=%d stored=%d", seedHead, head)
+	}
+	if stored := storedDocumentText(t, builds, artifactID); strings.Count(stored, marker) != 1 {
+		t.Fatalf("the cutover's marked edit is not stored exactly once: %q", stored)
+	}
+	if sent := sentUpdates(); sent != 0 {
+		t.Fatalf("the previous browser sent %d document updates while it was meant to stay idle", sent)
+	}
+	roomProofRequireOpen(t, browser)
+	t.Logf("idle previous browser received the cutover's committed HTTP edit over the room bus in %s (limit %s): previous=%s current=%s swept head=%d; both builds' relay and signal paths on, reread off, settlement delayed one hour, cutover sends no PG committed-state wakes, previous browser sent no update",
+		elapsed, within, builds.build.commit, builds.executable.stamp, after.SweptHead)
+}
 
 func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	t.Parallel()
@@ -37,7 +172,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	}
 	older, newer := open(0, artifactID, "read-write"), open(1, artifactID, "read-write")
 	browsers := []*roomProofBrowser{older, newer}
-	var markers []string
+	var browserMarkers, httpMarkers []string
 	for index := range 50 {
 		var typed [2]string
 		var updates [2][]byte
@@ -53,20 +188,20 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			browser.acknowledge(t, typed[side], statuses[side])
 			browsers[1-side].contains(t, typed[side])
 		}
-		markers = append(markers, typed[:]...)
+		browserMarkers = append(browserMarkers, typed[:]...)
 	}
 	for side, process := range []*dispatchProcess{previous, current} {
 		marker := fmt.Sprintf("bridge-http-%d", side)
 		roomProofHTTPAppend(t, process, artifactID, marker)
 		older.contains(t, marker)
 		newer.contains(t, marker)
-		markers = append(markers, marker)
+		httpMarkers = append(httpMarkers, marker)
 	}
 	requireEachStoredOnce := func(when string) {
 		t.Helper()
 		stored := storedDocumentText(t, builds, artifactID)
 		missing, duplicate := 0, 0
-		for _, marker := range markers {
+		for _, marker := range slices.Concat(browserMarkers, httpMarkers) {
 			switch n := strings.Count(stored, marker); {
 			case n == 0:
 				missing++
@@ -74,16 +209,19 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 				duplicate++
 			}
 		}
-		t.Logf("two-build acknowledged edits %s: previous=%s current=%s acknowledged=%d missing=%d duplicate=%d", when, builds.build.commit, builds.executable.stamp, len(markers), missing, duplicate)
+		t.Logf("two-build acknowledged edits %s: previous=%s current=%s browsers=%d http=%d missing=%d duplicate=%d", when,
+			builds.build.commit, builds.executable.stamp, len(browserMarkers), len(httpMarkers), missing, duplicate)
 		if missing != 0 || duplicate != 0 {
 			t.Fatalf("two-build acknowledged edits %s: missing=%d duplicate=%d, want zero", when, missing, duplicate)
 		}
 	}
 	requireEachStoredOnce("before compaction")
 	requireProcessRoomsEqual(t, artifactID, previous, current)
-	if !reflect.DeepEqual(older.doc.StateVector(), newer.doc.StateVector()) {
-		t.Fatal("the two builds' browsers end with different state vectors")
-	}
+	testwait.Until(t, "both builds' browsers to reach equal state vectors before compaction", func() (string, bool) {
+		atPrevious, atCurrent := older.doc.StateVector(), newer.doc.StateVector()
+		return fmt.Sprintf("previous build's browser=%v current build's browser=%v", atPrevious, atCurrent),
+			reflect.DeepEqual(atPrevious, atCurrent)
+	})
 	cursor := func(side int) map[string]any {
 		return map[string]any{
 			"user":   map[string]any{"name": fmt.Sprintf("build-%d", side)},
@@ -111,7 +249,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 				marker := fmt.Sprintf("bridge-between-compactions-%d", index)
 				browser.append(t, marker)
 				browsers[1-index].contains(t, marker)
-				markers = append(markers, marker)
+				browserMarkers = append(browserMarkers, marker)
 			}
 		}
 		setProcessRoomFaults(t, other, processRoomFaults{RereadOff: true, OwnerClosed: true})
@@ -130,9 +268,11 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		t.Logf("%s compacted the document and deleted %d rows", builds.buildName(process), compacted.Deleted)
 		requireProcessRoomsEqual(t, artifactID, previous, current)
 		requireEachStoredOnce("after compaction by " + builds.buildName(process))
-		if !reflect.DeepEqual(older.doc.StateVector(), newer.doc.StateVector()) {
-			t.Fatalf("the two builds' browsers have different state vectors after compaction by %s", builds.buildName(process))
-		}
+		testwait.Until(t, "both builds' browsers to reach equal state vectors after compaction by "+builds.buildName(process), func() (string, bool) {
+			atPrevious, atCurrent := older.doc.StateVector(), newer.doc.StateVector()
+			return fmt.Sprintf("previous build's browser=%v current build's browser=%v", atPrevious, atCurrent),
+				reflect.DeepEqual(atPrevious, atCurrent)
+		})
 	}
 
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
@@ -143,6 +283,11 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
 			fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, rolledBack+"\n"))
 		testwait.Receive(t, "the browser on the "+builds.buildName(writer)+" to end after that build's edit was refused at its commit", browsers[side].ended)
+		if strings.Contains(renderDocument(browsers[side].doc), rolledBack) {
+			t.Errorf("the browser on the %s still holds the refused text %s when its room closes, and would send it back on reconnecting", builds.buildName(writer), rolledBack)
+		} else {
+			t.Logf("the browser on the %s does not hold the refused text %s when its room closes", builds.buildName(writer), rolledBack)
+		}
 		roomProofRequireOpen(t, browsers[1-side])
 		browsers[side] = open(side, artifactID, "read-write")
 		older, newer = browsers[0], browsers[1]
@@ -153,6 +298,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			marker := fmt.Sprintf("bridge-after-rollback-%d-%d", side, index)
 			browser.append(t, marker)
 			browsers[1-index].contains(t, marker)
+			browserMarkers = append(browserMarkers, marker)
 		}
 		if strings.Contains(storedDocumentText(t, builds, artifactID), rolledBack) ||
 			strings.Contains(renderDocument(older.doc), rolledBack) || strings.Contains(renderDocument(newer.doc), rolledBack) {
@@ -200,6 +346,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		marker := fmt.Sprintf("bridge-reopened-%d", side)
 		older.append(t, marker)
 		newer.contains(t, marker)
+		browserMarkers = append(browserMarkers, marker)
 	}
 	for side, writer := range []*dispatchProcess{previous, current} {
 		receiver := []*dispatchProcess{current, previous}[side]
@@ -264,6 +411,26 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{RereadOff: true})
 	}
+	finalBrowsers := []*roomProofBrowser{older, newer}
+	for side, browser := range finalBrowsers {
+		marker := fmt.Sprintf("bridge-after-final-reopen-%d", side)
+		browser.append(t, marker)
+		finalBrowsers[1-side].contains(t, marker)
+		browserMarkers = append(browserMarkers, marker)
+	}
+	requireEachStoredOnce("after the last close and reopen")
+	requireProcessRoomsEqual(t, artifactID, previous, current)
+	ended := testwait.Until(t, "both builds' browsers to end with the stored document's text and state vector", func() (string, bool) {
+		stored := decodedRoomState(t, processRoomState(t, current, artifactID).Stored)
+		storedVector, storedText := stored.StateVector(), renderDocument(stored)
+		atPrevious, atCurrent := older.doc.StateVector(), newer.doc.StateVector()
+		previousText, currentText := renderDocument(older.doc), renderDocument(newer.doc)
+		return fmt.Sprintf("stored=%v previous build's browser=%v current build's browser=%v previous text agrees=%t current text agrees=%t",
+				storedVector, atPrevious, atCurrent, previousText == storedText, currentText == storedText),
+			reflect.DeepEqual(storedVector, atPrevious) && reflect.DeepEqual(storedVector, atCurrent) &&
+				previousText == storedText && currentText == storedText
+	})
+	t.Logf("two-build state after the last close and reopen: both rooms and both browsers equal the stored document's text and state vector, %s", ended)
 	for side, writer := range []*dispatchProcess{previous, current} {
 		untouched := makeTypedDocument(t, writer, builds.buildName(writer), issue, fmt.Sprintf("Removed through build %d.md", side))
 		a, b := open(0, untouched.id, "read-write"), open(1, untouched.id, "read-write")
@@ -296,7 +463,7 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	builds.a = previous
 	waitTwoBuildHealthy(t, previous)
 	current := builds.startCurrent(t, nil)
-	project := uniqueProjectKey(t, "RDOUT")
+	project := uniqueProjectKey(t, "ROUT")
 	current.createProject(t, project, "Read-only pages during a bus outage")
 	_, artifactID := createDocument(t, current, project, "The previous build keeps seeing cursors", "Read-only outage.\n")
 	sides := builds.documentSides(t)

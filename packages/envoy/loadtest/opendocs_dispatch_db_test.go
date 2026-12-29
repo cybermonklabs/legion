@@ -3,24 +3,34 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,10 +43,12 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		t.Fatal(err)
 	}
 	people := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("open-docs-markers-signing-key"), nil)}
-	mux := http.NewServeMux()
+	var muxes [2]*http.ServeMux
+	var services [2]*docs.Service
 	var sockets [2]atomic.Int32
 	var urls [2]string
 	for i := range urls {
+		muxes[i] = http.NewServeMux()
 		listener, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatal(err)
@@ -44,8 +56,9 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/ws/doc/") {
 				sockets[i].Add(1)
+				w = docs.WithUpgradeHeader(w, docs.ProcessHeader, services[i].ProcessID())
 			}
-			mux.ServeHTTP(w, r)
+			muxes[i].ServeHTTP(w, r)
 		}))
 		if err := server.Listener.Close(); err != nil {
 			t.Fatal(err)
@@ -56,20 +69,58 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		urls[i] = server.URL
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: people, Origins: text.ServerOrigins(urls[0], nil, nil), TestHooks: true})
-	shutdownCtx := testwait.Context(t)
-	t.Cleanup(func() {
-		if err := docstest.Shutdown(t, shutdownCtx, documents); err != nil {
-			t.Errorf("shut down Dispatch document service: %v", err)
+	for i := range services {
+		processStore := database
+		if i > 0 {
+			processStore = storetest.SecondProcess(t, database)
 		}
-	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-		Store: database, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens, TestHooksEnabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
+		documents := docs.New(docs.Deps{Store: processStore, Events: broker, Identity: people,
+			Origins: text.ServerOrigins(urls[0], nil, nil), Rooms: roombus.Unreachable(), TestHooks: true})
+		services[i] = documents
+		shutdownCtx := testwait.Context(t)
+		t.Cleanup(func() {
+			if err := docstest.Shutdown(t, shutdownCtx, documents); err != nil {
+				t.Errorf("shut down Dispatch document service: %v", err)
+			}
+		})
+		hub := &pglisten.Hub{Owner: "open-docs fixture", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return processStore.Pool.Dedicated(ctx, store.ListenerApplicationPrefix+documents.ProcessID())
+		}}
+		connected := make(chan struct{}, 1)
+		hub.OnConnected(func() {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		})
+		run := documents.RegisterRoomSync(hub)
+		ctx, stop := context.WithCancel(context.Background())
+		var running sync.WaitGroup
+		running.Add(2)
+		go func() {
+			defer running.Done()
+			hub.Run(ctx)
+		}()
+		go func() {
+			defer running.Done()
+			run(ctx)
+		}()
+		t.Cleanup(func() {
+			stop()
+			testwait.Returns(t, "both room sync loops to stop", running.Wait)
+		})
+		testwait.Receive(t, "the process to listen for PostgreSQL awareness", connected)
+		deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
+			Store: processStore, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens, TestHooksEnabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(dispatchapi.Register(muxes[i], t.Context(), deps).Wait)
 	}
-	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
+	if services[0].ProcessID() == services[1].ProcessID() {
+		t.Fatal("both URLs share a document process")
+	}
 
 	const project = "MARK"
 	writer := askSeedWriter{api: newAPI(urls[0], agentToken, 1)}
@@ -86,7 +137,9 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	out := filepath.Join(dir, "run")
 	var driveLog bytes.Buffer
 	drive := openDocsDriveDeps{stdout: &driveLog, stderr: t.Output(), lookup: func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }}
-	if err := openDocsDriveRunWith(t.Context(), []string{
+	driveCtx, stopDrive := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stopDrive()
+	if err := openDocsDriveRunWith(driveCtx, []string{
 		"-url", urls[0], "-url", urls[1], "-markers", "-multiple", "1", "-mix", mix, "-project", project,
 		"-token-file", credentialFileAt(t, "dispatch-token", agentToken), "-warmup", "0", "-duration", "2s", "-updates-per-minute", "600", "-out", out,
 	}, drive); err != nil {
@@ -104,8 +157,10 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	if report.AwarenessSent < 3+report.Updates.Sent {
 		t.Errorf("awareness writes %d, want at least three synced sockets and %d edits", report.AwarenessSent, report.Updates.Sent)
 	}
-	if report.AwarenessReceived == 0 {
-		t.Fatal("no browser socket received awareness from Dispatch")
+	for _, socket := range report.Sockets {
+		if socket.Process != services[0].ProcessID() && socket.Process != services[1].ProcessID() {
+			t.Fatalf("socket has no fixture process pin: %+v", socket)
+		}
 	}
 	started, err := openDocsReportTime(out, "started", report.Started)
 	if err != nil {
@@ -125,6 +180,37 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	for _, doc := range markers.Documents {
 		if len(doc.Acknowledged) == 0 {
 			t.Errorf("document %s has no acknowledged edit", doc.ID)
+		}
+	}
+	doc := markers.Documents[0].ID
+	var peers [2]*docstest.Peer
+	schema := strconv.Itoa(pmdoc.SchemaVersion())
+	for i := range peers {
+		state := crdt.New()
+		header := http.Header{"X-Dispatch-User": []string{"opendocs-0-0"}}
+		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?schema_version="+schema, header, doc, state)
+		if scope, err := peers[i].Authenticate(schema, 5*time.Second); err != nil || scope != "read-write" {
+			t.Fatalf("awareness peer %d granted %q (%v), want read-write", i, scope, err)
+		}
+		if got := peers[i].UpgradeHeader.Get("X-Dispatch-Process"); got != services[i].ProcessID() {
+			t.Fatalf("awareness receiver %d pinned to %q, want %q", i, got, services[i].ProcessID())
+		}
+	}
+	for i, sender := range peers {
+		client := uint64(sender.Doc.ClientID())
+		want := `{"user":{"name":"cross-process"},"cursor":{"edit":1}}`
+		if err := sender.SetAwareness(client, json.RawMessage(want)); err != nil {
+			t.Fatal(err)
+		}
+		receiver := peers[1-i]
+		if err := receiver.WaitForAwareness(5*time.Second, func(states map[uint64]json.RawMessage) bool {
+			var state struct {
+				User   struct{ Name string }
+				Cursor struct{ Edit int }
+			}
+			return json.Unmarshal(states[client], &state) == nil && state.User.Name == "cross-process" && state.Cursor.Edit == 1
+		}); err != nil {
+			t.Fatalf("the other process's socket received no sender awareness: %v", err)
 		}
 	}
 	if t.Failed() {

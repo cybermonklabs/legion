@@ -252,6 +252,9 @@ func TestOpenDocsFinalMarkersIncludeAnswersReceivedWhileClosing(t *testing.T) {
 			if len(got.Unanswered) != 0 || !slices.Equal(got.Acknowledged, []int64{marker}) {
 				t.Fatalf("final marker classifications: %+v", got)
 			}
+			if _, err := time.Parse(time.RFC3339Nano, got.AcknowledgedAt[marker]); err != nil {
+				t.Fatalf("final acknowledgement has no timestamp: %+v", got)
+			}
 		})
 	}
 }
@@ -379,6 +382,9 @@ func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
 		want   string
 	}{
 		{name: "a replaced owner and two live processes"},
+		{name: "one of two owner moves has bracketing markers", change: func(_ *openDocsMarkersFile, h *openDocsHandover) {
+			h.Owners = append([]openDocsHandoverOwner{{Doc: "doc", At: at(1), Owner: "earlier-owner", Fence: 3}}, h.Owners...)
+		}},
 		{name: "no owner moved", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Owner = "owner-a" }, want: "no owner moved"},
 		{name: "no fence raised", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Fence = 4 }, want: "fence"},
 		{name: "only one process served", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Serving = []string{"pod-b"} }, want: "only 1 process"},
@@ -389,11 +395,38 @@ func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
 		{name: "a replaced process ended outside the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = at(-1) }, want: "outside the measured window"},
 		{name: "an owner moved only after the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].At = at(61) }, want: "no owner moved"},
 		{name: "a process was omitted", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes = h.Processes[1:] }, want: "pod-a has no lifetime"},
+		{name: "no process ended", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = "" }, want: "no serving process ended inside"},
+		{name: "an unrelated process ended", change: func(_ *openDocsMarkersFile, h *openDocsHandover) {
+			h.Processes[0].Ended = ""
+			h.Processes = append(h.Processes, openDocsHandoverProcess{Process: "unrelated", Ended: at(30)})
+		}, want: "no serving process ended inside"},
+		{name: "a process ended at the window start", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = at(0) }, want: "no serving process ended inside"},
+		{name: "a process ended at the window end", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = at(60) }, want: "no serving process ended inside"},
+		{name: "old markers have no timestamps", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].AcknowledgedAt = nil }, want: "unproven"},
+		{name: "markers only before the move", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].AcknowledgedAt[2] = at(14) }, want: "before and after"},
+		{name: "markers only after the move", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].AcknowledgedAt[1] = at(46) }, want: "before and after"},
+		{name: "markers inside the uncertain move interval", change: func(f *openDocsMarkersFile, _ *openDocsHandover) {
+			f.Documents[0].AcknowledgedAt = map[int64]string{1: at(20), 2: at(40)}
+		}, want: "before and after"},
+		{name: "markers outside the measured window", change: func(f *openDocsMarkersFile, _ *openDocsHandover) {
+			f.Documents[0].AcknowledgedAt = map[int64]string{1: at(-1), 2: at(61)}
+		}, want: "before and after"},
+		{name: "an invalid acknowledgement timestamp", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].AcknowledgedAt[1] = "invalid" }, want: "unproven"},
+		{name: "unacknowledged markers cannot bracket a move", change: func(f *openDocsMarkersFile, _ *openDocsHandover) {
+			f.Documents[0].Acknowledged = []int64{1}
+			f.Documents[0].Unanswered = []int64{2}
+		}, want: "before and after"},
+		{name: "another document cannot bracket a move", change: func(f *openDocsMarkersFile, _ *openDocsHandover) {
+			f.Documents = append(f.Documents, openDocsMarkersDocument{ID: "other", Acknowledged: []int64{3, 4}, AcknowledgedAt: map[int64]string{3: at(10), 4: at(50)},
+				Copies: slices.Clone(copies)})
+			f.Documents[0].AcknowledgedAt[2] = at(14)
+		}, want: "before and after"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			file := openDocsMarkersFile{Nonce: nonce, Documents: []openDocsMarkersDocument{{
-				ID: "doc", Sockets: 2, Processes: []string{"pod-a", "pod-b", "pod-c"}, Serving: []string{"pod-b", "pod-c"}, Acknowledged: []int64{1}, Copies: slices.Clone(copies),
+				ID: "doc", Sockets: 2, Processes: []string{"pod-a", "pod-b", "pod-c"}, Serving: []string{"pod-b", "pod-c"},
+				Acknowledged: []int64{1, 2}, AcknowledgedAt: map[int64]string{1: at(10), 2: at(50)}, Copies: slices.Clone(copies),
 			}}}
 			handover := openDocsHandover{
 				Measured:  openDocsSeriesWindow{From: at(0), To: at(60)},
@@ -415,7 +448,8 @@ func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
 			})
 			path := filepath.Join(dir, "handover.json")
 			writeFixtureJSON(t, path, handover)
-			openDocsTestStoredText(t, dir, openDocsStoredText{ID: "doc", Text: markerTag(nonce, 1)})
+			openDocsTestStoredText(t, dir, openDocsStoredText{ID: "doc", Text: markerTag(nonce, 1) + markerTag(nonce, 2)},
+				openDocsStoredText{ID: "other", Text: markerTag(nonce, 3) + markerTag(nonce, 4)})
 			err := openDocsDriveRunWith(t.Context(), []string{"-recount", dir, "-handover", path},
 				openDocsDriveDeps{stdout: io.Discard, stderr: io.Discard})
 			if tc.want != "" {
@@ -442,6 +476,21 @@ func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
 				t.Fatalf("recount retained handover: %v", err)
 			}
 		})
+	}
+}
+
+func TestOpenDocsMarkersWithoutQualificationDoNotJudgeHandover(t *testing.T) {
+	dir := t.TempDir()
+	writeFixtureJSON(t, filepath.Join(dir, "markers.json"), openDocsMarkersFile{Nonce: 7, Documents: []openDocsMarkersDocument{{
+		ID: "doc", Acknowledged: []int64{1}, Copies: []openDocsMarkerCopy{{Source: "stored"}, {Source: "socket browser"}},
+	}}})
+	openDocsTestStoredText(t, dir, openDocsStoredText{ID: "doc", Text: markerTag(7, 1)})
+	var out bytes.Buffer
+	if err := openDocsDriveRunWith(t.Context(), []string{"-recount", dir}, openDocsDriveDeps{stdout: &out, stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "handover not judged") {
+		t.Fatalf("unqualified recount did not state its limit: %s", out.String())
 	}
 }
 

@@ -51,6 +51,13 @@ func TestEachCommittedCloseAndReopenHasOneSignal(t *testing.T) {
 		setIssueStatus(t, handler, upper, "done")
 		setIssueStatus(t, handler, leaf, "backlog")
 
+		bySQL := file("closed by SQL alone", "in_progress", "", 1)
+		below := file("closed below it", "done", bySQL, 2)
+		seedExec(t, database, "a close without an application bus publish", `
+			update issues set status = 'done', closed_at = clock_timestamp() where key = $1
+		`, bySQL)
+		setIssueStatus(t, handler, below, "backlog")
+
 		refused := file("refused at its commit", "in_progress", "", 0)
 		seedExec(t, database, "the refusal of a close at its commit", `
 			create function refuse_close() returns trigger language plpgsql as $$

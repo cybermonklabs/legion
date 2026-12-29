@@ -109,6 +109,7 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 			}
 		}
 	}
+	ended := false
 	type ownerAt struct {
 		at time.Time
 		openDocsHandoverOwner
@@ -129,7 +130,7 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 		}
 		owners[owner.Doc] = append(owners[owner.Doc], ownerAt{at, owner})
 	}
-	moved := false
+	moved, proven := false, false
 	multi := 0
 	for _, doc := range file.Documents {
 		if doc.Sockets < 2 {
@@ -148,6 +149,14 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 				faults = append(faults, fmt.Sprintf("document %s: process %s has no lifetime", doc.ID, process))
 			}
 		}
+		for _, process := range doc.Processes {
+			if lifetime, ok := lifetimes[process]; ok && lifetime.Ended != "" {
+				at, err := time.Parse(time.RFC3339Nano, lifetime.Ended)
+				if err == nil && at.After(from) && at.Before(to) {
+					ended = true
+				}
+			}
+		}
 		observations := owners[doc.ID]
 		slices.SortFunc(observations, func(a, b ownerAt) int { return a.at.Compare(b.at) })
 		for i := 1; i < len(observations); i++ {
@@ -160,6 +169,19 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 				continue
 			}
 			moved = true
+			hasBefore, hasAfter := false, false
+			for _, marker := range doc.Acknowledged {
+				at, err := time.Parse(time.RFC3339Nano, doc.AcknowledgedAt[marker])
+				if err != nil {
+					continue
+				}
+				if at.Before(from) || at.After(to) {
+					continue
+				}
+				hasBefore = hasBefore || at.Before(before.at)
+				hasAfter = hasAfter || at.After(after.at)
+			}
+			proven = proven || hasBefore && hasAfter
 		}
 	}
 	if multi == 0 {
@@ -167,6 +189,12 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 	}
 	if !moved {
 		faults = append(faults, "handover: no owner moved in the measured window")
+	}
+	if moved && !proven {
+		faults = append(faults, "handover unproven: no acknowledged markers before and after an observed owner move on the same document")
+	}
+	if !ended {
+		faults = append(faults, "handover unproven: no serving process ended inside the measured window")
 	}
 	return faults
 }

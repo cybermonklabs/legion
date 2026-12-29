@@ -509,6 +509,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			}
 		})
 		server := newTestServer(t, service)
+		setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, service)
 
 		reached, resume := make(chan struct{}), make(chan struct{})

@@ -113,12 +113,14 @@
 #       --markers: each edit types a marker of its own over sockets spread across the Dispatch pods.
 #       The drive checks acknowledged markers, duplicate markers, live copies and state vectors.
 #       Dispatch's test hooks are on for that run alone. markers.json and stored-text.jsonl retain
-#       the integrity evidence. --qualify-handover requires --markers and adds handover.json:
-#       a roll inside the measured window, two serving processes per document with multiple
-#       sockets, and an observed owner change with an increasing fence.
+#       the integrity evidence. Without --qualify-handover, handover is not judged.
+#       --qualify-handover requires --markers and adds handover.json: two serving processes per
+#       document with multiple sockets, an owner change with an increasing fence, a process end
+#       inside the measured window and acknowledged markers before and after that owner's move.
 #       --nats-down: after the warm-up the StatefulSet nats goes to 0 for DURATION and back to 3;
-#       outage/ and outage.json hold the window and Postgres's CPU in it. Refused with less than 5
-#       minutes of --duration beside it. --count-notifications: for half of --duration, 10 minutes
+#       outage/ and outage.json hold the window, Postgres's CPU and the server awareness NOTIFY
+#       counter increase. Missing, invalid, changed or zero counters fail. Refused with less than
+#       5 minutes of --duration beside it. --count-notifications: for half of --duration, 10 minutes
 #       at most, one psql session counts the notifications of Dispatch's room channels
 #       (notifications.json, pg-stat-statements.json).
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
@@ -2663,7 +2665,10 @@ drive_handover() {
   for file in "$RUN_DIR"/rolls/*.tsv.json; do
     [ ! -f "$file" ] || [ ! "$file" -nt "$dir/containers-before.tsv" ] || files+=("$file")
   done
-  ((${#files[@]} > 0)) || files=(/dev/null)
+  ((${#files[@]} > 0)) || {
+    note "handover unproven: no process end was observed"
+    return 1
+  }
   jq -s '[.[] | select(.type == "DELETED") | .object
     | .metadata.name as $process | .status.containerStatuses[]?
     | select(.name == "envoy-dispatch" and .state.terminated.finishedAt != null)
@@ -2680,6 +2685,8 @@ drive_handover() {
           | {process: $p, ended: ([$ends[0][] | select(.process == $p and (.ended | stamp) >= $from and (.ended | stamp) <= $to)
             | .ended] | first // "")})),
       owners: [$owners[] | select((.at | stamp) >= $from and (.at | stamp) <= $to)]}
+    | if any(.processes[]; .ended != "" and (.ended | stamp) > $from and (.ended | stamp) < $to)
+      then . else error("handover unproven: no serving process ended inside the measured window") end
     | if any(.processes[]; .ended == "" and (.process as $p | $running | index($p) == null))
       then error("a serving process disappeared without an in-window container end timestamp") else . end' >"$dir/handover.json" || return 1
   loadgen_local open-docs -recount "$dir" -handover "$dir/handover.json"
@@ -2889,8 +2896,10 @@ drive_verdict() {
     judge_args=(-markers)
     if [ -n "${qualify_handover:-}" ]; then
       drive_handover "$dir" || record_failure "$dir" open_docs "" "marker handover evidence or recount failed (handover.json, markers.json)"
-    elif ! loadgen_local open-docs -recount "$dir"; then
-      record_failure "$dir" open_docs "" "marker integrity recount failed (markers.json, stored-text.jsonl)"
+    else
+      note "open-docs $name: handover not judged"
+      loadgen_local open-docs -recount "$dir" ||
+        record_failure "$dir" open_docs "" "marker integrity recount failed (markers.json, stored-text.jsonl)"
     fi
   fi
   if ! loadgen_local open-docs-series -cgroup "$RUN_DIR/cgroup.jsonl" -role dispatch -drive "$dir/open-docs.json" \
@@ -2983,6 +2992,64 @@ nats_back() {
   (wait_dispatch_healthy 600)
 }
 
+outage_awareness_snapshot() {
+  local dir=$1 pod uid container restarts count rows
+  mkdir -p -- "$dir"
+  kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json >"$dir/pods-before.json" || return 1
+  # shellcheck disable=SC2016 # jq's variables
+  rows=$(jq -er '[.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running")
+    | .metadata as $m | .status.containerStatuses[] | select(.name == "envoy-dispatch")
+    | {pod:$m.name, uid:$m.uid, container_id:.containerID, restarts:.restartCount}]
+    | if length > 0 and all(.[]; (.pod | type == "string" and length > 0) and (.uid | type == "string" and length > 0)
+        and (.container_id | type == "string" and length > 0) and (.restarts | type == "number" and . >= 0 and floor == .))
+      then sort_by(.pod) else error("missing Dispatch process identity") end' "$dir/pods-before.json") || return 1
+  printf '%s\n' "$rows" >"$dir/processes.json"
+  : >"$dir/counters.jsonl"
+  while IFS=$'\t' read -r pod uid container restarts; do
+    kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/metrics \
+      >"$dir/$pod.prom" 2>"$dir/$pod.stderr" || return 1
+    count=$(awk '$1 == "envoy_dispatch_room_sync_sends_total{channel=\"dispatch_doc_awareness\"}" {
+      if (NF != 2) exit 1; print $2; n++ } END { if (n != 1) exit 1 }' "$dir/$pod.prom") || return 1
+    [[ $count =~ ^[0-9]+$ ]] || return 1
+    # shellcheck disable=SC2016 # jq's variables
+    jq -en --arg pod "$pod" --arg uid "$uid" --arg container "$container" --argjson restarts "$restarts" --arg count "$count" '
+      ($count | tonumber) as $n | if ($n | type == "number" and . >= 0 and floor == .)
+      then {pod:$pod, uid:$uid, container_id:$container, restarts:$restarts, counter:$n}
+      else error("invalid awareness notification counter") end' >>"$dir/counters.jsonl" || return 1
+  done < <(jq -r '.[] | [.pod, .uid, .container_id, .restarts] | @tsv' <<<"$rows")
+  kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json >"$dir/pods-after.json" || return 1
+  # shellcheck disable=SC2016 # jq's variables
+  jq -e --slurpfile before "$dir/processes.json" '[.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running")
+    | .metadata as $m | .status.containerStatuses[] | select(.name == "envoy-dispatch")
+    | {pod:$m.name, uid:$m.uid, container_id:.containerID, restarts:.restartCount}] | sort_by(.pod) == $before[0]' \
+    "$dir/pods-after.json" >/dev/null || return 1
+  jq -s . "$dir/counters.jsonl" >"$dir/awareness.json"
+}
+
+outage_awareness_delta() {
+  local dir=$1
+  # shellcheck disable=SC2016 # jq's variables
+  jq -en --slurpfile before "$dir/outage/before/awareness.json" --slurpfile after "$dir/outage/after/awareness.json" \
+    --slurpfile meta "$dir/outage/meta.json" '
+    def valid:
+      type == "array" and length > 0 and all(.[];
+        (.pod | type == "string" and length > 0) and (.uid | type == "string" and length > 0)
+        and (.container_id | type == "string" and length > 0)
+        and (.restarts | type == "number" and . >= 0 and floor == .)
+        and (.counter | type == "number" and . >= 0 and floor == .));
+    $before[0] as $b | $after[0] as $a
+    | if ($b | valid) and ($a | valid) and ($b | length) == $meta[0].dispatch_replicas
+        and ($b | map(.pod) | unique | length) == ($b | length)
+        and ($b | map(del(.counter)) | sort_by(.pod)) == ($a | map(del(.counter)) | sort_by(.pod))
+      then [$b[] as $p | $a[] | select(.pod == $p.pod)
+        | if .counter >= $p.counter then {pod:.pod, uid:.uid, container_id:.container_id, restarts:.restarts,
+            before:$p.counter, after:.counter, delta:(.counter - $p.counter)}
+          else error("awareness notification counter reset") end]
+      else error("missing, invalid or changed Dispatch process counters") end
+    | if (map(.delta) | add) > 0 then . else error("no awareness notifications during the outage") end' \
+    >"$dir/outage/awareness-deltas.json"
+}
+
 nats_outage() {
   local name=$1 dir=$2/outage seconds=$3 deadline pods start end early=""
   mkdir -p -- "$dir"
@@ -3003,6 +3070,11 @@ nats_outage() {
     sleep 2
   done
   start=$(utc_now)
+  outage_awareness_snapshot "$dir/before" || {
+    note "open-docs $name: reading awareness notification counters before the outage failed ($dir/before)"
+    nats_back
+    return 1
+  }
   deadline=$(($(now) + seconds))
   note "open-docs $name: NATS is stopped from $start, for $seconds s"
   while (($(now) < deadline)); do
@@ -3015,6 +3087,11 @@ nats_outage() {
     esac
     sleep "$DRIVE_POLL_SECONDS"
   done
+  outage_awareness_snapshot "$dir/after" || {
+    note "open-docs $name: reading awareness notification counters after the outage failed ($dir/after)"
+    nats_back
+    return 1
+  }
   end=$(utc_now)
   # shellcheck disable=SC2016 # jq's variables
   jq --arg start "$start" --arg end "$end" --argjson requested "$seconds" '{window_start: $start, window_end: $end, end: $end,
@@ -3031,8 +3108,8 @@ nats_outage() {
 outage_report() {
   local dir=$1 restarts
   [ -f "$dir/outage/meta.json" ] || return 1
-  jq -e '.awareness_sent | type == "number" and . >= 0 and floor == .' "$dir/open-docs.json" >/dev/null || {
-    note "the drive report has no successful awareness send count ($dir/open-docs.json)"
+  outage_awareness_delta "$dir" || {
+    note "the outage has no proven awareness notification delta (see $dir/outage/{before,after})"
     return 1
   }
   grep -F '"role":"postgres"' "$RUN_DIR/cgroup.jsonl" >"$dir/outage/cgroup.jsonl" || true
@@ -3040,7 +3117,7 @@ outage_report() {
   restarts=$(awk -F'\t' '$1 == "listener" { n[FILENAME] += $4 } END { print n[ARGV[2]] - n[ARGV[1]] }' \
     "$dir/containers-before.tsv" "$dir/containers-after.tsv") || return 1
   # shellcheck disable=SC2016 # jq's program
-  jq --slurpfile meta "$dir/outage/meta.json" --slurpfile drive "$dir/open-docs.json" --argjson restarts "$restarts" '.failed as $failed | .roles.postgres as $p | $meta[0] as $window
+  jq --slurpfile meta "$dir/outage/meta.json" --slurpfile awareness "$dir/outage/awareness-deltas.json" --argjson restarts "$restarts" '.failed as $failed | .roles.postgres as $p | $meta[0] as $window
     | (($window.window_end | fromdate) - ($window.window_start | fromdate)) as $s | ($s / 60 | floor) as $expected
     | ([$p.minutes[]? | select(. != null) | .cores] | sort) as $cores | ($cores | length) as $n
     | ($failed == false and $n > 0 and $n == $expected and ($p.limit_cores // 0) > 0 and $s >= $window.requested_s) as $complete
@@ -3048,7 +3125,7 @@ outage_report() {
         measurement_complete: $complete,
         postgres_cpu_p95_percent: (if $complete
           then ($cores[(($n * 95 + 99) / 100 | floor) - 1] * 10000 / $p.limit_cores | round) / 100 else null end),
-        listener_restarts: $restarts, awareness_sent: $drive[0].awareness_sent}' "$dir/outage/cgroup.json" >"$dir/outage.json.tmp" || return 1
+        listener_restarts: $restarts, awareness_sent: ($awareness[0] | map(.delta) | add)}' "$dir/outage/cgroup.json" >"$dir/outage.json.tmp" || return 1
   mv -- "$dir/outage.json.tmp" "$dir/outage.json"
   jq -e .measurement_complete "$dir/outage.json" >/dev/null || {
     note "the NATS outage has no complete Postgres CPU measurement (see $dir/outage.json)"
@@ -3154,7 +3231,7 @@ open_docs_run() {
     record_failure "$dir" open_docs "" "the listener was not ready within 600 s after the NATS outage"
   container_snapshot "$dir/containers-after.tsv"
   crash_check "$dir/containers-before.tsv" "$dir/containers-after.tsv" "$dir" "$nats_down"
-  [ -z "$nats_down" ] || outage_report "$dir" || record_failure "$dir" open_docs "" "the NATS outage has no measure of Postgres's CPU (above)"
+  [ -z "$nats_down" ] || outage_report "$dir" || record_failure "$dir" open_docs "" "the NATS outage has no complete measure of Postgres's CPU and awareness notifications (above)"
   drive_verdict "$name" "$dir" "$gcp" "$multiple" || verdict=$?
   ((verdict != 2)) || die "open-docs $name: the drive has no verdict (above); its files are in $dir"
   if [ -e "$dir/step-failed.json" ]; then
@@ -3190,10 +3267,12 @@ ROLL_EVENTS_JQ=$CONTAINER_ROLE_JQ'
     .[$pod.object.metadata.uid] as $start
     | $pod.type as $event | $pod.object | .metadata as $m | .status.containerStatuses[]?
     | container_role($m) as $role | .state.terminated as $end
-    | ($end != null and ($end.exitCode != 0 and $end.exitCode != 143 or $start == null
-        or ($end.finishedAt | fromdate) < $start)) as $crashed
+    | ($event == "DELETED" and $end == null) as $unseen
+    | ($unseen or ($end != null and ($end.exitCode != 0 and $end.exitCode != 143 or $start == null
+        or ($end.finishedAt | fromdate) < $start))) as $crashed
     | [$event, $role, $m.name, .name, (.restartCount + (if $crashed then 1 else 0 end) | tostring),
         (if $crashed | not then .lastState.terminated.reason // "-"
+         elif $unseen then "unseen removal"
          elif $end.reason == "OOMKilled" then $end.reason
          else "exit \($end.exitCode)" end)] | @tsv)'
 

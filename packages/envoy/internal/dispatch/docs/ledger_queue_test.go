@@ -3,9 +3,11 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -125,48 +127,89 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 
 func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	t.Parallel()
-	for _, owned := range []bool{false, true} {
-		name := "new ownership"
-		if owned {
-			name = "preexisting ownership"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service, room := unloadableDocument(t, owned)
-			ctx := testwait.Context(t)
-			before, err := roomowner.Read(ctx, service.store.Pool, room)
-			if err != nil {
-				t.Fatal(err)
+	errStopped := errors.New("the rebuild's commit step failed")
+	stop := func(context.Context, pgx.Tx) error { return errStopped }
+	commit := func(ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
+	commitAborted := func(ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var refused *pgconn.PgError
+			if _, err := tx.Exec(ctx, `select 1/0`); !errors.As(err, &refused) {
+				return fmt.Errorf("the statement that aborts the rebuild's transaction answered %v", err)
 			}
-			stopped := errors.New("the rebuild's commit step failed")
-			called := false
-			begin := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
-				called = true
-				return stopped
-			})
-			tx, err := service.store.Pool.Begin(begin)
-			if err != nil {
-				t.Fatalf("begin the rebuild: %v", err)
-			}
-			defer tx.Rollback(context.Background())
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
-				t.Fatalf("rebuild before its commit step fails: %v", err)
-			}
-			err = ledger.Commit(ctx)
-			var failed *store.BeforeCommitError
-			if !called || !errors.As(err, &failed) || !errors.Is(err, stopped) {
-				t.Fatalf("Commit answered %v with its before-commit step called=%t, want its BeforeCommitError", err, called)
-			}
-			if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != before {
-				t.Fatalf("the commit step's rollback left %+v (%v), want %+v", after, err, before)
-			}
-			if got := service.roomOwners.Owns(room); got != owned {
-				t.Errorf("after the commit step rolled back, Owns answered %t, want %t", got, owned)
-			}
-			ledger.Discard()
-			requireOwnership(t, service, before, owned)
+			return nil
 		})
+	}
+	commitCanceled := func(ctx context.Context, ledger *Ledger) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+			cancel()
+			return nil
+		})
+	}
+	unwrapped := func(tx pgx.Tx) pgx.Tx { return tx }
+	for _, test := range []struct {
+		name     string
+		step     store.BeforeCommit
+		wrap     func(pgx.Tx) pgx.Tx
+		commit   func(context.Context, *Ledger) error
+		answered func(error) bool
+		keeps    bool
+	}{
+		{name: "its commit step failed", step: stop, wrap: unwrapped, commit: commit, answered: func(err error) bool {
+			var failed *store.BeforeCommitError
+			return errors.As(err, &failed) && errors.Is(err, errStopped)
+		}},
+		{name: "its COMMIT rolled back", wrap: unwrapped, commit: commitAborted, answered: func(err error) bool {
+			return errors.Is(err, pgx.ErrTxCommitRollback)
+		}},
+		{name: "its COMMIT was never sent", wrap: unwrapped, commit: commitCanceled, answered: func(err error) bool {
+			return errors.Is(err, context.Canceled) && pgconn.SafeToRetry(err)
+		}},
+		{name: "its COMMIT's answer was lost", wrap: func(tx pgx.Tx) pgx.Tx { return lostCommitAnswerTx{Tx: tx} }, commit: commit, answered: func(err error) bool {
+			return errors.Is(err, errCommitAnswerLost)
+		}, keeps: true},
+		{name: "it committed", wrap: unwrapped, commit: commit, answered: func(err error) bool { return err == nil }, keeps: true},
+	} {
+		for _, owned := range []bool{false, true} {
+			name := test.name + ", new ownership"
+			if owned {
+				name = test.name + ", preexisting ownership"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				service, room := unloadableDocument(t, owned)
+				ctx := testwait.Context(t)
+				want, err := roomowner.Read(ctx, service.store.Pool, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.keeps && !owned {
+					want.Owner, want.Fence = service.processID, want.Fence+1
+				}
+				tx, err := service.store.Pool.Begin(store.WithBeforeCommit(ctx, test.step))
+				if err != nil {
+					t.Fatalf("begin the rebuild: %v", err)
+				}
+				defer tx.Rollback(context.Background())
+				joined, ledger := service.Join(ctx, test.wrap(tx))
+				defer ledger.Discard()
+				if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+					t.Fatalf("rebuild before its commit: %v", err)
+				}
+				if err := test.commit(ctx, ledger); !test.answered(err) {
+					t.Fatalf("Commit answered %v, which is not the outcome under test", err)
+				}
+				if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != want {
+					t.Fatalf("the commit left the ownership %+v (%v), want %+v", after, err, want)
+				}
+				owns := owned || test.keeps
+				if got := service.roomOwners.Owns(room); got != owns {
+					t.Errorf("after the commit, Owns answered %t, want %t", got, owns)
+				}
+				ledger.Discard()
+				requireOwnership(t, service, want, owns)
+			})
+		}
 	}
 }

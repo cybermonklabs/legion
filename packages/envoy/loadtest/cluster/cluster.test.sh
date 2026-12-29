@@ -842,6 +842,15 @@ case $verb in
         printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
         ;;
+      *"/metrics")
+        [ "${FAKE_AWARENESS_READ_FAIL:-}" != 1 ] || exit 1
+        read_count=0
+        [ ! -f "$FAKE_DIR/awareness-$pod" ] || read -r read_count <"$FAKE_DIR/awareness-$pod"
+        read_count=$((read_count + 1))
+        printf '%s\n' "$read_count" >"$FAKE_DIR/awareness-$pod"
+        count=$((read_count * 37))
+        printf 'envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_awareness"} %s\n' "$count"
+        ;;
       *"/healthz")
         printf '%s\n' "$pod" >>"$FAKE_DIR/healthz.log"
         if [ "$pod" = "${FAKE_LATE_POD:-}" ] && [ "$(grep -cxF -- "$pod" "$FAKE_DIR/healthz.log")" = 1 ]; then
@@ -1275,10 +1284,6 @@ case $1 in
   open-docs)
     if [ "${2:-}" = -recount ]; then
       [ "${FAKE_RECOUNT_FAIL:-}" != 1 ] || exit 1
-      if [ "${4:-}" = -handover ] && ! jq -e '.owners | length > 0' "$5" >/dev/null; then
-        echo 'handover: no owner moved in the measured window' >&2
-        exit 1
-      fi
       exit 0
     fi
     mix="" token_file="" multiple=1 markers="" termed="" prev=""
@@ -1562,6 +1567,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
   FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK FAKE_RECOUNT_FAIL \
+  FAKE_AWARENESS_READ_FAIL \
   FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK
 unset FAKE_DRIVE_STARTED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1624,7 +1630,7 @@ write_pods() {
   local role roles
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
   jq -n --argjson replicas "${1:-1}" '
-    def c($name): {name: $name, restartCount: 0, lastState: {}};
+    def c($name): {name: $name, restartCount: 0, lastState: {}, containerID: ("container://" + $name)};
     def pod($name; $role; $containers): {metadata: {name: $name, uid: $name, labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
@@ -3541,6 +3547,15 @@ ran out of memory as it stopped|137|OOMKilled|36|1 OOMKilled
 crashed just before its removal|2|Error|28|1 exit 2
 ended on its own just before its removal|0|Completed|28|1 exit 0
 EOF
+  for state in '{"running":{}}' '{}'; do
+    got=$(jq -nc --argjson state "$state" '{type: "DELETED", object: {
+      metadata: {name: "dispatch-7k2q", uid: "pod-a", labels: {"dispatch-loadtest/role": "dispatch"},
+        deletionTimestamp: "2026-10-28T10:01:05Z", deletionGracePeriodSeconds: 35},
+      status: {containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}, state: $state}]}}}' |
+      jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" | tr "\t" " ")
+    [ "$got" = "DELETED dispatch dispatch-7k2q envoy-dispatch 1 unseen removal" ] ||
+      fail "a removal with no observed termination passed: $got"
+  done
 )
 pass "the last event of a removed pod counts a crash that restartCount does not"
 
@@ -3645,6 +3660,10 @@ pass "roll events retain each pod UID's earliest deletion start across kubelet g
   rm -- "$RUN_DIR/rolls/one.tsv.json" "$RUN_DIR/recount"
   if drive_handover "$dir" 2>"$RUN_DIR/error"; then fail "handover accepted a missing process end"; fi
   [ ! -e "$RUN_DIR/recount" ] || fail "missing process evidence reached recount"
+  jq '.sockets |= map(select(.process != "dispatch-old"))' "$dir/open-docs.json" >"$dir/drive.tmp"
+  mv -- "$dir/drive.tmp" "$dir/open-docs.json"
+  if drive_handover "$dir" 2>"$RUN_DIR/error"; then fail "handover accepted /dev/null lifetimes with no ended process"; fi
+  [ ! -e "$RUN_DIR/recount" ] || fail "a handover without an ended process reached recount"
 )
 pass "handover retains replaced and currently serving processes, filters warmup evidence and refuses an unobserved process end"
 
@@ -3797,7 +3816,14 @@ nats_scales() { sed -n "s/^-n $ns scale statefulset nats --replicas //p" "$fake/
   printf 'listener\tlistener-6b8f\tenvoy-listener\t0\t-\n' >"$RUN_DIR/containers-before.tsv"
   printf 'listener\tlistener-6b8f\tenvoy-listener\t1\tError\n' >"$RUN_DIR/containers-after.tsv"
   printf '{"role":"postgres"}\n' >"$RUN_DIR/cgroup.jsonl"
-  echo '{"awareness_sent":37}' >"$RUN_DIR/open-docs.json"
+  echo '{"awareness_sent":999}' >"$RUN_DIR/open-docs.json"
+  for boundary in before after; do
+    mkdir -p "$RUN_DIR/outage/$boundary"
+    count=100
+    [ "$boundary" != after ] || count=137
+    jq -n --argjson count "$count" '[{pod:"dispatch-a", uid:"uid-a", container_id:"container-a", restarts:0, counter:$count},
+      {pod:"dispatch-b", uid:"uid-b", container_id:"container-b", restarts:0, counter:50}]' >"$RUN_DIR/outage/$boundary/awareness.json"
+  done
   echo '{"window_start":"2026-10-28T10:00:00Z","window_end":"2026-10-28T10:20:05Z","end":"2026-10-28T10:20:05Z","requested_s":1200,"run":"lt-20261028t100000-abcd","namespace":"loadtest-test","dispatch_commit":"abc","dispatch_image":"example/dispatch@sha256:00","dispatch_replicas":2}' >"$RUN_DIR/whole.json"
   loadgen_local() {
     jq -n '{failed: false, roles: {postgres: {limit_cores: 40, minutes: [range(1; 21) | {cores: .}]}}}' | jq "$merged" >"$RUN_DIR/outage/cgroup.json"
@@ -3824,8 +3850,59 @@ no completed merge|del(.failed)|.
 no Postgres sample|del(.roles.postgres)|.
 an end before its time|.|.requested_s = 1800
 EOF
+  merged=.
+  cp -- "$RUN_DIR/whole.json" "$RUN_DIR/outage/meta.json"
+  cp -- "$RUN_DIR/outage/after/awareness.json" "$RUN_DIR/after-good.json"
+  while IFS='|' read -r what change; do
+    jq "$change" "$RUN_DIR/after-good.json" >"$RUN_DIR/outage/after/awareness.json"
+    if outage_report "$RUN_DIR" 2>"$RUN_DIR/awareness-error"; then
+      fail "outage accepted $what while the browser drive sent 999 awareness frames"
+    fi
+  done <<'EOF'
+zero server notifications|.[0].counter = 100
+a missing counter|del(.[0].counter)
+an invalid counter|.[0].counter = "137"
+a counter reset|.[0].counter = 99
+a missing process|.[1:]
+a replaced container|.[0].container_id = "replacement"
+a restarted process|.[0].restarts = 1
+a replaced pod|.[0].uid = "replacement"
+EOF
+  rm -- "$RUN_DIR/outage/after/awareness.json"
+  if outage_report "$RUN_DIR" 2>"$RUN_DIR/awareness-error"; then fail "outage accepted a failed server counter reading"; fi
 )
 pass "an outage has a p95 of Postgres's CPU only when it ran for its time and each of its minutes was sampled"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  RUN=fixture
+  fixture=$tmp/awareness-snapshot
+  mkdir -p "$fixture"
+  kube() {
+    cat <<'EOF'
+{"items":[{"metadata":{"name":"dispatch-a","uid":"uid-a"},"status":{"phase":"Running","containerStatuses":[
+  {"name":"envoy-dispatch","containerID":"container-a","restartCount":0}]}},
+  {"metadata":{"name":"dispatch-b","uid":"uid-b"},"status":{"phase":"Running","containerStatuses":[
+  {"name":"envoy-dispatch","containerID":"container-b","restartCount":0}]}}]}
+EOF
+  }
+  metric=37
+  kube_read() {
+    [ "$metric" != failed ] || return 1
+    printf 'envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_awareness"} %s\n' "$metric"
+  }
+  outage_awareness_snapshot "$fixture/good" || fail "valid per-process awareness counters were refused"
+  jq -e 'length == 2 and all(.[]; .counter == 37 and .restarts == 0) and .[1].uid == "uid-b"' \
+    "$fixture/good/awareness.json" >/dev/null || fail "the counter receipt lost a process identity"
+  for metric in failed invalid -1 1.5 NaN Inf; do
+    if outage_awareness_snapshot "$fixture/$metric" 2>"$fixture/error"; then
+      fail "the snapshot accepted a $metric counter reading"
+    fi
+    [ ! -e "$fixture/$metric/awareness.json" ] || fail "a failed counter read left a successful receipt"
+  done
+)
+pass "awareness counter snapshots retain both process identities and reject failed or invalid metric reads"
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -3906,6 +3983,14 @@ jq -e '.measurement_complete and .awareness_sent == 37' "$odir/outage.json" >/de
 rm -f -- "$fake/clock"
 pass "ordinary marker integrity during a NATS outage succeeds without owner movement and retains recount and marker judgments"
 
+rm -f -- "$fake/nats-back"
+: >"$fake/kubectl.log"
+FAKE_AWARENESS_READ_FAIL=1 FAKE_DRIVE_HOLD=$fake/nats-back \
+  run_cluster open-docs --namespace "$ns" od-outage-read-failed --multiple 1 --warmup 0 --duration 10m --nats-down 2s
+((RC == 1)) || fail "an outage whose metric read failed exited $RC"
+[ "$(nats_scales)" = "0 3 " ] || fail "a failed metric read left NATS at '$(nats_scales)'"
+pass "a failed server counter read fails the outage and restores NATS"
+
 : >"$fake/kubectl.log"
 FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-killed --multiple 1 --warmup 0 --duration 10m --nats-down 1m >"$tmp/open-docs.out" 2>&1 &
 od_pid=$!
@@ -3975,6 +4060,7 @@ pass "a rejected test-hook patch leaves local state unchanged"
 odir=$run_dir/steps/od-markers
 run_cluster open-docs --namespace "$ns" od-markers --multiple 1 --markers
 ((RC == 0)) || fail "open-docs --markers exited $RC"
+grep -qF 'handover not judged' "$tmp/out" || fail "ordinary marker mode did not say handover was not judged"
 start=$(grep -F ' /work/loadgen open-docs ' "$fake/kubectl.log" | tail -n1)
 want=" open-docs -url http://dispatch-pods.$ns.svc:8766 -multiple 1 .* -updates-per-minute 1 -markers -out /work/out$"
 [[ $start =~ $want ]] || fail "the marker drive does not dial each Dispatch pod: $start"
@@ -3999,12 +4085,9 @@ FAKE_DRIVE_HOLD=$fake/owners-read run_cluster open-docs --namespace "$ns" od-qua
 ((RC == 1)) || fail "explicit handover qualification without owner movement exited $RC"
 jq -e '.reasons | any(.kind == "open_docs" and (.detail | contains("handover evidence or recount failed")))' \
   "$run_dir/steps/od-qualify-no-move/step-failed.json" >/dev/null || fail "missing owner movement did not fail explicit qualification"
-jq -e '.owners == []' "$run_dir/steps/od-qualify-no-move/handover.json" >/dev/null ||
-  fail "the no-move qualification fixture supplied owner observations"
-grep -qxF -- "open-docs -recount $run_dir/steps/od-qualify-no-move -handover $run_dir/steps/od-qualify-no-move/handover.json" "$fake/loadgen.log" ||
-  fail "explicit qualification did not attach handover evidence"
-grep -qF 'handover: no owner moved in the measured window' "$tmp/out" || fail "qualification did not report absent owner movement"
-pass "explicit handover qualification requires marker integrity and fails when no owner moved"
+grep -qF 'handover unproven: no process end was observed' "$tmp/out" ||
+  fail "qualification did not report absent process-end evidence"
+pass "explicit handover qualification fails before recount when no process end was observed"
 
 FAKE_RECOUNT_FAIL=1 run_cluster open-docs --namespace "$ns" od-recount-failed --multiple 1 --markers
 ((RC == 1)) || fail "a rejected marker recount exited $RC"

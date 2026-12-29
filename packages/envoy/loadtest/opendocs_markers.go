@@ -122,12 +122,14 @@ type openDocsMarkers struct {
 type openDocsSentMarkers struct {
 	waiting               map[int64]bool
 	acknowledged, refused []int64
+	acknowledgedAt        map[int64]string
 }
 
 func newOpenDocsMarkers(docs int) *openDocsMarkers {
 	m := &openDocsMarkers{nonce: newMarkerNonce(), docs: make([]openDocsSentMarkers, docs)}
 	for d := range m.docs {
 		m.docs[d].waiting = map[int64]bool{}
+		m.docs[d].acknowledgedAt = map[int64]string{}
 	}
 	return m
 }
@@ -147,6 +149,7 @@ func (m *openDocsMarkers) answer(d int, marker int64, applied bool) {
 	delete(sent.waiting, marker)
 	if applied {
 		sent.acknowledged = append(sent.acknowledged, marker)
+		sent.acknowledgedAt[marker] = time.Now().UTC().Format(time.RFC3339Nano)
 	} else {
 		sent.refused = append(sent.refused, marker)
 	}
@@ -158,7 +161,8 @@ func (m *openDocsMarkers) document(d int, id string) openDocsMarkersDocument {
 	sent := m.docs[d]
 	return openDocsMarkersDocument{
 		ID: id, Acknowledged: append([]int64{}, sent.acknowledged...), Refused: append([]int64{}, sent.refused...),
-		Unanswered: slices.AppendSeq([]int64{}, maps.Keys(sent.waiting)),
+		AcknowledgedAt: maps.Clone(sent.acknowledgedAt),
+		Unanswered:     slices.AppendSeq([]int64{}, maps.Keys(sent.waiting)),
 	}
 }
 
@@ -169,14 +173,15 @@ type openDocsMarkersFile struct {
 }
 
 type openDocsMarkersDocument struct {
-	ID           string               `json:"id"`
-	Acknowledged []int64              `json:"acknowledged"`
-	Refused      []int64              `json:"refused"`
-	Unanswered   []int64              `json:"unanswered"`
-	Copies       []openDocsMarkerCopy `json:"copies"`
-	Sockets      int                  `json:"sockets"`
-	Processes    []string             `json:"processes"`
-	Serving      []string             `json:"serving"`
+	ID             string               `json:"id"`
+	Acknowledged   []int64              `json:"acknowledged"`
+	AcknowledgedAt map[int64]string     `json:"acknowledged_at,omitempty"`
+	Refused        []int64              `json:"refused"`
+	Unanswered     []int64              `json:"unanswered"`
+	Copies         []openDocsMarkerCopy `json:"copies"`
+	Sockets        int                  `json:"sockets"`
+	Processes      []string             `json:"processes"`
+	Serving        []string             `json:"serving"`
 }
 
 type openDocsMarkerCopy struct {
@@ -290,6 +295,7 @@ func (dr *openDocsDrive) finishMarkers(ctx context.Context, file openDocsMarkers
 			doc := &file.Documents[d]
 			final := dr.markers.document(d, doc.ID)
 			doc.Acknowledged, doc.Refused, doc.Unanswered = final.Acknowledged, final.Refused, final.Unanswered
+			doc.AcknowledgedAt = final.AcknowledgedAt
 			for {
 				state, err := dr.yjsState(gctx, dr.api.base, doc.ID)
 				if err != nil {
@@ -413,6 +419,9 @@ func openDocsCheckMarkers(dir string, stdout io.Writer) error {
 		texts[text.ID] = text.Text
 	}
 	faults := openDocsHandoverFaults(file)
+	if file.Handover == nil {
+		fmt.Fprintln(stdout, "open-docs: handover not judged")
+	}
 	acknowledged, refused, unanswered := 0, 0, 0
 	for _, doc := range file.Documents {
 		acknowledged += len(doc.Acknowledged)

@@ -344,6 +344,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		pair = newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
 		notes := watchCatchUps(t, pair.taskA)
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)
@@ -423,6 +424,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Run("the other process's write with this process's signals dropped", func(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		stop := runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)

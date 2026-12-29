@@ -398,7 +398,10 @@ func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
 
 func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
 	service := c.service
+	c.mu.Lock()
+	delete(c.deferred, room)
 	cause |= service.hooks.takeCatchUpCauses(room)
+	c.mu.Unlock()
 	live := service.srv.GetDoc(room)
 	if !c.takeLoading(room, live, cause) {
 		return
@@ -534,5 +537,4 @@ func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
-	delete(c.deferred, room)
 }
