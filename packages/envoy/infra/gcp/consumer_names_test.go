@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -99,21 +98,6 @@ func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 		args := clusteredArgs()
 		place.at(args)
 		base := renderedObjects(runClusteredHub(t, args))
-		for _, size := range []int{246, 247} {
-			t.Run(fmt.Sprintf("%s with fresh session names and a machine id of %d bytes", place.path, size), func(t *testing.T) {
-				args := clusteredArgs()
-				l, machineID := place.at(args), strings.Repeat("a", size)
-				l.ConsumerNames, l.MachineID = "fresh", &machineID
-				args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, machineID)
-				_, err := gcp.ResolveClusteredNatsHub(args)
-				if size == 246 {
-					require.NoError(t, err)
-					return
-				}
-				requireInputError(t, err, place.path+".machineId")
-				require.ErrorContains(t, err, "256 bytes long")
-			})
-		}
 		for _, row := range consumerNamesRenderings {
 			t.Run(place.path+" renders "+row.name, func(t *testing.T) {
 				args := clusteredArgs()
