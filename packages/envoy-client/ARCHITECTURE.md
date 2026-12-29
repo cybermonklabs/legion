@@ -136,6 +136,7 @@ It discards a dial that completes after that snapshot changed, and an old connec
 Role calls carry the shared authority header and a context-bound role reply address.
 Heartbeats have no NATS reply subject: the service answers their request id on the context's catchup inbox.
 Replies enter the library asynchronously, never from inside a send.
+The wire reports a lost connection only after a running `send` returns, never from inside that call.
 The wire records the capabilities of each presence it writes, not those of a later callback value.
 Presence text is made well-formed, stripped of control characters and cut at whole UTF-8 characters to fit the shared bounds.
 Only an invalid session or process identity prevents presence; logs name a changed field and its byte length, never its text.
