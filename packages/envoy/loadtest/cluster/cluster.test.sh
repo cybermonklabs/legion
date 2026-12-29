@@ -3399,16 +3399,19 @@ case $sql in
   *" from related_checks r where "*)
     rc_lo=$(sed -n "s/.*r\.created_at >= '\([^']*\)'.*/\1/p" <<<"$sql")
     read -r rc_op rc_hi < <(sed -n "s/.*r\.created_at \(<=\{0,1\}\) '\([^']*\)'.*/\1 \2/p" <<<"$sql") || :
-    jq -cn --arg lo "$rc_lo" --arg op "${rc_op:-}" --arg hi "${rc_hi:-}" '
+    rc_want=$(grep -oE 'f\.key = any\(array\[[^]]*\]' <<<"$sql" | grep -oE "'[a-z_]+'" | tr -d "'" | jq -Rnc '[inputs]')
+    jq -cn --arg lo "$rc_lo" --arg op "${rc_op:-}" --arg hi "${rc_hi:-}" --argjson want "$rc_want" '
       def t: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
-      [["5f0c-warm", "2026-10-28T09:59:59.5+00:00", "LGA", "found", 12.5, false, null],
-       ["5f0c-in-1", "2026-10-28T10:00:00+00:00", "LGA", "none", null, true, "slot_wait"],
-       ["5f0c-in-2", "2026-10-28T10:00:59.5+00:00", "LGB", "found", 7, false, null],
-       ["5f0c-end", "2026-10-28T10:01:00+00:00", "LGA", "found", 3, false, null],
-       ["5f0c-later", "2026-10-28T10:30:00+00:00", "LGB", "found", 4, false, null]] as $all
-      | {columns: ["id", "created_at", "project_key", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"],
+      ["id", "created_at", "project_key", "source_issue_key", "actor_id", "terms", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"] as $names
+      | [["5f0c-warm", "2026-10-28T09:59:59.5+00:00", "LGA", "LGA-1", "ada", ["kestrel"], "found", 12.5, false, null],
+       ["5f0c-in-1", "2026-10-28T10:00:00+00:00", "LGA", "LGA-2", "ada", ["kestrel"], "none", null, true, "slot_wait"],
+       ["5f0c-in-2", "2026-10-28T10:00:59.5+00:00", "LGB", "LGB-3", "ada", ["kestrel"], "found", 7, false, null],
+       ["5f0c-end", "2026-10-28T10:01:00+00:00", "LGA", "LGA-4", "ada", ["kestrel"], "found", 3, false, null],
+       ["5f0c-later", "2026-10-28T10:30:00+00:00", "LGB", "LGB-5", "ada", ["kestrel"], "found", 4, false, null]] as $all
+      | [range($names | length) | select($want == [] or ($names[.] | IN($want[])))] as $kept
+      | {columns: [$names[$kept[]]],
          rows: [$all[] | select(($lo == "" or (.[1] | t) >= ($lo | t))
-           and ($hi == "" or (if $op == "<=" then (.[1] | t) <= ($hi | t) else (.[1] | t) < ($hi | t) end)))]}'
+           and ($hi == "" or (if $op == "<=" then (.[1] | t) <= ($hi | t) else (.[1] | t) < ($hi | t) end))) | [.[$kept[]]]]}'
     ;;
   # The recall pod's readiness read (RECALL_READY_SH), as Postgres answers it: the fill not done for
   # the first FAKE_RECALL_FILL_POLLS reads (FAKE_DIR/recall-ready-polls counts them) and done after,
@@ -10683,10 +10686,10 @@ done
 grep -qF 'the instance sent this pod at most 32 Gbit/s on 32 connections' "$tmp/out" || fail "shape does not say the most its instance sent: $(grep -i 'network' "$tmp/out")"
 in_order "replay=$(kline 'run -source mix -allow-foreign -name headroom-1.5 ')" "records=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" "network=$(kline 'loadgen server-network -dsn-file')" \
   "job-files=$(awk '/job-files -step/ && /network-limit.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
-jq -e '.columns == ["id", "created_at", "project_key", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"]
-  and [.rows[][0]] == ["5f0c-in-1", "5f0c-in-2"] and .rows[0] == ["5f0c-in-1", "2026-10-28T10:00:00+00:00", "LGA", "none", null, true, "slot_wait"]' \
+jq -e '.columns == ["created_at", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"]
+  and .rows == [["2026-10-28T10:00:00+00:00", "none", null, true, "slot_wait"], ["2026-10-28T10:00:59.5+00:00", "found", 7, false, null]]' \
   "$fake/runner/work/steps/shape/related-checks.json" >/dev/null ||
-  fail "related-checks.json does not hold every column of the related checks created in the measured window, and those alone: $(cat "$fake/runner/work/steps/shape/related-checks.json" 2>/dev/null)"
+  fail "related-checks.json does not hold the time, the outcome and the cross-project readings, and those alone, of the related checks created in the measured window: $(cat "$fake/runner/work/steps/shape/related-checks.json" 2>/dev/null)"
 in_order "related-checks=$(kline 'from related_checks r where')" "job-files=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" \
   "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)" "delete=$(awk '$2 == "delete" { print $1 }' "$fake/scratch-sql-calls")"
 jq -e --arg snap "$(jq -r .source.snapshot_time "$reuse")" --arg c "$prep" '.dump_snapshot == $snap and .copy == $c and .wave == 1 and .kind == "first"

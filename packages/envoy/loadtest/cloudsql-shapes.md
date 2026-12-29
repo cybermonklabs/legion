@@ -76,9 +76,13 @@ Ten consecutive seconds without a new offer, or a missing second, make recovery 
 Offers dropped at the driver's in-flight cap still count as offered, even when the database restart prevents answers.
 Every other prewarm step ends its restart window at `/work/steps/<step>/window-end` and within 10 s of its yield or fix-room file; a yield before its restart fires no restart, and a yield or a fix-room end skips every later prewarm step (`yield_at` or `fix_room_at`, `skip_reason`), as does a hub store whose room below the stop line cannot hold the step's warm-up and restart window at the run's growth so far.
 Where `loadgen prewarm-rate` wrote no record, or one that cannot be read, `prewarm-end-<id>.json` holds null for `bytes_read`, `bytes_left` and `projected_end`, never 0, and says why in `bytes_missing`.
-As each prewarm step ends, every file of its directory in the runner that the Job's log does not hold yet goes to that log as `steps/<step>/<file>`, by `loadgen job-files -tree`.
+As each prewarm step ends, each file of its directory in the runner whose name is on the list of files that may go to the Job's log, and that the log does not hold yet, goes there as `steps/<step>/<file>`, by `loadgen job-files -tree`.
 A `shape` that fails in any step hands over the files below `/work/steps` in the runner (`steps/<step>/<file>`) and then the Job's own (`steps-job/<step>/<file>`) before it tears its run down and deletes its instance, and it exits with the first failure's status.
-Each of these handovers writes the smallest files first, at most 16 MiB of them, and ends within 120 s; its `files.json` names every file with its size and, where it was not written, the name under which the log holds the same bytes (`held_as`) or why it was left out (`left_out`), and the Job's log names each file left out.
+Each of these handovers writes the smallest files first, at most 16 MiB of them, and ends within 120 s; its `files.json` names every file with its size and its sha256 and, where it was not written, the name under which the log holds the same bytes (`held_as`) or why it was left out (`left_out`), and the Job's log names each file of the list that was left out.
+The list is `stepFilesForLog` in `step_files.go`: the files that the scripts also write to the log by name, and records of numbers, times and the run's own pods and stand-ins, with Kubernetes's words on a pod that it lost.
+Nothing of any other file goes out, since a step's directory on a copy of production can hold what people wrote; `stepFilesKeptBack` beside it says what each file kept back holds.
+A Dispatch pod's whole log (`final-metrics-<pod>.log`) is one of them: Cloud Logging keeps its lines under the pod's own name, and `prewarm-rate-<id>.json`, `summary.json` and `judge-input.json` hold the counts and times that a restart's diagnosis reads.
+The Job's readings of its pods and its hub go as `cgroup-readings.jsonl.gz` and `hub-store-readings.jsonl.gz`, in which a reading that failed says only that it did.
 The limit counts the files' own bytes: 16 MiB of them are 22.4 MB of log in base64, or 24.4 MB with `files.json` where they are 4,096 files of 4 KiB, and each line is under 66 KB, a quarter of the 256 KiB that Cloud Logging takes in one entry.
 A handover that fails or runs out of time is said and stops nothing.
 A pod that dies at once hands nothing more over, so the log then holds the files of the steps that had ended.
@@ -102,7 +106,7 @@ Each other flag of the instance, given as `--flag NAME=VALUE` to `prepare`, `sha
 A clone keeps its source's flags, so production's `max_wal_size` and `wal_compression` go to `prepare`, and to the calibration's own instance.
 In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runner, SQL pods and restore that Job's own deadline; other runs keep 12 and 24 hours.
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
-Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
+Before the clone's delete, `shape` stores the time, the outcome and the cross-project readings of the related checks created in the measured hour as related-checks.json, without their words, issues and actors, since the file goes to the Job's log.
 Last, with nothing else running on the instance, it times one fixed computation three times as *server-speed.json* (`loadgen server-speed`), and the campaign's result posts those times.
 It also times 1,000 calls of `SELECT 1`, one after another on one open connection, as *round-trip-after.json* (`loadgen server-round-trip`), as it did before the measured step's load, once the meaning graphs were walkable, as *round-trip-before.json*.
 Both readings leave the opening of the connection out and go the way that the servers' connections go, through the Auth Proxy where the run has one, from the driving pod while it sends no load.

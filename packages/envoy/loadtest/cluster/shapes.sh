@@ -554,7 +554,7 @@ shape_record() {
     die "shape: writing $RUN_DIR/shape.json failed"
 }
 
-SHAPE_RELATED_CHECKS_SQL="select json_build_object('columns', (select coalesce(json_agg(attname order by attnum), '[]') from pg_attribute where attrelid = 'related_checks'::regclass and attnum > 0 and not attisdropped), 'rows', coalesce((select json_agg((select json_agg(f.value order by f.n) from json_each(row_to_json(r)) with ordinality f(key, value, n)) order by r.created_at, r.id) from related_checks r where r.created_at >= '%s' and r.created_at < '%s'), '[]'))"
+SHAPE_RELATED_CHECKS_SQL="select json_build_object('columns', (select coalesce(json_agg(attname order by attnum), '[]') from pg_attribute where attrelid = 'related_checks'::regclass and attnum > 0 and not attisdropped and attname = any(array['created_at','outcome','cross_project_ms','cross_project_dropped','cross_project_drop_reason'])), 'rows', coalesce((select json_agg((select json_agg(f.value order by f.n) from json_each(row_to_json(r)) with ordinality f(key, value, n) where f.key = any(array['created_at','outcome','cross_project_ms','cross_project_dropped','cross_project_drop_reason'])) order by r.created_at, r.id) from related_checks r where r.created_at >= '%s' and r.created_at < '%s'), '[]'))"
 
 shape_related_checks() {
   local meta=$RUN_DIR/steps/shape/meta.json out=$RUN_DIR/steps/shape/related-checks.json log=$RUN_DIR/logs/shape-related-checks.log start end doc rc=0
@@ -1724,8 +1724,13 @@ run_files_save() {
   files_save "the runner pod's files of the steps" runner_exec -i -t "$FILES_SAVE_SECONDS" \
     /work/loadgen job-files -tree /work/steps -prefix steps "${bounds[@]}" -held -
   mkdir -p -- "$RUN_DIR/steps/shape"
-  for file in verbs.json instance.json run.json shape.json cgroup.jsonl "$HUB_STORE_READINGS"; do
+  for file in verbs.json instance.json run.json shape.json; do
     [ ! -f "$RUN_DIR/$file" ] || cp -f -- "$RUN_DIR/$file" "$RUN_DIR/steps/shape/$file" || note "shape: $file could not be put beside the Job's own files of the steps"
+  done
+  for file in cgroup.jsonl "$HUB_STORE_READINGS"; do
+    [ ! -f "$RUN_DIR/$file" ] ||
+      jq -c 'if (.error // "") == "" then . else .error = "the reading failed" end' "$RUN_DIR/$file" | gzip >"$RUN_DIR/steps/shape/${file%.jsonl}-readings.jsonl.gz" ||
+      note "shape: $file could not be read to its end, so ${file%.jsonl}-readings.jsonl.gz holds the readings before the line that failed"
   done
   files_save "the Job's own files of the steps" loadgen_local job-files -tree "$RUN_DIR/steps" -prefix steps-job "${bounds[@]}" -held -
 }

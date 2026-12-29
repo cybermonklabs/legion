@@ -1148,9 +1148,9 @@
 #       replay-mix flag given (its arms, --fault-delay among them, --warmup, --hot-set-relations and
 #       --embed-query-delays), which ships instance.json (the tool's last answer) with the step's
 #       files; the headroom steps; the split of the sessions' memory; the prewarm steps; with the clone still there (with
-#       --keep-instance too, before the campaign's delete), every column of each related_checks row
-#       created in the measured window (the measured step's meta.json window_start to window_end), read
-#       in a SQL pod as psql's one JSON document {"columns": [names in the table's order, from the
+#       --keep-instance too, before the campaign's delete), the time, the outcome and the cross-project
+#       readings of each related_checks row created in the measured window (the measured step's
+#       meta.json window_start to window_end), none of its words, issues or actors, read in a SQL pod as psql's one JSON document {"columns": [names in the table's order, from the
 #       catalog], "rows": [[values in that order]]} into related-checks.json (none where the
 #       measured step replayed nothing, and a failed read is said, not fatal); verbs.json, shape.json
 #       (the run's --dispatch-env with each --production-env set, production_env, each --graph-bound, the neighbour load's connections, each graph
@@ -1273,9 +1273,11 @@
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
 #       job-files ships with the arm's record and graphs-warm-<step>.json. Then the step's other
-#       files go to the Job's log (loadgen job-files -tree). A run that fails hands over the files
-#       that all its steps wrote the same way before its teardown, at most 16 MiB and 120 s for the
-#       runner's and as much for the Job's own; a handover that fails is said and stops nothing.
+#       files go to the Job's log (loadgen job-files -tree) where their names are on the list of files
+#       that may (step_files.go); files.json names each other one with its bytes, its sha256 and why it
+#       stayed behind. A run that fails hands over the files that all its steps wrote the same way
+#       before its teardown, at most 16 MiB and 120 s for the runner's and as much for the Job's own; a
+#       handover that fails is said and stops nothing.
 #       A replay running while Cloud SQL restarts meets failed requests: a prewarm step is never the
 #       judged window.
 #       Each replay-mix step writes its name, one line, into the runner's /work/steps/current as it

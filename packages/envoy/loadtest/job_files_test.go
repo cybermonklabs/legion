@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"maps"
 	"net/http/httptest"
 	"os"
@@ -325,11 +326,14 @@ func savedTree(t *testing.T) (dir, held string, files map[string][]byte) {
 		record[i] = byte(i*31 + 7)
 	}
 	files = map[string][]byte{
-		"prewarm-stop/logs/note.txt":          []byte("a note\n"),
 		"shape/judge-input.json":              []byte("the input\n"),
-		"prewarm-stop/two words.txt":          []byte("no one token\n"),
 		"prewarm-stop/prewarm-rate-stop.json": record,
-		"prewarm-stop/final-metrics-a.log":    bytes.Repeat([]byte("a line\n"), 30000),
+		"prewarm-stop/search-records.csv":     bytes.Repeat([]byte("a line\n"), 30000),
+		"prewarm-stop/judge-input.json":       []byte("cut in the log\n"),
+		"prewarm-stop/pool-words.json":        []byte("the words of a search\n"),
+		"prewarm-stop/two words.txt":          []byte("no one token\n"),
+		"prewarm-stop/final-metrics-a.log":    bytes.Repeat([]byte("a request of someone\n"), 90000),
+		"prewarm-stop/phase/summary.json":     []byte("a listed name in a directory of its own\n"),
 	}
 	for name, b := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
@@ -341,40 +345,48 @@ func savedTree(t *testing.T) (dir, held string, files map[string][]byte) {
 		}
 	}
 	lines := frameToLines(t, filepath.Join(dir, "shape"), "run-7", "judge-input.json")
-	cut := frameToLines(t, filepath.Join(dir, "prewarm-stop", "logs"), "run-7", "note.txt")
+	cut := frameToLines(t, dir, "run-7", "prewarm-stop/judge-input.json")
 	if err := os.WriteFile(held, []byte(strings.Join(append(lines, cut[:1]...), "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir, held, files
 }
 
-// TestJobFilesOfATreeKeepsToItsBounds: job-files -tree frames every file below a directory that the
-// log does not hold, the smallest first, within its bounds in bytes and in time, and files.json and
-// its own words name each file that it left out and why; job-files-fetch gives the framed ones back
+// TestJobFilesOfATreeWritesListedFilesWithinItsBounds: job-files -tree frames the files below a directory
+// whose names may go to the log and that the log does not hold, the smallest first, within its bounds in
+// bytes and in time. files.json names every file with its bytes and its sha256, and why one was left out;
+// nothing of a file whose name is not on the list is written. job-files-fetch gives the framed ones back
 // below -out, byte for byte.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
-func TestJobFilesOfATreeKeepsToItsBounds(t *testing.T) {
-	const whitespace = `the name "prewarm-stop/two words.txt" holds whitespace: a framed name is one token`
+func TestJobFilesOfATreeWritesListedFilesWithinItsBounds(t *testing.T) {
+	const late, unhashed = "left out: -max-time 1ns had passed", "; its sha256 is not known: -max-time 1ns had passed"
+	unlisted := map[string]string{
+		"steps/prewarm-stop/pool-words.json":     "left out: " + stepFileNotListed,
+		"steps/prewarm-stop/two words.txt":       "left out: " + stepFileNotListed,
+		"steps/prewarm-stop/final-metrics-a.log": "left out: " + stepFileNotListed + ": it holds a Dispatch pod's whole log",
+		"steps/prewarm-stop/phase/summary.json":  "left out: " + stepFileNotListed + ": it holds the files of the pre-window phase's replay",
+	}
+	within, outside := maps.Clone(unlisted), map[string]string{}
+	for name, why := range unlisted {
+		outside[name] = why + unhashed
+	}
+	maps.Copy(within, map[string]string{
+		"steps/shape/judge-input.json":              "held as judge-input.json",
+		"steps/prewarm-stop/judge-input.json":       "framed",
+		"steps/prewarm-stop/prewarm-rate-stop.json": "framed",
+		"steps/prewarm-stop/search-records.csv":     "left out: its 210000 bytes are over the 12512 left of -max-bytes 160000",
+	})
+	maps.Copy(outside, map[string]string{
+		"steps/shape/judge-input.json":              late,
+		"steps/prewarm-stop/judge-input.json":       late,
+		"steps/prewarm-stop/prewarm-rate-stop.json": late,
+		"steps/prewarm-stop/search-records.csv":     late,
+	})
 	for _, tc := range []struct {
 		name, bound string
 		want        map[string]string
-	}{
-		{"bytes", "1m", map[string]string{
-			"steps/prewarm-stop/logs/note.txt":          "framed",
-			"steps/shape/judge-input.json":              "held as judge-input.json",
-			"steps/prewarm-stop/two words.txt":          "left out: " + whitespace,
-			"steps/prewarm-stop/prewarm-rate-stop.json": "framed",
-			"steps/prewarm-stop/final-metrics-a.log":    "left out: its 210000 bytes are over the 12520 left of -max-bytes 160000",
-		}},
-		{"time", "1ns", map[string]string{
-			"steps/prewarm-stop/logs/note.txt":          "left out: -max-time 1ns had passed",
-			"steps/shape/judge-input.json":              "left out: -max-time 1ns had passed",
-			"steps/prewarm-stop/two words.txt":          "left out: " + whitespace,
-			"steps/prewarm-stop/prewarm-rate-stop.json": "left out: -max-time 1ns had passed",
-			"steps/prewarm-stop/final-metrics-a.log":    "left out: -max-time 1ns had passed",
-		}},
-	} {
+	}{{"bytes", "1m", within}, {"time", "1ns", outside}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, held, files := savedTree(t)
 			framed, said, err := loadgenProcess(t, "job-files", "-tree", dir, "-prefix", "steps", "-held", held, "-max-bytes", "160000", "-max-time", tc.bound, "-run", "run-7")
@@ -388,6 +400,8 @@ func TestJobFilesOfATreeKeepsToItsBounds(t *testing.T) {
 			rec, _, err := readStepFile[struct {
 				Files []struct {
 					Name    string `json:"name"`
+					Bytes   int64  `json:"bytes"`
+					SHA256  string `json:"sha256"`
 					HeldAs  string `json:"held_as"`
 					LeftOut string `json:"left_out"`
 				} `json:"files"`
@@ -397,11 +411,18 @@ func TestJobFilesOfATreeKeepsToItsBounds(t *testing.T) {
 			}
 			got := map[string]string{}
 			for _, f := range rec.Files {
+				want := files[strings.TrimPrefix(f.Name, "steps/")]
+				if f.Bytes != int64(len(want)) {
+					t.Errorf("files.json gives %s %d bytes, want %d", f.Name, f.Bytes, len(want))
+				}
+				if f.SHA256 != sha256Hex(want) && (f.SHA256 != "" || !strings.Contains(f.LeftOut, "had passed") && !strings.Contains(f.LeftOut, "-max-bytes")) {
+					t.Errorf("files.json gives %s the sha256 %q, want its own", f.Name, f.SHA256)
+				}
 				b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(f.Name)))
 				switch {
 				case err == nil && f.HeldAs == "" && f.LeftOut == "":
 					got[f.Name] = "framed"
-					if want := files[strings.TrimPrefix(f.Name, "steps/")]; !bytes.Equal(b, want) {
+					if !bytes.Equal(b, want) {
 						t.Errorf("%s came back as %d bytes, want the %d of the tree", f.Name, len(b), len(want))
 					}
 				case err == nil:
@@ -410,13 +431,19 @@ func TestJobFilesOfATreeKeepsToItsBounds(t *testing.T) {
 					got[f.Name] = "held as " + f.HeldAs
 				default:
 					got[f.Name] = "left out: " + f.LeftOut
-					if !strings.Contains(said, f.Name+": "+f.LeftOut) {
-						t.Errorf("job-files does not say that it left out %s and why: %s", f.Name, said)
+					if chunk := base64.StdEncoding.EncodeToString(want[:min(len(want), 12)]); strings.Contains(framed, chunk) {
+						t.Errorf("%s was left out, and the log carries its first bytes", f.Name)
+					}
+					if listed := !strings.HasPrefix(f.LeftOut, stepFileNotListed); listed != strings.Contains(said, f.Name+": "+f.LeftOut) {
+						t.Errorf("job-files says of %s, left out since %q: %s; want a listed file named and an unlisted one counted", f.Name, f.LeftOut, said)
 					}
 				}
 			}
 			if !maps.Equal(got, tc.want) {
 				t.Errorf("files.json holds\n%v\nwant\n%v", got, tc.want)
+			}
+			if want := "4 files are not on the list"; !strings.Contains(said, want) {
+				t.Errorf("job-files does not say %q: %s", want, said)
 			}
 		})
 	}

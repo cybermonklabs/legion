@@ -174,18 +174,25 @@ jq -e '[.files[] | select(.name == "steps/shape/judge-input.json" and .held_as =
   [ ! -e "$got/steps/shape/judge-input.json" ] ||
   fail "a file that the measured step's own frames hold went to the Job's log twice, or files.json does not name them: $(jq -c . "$got/steps/files.json")"
 jq -e 'map(.verb) | index("stop") != null and index("start") != null' "$got/steps-job/shape/verbs.json" >/dev/null || fail "the failed run's verbs.json is not in the Job's log"
+for file in prewarm-stop/pods-window-start.json shape/final-metrics-dispatch-5d9c.log shape/pods-window-end.json; do
+  [ -s "${step%/*}/$file" ] || fail "the failed run wrote no $file, so the handover has none to leave out"
+  jq -e --arg n "steps/$file" --arg s "$(sha256sum <"${step%/*}/$file" | cut -d' ' -f1)" --argjson b "$(wc -c <"${step%/*}/$file")" \
+    '[.files[] | select(.name == $n and .sha256 == $s and .bytes == $b and (.left_out | startswith("its name is not on the list of files that may go to the log")))] | length == 1' \
+    "$got/steps/files.json" >/dev/null && [ ! -e "$got/steps/$file" ] ||
+    fail "the handover does not leave out $file, which may hold what people wrote, and name it with its bytes and its sha256: $(jq -c --arg n "steps/$file" '.files[] | select(.name == $n)' "$got/steps/files.json"), $(ls -- "$got/steps/$file" 2>&1)"
+done
 while IFS=$'\t' read -r key secret; do
   secrets=$((secrets + 1))
   ! file=$(grep -rlF -- "$secret" "$got") || fail "the handover carries state.json's secret $key into the Job's log, in $file"
 done < <(jq -r '.secrets | .file_store_account |= .private_key? | paths(strings) as $p | getpath($p) | split("\n")[] | select(length > 11 and (startswith("-----") | not)) | [($p | join(".")), .] | @tsv' \
   "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)
 ((secrets > 3)) || fail "state.json held $secrets secret values, so the handover was not checked for them"
-pass "a shape run that fails right after loadgen prewarm-rate wrote its record hands the files that its steps wrote over to the Job's log, that record byte for byte, before it tears itself down and deletes its instance, names the files that the log held already, and exits with the first failure's status"
+pass "a shape run that fails right after loadgen prewarm-rate wrote its record hands the files that its steps wrote over to the Job's log, that record byte for byte, before it tears itself down and deletes its instance, names the files that the log held already and, with their bytes and sha256, those that may hold what people wrote and so stay behind, and exits with the first failure's status"
 }
 
 part_shape_failed_handover() {
 
-local got=$tmp/failed-kept elapsed out run_dir=$tmp/root-handover/run
+local got=$tmp/failed-kept elapsed out run_dir=$tmp/root-handover/run readings=$tmp/readings
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-failed-handover
 CLUSTER_TEST_JQ_FAULT=projected_end FAKE_HANDOVER_FAIL=1 shape_failed_run "$got"
 grep -qF 'container not found ("runner")' "$tmp/out" && grep -qF "shape: the runner pod's files of the steps were not handed over" "$tmp/out" ||
@@ -205,7 +212,23 @@ out=$(
 ) || fail "a handover that hangs ended the exit before its teardown: $out"
 elapsed=$((EPOCHSECONDS - elapsed))
 [[ $out == *"did not end within 2 s"* && $out == *"the teardown runs, 0" ]] && ((elapsed < 20)) || fail "a handover that hangs was not stopped at its bound of 2 s and said: $elapsed s: $out"
-pass "a handover that the runner pod refuses is said with its cause and stops neither the handover of the Job's own files, the teardown nor the instance's delete, and leaves the exit status as it was; one that hangs is stopped at its bound in time and said"
+printf '%s\n' '{"at":"2026-12-22T10:00:00Z","role":"dispatch","pod":"dispatch-5d9c","usage_usec":7,"error":""}' \
+  '{"at":"2026-12-22T10:00:05Z","role":"dispatch","pod":"dispatch-5d9c","usage_usec":null,"error":"kubectl quotes a title"}' >"$run_dir/cgroup.jsonl"
+printf '%s\n' '{"at":"2026-12-22T10:00:00Z","pod":"nats-0","used_bytes":7}' '{"at":"2026-12-22T10:00:05Z","pod":"nats-0","error":"kubectl quotes a title"}' >"$run_dir/hub-store.jsonl"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns RUNNER_POD=$runner_pod RUN=lt-handover RUN_DIR=$run_dir CMD=shape LOADGEN=$long_loadgen
+  runner_exec() { return 1; }
+  isolated run_files_save
+) >"$tmp/readings.out" 2>&1 || fail "the handover of the Job's own readings failed: $(cat "$tmp/readings.out")"
+job_log_files "$tmp/readings.out" "$readings"
+gzip -d "$readings"/steps-job/shape/*-readings.jsonl.gz || fail "the Job's readings did not reach the log: $(cat "$tmp/readings.out")"
+jq -es 'map([.at, .usage_usec, .error]) == [["2026-12-22T10:00:00Z", 7, ""], ["2026-12-22T10:00:05Z", null, "the reading failed"]]' "$readings/steps-job/shape/cgroup-readings.jsonl" >/dev/null &&
+  jq -es 'map([.at, .used_bytes, .error]) == [["2026-12-22T10:00:00Z", 7, null], ["2026-12-22T10:00:05Z", null, "the reading failed"]]' "$readings/steps-job/shape/hub-store-readings.jsonl" >/dev/null &&
+  ! grep -rqF 'kubectl quotes a title' "$readings" ||
+  fail "the Job's readings do not reach the log with their numbers and without the words of a reading that failed: $(cat "$tmp/readings.out"); $(grep -rlF 'kubectl quotes a title' "$readings")"
+pass "a handover that the runner pod refuses is said with its cause and stops neither the handover of the Job's own files, the teardown nor the instance's delete, and leaves the exit status as it was; one that hangs is stopped at its bound in time and said; the Job's readings of its pods and its hub go with their numbers, and of one that failed only that it did"
 }
 
 lost_record_run() {

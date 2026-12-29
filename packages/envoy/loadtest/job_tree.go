@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ type jobTree struct {
 type jobTreeFile struct {
 	Name    string `json:"name"`
 	Bytes   int64  `json:"bytes"`
+	SHA256  string `json:"sha256,omitempty"`
 	HeldAs  string `json:"held_as,omitempty"`
 	LeftOut string `json:"left_out,omitempty"`
 	rel     string
@@ -54,11 +57,18 @@ func writeJobTree(out io.Writer, lg *log.Logger, t jobTree) error {
 	left := t.maxBytes
 	var framed, inLog int
 	var leftOut []string
+	var keptBack []*jobTreeFile
+	late := fmt.Errorf("-max-time %s had passed", t.maxTime)
 	for i := range files {
 		f := &files[i]
+		if why := stepFileKeptBack(f.Name); why != "" {
+			f.LeftOut = why
+			keptBack = append(keptBack, f)
+			continue
+		}
 		if f.LeftOut == "" {
 			if !time.Now().Before(deadline) {
-				f.LeftOut = fmt.Sprintf("-max-time %s had passed", t.maxTime)
+				f.LeftOut = late.Error()
 			} else if err := t.frame(w, f, held, &left); err != nil {
 				return err
 			}
@@ -72,6 +82,11 @@ func writeJobTree(out io.Writer, lg *log.Logger, t jobTree) error {
 			framed++
 		}
 	}
+	for _, f := range keptBack {
+		if err := t.sum(f, deadline, late); err != nil {
+			f.LeftOut += "; its sha256 is not known: " + err.Error()
+		}
+	}
 	list, err := json.MarshalIndent(jobTreeList{MaxBytes: t.maxBytes, MaxTimeS: t.maxTime.Seconds(), Files: files}, "", "  ")
 	if err != nil {
 		return err
@@ -83,7 +98,7 @@ func writeJobTree(out io.Writer, lg *log.Logger, t jobTree) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	lg.Printf("%s: wrote %d files, %d bytes; the log holds %d already; left out %d%s", t.dir, framed, t.maxBytes-left, inLog, len(leftOut),
+	lg.Printf("%s: wrote %d files, %d bytes; the log holds %d already; %d files are not on the list of files that may go to it; left out %d more%s", t.dir, framed, t.maxBytes-left, inLog, len(keptBack), len(leftOut),
 		strings.Join(append([]string{""}, leftOut...), "\n  "))
 	return nil
 }
@@ -135,9 +150,8 @@ func (t jobTree) frame(w io.Writer, f *jobTreeFile, held heldJobFiles, left *int
 		f.LeftOut = err.Error()
 		return nil
 	}
-	sha := sha256Hex(b)
-	f.Bytes = int64(len(b))
-	if f.HeldAs = held.names[sha]; f.HeldAs != "" {
+	f.Bytes, f.SHA256 = int64(len(b)), sha256Hex(b)
+	if f.HeldAs = held.names[f.SHA256]; f.HeldAs != "" {
 		return nil
 	}
 	if f.Bytes > *left {
@@ -145,7 +159,35 @@ func (t jobTree) frame(w io.Writer, f *jobTreeFile, held heldJobFiles, left *int
 		return nil
 	}
 	*left -= f.Bytes
-	return frameFile(w, t.run, f.Name, b, sha)
+	return frameFile(w, t.run, f.Name, b, f.SHA256)
+}
+
+type readerUntil struct {
+	io.Reader
+	deadline time.Time
+	late     error
+}
+
+func (r readerUntil) Read(b []byte) (int, error) {
+	if !time.Now().Before(r.deadline) {
+		return 0, r.late
+	}
+	return r.Reader.Read(b)
+}
+
+func (t jobTree) sum(f *jobTreeFile, deadline time.Time, late error) error {
+	file, err := os.Open(filepath.Join(t.dir, f.rel))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	sum := sha256.New()
+	n, err := io.Copy(sum, readerUntil{file, deadline, late})
+	if err != nil {
+		return err
+	}
+	f.Bytes, f.SHA256 = n, hex.EncodeToString(sum.Sum(nil))
+	return nil
 }
 
 type heldJobFiles struct {
