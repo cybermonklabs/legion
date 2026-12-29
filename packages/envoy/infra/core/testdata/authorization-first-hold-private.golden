@@ -29,6 +29,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.forwarded.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
@@ -120,6 +121,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.for.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.cursor.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.forwarded.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
       {"service": {"account": "JETSTREAM", "subject": "envoy.private.direct_send.>"}}
