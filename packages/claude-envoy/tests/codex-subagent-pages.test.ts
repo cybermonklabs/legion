@@ -1,4 +1,4 @@
-import { describe, expect, jest, test } from "bun:test"
+import { describe, expect, jest, spyOn, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -10,6 +10,7 @@ import {
   agentStreamFramesSubject,
   type TranscriptSources,
 } from "@legion/contracts"
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
@@ -28,6 +29,7 @@ const NESTED = "work-0.174.0-nested"
 const CHILD = "01a2c361-77c1-7000-8000-000000000008"
 const GRANDCHILD = "01a2c361-7908-7000-8000-000000000012"
 const MAX_PAGES = 10
+const INHERITED_LINES = 5
 
 const directories = temporaryDirectories("codex-subagent-pages-")
 
@@ -37,6 +39,10 @@ function lines(name: string): string[] {
 
 function body(rows: readonly string[]): string {
   return `${rows.join("\n")}\n`
+}
+
+function own(child: readonly string[]): string[] {
+  return [...child.slice(0, 1), ...child.slice(1 + INHERITED_LINES)]
 }
 
 interface Where {
@@ -118,9 +124,18 @@ function host(where: Where) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => void warnings.push(text)
+  const found: string[] = []
   const stream = startCodexAgentStream({
     connection: nats,
-    followChild: (id, options) => followCodexChild(id, { ...options, pollMs: 20 }),
+    followChild: (id, options) =>
+      followCodexChild(id, {
+        ...options,
+        found: (path) => {
+          options.found?.(path)
+          found.push(path)
+        },
+        pollMs: 20,
+      }),
     now: () => NOW,
     sessionId: SESSION,
     transcriptSources: () => SOURCES,
@@ -134,10 +149,14 @@ function host(where: Where) {
       .filter((entry) => entry.subject === agentStreamFramesSubject(session))
       .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
   const subagents = () => frames().findLast((frame) => frame.kind === "subagents")
-  const ask = async (before: string): Promise<AgentStreamHistoryPage> => {
+  const send = (before: string): string => {
     asked += 1
     const reply = `_INBOX.${asked}`
     nats.emit(agentStreamControlSubject(session), JSON.stringify(historyRequest(before)), reply)
+    return reply
+  }
+  const ask = async (before: string): Promise<AgentStreamHistoryPage> => {
+    const reply = send(before)
     return JSON.parse(await until(`the answer on ${reply}`, () => nats.repliesOn(reply)[0]))
   }
   const pages = async (cursor: string): Promise<AgentStreamHistoryPage[]> => {
@@ -150,23 +169,35 @@ function host(where: Where) {
     }
     return read
   }
+  const view = async (): Promise<void> => {
+    nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
+    await until("a viewer watches", () => frames().some((frame) => frame.kind === "settings"))
+  }
+  const follow = async (): Promise<void> => {
+    follower?.stop()
+    const following = followRollout({ ...where, pollMs: 20, stream, warn })
+    follower = following
+    await following.read()
+  }
   return {
     nats,
     warnings,
+    found,
     frames,
     subagents,
+    send,
+    view,
+    follow,
     async watch(): Promise<void> {
-      nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
-      await until("a viewer watches", () => frames().some((frame) => frame.kind === "settings"))
-      const following = followRollout({ ...where, pollMs: 20, stream, warn })
-      follower = following
-      await following.read()
+      await view()
+      await follow()
     },
-    async cursor(id: string): Promise<string> {
+    async cursor(id: string, unlike?: string): Promise<string> {
       return until(`a cursor for ${id}`, () => {
         const frame = subagents()
         if (frame?.kind !== "subagents") return undefined
-        return frame.subagents.find((subagent) => subagent.id === id)?.transcriptCursor
+        const cursor = frame.subagents.find((subagent) => subagent.id === id)?.transcriptCursor
+        return cursor === unlike ? undefined : cursor
       })
     },
     pages,
@@ -176,9 +207,7 @@ function host(where: Where) {
       session = next
     },
     async silent(before: string, answered: string): Promise<string[]> {
-      asked += 1
-      const reply = `_INBOX.${asked}`
-      nats.emit(agentStreamControlSubject(session), JSON.stringify(historyRequest(before)), reply)
+      const reply = send(before)
       await pages(answered)
       await settle()
       return nats.repliesOn(reply)
@@ -217,8 +246,8 @@ describe("a Codex subagent's own pages", () => {
     const where = await recorded(
       new Map([[CHILD, `${body(child.slice(0, cut))}${partial.slice(0, 40)}`]]),
     )
-    const running = await drawnAsSession(body(child.slice(0, cut)))
-    const ended = await drawnAsSession(body(child))
+    const running = await drawnAsSession(body(own(child.slice(0, cut))))
+    const ended = await drawnAsSession(body(own(child)))
     expect(ended.size).toBeGreaterThan(AGENT_STREAM_LIMITS.historyMessages)
 
     const first = host(where)
@@ -289,6 +318,61 @@ describe("a Codex subagent's own pages", () => {
     }
   })
 
+  for (const move of ["follows the session's rollout again", "follows another session"] as const) {
+    test(`a subagent's page asked for before the host ${move} gives no answer after it`, async () => {
+      const where = await recorded(nested())
+      const session = host(where)
+      const history = AgentStreamChildren.prototype.history
+      const held = Promise.withResolvers<void>()
+      let read = 0
+      const delayed = spyOn(AgentStreamChildren.prototype, "history").mockImplementation(
+        async function (this: AgentStreamChildren, sessionID: string, before: string) {
+          const page = await history.call(this, sessionID, before)
+          read += 1
+          await held.promise
+          return page
+        },
+      )
+      try {
+        await session.watch()
+        const cursor = await session.cursor(CHILD)
+        const reply = session.send(cursor)
+        await until("the page is read", () => (read > 0 ? true : undefined))
+        if (move === "follows another session") {
+          session.rebind("codex-subagent-pages-next")
+          await session.view()
+        }
+        await session.follow()
+        held.resolve()
+        await session.pages(await session.cursor(CHILD, cursor))
+        await settle()
+        expect(session.nats.repliesOn(reply)).toEqual([])
+      } finally {
+        delayed.mockRestore()
+        await session.stop()
+      }
+    })
+  }
+
+  test("a subagent already running when a viewer first watches carries its cursor in the frames that answer the watch", async () => {
+    const where = await recorded(new Map())
+    const session = host(where)
+    try {
+      await session.follow()
+      await writeFile(childFile(where, CHILD), body(lines(`${NESTED}/${CHILD}.jsonl`)))
+      await until("the host finds the subagent's rollout", () => session.found.at(0))
+      expect(session.frames()).toEqual([])
+      await session.view()
+      const first = session.frames().find((frame) => frame.kind === "subagents")
+      expect(
+        first?.kind === "subagents" &&
+          first.subagents.map(({ id, transcriptCursor }) => [id, typeof transcriptCursor]),
+      ).toEqual([[CHILD, "string"]])
+    } finally {
+      await session.stop()
+    }
+  })
+
   test("a subagent whose rollout is compressed or missing carries no cursor, and a rollout gone after its cursor answers an empty page", async () => {
     const where = await recorded(new Map())
     await writeFile(childFile(where, CHILD, ".jsonl.zst"), "not a rollout")
@@ -313,7 +397,7 @@ describe("a Codex subagent's own pages", () => {
     }
   })
 
-  test("at most four child records stay held, none past a minute of no reads, and a dropped one reads again whole", async () => {
+  test("at most four child records stay held, none past a minute of no reads, a dropped one reads again whole, and a missing one is not held", async () => {
     const directory = directories()
     const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
     for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
@@ -333,9 +417,101 @@ describe("a Codex subagent's own pages", () => {
       jest.advanceTimersByTime(1_000)
       expect(rollouts.kept()).toBe(0)
       expect((await sources[0]?.read())?.messages.length).toBe(whole)
+      expect(await rollouts.source(join(directory, "missing.jsonl")).read()).toBeUndefined()
+      expect(rollouts.kept()).toBe(1)
     } finally {
       rollouts.clear()
       jest.useRealTimers()
     }
+  })
+})
+
+function said(frame: RowFrame): string[] {
+  return frame.kind === "message"
+    ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+    : []
+}
+
+async function childPage(child: readonly string[]): Promise<RowFrame[]> {
+  const session = host(await recorded(new Map([[CHILD, body(child)]])))
+  try {
+    await session.watch()
+    return older(await session.pages(await session.cursor(CHILD)))
+  } finally {
+    await session.stop()
+  }
+}
+
+function failedCall(frames: readonly RowFrame[]): boolean | undefined {
+  const result = frames.find((frame) => keyOf(frame) === "t:call_exec_command_4")
+  return result?.kind === "tool-result" ? result.result.isError : undefined
+}
+
+describe("what a Codex subagent's page draws from its rollout", () => {
+  test("a page holds the subagent's own rows and none of the parent's history its rollout copies first", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const copied = await drawnAsSession(body(child))
+    const ownRows = await drawnAsSession(body(own(child)))
+    const copiedOnly = [...copied.keys()].filter((key) => !ownRows.has(key))
+    expect(copiedOnly.length).toBeGreaterThan(0)
+
+    const page = await childPage(child)
+    expect(page.map(keyOf)).toEqual([...ownRows.keys()])
+    expect(page.map(keyOf)).not.toContain(copiedOnly[0])
+    expect(page.map(shown)).toEqual([...ownRows.values()])
+    const words = page.flatMap(said)
+    expect(words).not.toContain("Codex environment:")
+    expect(words).toContain("CHILD-TASK: check the notes")
+    expect(words).toContain("CHILD done.")
+    expect(words.some((text) => text.includes("GRANDCHILD done."))).toBe(true)
+    expect(words).not.toContain("GRANDCHILD-TASK: say hi")
+  })
+
+  test("the start of the subagent's own history comes from the rollout's first line only", async () => {
+    const grandchild = lines(`${NESTED}/${GRANDCHILD}.jsonl`)
+    const inherited = grandchild.findIndex((line) => line.includes("CHILD-TASK: check the notes"))
+    const task = grandchild.findIndex((line) => line.includes('"UserMessage"'))
+    const place = JSON.parse(grandchild[inherited] ?? "{}")
+    const copy = JSON.parse(grandchild[task] ?? "{}")
+    copy.ordinal = place.ordinal
+    copy.timestamp = place.timestamp
+    copy.payload.item.id = "copied-task"
+    copy.payload.item.content[0].text = "COPIED-TASK: a parent's words"
+    const composed = grandchild.toSpliced(inherited, 1, JSON.stringify(copy))
+    expect(JSON.parse(composed[1] ?? "{}").payload.subagent_history_start_ordinal).toBeLessThan(
+      place.ordinal,
+    )
+    const drawn = [...(await drawnAsSession(body(composed))).values()].flatMap((message) =>
+      JSON.stringify(message),
+    )
+    expect(drawn.some((text) => text.includes("COPIED-TASK"))).toBe(true)
+
+    const words = (await childPage(composed)).flatMap(said)
+    expect(words).not.toContain("COPIED-TASK: a parent's words")
+    expect(words).toContain("GRANDCHILD-TASK: say hi")
+  })
+
+  test("a rollout whose first line names no start of its own history draws every line, as the session's page does", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const header = JSON.parse(child[0] ?? "{}")
+    delete header.payload.subagent_history_start_ordinal
+    const unmarked = [JSON.stringify(header), ...child.slice(1)]
+    const page = await childPage(unmarked)
+    expect(page.map(keyOf)).toEqual([...(await drawnAsSession(body(unmarked))).keys()])
+    expect(page.flatMap(said)).toContain("Codex environment:")
+  })
+
+  test("a subagent's failed call says failed when Codex records the failure before the call's output", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const failure = child.findIndex((line) => line.includes('"status":"failed"'))
+    expect(child[failure + 1]).toContain('"function_call_output"')
+    expect(failedCall(await childPage(child))).toBe(true)
+  })
+
+  test("a subagent's failed call says failed when Codex records the failure after the call's output", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const failure = child.findIndex((line) => line.includes('"status":"failed"'))
+    const reordered = child.toSpliced(failure, 2, child[failure + 1] ?? "", child[failure] ?? "")
+    expect(failedCall(await childPage(reordered))).toBe(true)
   })
 })

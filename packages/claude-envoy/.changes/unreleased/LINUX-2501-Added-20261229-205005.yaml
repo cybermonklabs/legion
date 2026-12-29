@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  In a Codex session, a person can open a subagent on the Agents page and read its transcript, also
+  while it runs. Its row carries a history cursor once the host finds the subagent's own rollout as
+  `rollout-*.jsonl` under the `sessions` directory of the session's Codex home, so a compressed one
+  gives none. The pages hold the rows that the session's page would draw from that rollout, newest
+  first, less the records Codex copied from the parent: those with an `ordinal` below the
+  `subagent_history_start_ordinal` of the rollout's first line. A rollout without that field, as in
+  Codex's legacy history mode, gives the copied records too. A page is empty when the rollout is
+  gone and the host does not hold it open. After a host restart an old cursor gives no page, and the
+  host lists a new one. The host holds at most four subagent rollouts open for pages, each for a
+  minute after its last page.
+time: 2026-12-29T20:50:05Z
+custom:
+  Issue: LINUX-2501

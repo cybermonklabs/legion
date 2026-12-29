@@ -11,24 +11,58 @@ const IDLE_MS = 60_000
 interface SubagentRecord {
   readonly rollout: CodexRollout
   readonly follower: TranscriptFollower
+  readonly opened: Promise<void>
+}
+
+interface RolloutRecord {
+  readonly type?: unknown
+  readonly ordinal?: unknown
+  readonly payload?: { readonly subagent_history_start_ordinal?: unknown } | null
+}
+
+function parsedRecord(line: string): RolloutRecord | undefined {
+  try {
+    const parsed: unknown = JSON.parse(line)
+    return typeof parsed === "object" && parsed !== null ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function ownLines(): (line: string) => boolean {
+  let start: number | undefined
+  let first = true
+  return (line) => {
+    const parsed = parsedRecord(line)
+    if (first) {
+      first = false
+      const marked =
+        parsed?.type === "session_meta" ? parsed.payload?.subagent_history_start_ordinal : undefined
+      if (typeof marked === "number") start = marked
+      return true
+    }
+    return start === undefined || typeof parsed?.ordinal !== "number" || parsed.ordinal >= start
+  }
 }
 
 function followSubagent(path: string, warn: (text: string) => void): SubagentRecord {
   const read = transcriptReader()
+  const own = ownLines()
   const rollout: CodexRollout = new CodexRollout(path, NO_DELIVERIES, warn, (use) =>
     follower.withFile(use),
   )
   const drawing = codexRowDrawing((row, source) => rollout.drawn(row, source))
+  const opened = Promise.withResolvers<void>()
   const follower = followTranscript(
     path,
     (line, at) => {
-      const events = read(line)
+      const events = own(line) ? read(line) : []
       const where = rollout.line(at, events)
       for (const event of events) drawing.event(event, where)
     },
-    { name: "Codex subagent", warn },
+    { caughtUp: opened.resolve, name: "Codex subagent", warn },
   )
-  return { follower, rollout }
+  return { follower, opened: opened.promise, rollout }
 }
 
 export class CodexSubagentRollouts {
@@ -44,10 +78,14 @@ export class CodexSubagentRollouts {
   source(path: string): AgentStreamHistorySource<unknown> {
     return {
       read: async () => {
-        if (!this.#records.has(path) && !(await Bun.file(path).exists())) return undefined
-        const { follower, rollout } = this.#record(path)
-        await follower.read()
-        const read = rollout.read()
+        const record = this.#record(path)
+        await record.opened
+        if ((await record.follower.withFile(async () => true)) === undefined) {
+          this.#drop(path, record)
+          return undefined
+        }
+        await record.follower.read()
+        const read = record.rollout.read()
         if (read === undefined) return undefined
         return {
           messages: read.messages,
@@ -81,16 +119,17 @@ export class CodexSubagentRollouts {
     const idle = setTimeout(() => this.#drop(path, record), IDLE_MS)
     idle.unref?.()
     this.#records.set(path, { idle, record })
-    for (const [kept, { idle: timer, record: oldest }] of this.#records) {
+    for (const [kept, { record: oldest }] of this.#records) {
       if (this.#records.size <= KEPT_RECORDS) break
-      clearTimeout(timer)
       this.#drop(kept, oldest)
     }
     return record
   }
 
   #drop(path: string, record: SubagentRecord): void {
-    if (this.#records.get(path)?.record !== record) return
+    const held = this.#records.get(path)
+    if (held?.record !== record) return
+    clearTimeout(held.idle)
     this.#records.delete(path)
     record.follower.stop()
   }

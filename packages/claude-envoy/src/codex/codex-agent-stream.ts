@@ -42,6 +42,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const warn =
     options.warn ?? ((text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`))
   let session = options.sessionId
+  let followed = 0
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -51,10 +52,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
-      const page = childPages.owns(request.before)
-        ? await childPages.history(forSession, request.before)
-        : await publisher.history(forSession, request.before)
-      return page === undefined ? undefined : JSON.stringify(page)
+      if (!childPages.owns(request.before)) {
+        const page = await publisher.history(forSession, request.before)
+        return page === undefined ? undefined : JSON.stringify(page)
+      }
+      const asked = followed
+      const page = await childPages.history(forSession, request.before)
+      return page === undefined || asked !== followed ? undefined : JSON.stringify(page)
     },
   })
   const publisher = new AgentStreamPublisher({
@@ -150,6 +154,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     childPages.clear()
     childRollouts.clear()
     rollout = undefined
+    followed += 1
   }
 
   return {
