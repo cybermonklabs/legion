@@ -181,7 +181,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          false as own, v.r as r
     from text_matched v join issues i on i.key = v.id, q
    where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+		searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", searchSince) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
@@ -189,7 +189,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+		searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", searchSince) + `
      and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
@@ -224,14 +224,14 @@ const (
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
    where c.kind = 'comment' and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
+		searchAsOfPostRowFilters("i.status", "c", "coalesce(i.project_key, p.key)", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2) and ` +
 		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
-		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt("asks", "k.id")),
+		searchAsOfPostRowFilters("i.status", "k", searchAsOfAskProject, searchAsOfEditedAt("asks", "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ` + searchOneProject.ofReadable("i.project_key") +
-		searchAsOfPostRowFilters("i.status", "m", searchAsOfEditedAt("messages", "m.id")),
+		searchAsOfPostRowFilters("i.status", "m", "i.project_key", searchAsOfEditedAt("messages", "m.id")),
 }
 
 var searchAsOfBoundedPostArms = [...]string{
@@ -258,8 +258,8 @@ func searchAsOfWrittenSince(edited, created string) string {
                else coalesce(` + edited + `, ` + created + `) >= q.updated_since end)`
 }
 
-func searchAsOfPostRowFilters(status, post, edited string) string {
-	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(edited, post+".created_at")
+func searchAsOfPostRowFilters(status, post, source, edited string) string {
+	return searchStatusFilter(status) + searchAuthorFilter(post+".author", source) + searchAsOfWrittenSince(edited, post+".created_at")
 }
 
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
@@ -285,7 +285,7 @@ func searchAsOfDocumentLegs(cut string) string {
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
+		searchRowFilters("i.status", "a.created_by", "a.project_key", "v.created_at", searchSince) + `
   union all
 ` + columns + `
     from document_search d
@@ -297,7 +297,7 @@ func searchAsOfDocumentLegs(cut string) string {
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
+		searchRowFilters("i.status", "a.created_by", "a.project_key", "v.created_at", searchSince)
 }
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an

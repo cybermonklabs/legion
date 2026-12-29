@@ -125,8 +125,8 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 ) keyword_arms(` + columns + `)`
 }
 
-func searchRowFilters(status, author, written string, window searchWindow) string {
-	return searchStatusFilter(status) + searchAuthorFilter(author) + searchWrittenFilter(written, window)
+func searchRowFilters(status, author, source, written string, window searchWindow) string {
+	return searchStatusFilter(status) + searchAuthorFilter(author, source) + searchWrittenFilter(written, window)
 }
 
 func searchStatusFilter(status string) string {
@@ -134,9 +134,13 @@ func searchStatusFilter(status string) string {
      and (q.status_filter = '' or ` + status + ` = q.status_filter)`
 }
 
-func searchAuthorFilter(author string) string {
-	return `
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+func searchAuthorFilter(author, source string) string {
+	return "\n     and " + searchAuthorPredicate(author, source, "q.author_filter", "q.viewer")
+}
+
+func searchAuthorPredicate(author, source, filter, viewer string) string {
+	return "(" + filter + " = '' or (" + author + "->>'id' = " + filter + " and " +
+		searchPlanNeutral("case when "+author+"->>'id' = "+filter+" then not "+access.HiddenActorClause(author, source, viewer)+" else false end") + "))"
 }
 
 func searchWrittenFilter(written string, window searchWindow) string {
@@ -1056,7 +1060,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
-		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
+		searchRowFilters("i.status", "a.created_by", "a.project_key", "ds.created_at", window) + `
    order by distance
    ` + searchWindowLimit + `
 ),
@@ -1302,7 +1306,7 @@ meaning_comment as (
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
    where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
+		searchRowFilters("i.status", "c.author", searchMeaningCommentProject, "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
 }
@@ -1323,7 +1327,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
+		searchRowFilters("i.status", "c.author", searchMeaningCommentProject, "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `
 ),
