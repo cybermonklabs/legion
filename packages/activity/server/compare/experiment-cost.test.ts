@@ -39,11 +39,13 @@ function proofModel() {
   return model;
 }
 
-function costModel(usd: number) {
+function costModel(usd: number | null) {
   const model = proofModel();
   prepared(model, experimentSurface, "g", day.to);
-  for (let index = 0; index < 8; index++)
-    costHour(model, measured, day.from + index * hour, index % 4 === 0 ? usd : 0);
+  for (let index = 0; index < 8; index++) {
+    const price = index % 4 === 0 ? usd : 0;
+    costHour(model, measured, day.from + index * hour, price ?? 0, price === null ? 1 : 0);
+  }
   return model;
 }
 
@@ -127,8 +129,10 @@ for (const [stored, usd, rate, cause] of [
   [-0.0000005, null, null, "a negative model cost in the source"],
   [0.000001, 0.000001, 20_000_000, null],
   [8_589_934_592, null, null, "8,589,934,592"],
+  [null, null, null, "1 model call with no price"],
 ] as const) {
-  test(`the Experiment item, the native comparison and the public comparison agree on a stored cost of ${stored} USD`, async () => {
+  const description = stored === null ? "an unpriced model call" : `a stored cost of ${stored} USD`;
+  test(`the Experiment item, the native comparison and the public comparison agree on ${description}`, async () => {
     using model = costModel(stored);
     const native = await readComparison(nativeItems(model), request);
     const published = await readComparison(
