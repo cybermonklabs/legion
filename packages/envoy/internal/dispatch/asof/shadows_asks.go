@@ -24,13 +24,12 @@ func AskEventsAtCut(ids, cut string) string {
 // open ask stamps the row's answer or resolution with the current time, so no ask was open later
 // than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
 // database's, which dates the events. A closed row with no stamp is a candidate at every cut after
-// its creation. scope is a condition on the ask a, its issue i and its document ar that names of the
-// last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and its
-// author, each of which the shadows take from the row, so it answers of the row what it answers at
-// the cut. The issue and the
-// document are looked up by key for each ask (offset 0 keeps the planner from joining the tables): a
-// hash of a whole table grows with every document and issue, asked about or not, and past the
-// memory a hash may take it is written to disk.
+// its creation. scope is a condition on the ask a, its issue i and its document ar that names of
+// the last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and
+// its author, each of which the shadows take from the row, so it answers of the row what it answers
+// at the cut. The issue and the document are looked up by key for each ask (offset 0 keeps the
+// planner from joining the tables): a hash of a whole table grows with every document and issue,
+// asked about or not, and past the memory a hash may take it is written to disk.
 func OpenAskCandidates(cut, scope string) string {
 	return askCandidates(cut, scope) + `
 			and (a.state = 'open'

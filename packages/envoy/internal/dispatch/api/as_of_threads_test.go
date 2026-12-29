@@ -1107,9 +1107,9 @@ const deliveredPosts = `
 // thousands more events of a kind the read is not built from, and other agents have thousands more
 // attempts on another issue's posts, half of each before the cut and half after it. The first count
 // is of a log that already holds twice as many of each, since on a shorter log the planner takes
-// other scans of the same rows, which read more. The agent has 700 attempts of each kind from before the window of its answers:
-// with the few in the window alone, the planner looks each up by its key whether or not the
-// statement holds it to that.
+// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
+// before the window of its answers: with the few in the window alone, the planner looks each up by
+// its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1182,11 +1182,12 @@ const askedQuestions = `
 // project, nor of the thousand more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
 // ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
-// does either read a row, of any table, of the documents and issues that another project has with no
-// ask on them, or write a temporary file. Thousands of other issues have an ask each: with every ask
-// on a few issues, the planner looks an issue up once and keeps it, whatever the statement says. On a longer log the planner can take the 40 asks of the
-// scope through a few more scans, so a count may rise by less than half a group. The first count is
-// of a database that already holds as many of each.
+// does either read a row, of any table, of the documents and issues that another project has with
+// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
+// ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
+// says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
+// a count may rise by less than half a group. The first count is of a database that already holds
+// as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}

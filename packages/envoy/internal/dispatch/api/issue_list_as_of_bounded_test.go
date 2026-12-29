@@ -117,7 +117,8 @@ func vacuumCutTables(t *testing.T, database *store.Store) {
 // list at a cut to the statement that built every issue from its events, at a cut that some issues
 // changed after and at one that none did. Two issues' rows hold another closing time than their
 // events, as rows in production do, one an earlier and one a later, and each filter of the closing
-// time falls between the two times of one of them.
+// time falls between the two times of one of them. Of a page past the last issue only the total is
+// held: its one row holds whichever issue comes first, which the API does not show.
 func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -220,8 +221,6 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	}
 }
 
-// listingPage is the rows of a page as the API shows them. A page past the last issue has one row,
-// which is not of the page and holds an issue only to carry the total, whichever comes first.
 func listingPage(rows []string) []string {
 	shown := slices.Clone(rows)
 	for index, row := range rows {
