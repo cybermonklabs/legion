@@ -980,6 +980,55 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
   }
 });
 
+test("a mention a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@reviewer take a look",
+        deliveries: [
+          mentionAttempt({
+            envelope_id: null,
+            error: null,
+            session_id: null,
+            state: "sent",
+            target: "role:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: null, target: "role:reviewer" }],
+      }),
+      comment("comment-2", {
+        body: "@reviewer did it fail?",
+        deliveries: [
+          mentionAttempt({
+            comment_id: "comment-2",
+            error: "the delivery failed",
+            session_id: null,
+            target: "role:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: null, target: "role:reviewer" }],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const lists = await screen.findAllByRole("list", { name: "Mention deliveries" });
+    expect(lists).toHaveLength(2);
+    expect(screen.getByText(wholeText("role:reviewer · sent"))).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        wholeText(`role:reviewer · failed · the delivery failed. ${retryGuidance}`)
+      )
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    for (const list of lists) expect(within(list).queryByRole("link")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a targeted message asked by a session names that session as the asker", async () => {
   const user = userEvent.setup();
   const asker = { id: "s2", kind: "session", origin: { session_title: "reviewer" } } as const;

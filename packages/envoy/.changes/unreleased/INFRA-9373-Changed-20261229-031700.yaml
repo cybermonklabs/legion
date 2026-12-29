@@ -9,7 +9,11 @@ body: |-
   answers it, `dispatch message --in-reply-to <id> --body '…'`, once each listener runs a build
   that passes it. The agent still answers a side question. A command that a person types to it
   arrives as a card and does not run, and the person gets no outcome; before release 1, Oh My Pi
-  runs `/model` and `/compact`, and Claude Code runs `/effort` and `/compact`. Of a post over about
+  runs `/model` and `/compact`, and Claude Code runs `/effort` and `/compact`.
+  A person's Stop no longer withdraws a Send that still waits: an Oh My Pi agent gets it at once
+  after the Stop, as a card, and starts to work on it. A Claude Code agent does not get it, and the
+  page goes on saying that it was sent.
+  Of a post over about
   32,000 characters the agent gets only the start. A still older plugin can miss the post. Dispatch
   tells the person nothing of this. Plugins read comments from pi-envoy 33.6.0, claude-envoy 18.6.0
   and codex-envoy 18.6.0 on.

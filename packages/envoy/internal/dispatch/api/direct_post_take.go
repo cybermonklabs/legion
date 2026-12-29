@@ -167,8 +167,8 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	_, messageRoute := messageRouteOf(r)
-	repeatRefused := messageRoute && requestAPIVersion(r) == apiV1
-	if !repeatRefused && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
+	repeatAnswered := messageRoute && requestAPIVersion(r) == apiV2
+	if repeatAnswered && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
 		if err := tx.Commit(ctx); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

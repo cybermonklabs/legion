@@ -534,7 +534,6 @@ async function failedMention(): Promise<{ id: string; issue: string }> {
   const issue = await createIssue({ project: "CORE", title: "A delivery to retry" });
   const comment = await createComment(issue.key, {
     body: "Is the rollout green?",
-    delivery: "steer",
     mentions: [{ target: AGENT_TARGET }],
   });
   await expect

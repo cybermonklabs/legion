@@ -57,7 +57,7 @@ http_archive(
 )
 
 http_archive(
-    name = "legion_release_one_base_50ba0a0f",
+    name = "legion_release_one_base_280d0af4",
     build_file_content = """
 filegroup(
     name = "srcs",
@@ -84,9 +84,9 @@ filegroup(
     patch_cmds = [
         "rm packages/cipher-client/BUILD.bazel packages/contracts/BUILD.bazel packages/envoy-client/BUILD.bazel packages/pi-shared/BUILD.bazel",
     ],
-    sha256 = "be64f91457549dc5dd9848486445792db66a350d6d10870dca7c815c15fda82d",
-    strip_prefix = "legion-50ba0a0f589551ccdf72212cca0b64d27c4e01dd",
-    urls = ["https://github.com/cybermonklabs/legion/archive/50ba0a0f589551ccdf72212cca0b64d27c4e01dd.tar.gz"],
+    sha256 = "af885e9a37649446633587fb249740551a3d69521c7cb26038a172459a3fae19",
+    strip_prefix = "legion-280d0af413871e545b9f3bf81afdeb3483d7f64b",
+    urls = ["https://github.com/cybermonklabs/legion/archive/280d0af413871e545b9f3bf81afdeb3483d7f64b.tar.gz"],
 )
 
 http_archive(

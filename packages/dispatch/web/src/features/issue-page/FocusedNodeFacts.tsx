@@ -14,8 +14,9 @@ import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
-import { pageHeaderControl, pageRowAct } from "../../theme/classes";
+import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -56,6 +57,7 @@ import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -317,7 +319,6 @@ function ItemControls({
   const deleted = postDeletion(comment) !== null;
   const latest = latestAttempts(comment?.deliveries ?? []);
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const control = `${pageHeaderControl} aria-busy:opacity-50`;
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
     duplicate: row.duplicate,
@@ -363,9 +364,8 @@ function ItemControls({
       onKeyDown={hear}
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
-        <button
+        <PageButton
           aria-pressed={pinned}
-          className={control}
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,
@@ -373,47 +373,43 @@ function ItemControls({
             }))
           }
           ref={pinControl}
-          type="button"
-          {...pageChrome}
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-        </button>
+        </PageButton>
         {!isClosed && head && comment !== undefined ? (
-          <button
-            aria-busy={pending || undefined}
-            className={control}
-            onClick={() =>
-              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" })
-            }
+          <PageButton
+            onClick={(event) => {
+              armHeldClick(event);
+              actions.mutateItem({ id: item.id, kind: comment.resolved ? "reopen" : "resolve" });
+            }}
+            pending={pending}
             ref={threadControl}
-            type="button"
-            {...pageChrome}
           >
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
-          </button>
+          </PageButton>
         ) : null}
         {!isClosed && head && undecided && !orphaned ? (
           <>
             {anchored ? (
-              <button
-                aria-busy={pending || undefined}
-                className={control}
-                onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
-                type="button"
-                {...pageChrome}
+              <PageButton
+                onClick={(event) => {
+                  armHeldClick(event);
+                  actions.mutateItem({ id: item.id, kind: "accept" });
+                }}
+                pending={pending}
               >
                 {CONTROL_LABELS.accept}
-              </button>
+              </PageButton>
             ) : null}
-            <button
-              aria-busy={pending || undefined}
-              className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
-              type="button"
-              {...pageChrome}
+            <PageButton
+              onClick={(event) => {
+                armHeldClick(event);
+                actions.mutateItem({ id: item.id, kind: "reject" });
+              }}
+              pending={pending}
             >
               {CONTROL_LABELS.reject}
-            </button>
+            </PageButton>
           </>
         ) : null}
         {!isClosed &&
@@ -422,14 +418,9 @@ function ItemControls({
         comment !== undefined &&
         writer !== undefined &&
         !threads ? (
-          <button
-            className={control}
-            onClick={() => writer.edit(comment.id, comment.body)}
-            type="button"
-            {...pageChrome}
-          >
+          <PageButton onClick={() => writer.edit(comment.id, comment.body)}>
             {CONTROL_LABELS.edit}
-          </button>
+          </PageButton>
         ) : null}
       </p>
       {}
@@ -472,17 +463,15 @@ function ItemControls({
                     : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
                 {delivery.offered && delivery.state === "failed" ? (
-                  <button
-                    aria-busy={retry.isPending || undefined}
-                    className={control}
-                    onClick={() => {
-                      if (!retry.isPending) retry.mutate({ delivery, mode: delivery.mode });
+                  <PageButton
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      retry.mutate({ delivery, mode: delivery.mode });
                     }}
-                    type="button"
-                    {...pageChrome}
+                    pending={retry.isPending}
                   >
                     {CONTROL_LABELS.retry}
-                  </button>
+                  </PageButton>
                 ) : null}
                 {delivery.offered ? (
                   <OtherModes

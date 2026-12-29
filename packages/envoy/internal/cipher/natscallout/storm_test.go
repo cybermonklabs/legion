@@ -303,12 +303,16 @@ func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
 	return calloutConfigWithTimeout(t, keys, controlHubTimeout)
 }
 
-func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout time.Duration) string {
+func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout time.Duration, static ...testnats.StaticUser) string {
 	t.Helper()
-	config := testnats.CalloutConfig(keys)
+	return withHubTimeout(t, testnats.CalloutConfig(keys, static...), timeout)
+}
+
+func withHubTimeout(t *testing.T, config string, timeout time.Duration) string {
+	t.Helper()
 	line := fmt.Sprintf("\n  timeout: %d\n", testnats.CalloutAuthTimeout)
 	if count := strings.Count(config, line); count != 1 {
-		t.Fatalf("testnats.CalloutConfig holds the line %q %d times, want once:\n%s", strings.TrimSpace(line), count, config)
+		t.Fatalf("the hub's config holds the line %q %d times, want once:\n%s", strings.TrimSpace(line), count, config)
 	}
 	return strings.Replace(config, line, "\n  timeout: "+strconv.FormatFloat(timeout.Seconds(), 'f', -1, 64)+"\n", 1)
 }

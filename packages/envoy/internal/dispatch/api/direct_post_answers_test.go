@@ -359,8 +359,10 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 				if first.Code != write.stored {
 					t.Fatalf("S's request: status=%d body=%s, want %d", first.Code, first.Body.String(), write.stored)
 				}
-				if again := send(t, directSession, write.method, path, key, as(named.first)); again.Code != write.stored || replayed(again) != write.keyed {
-					t.Fatalf("S's repeat: status=%d replayed=%t body=%s, want %d, replayed %t", again.Code, replayed(again), again.Body.String(), write.stored, write.keyed)
+				if again := send(t, directSession, write.method, path, key, as(named.first)); !write.keyed {
+					requireDirectRefusal(t, "S's repeat, whose route takes no key", again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
+				} else if again.Code != write.stored || !replayed(again) {
+					t.Fatalf("S's repeat: status=%d replayed=%t body=%s, want %d from its key", again.Code, replayed(again), again.Body.String(), write.stored)
 				}
 				secrets := []string{text, answer}
 				if write.stored == http.StatusCreated {
@@ -380,7 +382,9 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 // TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing: session S sends its answer to a direct post,
 // or its take of one, under an Idempotency-Key, and sends it again under that key, as after a lost
 // answer. With the same token and with one renewed since, S is answered what the first request
-// was, from the key wherever the route takes one. The session the listener confirms as S's
+// was, from the key. The take of /api/v1 takes no key, so its repeat is 409 ACCEPT_ALREADY_ACCEPTED,
+// and so is a second take under another key, which a session sends whose record of the first was
+// lost. The session the listener confirms as S's
 // successor has no share in the key: S's own request from it, naming S, is 403
 // ACTOR_SESSION_MISMATCH. Naming itself under a key of its own, it is answered 200 with S's answer,
 // marked duplicate, and its take is 403 ACCEPT_FORBIDDEN. No repeat stores a post, a take or an
@@ -428,9 +432,15 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 				{"S's repeat with a renewed token", "renewed-" + directSession},
 			} {
 				again := send(repeat.token, directSession, key)
-				if again.Code != write.stored || replayed(again) != write.keyed || decodeBody[answered](t, again) != first {
-					t.Errorf("%s: status=%d replayed=%t body=%s, want %d, replayed %t, as %+v", repeat.name, again.Code, replayed(again), again.Body.String(), write.stored, write.keyed, first)
+				if !write.keyed {
+					requireDirectRefusal(t, repeat.name, again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
+				} else if again.Code != write.stored || !replayed(again) || decodeBody[answered](t, again) != first {
+					t.Errorf("%s: status=%d replayed=%t body=%s, want %d from its key, as %+v", repeat.name, again.Code, replayed(again), again.Body.String(), write.stored, first)
 				}
+			}
+			if write.stored == http.StatusOK {
+				requireDirectRefusal(t, "S's second take under another key",
+					send(rig.sessionToken(directSession, false), directSession, uuid.NewString()), http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
 			}
 			successor := rig.sessionToken(successorSession, false)
 			requireDirectRefusal(t, "the successor's repeat naming S", send(successor, directSession, key), http.StatusForbidden, "ACTOR_SESSION_MISMATCH", text)

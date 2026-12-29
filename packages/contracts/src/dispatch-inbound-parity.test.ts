@@ -660,6 +660,7 @@ const RECORDED: readonly Sample[] = [
       references_changed: [{ kind: "issue", id: "CORE-1" }],
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["artifact"],
+      references_changed_truncated_projects: { artifact: { CORE: 101 } },
     },
   },
   {
@@ -1513,5 +1514,8 @@ describe("the inbound parsers read every recorded frame as they did", () => {
       return unlike === null ? null : `${kind}: ${unlike}`;
     });
     expect(found.filter((unlike) => unlike !== null)).toEqual([]);
+    expect(recordedDirectPostFrames.map(({ kind }) => kind).sort()).toEqual(
+      Object.keys(DIRECT_POST_BASES).sort()
+    );
   });
 });
