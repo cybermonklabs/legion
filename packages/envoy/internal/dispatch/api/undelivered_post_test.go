@@ -199,6 +199,10 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		}, 0},
 		{"a later attempt is on its way", "comment", false, laterAttempt("pending"), 0},
 		{"a later attempt of a message is on its way", "message", false, laterAttempt("pending"), 0},
+		{"another attempt is past its window, and nobody sends it", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
+			laterAttempt("pending")(t, rig, post, "")
+			rig.exec(t, `update comment_deliveries set created_at = now() - interval '73 hours' where comment_id = $1 and attempt = 2`, post.ID)
+		}, 1},
 		{"a later attempt arrived", "comment", false, laterAttempt("sent"), 0},
 		{"a later attempt was kept", "comment", false, laterAttempt("queued"), 0},
 	} {
