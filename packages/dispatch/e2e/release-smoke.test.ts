@@ -282,6 +282,35 @@ describe.concurrent("release-smoke.sh", () => {
     );
   }
 
+  for (const [buildBChange, reason] of [
+    ["wrong", "Dispatch B does not match the selected server release and page"],
+    ["missing", "the selected server release and page for Dispatch B could not be read"],
+  ] as const) {
+    test(
+      `a ${buildBChange} Dispatch B selection prevents smoke even when the server matches its files`,
+      async () => {
+        const refused = await smoke([tag, earlierRow, "--earlier", earlier], { buildBChange });
+        expect(verdict(refused), refused.stderr).toMatchObject({
+          code: 2,
+          digest_served: tagDigest,
+          result: "UNKNOWN",
+          rows: [`${earlierRow} UNKNOWN`],
+        });
+        expect(refused.record?.earlier_served).toHaveProperty("exe_sha256");
+        expect(refused.record?.earlier_files).toHaveProperty("exe_sha256");
+        expect(differing(refused.record?.earlier_served, refused.record?.earlier_files)).toEqual({
+          binary: false,
+          commit: false,
+          web: false,
+        });
+        expect(refused.record?.earlier_detail).toContain(reason);
+        expect(refused.preconditions).toEqual([]);
+        expect(refused.rowsRun).toEqual([]);
+      },
+      rowLimit("short")
+    );
+  }
+
   test("the smoke hands its stack, its Playwright runs and the pair recheck only the variables each needs", async () => {
     const canary = "GH_TOKEN=release-smoke-canary";
     const database = "DATABASE_URL=postgresql://smoke@127.0.0.1/smoke";
@@ -302,6 +331,7 @@ describe.concurrent("release-smoke.sh", () => {
     expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
     expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
     expect(listed("GH_TOKEN=")).toEqual([]);
+    expect(listed("DISPATCH_TOKEN=")).toEqual([]);
   }, 55_000);
 
   test(

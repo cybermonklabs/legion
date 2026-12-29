@@ -856,6 +856,8 @@ test.each([
   { label: "stopping", mode: false, count: 0, stopping: true, result: "stopped", trace: [] },
 ])("a legacy saved delete reads without replay for a $label answer", async (row) => {
   const key = "legacy-delete";
+  const deletePath = `/api/v1/artifacts/${notes.id}`;
+  const otherDeletePath = "/api/v1/issues/CORE-1/subscribers/session-1";
   const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
   const stored = {
     version: 1,
@@ -892,11 +894,11 @@ test.each([
   const trace: string[] = [];
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input, init?.method);
-    if (path === other.path) {
+    if (path === otherDeletePath) {
       otherTrace.push(init?.method ?? "GET");
       return new Response(null, { status: 204 });
     }
-    if (path === `${request.path}/text`) {
+    if (path === `${deletePath}/text`) {
       trace.push("GET");
       if (row.missing) {
         return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
@@ -910,7 +912,7 @@ test.each([
         delete_count: row.count,
       });
     }
-    expect(path).toBe(request.path);
+    expect(path).toBe(deletePath);
     expect(init?.method).toBe("DELETE");
     trace.push("DELETE");
     return new Response(null, { status: 204 });

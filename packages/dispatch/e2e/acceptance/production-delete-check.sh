@@ -46,10 +46,11 @@ append_process_env browser_env DISPATCH_CHECK_PROJECT DISPATCH_CHECK_OTHER_PROJE
   PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS CI
 if [[ ${DISPATCH_CHECK_MODE:-deployment} == test ]]; then
   if [[ ${DISPATCH_CHECK_KUBE_CONTEXT:-} != none ]]; then
-    append_process_env browser_env DISPATCH_CHECK_DATABASE_URL DATABASE_URL
+    if [[ -v DISPATCH_CHECK_DATABASE_URL ]]; then browser_env+=("DISPATCH_CHECK_DATABASE_URL=$DISPATCH_CHECK_DATABASE_URL"); fi
+    if [[ -v DATABASE_URL ]]; then browser_env+=("DATABASE_URL=$DATABASE_URL"); fi
   fi
 else
-  append_process_env browser_env DISPATCH_CHECK_BEARER
+  if [[ -v DISPATCH_CHECK_BEARER ]]; then browser_env+=("DISPATCH_CHECK_BEARER=$DISPATCH_CHECK_BEARER"); fi
   if [[ -v DISPATCH_CHECK_DATABASE_URL ]]; then browser_env+=(DISPATCH_CHECK_DATABASE_URL=); fi
 fi
 if ! env -i "${browser_env[@]}" PLAYWRIGHT_BASE_URL="${DISPATCH_URL:-}" \
