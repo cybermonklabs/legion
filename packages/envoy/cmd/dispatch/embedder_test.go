@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -49,8 +51,17 @@ func withOverrides(base, overrides map[string]string) map[string]string {
 func capturedLog(t *testing.T) *markedLog {
 	t.Helper()
 	var logged markedLog
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	logtest.SetDefault(t, slog.NewTextHandler(withoutBusLines{&logged}, nil))
 	return &logged
+}
+
+type withoutBusLines struct{ to io.Writer }
+
+func (w withoutBusLines) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("envoy nats ")) {
+		return len(line), nil
+	}
+	return w.to.Write(line)
 }
 
 func azureEmbedderFor(t *testing.T, overrides map[string]string) embed.Embedder {
