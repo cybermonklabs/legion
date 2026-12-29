@@ -183,10 +183,11 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
+	servers := map[string]http.Handler{third.Key: handler, fourth.Key: anotherProcess(t, database)}
 	for _, issue := range []rankedIssue{third, fourth} {
 		go func(issue rankedIssue) {
 			<-start
-			responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+			responses <- dispatchRequest(t, servers[issue.Key], http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 				"rank": map[string]string{"after": first.Key, "before": second.Key},
 			}, "alice")
 		}(issue)

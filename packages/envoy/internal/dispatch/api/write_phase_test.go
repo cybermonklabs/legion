@@ -294,13 +294,13 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
 
-	addLabel := func(label string, answered chan<- *httptest.ResponseRecorder) {
+	addLabel := func(handler http.Handler, label string, answered chan<- *httptest.ResponseRecorder) {
 		answered <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
 			map[string]any{"labels_add": []string{label}}, "alice")
 	}
 	answers := make(chan *httptest.ResponseRecorder, 2)
-	go addLabel("alpha", answers)
-	go addLabel("bravo", answers)
+	go addLabel(handler, "alpha", answers)
+	go addLabel(anotherProcess(t, database), "bravo", answers)
 	testwait.Until(t, "two PATCHes to wait on the issue's owner lock (the waiters)", func() (int, bool) {
 		select {
 		case response := <-answers:

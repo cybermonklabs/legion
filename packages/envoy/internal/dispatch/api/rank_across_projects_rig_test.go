@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,6 +124,52 @@ func (r *crossRankTrace) of(name string) []crossRankStatement {
 	return out
 }
 
+type statementHook struct {
+	request, sql  string
+	before, after func()
+}
+
+type statementHooked struct{}
+
+func (h *statementHook) names(ctx context.Context, sql string) bool {
+	request, _ := ctx.Value(crossRankRequest{}).(string)
+	return request == h.request && strings.Contains(sql, h.sql)
+}
+
+func (h *statementHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.names(ctx, data.SQL) {
+		return ctx
+	}
+	if h.before != nil {
+		h.before()
+	}
+	return context.WithValue(ctx, statementHooked{}, true)
+}
+
+func (h *statementHook) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(statementHooked{}) != nil && h.after != nil {
+		h.after()
+	}
+}
+
+func (h *statementHook) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	named := slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return h.names(ctx, queued.SQL) })
+	if named && h.before != nil {
+		h.before()
+	}
+	return ctx
+}
+
+func (*statementHook) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*statementHook) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (h *statementHook) on(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(crossRankMark(r.Context(), h.request)))
+	})
+}
+
 type crossRankRig struct {
 	t        *testing.T
 	h        http.Handler
@@ -138,6 +185,13 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	}
 	h, db, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
+}
+
+func (r *crossRankRig) elsewhere() *crossRankRig {
+	r.t.Helper()
+	other := *r
+	other.h, _, _ = newTestServer(r.t, testServerOptions{store: storetest.Reopened(r.t, r.db, func(*pgxpool.Config) {}), settle: time.Hour})
+	return &other
 }
 
 func (r *crossRankTrace) txBackend(name string) uint32 {

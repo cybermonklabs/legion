@@ -198,7 +198,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 						responses <- patchBlockers(link.issue, []string{link.target})
 					}()
 				}
-				waitForDatabaseLocks(t, gate, len(writes))
+				waitForQueuedWrites(t, database, gate, len(writes))
 				for _, link := range committed {
 					if _, err := gate.Exec(context.Background(), `
 						insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)
