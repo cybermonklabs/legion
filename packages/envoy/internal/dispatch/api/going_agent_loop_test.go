@@ -81,7 +81,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			}
 		}
 		held := make(chan struct{}, 4)
-		script := scriptDecisions(t, w.server, &scriptedDecisions{held: held, left: make(chan struct{}), seen: counted})
+		script := scriptDecisions(t, w.server, &scriptedDecisions{held: held, left: make(chan struct{}), holdOn: `"op:status"`, seen: counted})
 		w.server.deps.ChangeWriter = scriptedTitles("")
 		stop := startPausedPlanner(t, w.server)
 		path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})

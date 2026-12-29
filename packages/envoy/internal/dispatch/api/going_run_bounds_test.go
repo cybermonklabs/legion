@@ -590,7 +590,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 				prose := &heldProse{entered: make(chan string, 4), release: make(chan struct{}), titles: titles}
 				var script *atomic.Pointer[scriptedDecisions]
 				if held == "a decision call" {
-					script = scriptDecisions(t, w.server, &scriptedDecisions{held: make(chan struct{}, 4), left: make(chan struct{})})
+					script = scriptDecisions(t, w.server, &scriptedDecisions{held: make(chan struct{}, 4), left: make(chan struct{}), holdOn: `"op:create"`})
 					w.server.deps.ChangeWriter = scriptedTitles(titles)
 				} else {
 					script = scriptDecisions(t, w.server, answers)

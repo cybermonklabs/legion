@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -30,11 +31,12 @@ import (
 )
 
 type scriptedDecisions struct {
-	yes   []string
-	picks map[string]string
-	held  chan struct{}
-	left  chan struct{}
-	seen  func(body []byte)
+	yes    []string
+	picks  map[string]string
+	held   chan struct{}
+	left   chan struct{}
+	holdOn string
+	seen   func(body []byte)
 	// in and out are the tokens the stand-in reports for each call, one each where they are zero.
 	in, out int
 }
@@ -76,7 +78,7 @@ func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *at
 		if err != nil {
 			t.Errorf("decode the decision request: %v", err)
 		}
-		if script.held != nil {
+		if script.held != nil && (script.holdOn == "" || bytes.Contains(body, []byte(script.holdOn))) {
 			select {
 			case script.held <- struct{}{}:
 			case <-r.Context().Done():
