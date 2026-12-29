@@ -519,11 +519,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		insert into public.issues (key, project_key, number, title, created_by, rank)
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1} {
-		if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, pass, attemptKeysRelease); err != nil {
-			t.Fatal(err)
-		}
-	}
+	recordBuildPassReceipts(t, admin, attemptKeysRelease)
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}

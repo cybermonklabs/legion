@@ -276,8 +276,9 @@ func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string)
 
 func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 	t.Parallel()
-	for _, row := range releasePassFixtures {
-		t.Run(row.name, func(t *testing.T) {
+	for _, pass := range releasePasses {
+		t.Run(pass.Name, func(t *testing.T) {
+			row := releasePassFixtureFor(t, pass.Name)
 			db := storetest.Open(t)
 			migrateSQL(t, db, migrateProject)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
@@ -773,7 +774,8 @@ func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
 	middle := versions[len(versions)/2]
 	missingMigration := "migration " + strings.TrimSuffix(middle.Name, ".up.sql")
 	rows := []struct{ sql, missing string }{{fmt.Sprintf(`delete from schema_migrations where version = %d`, middle.Version), missingMigration}}
-	for _, row := range releasePassFixtures {
+	for _, pass := range releasePasses {
+		row := releasePassFixtureFor(t, pass.Name)
 		rows = append(rows, struct{ sql, missing string }{row.change, row.missing})
 	}
 	for i := range len(rows) + 1 {

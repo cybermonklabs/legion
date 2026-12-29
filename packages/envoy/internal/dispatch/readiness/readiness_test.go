@@ -160,10 +160,9 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
-		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
-			t.Fatal(err)
-		}
+	recordBuildPassReceipts(t, database, build.ReleaseBuild)
+	if err := readiness.RecordPassReceipt(t.Context(), database.Pool, readiness.PassParentStatusRepair, build.ReleaseBuild); err != nil {
+		t.Fatal(err)
 	}
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
@@ -172,6 +171,20 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		t.Fatal(err)
 	}
 	return database, build
+}
+
+func recordBuildPassReceipts(t *testing.T, database *store.Store, build string) {
+	t.Helper()
+	for _, pass := range []string{
+		readiness.PassIssueLastEventFill,
+		readiness.PassVersionCountsFill,
+		readiness.PassPersonAnswersFill,
+		readiness.PassDecisionsPhase1,
+	} {
+		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 const unmarkedAsk = `

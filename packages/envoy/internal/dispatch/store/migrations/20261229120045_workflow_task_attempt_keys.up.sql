@@ -30,7 +30,8 @@ create table public.workflow_task_attempt_keys_fill (
   done boolean not null default false
 );
 insert into public.workflow_task_attempt_keys_fill default values;
-grant select (singleton, done) on public.workflow_task_attempt_keys_fill to dispatch_reader;
+grant select (singleton, after_issue_key, after_id, ceiling_issue_key, ceiling_id, done)
+  on public.workflow_task_attempt_keys_fill to dispatch_reader;
 
 create function public.workflow_task_attempt_keys_write() returns trigger
   language plpgsql set search_path = pg_catalog, public, pg_temp as $$
