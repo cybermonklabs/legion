@@ -42,7 +42,9 @@ A measurement outranks any line here.
 Legion has three parts, and each one writes its own kind of fact.
 The daemon admits issues, reconciles ready tasks, runs workers, manages their processes and credentials, and drives the workflow of a plan that still lists steps.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records issues, specs, asks, people's decisions, selected plans, task custody, attempts, results, delivery and approvals. For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again. The daemon acts on those decisions.
+Dispatch records issues, specs, asks, people's decisions, selected plans, task custody, attempts, results, delivery and approvals.
+For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again.
+The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
@@ -52,7 +54,8 @@ Each package below belongs to one part or is shared by several; its line names t
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
   Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
-  Different issues reconcile independently. The daemon recovers its own launches from runtime records.
+  Different issues reconcile independently.
+  The daemon recovers its own launches from runtime records.
 
 - [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
 

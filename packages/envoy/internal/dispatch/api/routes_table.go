@@ -144,6 +144,9 @@ type routeDecl struct {
 
 	DeploysScope bool
 
+	ProjectOf        projectPath
+	TargetsPathIssue bool
+
 	CreatesCredential bool
 
 	ApproveOnly         bool
@@ -414,7 +417,7 @@ func (s *server) routes() []apiRoute {
 		if !route.decoded() {
 			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
@@ -490,8 +493,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Caller.auth(),
-			Scopes:      route.Caller.scopes(),
+			Auth:        callerRuleAuth(route.Caller),
+			Scopes:      callerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}

@@ -125,9 +125,12 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
-	for _, seed := range sightWalkSeeds {
-		seed(t, tour, f)
-	}
+	seedHiddenAttestation(t, tour, f)
+	seedHiddenDesignGateChange(t, tour, f)
+	seedHiddenLabel(t, tour, f)
+	seedHiddenRunReport(t, tour, f)
+	seedHiddenSnippet(t, tour, f)
+	seedHiddenWorkflowChange(t, tour, f)
 }
 
 func seedHiddenReportReads(t *testing.T, tour *routeTour, f *sightFixture) {
@@ -172,14 +175,10 @@ func seedBoundReportReads(t *testing.T, tour *routeTour, issue, session string) 
 	return worker, launch, reported, receipt
 }
 
-var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
-
 const (
 	sightReportTask = "report-work"
 	sightLaunchTask = "launch-work"
 )
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenRunReport) }
 
 func seedHiddenRunReport(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
@@ -262,8 +261,6 @@ func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route
 	}
 	return true, true
 }
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
