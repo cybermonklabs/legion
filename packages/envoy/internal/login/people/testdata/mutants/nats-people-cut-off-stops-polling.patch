@@ -1,0 +1,14 @@
+# nats-people-cut-off-stops-polling: queued cuts prevent cut-off copies from confirming current state.
+# package: ./internal/login/people/
+# must fail: TestCutOffPollingContinuesThroughLossAndLift
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -134,7 +134,7 @@
+ 		Scan(&signed, &hash, &waiting, &sent); err != nil {
+ 		return Pending{}, unread(err)
+ 	}
+-	if s.CutOn && waiting {
++	if waiting {
+ 		return Pending{}, ErrCutsPending
+ 	}
+ 	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent}, nil

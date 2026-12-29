@@ -1,0 +1,14 @@
+# nats-people-hold-not-queued: newly held people get no semantic loss event.
+# package: ./internal/login/people/
+# must fail: TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -30,7 +30,7 @@
+ func eventsOf(before, after accesswire.List) []event {
+ 	var events []event
+ 	for _, person := range after.OnHold {
+-		if !slices.Contains(before.OnHold, person) {
++		if false && !slices.Contains(before.OnHold, person) {
+ 			events = append(events, event{KindHold, person, causeHold})
+ 		}
+ 	}

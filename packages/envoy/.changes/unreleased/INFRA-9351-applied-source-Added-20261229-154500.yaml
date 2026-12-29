@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add the login-local signed access-list store. Source state and semantic loss rows commit
+  together, concurrent copies reclassify changed snapshots, and contact uses the database's
+  request-send time. Durable pending cuts prevent a restart from using a newer contact before
+  closure begins. The running follower and admission integration are not enabled by this change.
+time: 2026-12-29T15:45:00Z
+custom:
+  Issue: INFRA-9351

@@ -1,0 +1,14 @@
+# nats-people-early-usable-contact: a second copy uses contact before durable cuts begin.
+# package: ./internal/login/people/
+# must fail: TestContactCannotBeUsedBeforeCutsBegin
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -145,7 +145,7 @@
+ func (s Store) Read(ctx context.Context, keys accesswire.Keys) (State, error) {
+ 	contact := "contact_at"
+ 	if s.CutOn {
+-		contact = "begun_contact_at"
++		contact = "contact_at"
+ 	}
+ 	var state State
+ 	var signed string

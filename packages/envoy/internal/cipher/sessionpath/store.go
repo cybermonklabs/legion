@@ -11,14 +11,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/login/people"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
-// can have 25, and in that hour a path that has lapsed would count again.
+// can have 25, and in that hour a path that has lapsed would count again. Access reads Dispatch's access
+// list beside the path of each login, and is nil on a stack without a Dispatch.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	Access *people.Access
 }
 
 // ErrUnknownPath is a stored word that this release does not know for a path.
@@ -335,10 +338,30 @@ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Pat
 
 const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
 
+func (s Store) selectPathAndAccess(lock string) string {
+	return `with stored (path, link, holder, programs, actor, used_long_ago) as (` + s.selectPath(lock) + `),
+		access as (` + people.SelectReading(s.Schema, "$2") + `)
+		select stored.path is not null, coalesce(stored.path, ''), coalesce(stored.link, ''), coalesce(stored.holder, ''), stored.programs,
+			coalesce(stored.actor, false), coalesce(stored.used_long_ago, false), access.*
+		from (values (true)) asked left join stored on true left join access on true`
+}
+
+func (s Store) storedPathAndAccess(ctx context.Context, session, lock string) (p storedPath, found bool, access *people.State, err error) {
+	reading := s.Access.Reading()
+	path := []any{&found, &p.path, &p.link, &p.holder, &p.programs, &p.actor, &p.usedLongAgo}
+	switch err := s.Pool.QueryRow(ctx, s.selectPathAndAccess(lock), session, reading.Known()).Scan(append(path, reading.Into()...)...); {
+	case err != nil:
+		return storedPath{}, false, nil, fmt.Errorf("sessionpath: read the stored path and Dispatch's access list: %w", err)
+	case found && !p.path.Known():
+		return p, true, nil, ErrUnknownPath
+	}
+	return p, found, reading.State(), nil
+}
+
 // PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
 // statement on it: pgx finds a statement again that was prepared with its text as its name.
 func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
-	for _, statement := range []string{s.selectPath(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
+	for _, statement := range []string{s.selectPathAndAccess(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
 		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
 			return fmt.Errorf("sessionpath: prepare the statements of a login: %w", err)
 		}
@@ -362,7 +385,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 	programs := l.programs()
 	for {
-		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
+		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, sharedLock)
 		if err != nil {
 			return Admission{}, nil, err
 		}
@@ -393,7 +416,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			return Admission{}, nil, err
 		}
 		if kept {
-			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld, Access: access}, nil, nil
 		}
 	}
 }
