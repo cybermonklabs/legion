@@ -69,8 +69,11 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		}
 		if len(v.Unread) > 0 {
 			fact := v.Unread[0]
-			if n, asked := v.Asked[fact]; asked {
-				fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
+			for _, other := range verdicts {
+				if n, asked := other.Asked[fact]; asked {
+					fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
+					break
+				}
 			}
 			title, _ := text.HeadBytes(prefix+fact, maxTitleBytes)
 			return title

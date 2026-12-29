@@ -168,7 +168,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 after the attribution changed: %q, want %q", got, want)
 	}
 	if err := r.Refresh(ctx); err != nil {

@@ -285,7 +285,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 					if needed := mergewindow.Needed(snap); slices.ContainsFunc(needed, func(q conflicts.Question) bool { return q.Protected == "" }) {
 						t.Fatalf("Needed = %+v; want no question with an empty protected head", needed)
 					}
-					requireKind(t, mergewindow.Evaluate(snap, answer(snap)).Heads, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+					requireKind(t, mergewindow.Evaluate(snap, answer(snap)).Heads, 1, mergewindow.NotJudged, "Not judged: whether #2 holds it; the state of #2")
 				}
 			})
 		}

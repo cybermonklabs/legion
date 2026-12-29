@@ -1089,8 +1089,13 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
+		mayLand := w.mayLandOnDefault(q.q)
 		if q.noHead {
-			unread.add(fmt.Sprintf("the state of #%d", other.Number), "")
+			fact := fmt.Sprintf("the state of #%d", other.Number)
+			unread.add(fact, "")
+			if mayLand {
+				mayHold = recordAsked(mayHold, other.Number, fact)
+			}
 			continue
 		}
 		answer, ok := a[q.key]
@@ -1103,7 +1108,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			} else if w.holderUnread(q.q) {
 				fact, cause := w.unreadFact(q.q)
 				unread.add(fact, cause)
-				mayHold = recordAsked(mayHold, other.Number, fact)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, fact)
+				}
 				unanswered = true
 			} else {
 				unread.addKind(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "", unreadConflict)
@@ -1119,17 +1126,25 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 			if q.byRank {
 				w.addUnreadRanks(&unread, ranks, false)
-				mayHold = recordAsked(mayHold, other.Number, w.addUnreadRanks(&unread, w.sources[q.q].holds, true)...)
+				peerRanks := w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, peerRanks...)
+				}
 				for _, lender := range w.sources[q.q].judged[1:] {
 					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
 						fact := w.carryFact(lender)
 						unread.add(fact, "")
-						mayHold = recordAsked(mayHold, other.Number, fact)
+						if mayLand {
+							mayHold = recordAsked(mayHold, other.Number, fact)
+						}
 					}
 				}
 			}
 			if w.holderUnread(q.q) {
-				mayHold = recordAsked(mayHold, other.Number, w.addPeerUnread(&unread, q))
+				fact := w.addPeerUnread(&unread, q)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, fact)
+				}
 			}
 		}
 	}
@@ -1315,7 +1330,6 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			best = min(best, score(own[k].kind))
 		}
 		var holders []Holder
-		var sharedAsked map[string]int
 		var unread facts
 		unanswered := false
 		for _, k := range tops {
@@ -1328,7 +1342,6 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				}
 			}
 			unread.merge(own[k].unread)
-			sharedAsked = mergeAsked(sharedAsked, own[k].asked)
 			if best == 1 && !own[k].peerReadOnly && !own[k].conflictReadOnly {
 				unread.kinds |= unreadOther
 			}
@@ -1354,7 +1367,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
-				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered, asked: mergeAsked(mergeAsked(nil, own[k].asked), sharedAsked),
+				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered, asked: own[k].asked,
 					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
 					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
 			case score(own[k].kind) != 0:
