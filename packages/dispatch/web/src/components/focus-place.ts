@@ -128,7 +128,11 @@ function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlac
   return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
 }
 
-function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
+function walkBackInRegion(
+  element: Element,
+  around: RegionPlace,
+  toRegion = false
+): HTMLElement | null {
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
@@ -137,13 +141,13 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
     placeLeft({ ...around, element }, region, drawn),
     atPlaceOf(rowsIn(spots), region)
   );
-  const landed = landFirstInSight(back);
+  const landed = toRegion ? null : landFirstInSight(back);
   if (landed !== null) return landed;
   focusOwnStop(region);
   return document.activeElement === region ? region : null;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): () => void {
+export function returnFromPlaceOf(opener: HTMLElement): (toRegion?: boolean) => void {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -154,10 +158,10 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
-  return () => {
+  return (toRegion) => {
     for (const place of places) {
       if (!present(place.region)) continue;
-      walkBackInRegion(opener, place);
+      walkBackInRegion(opener, place, toRegion);
       return;
     }
   };
@@ -831,7 +835,9 @@ export function outOfSight(element: Element): boolean {
 }
 
 export function lostInSight(element: Element): boolean {
-  return !element.isConnected && focusLost() && !outOfSight(element);
+  return (
+    !element.isConnected && focusLost() && !outOfSight(element) && !errorsGoneUnseen.has(element)
+  );
 }
 
 export function focusedOutOfSight(): boolean {
@@ -939,7 +945,7 @@ let armed: ArmedPress | null = null;
 let walking = false;
 
 interface FocusGiven {
-  readonly back: () => void;
+  readonly back: (toRegion: boolean) => void;
   readonly control: HTMLElement;
   readonly path: string;
   readonly until: () => number;
@@ -947,6 +953,7 @@ interface FocusGiven {
 }
 
 let focusGiven: FocusGiven | null = null;
+const errorsGoneUnseen = new WeakSet<Element>();
 
 function dropFocusGiven(): void {
   focusGiven?.watching.abort();
@@ -1322,6 +1329,8 @@ function watchHeldControl(pressed: Element) {
     readOwner = null;
     if (!focusOnDocument() || !causedByReader(control)) {
       resolved.result = "unhandled";
+    } else if (errorsGoneUnseen.has(control)) {
+      resolved.result = outOfSight(control) ? "yielded" : "unhandled";
     } else if (owner?.() === true) {
       resolved.result = focusOnDocument() ? "pending" : "handled";
     } else if (outOfSight(control)) {
@@ -1922,11 +1931,14 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
   dropFocusGiven();
   if (document.activeElement !== control) return;
   if (Date.now() > from.until() || !answered()) return;
+  const unseen = !inSightNow(control, new Map());
+  if (unseen) errorsGoneUnseen.add(control);
   queueMicrotask(() => {
     if (control.isConnected || !focusLost()) return;
-    if (resolveHeldControlLoss(control) !== "unhandled") return;
+    const loss = resolveHeldControlLoss(control);
+    if (loss !== "unhandled" && (loss !== "yielded" || armed?.control === control)) return;
     if (from.path !== window.location.pathname) return;
-    from.back();
+    from.back(unseen);
     const { activeElement } = document;
     if (activeElement instanceof HTMLElement && !focusLost()) {
       noteFocusGiven(activeElement, from.until);

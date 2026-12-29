@@ -1271,11 +1271,27 @@ const SCROLLED_AWAY = {
   },
   "a later read failed after it": { fails: "later", scrolls: "before" },
   "a later read failed, and Retry had the focus before it": { fails: "later", scrolls: "after" },
+  "the reader had pressed Retry before it": { fails: "own", scrolls: "after a press" },
+  "the reader pressed Retry where it stood out of sight": {
+    fails: "own",
+    scrolls: "before a press",
+  },
 } as const;
 
-test.each(Object.entries(SCROLLED_AWAY))(
-  "an error of the form gives the focus back to the page's main area, not to a button out of sight, and scrolls nothing, where the reader scrolled the form away: %s",
-  async (_order, { fails, scrolls }) => {
+test.each(
+  Object.entries(SCROLLED_AWAY).flatMap(([order, row]) =>
+    ([false, true] as const).map(
+      (beside) =>
+        [
+          `${order}${beside ? ", with a button of another part in the window" : ""}`,
+          beside,
+          row,
+        ] as const
+    )
+  )
+)(
+  "an error of the form gives the focus to no button, and scrolls nothing, where the reader scrolled the form away: %s",
+  async (_order, beside, { fails, scrolls }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
@@ -1292,7 +1308,8 @@ test.each(Object.entries(SCROLLED_AWAY))(
     });
     const scrollAway = () => {
       boxOf.mockImplementation(function (this: Element) {
-        return this.matches("button, input, textarea, form")
+        const away = this.matches("button, input, textarea, form");
+        return away && !(beside && this.textContent === "Outside")
           ? new DOMRect(0, -900, 100, 40)
           : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
       });
@@ -1309,7 +1326,7 @@ test.each(Object.entries(SCROLLED_AWAY))(
       await user.keyboard("{Enter}");
       await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(2));
       await afterFrameAndTasks();
-      if (scrolls === "before") scrollAway();
+      if (scrolls.startsWith("before")) scrollAway();
       if (fails === "own") await act(async () => own.reject(down()));
       else {
         getDeliverySettings.mockRejectedValueOnce(down());
@@ -1320,14 +1337,16 @@ test.each(Object.entries(SCROLLED_AWAY))(
       const retry = await screen.findByRole("button", { name: "Retry" });
       await waitFor(() => expect(retry).toHaveFocus());
       getDeliverySettings.mockReturnValue(next.promise);
-      await readAgain();
+      const presses = scrolls.endsWith("a press");
+      if (presses) await user.keyboard("{Enter}");
+      if (scrolls.startsWith("after")) scrollAway();
+      if (!presses) await readAgain();
       await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
-      if (scrolls === "after") scrollAway();
       scrolled = false;
       await act(async () => next.resolve(saved));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      expect(screen.getByRole("main")).toHaveFocus();
+      expect(document.activeElement?.tagName).toBe(scrolls === "after a press" ? "BODY" : "MAIN");
       expect(scrolled).toBe(false);
     } finally {
       stopWatching();

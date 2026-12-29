@@ -712,8 +712,8 @@ async function wheelOutOfSight(page: Page, control: Locator, by: number): Promis
     .toBe(true);
 }
 
-async function readPast(page: Page, box: Locator): Promise<() => Promise<number>> {
-  await wheelOutOfSight(page, page.locator("form").filter({ has: box }), -700);
+async function readPast(page: Page, away: Locator, by: number): Promise<() => Promise<number>> {
+  await wheelOutOfSight(page, away, by);
   const read = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y) as Element, [
     WINDOW_WIDTH / 2,
     250,
@@ -721,13 +721,19 @@ async function readPast(page: Page, box: Locator): Promise<() => Promise<number>
   return () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));
 }
 
-for (const { scrolled, status } of [
-  { scrolled: false, status: 403 },
-  { scrolled: true, status: 403 },
-  { scrolled: true, status: 503 },
-]) {
+const JUST_OUT_OF_SIGHT = -100;
+const FAR = -3000;
+
+for (const { by, scrolls, status } of [
+  { by: 0, scrolls: "never", status: 403 },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "before the error", status: 403 },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "before the error", status: 503 },
+  { by: FAR, scrolls: "before the error", status: 403 },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "after the error", status: 403 },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "after the error", status: 503 },
+] as const) {
   // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-  test(`a reader who saved the delivery settings ${scrolled ? "and scrolled on keeps what they read in place" : "sees Retry"} as Retry takes the focus and gives it back, when Dispatch answers the read after the save with ${status}`, async ({
+  test(`a reader who saved the delivery settings and scrolled ${scrolls}${by === FAR ? ", far" : ""}: Retry takes the focus and gives it back, when Dispatch answers the read after the save with ${status}`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -749,8 +755,10 @@ for (const { scrolled, status } of [
     await box.focus();
     await page.keyboard.press("Enter");
     await expect.poll(() => asked, { message: "the settings are read after the save" }).toBe(true);
-    const topOfWhatIsRead = scrolled ? await readPast(page, box) : undefined;
-    const before = await topOfWhatIsRead?.();
+    const form = page.locator("form").filter({ has: box });
+    let topOfWhatIsRead =
+      scrolls === "before the error" ? await readPast(page, form, by) : undefined;
+    let before = await topOfWhatIsRead?.();
     reread.resolve();
     const error = page
       .getByRole("alert")
@@ -759,6 +767,10 @@ for (const { scrolled, status } of [
     await expectFocus(retry, { message: "Retry has the focus", timeout: 20_000 });
     if (topOfWhatIsRead === undefined) await expect(retry).toBeInViewport({ ratio: 1 });
     else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
+    if (scrolls === "after the error") {
+      topOfWhatIsRead = await readPast(page, retry, by);
+      before = await topOfWhatIsRead();
+    }
 
     down = false;
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
@@ -769,10 +781,16 @@ for (const { scrolled, status } of [
       return;
     }
     await expectFocus(page.getByRole("main"), {
-      message: "the main area has the focus, so the space bar presses nothing",
+      message: "the main area has the focus",
       timeout: 5000,
     });
     expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
+    await page.evaluate(() => {
+      const note = () => document.body.setAttribute("data-e2e-clicked", "");
+      document.addEventListener("click", note, true);
+    });
+    await page.keyboard.press("Space");
+    await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
   });
 }
 
