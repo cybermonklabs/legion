@@ -88,7 +88,12 @@ const (
 	keptReceiptTimeout
 	keptDenied
 	keptDeliveryFailed
+	keptStores
+	keptEnds
+	keptLosesAnswer
 	keptModes
+
+	keptListenerModes = keptStores
 )
 
 func (m keptPublishMode) String() string {
@@ -103,6 +108,12 @@ func (m keptPublishMode) String() string {
 		return "denied"
 	case keptDeliveryFailed:
 		return "delivery-failed"
+	case keptStores:
+		return "stored"
+	case keptEnds:
+		return "ended"
+	case keptLosesAnswer:
+		return "answer-lost"
 	default:
 		return "delivers"
 	}
@@ -125,6 +136,8 @@ type keptPublisher struct {
 	mode      keptPublishMode
 	delivered []outboxPublish
 	answered  [keptModes]int
+	fates     map[int64]*keptFate
+	restarts  int
 
 	raceMu sync.Mutex
 	race   *keptRace
@@ -136,14 +149,14 @@ type keptPublisher struct {
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return notify.Published{}, p.publish(topic, message, unmarked(payload), key, false)
+	return p.publish(topic, message, unmarked(payload), key, false)
 }
 
 func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return notify.Published{}, p.publish(topic, message, unmarked(payload), key, true)
+	return p.publish(topic, message, unmarked(payload), key, true)
 }
 
-func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
+func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) (notify.Published, error) {
 	notice, isNotice := payload.(record.Notice)
 	catchUp := isNotice && notice.CatchUp != nil
 	var raced *keptRace
@@ -162,15 +175,25 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	sent := outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: keep}
 	mode, err := p.answer(topic, payload, key, raced)
 	if catchUp {
+		if settled, known := p.settled(sent); known {
+			mode, err = settled, nil
+		}
 		p.answered[mode]++
 	}
 	if err != nil {
-		return err
+		return notify.Published{}, err
 	}
-	p.delivered = append(p.delivered, outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: keep})
-	return nil
+	var taken notify.Published
+	if catchUp {
+		taken, err = p.take(sent, mode)
+	}
+	if err == nil && !taken.Kept {
+		p.delivered = append(p.delivered, sent)
+	}
+	return taken, err
 }
 
 func (p *keptPublisher) noteGeneration(topic, key string) {
@@ -214,6 +237,8 @@ func (p *keptPublisher) answer(topic string, payload any, key string, raced *kep
 	case keptDeliveryFailed:
 		return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
 			notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, EventID: key})
+	case keptStores, keptEnds, keptLosesAnswer:
+		return mode, nil
 	case keptReceiptTimeout:
 		if notice, ok := payload.(record.Notice); ok && (raced != nil || notice.Resends == 0) {
 			return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
@@ -438,6 +463,7 @@ type keptCounts struct {
 	refusedConfirmations int
 	lateRefusals         int
 	interruptedTasks     int
+	unread               keptUnreadCounts
 	publishes            [keptModes]int
 }
 
@@ -464,6 +490,7 @@ func (c *keptCounts) add(other keptCounts) {
 	c.refusedConfirmations += other.refusedConfirmations
 	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
+	c.unread.add(other.unread)
 	for mode := range c.publishes {
 		c.publishes[mode] += other.publishes[mode]
 	}
@@ -478,15 +505,17 @@ func (c keptCounts) String() string {
 		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
-		"%d processes died in a task's turn; "+
-		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
+		"%d processes died in a task's turn; %s; "+
+		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed, "+
+		"%d stored, %d ended, %d answers lost",
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
 		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
-		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks,
+		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks, c.unread,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
-		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed])
+		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed],
+		c.publishes[keptStores], c.publishes[keptEnds], c.publishes[keptLosesAnswer])
 }
 
 type keptTree struct {
@@ -547,6 +576,8 @@ type keptRun struct {
 	departed                         map[string][]keptDeparture
 	treeBefore                       map[string]string
 	owedBefore                       map[string]bool
+	nobodyRead                       map[string]bool
+	unreadEnds                       bool
 	rowsBefore                       int64
 	closeLog                         *keptLog
 	closed                           map[uint64]bool
@@ -577,6 +608,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 				t.Parallel()
 				run := newKeptRun(t, seed, steps)
+				run.unreadEnds = true
 				run.drive()
 				run.quiesce()
 				run.held()
@@ -597,6 +629,9 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 		}
 	})
 	t.Logf("%d seeds of %d steps: %s", seeds, steps, all)
+	if none := all.unreached(); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps {
+		t.Errorf("the %d seeds reached no case of %q, so they say nothing about it", seeds, none)
+	}
 	t.Logf("%d of %d seeds reached a failed architect claim; seeds whose catch-ups met each listener mode: "+
 		"%d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
 		failedSeeds, seeds, modeSeeds[keptDelivers], modeSeeds[keptNoHolder], modeSeeds[keptRefuses],
@@ -651,7 +686,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
 		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
-		publisher:  &keptPublisher{t: t, genAt: map[string]uint64{}},
+		publisher:  &keptPublisher{t: t, genAt: map[string]uint64{}, fates: map[int64]*keptFate{}},
 		stateDir:   t.TempDir(),
 		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
 		told:       map[string][]keptTelling{},
@@ -659,6 +694,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		departed:   map[string][]keptDeparture{},
 		treeBefore: map[string]string{},
 		owedBefore: map[string]bool{},
+		nobodyRead: map[string]bool{},
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
@@ -737,6 +773,7 @@ func (r *keptRun) restart() {
 	first := r.sup == nil
 	if !first {
 		r.sup.stop()
+		r.publisher.restarts++
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
@@ -785,19 +822,25 @@ func (r *keptRun) storedClaims() []supervise.Claim {
 }
 
 func (r *keptRun) drive() {
-	for r.step = 1; r.step <= r.steps; r.step++ {
-		r.lapseCrashes(false)
-		r.snapshotRows()
-		r.noteBefore()
-		r.seekPlan = r.faultSeekPlan()
-		enabled := r.enabled()
-		enabled[r.rng.IntN(len(enabled))]()
-		r.seekPlan = keptSeekPlan{}
-		r.noteMoves()
-		r.observe()
-		r.deliverRowsTheRunDoesNotDrive()
-		r.heldNoStaleLease()
+	for r.step++; r.step <= r.steps; r.step++ {
+		r.takeStep(func() {
+			r.seekPlan = r.faultSeekPlan()
+			enabled := r.enabled()
+			enabled[r.rng.IntN(len(enabled))]()
+			r.seekPlan = keptSeekPlan{}
+		})
 	}
+}
+
+func (r *keptRun) takeStep(op func()) {
+	r.lapseCrashes(false)
+	r.snapshotRows()
+	r.noteBefore()
+	op()
+	r.noteMoves()
+	r.observe()
+	r.deliverRowsTheRunDoesNotDrive()
+	r.heldNoStaleLease()
 }
 
 func (r *keptRun) enabled() []func() {
@@ -809,6 +852,7 @@ func (r *keptRun) enabled() []func() {
 		ops = append(ops, r.togglePublisher)
 	}
 	ops = append(ops, r.toggleLaunch, r.restartDaemon)
+	ops = append(ops, r.unreadSteps()...)
 	if !r.architectHears(r.root) {
 		ops = append(ops, r.decide)
 	}
@@ -943,7 +987,7 @@ func (r *keptRun) noteMoves() {
 		r.departed[issue] = append(r.departed[issue], keptDeparture{from: was, rows: r.rowsBefore})
 		var moved []string
 		for _, tracked := range r.tracked {
-			if tracked.issue == issue && r.owedBefore[tracked.ref] {
+			if tracked.issue == issue && (r.owedBefore[tracked.ref] || r.nobodyRead[tracked.ref]) {
 				r.owedTree[tracked.ref] = now
 				moved = append(moved, tracked.ref)
 			}
@@ -1081,8 +1125,9 @@ const (
 	keptParkModes
 )
 
-func (r *keptRun) park() {
-	mode := r.rng.IntN(keptParkModes)
+func (r *keptRun) park() { r.parkAs(r.rng.IntN(keptParkModes)) }
+
+func (r *keptRun) parkAs(mode int) {
 	if mode == keptParkOverAMergeReadyChild && r.child.handed {
 		mode = keptParkOutright
 	}
@@ -1282,7 +1327,7 @@ func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	seq := member.issue.LastDispatchSeq + 1
 	blocked := r.mirroredBlockers(member.key)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
-		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
+		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
 			DaemonActor: true},
 		r.engine, r.admission); err != nil {
@@ -1339,7 +1384,7 @@ func (r *keptRun) orphanChildErr() error {
 	}
 	seq := r.child.issue.LastDispatchSeq + 1
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("orphan:%s:%d", keptChild, seq),
-		intake.DispatchIssue{Key: keptChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
+		intake.DispatchIssue{Key: keptChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: r.child.issue.Title, Parent: keptRoot, Rank: r.child.issue.Rank, HandedOver: true},
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the person's todo that orphans %s: %w", keptChild, err)
@@ -1685,6 +1730,7 @@ type keptRaceOp struct {
 	key    string
 	launch uint64
 	over   keptHandOver
+	fate   *keptFate
 }
 
 func (r *keptRun) raceOps(publishing int64, due []record.OutboxRow) []keptRaceOp {
@@ -1714,6 +1760,11 @@ func (r *keptRun) raceOps(publishing int64, due []record.OutboxRow) []keptRaceOp
 	if r.parkedOrWaiting() {
 		ops = append(ops, keptRaceOp{kind: "readmit", what: fmt.Sprintf("the re-admission of %s", keptRoot)})
 	}
+	if r.unreadEnds {
+		for _, fate := range r.unheardEnds() {
+			ops = append(ops, keptRaceOp{kind: "end", fate: fate, what: fmt.Sprintf("the stored notice that ended the catch-up of row %d", fate.row)})
+		}
+	}
 	if !r.reservesMembers() {
 		for _, over := range r.handOvers() {
 			ops = append(ops, keptRaceOp{kind: "handover", over: over, what: over.what})
@@ -1732,6 +1783,11 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 			}
 			race.outcome = "the ready fact was applied"
 			return nil
+		}
+	case "end":
+		race.run = func() error {
+			race.outcome = "the daemon heard the end"
+			return r.hearEndErr(op.fate)
 		}
 	case "handover":
 		over := op.over
@@ -2477,7 +2533,11 @@ func (r *keptRun) toggleForget() {
 }
 
 func (r *keptRun) togglePublisher() {
-	mode := keptPublishMode(r.rng.IntN(int(keptModes)))
+	modes := keptListenerModes
+	if r.unreadEnds {
+		modes = keptModes
+	}
+	mode := keptPublishMode(r.rng.IntN(int(modes)))
 	r.publisher.setMode(mode)
 	r.tracef("publisher=%s", mode)
 }
@@ -2510,23 +2570,9 @@ func (r *keptRun) quiesce() {
 		r.deliverRowsTheRunDoesNotDrive()
 		r.snapshotRows()
 		r.noteBefore()
-		actions := []func(){}
-		if len(r.rows(false)) > 0 {
-			actions = append(actions, r.runLeftoverRow)
-		}
-		for _, tree := range r.roots {
-			if r.readyEnabled(tree) {
-				actions = append(actions, func() { r.ready(tree) })
-			}
-			if _, _, told := r.readyFactEnabled(tree); told {
-				actions = append(actions, func() { r.readyFact(tree) })
-			}
-			if r.turnEnabled(tree) {
-				actions = append(actions, func() { r.turn(tree) })
-			}
-		}
+		actions := r.drainingSteps(0)
 		if len(actions) == 0 {
-			if r.relaunchAfterRefusal() {
+			if r.endWhatIsStored() || r.relaunchAfterRefusal() {
 				continue
 			}
 			r.tracef("quiesced")
@@ -2615,8 +2661,27 @@ func (r *keptRun) relaunchAfterRefusal() bool {
 	return false
 }
 
-func (r *keptRun) runLeftoverRow() {
-	left := r.rows(false)
+func (r *keptRun) drainingSteps(waits int64) []func() {
+	var actions []func()
+	left := slices.DeleteFunc(r.rows(false), func(row record.OutboxRow) bool { return row.ID == waits })
+	if len(left) > 0 {
+		actions = append(actions, func() { r.runLeftoverRow(left) })
+	}
+	for _, tree := range r.roots {
+		if r.readyEnabled(tree) {
+			actions = append(actions, func() { r.ready(tree) })
+		}
+		if _, _, told := r.readyFactEnabled(tree); told {
+			actions = append(actions, func() { r.readyFact(tree) })
+		}
+		if r.turnEnabled(tree) {
+			actions = append(actions, func() { r.turn(tree) })
+		}
+	}
+	return actions
+}
+
+func (r *keptRun) runLeftoverRow(left []record.OutboxRow) {
 	row := left[r.rng.IntN(len(left))]
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -2858,6 +2923,9 @@ func (r *keptRun) tell(telling keptTelling) {
 			telling.ref, telling.how, telling.named, telling.tree, telling.root)
 	}
 	r.told[telling.ref] = append(r.told[telling.ref], telling)
+	if telling.tree == r.owedTree[telling.ref] {
+		delete(r.nobodyRead, telling.ref)
+	}
 	r.tracef("told ref=%s generation=%d tree=%s issue-tree=%s by=%s", telling.ref, telling.named, telling.tree,
 		telling.issueTree, telling.how)
 }
