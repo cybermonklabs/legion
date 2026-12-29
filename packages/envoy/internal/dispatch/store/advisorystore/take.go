@@ -283,6 +283,12 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
+// TrySearchIndexCompaction tries the key of a search index compaction step until the transaction
+// it is sent in ends.
+func TrySearchIndexCompaction() Take {
+	return take(&SearchIndexCompaction, Tried, Transaction, "", SearchIndexCompactionKey)
+}
+
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
 }
