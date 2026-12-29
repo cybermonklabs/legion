@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -120,10 +122,12 @@ func (g *goingRunReaders) admit(run, login string) (func(), string) {
 }
 
 type goingContextInput struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
+	Path    string   `json:"path"`
+	Project string   `json:"project"`
+	Issue   string   `json:"issue"`
+	Block   string   `json:"block"`
+	Issues  []string `json:"issues"`
+	Session string   `json:"session"`
 }
 
 type goingRunInput struct {
@@ -140,21 +144,40 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 	if input == nil {
 		return nil, nil
 	}
+	if len(input.Issues) > goingplan.MaxRows {
+		return nil, errorf(apicode.GoingInput, "context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
+	}
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
-		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block)}
+		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Session: strings.TrimSpace(input.Session)}
+	for _, key := range input.Issues {
+		if key = strings.TrimSpace(key); !slices.Contains(chip.Issues, key) {
+			chip.Issues = append(chip.Issues, key)
+		}
+	}
 	switch {
-	case chip == (goingrun.Context{}):
+	case chip.Path == "" && chip.Project == "" && chip.Issue == "" && chip.Block == "" && len(chip.Issues) == 0 && chip.Session == "":
 		return nil, nil
 	case chip.Project != "" && !projectKeyPattern.MatchString(chip.Project):
 		return nil, errorf(apicode.InvalidProject, "%s", projectKeyProblem("context.project", chip.Project))
 	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
+	case slices.ContainsFunc(chip.Issues, func(key string) bool { return !text.IsIssueKey(key) }):
+		return nil, errorf(apicode.GoingInput, "context.issues must hold issue keys only")
+	case chip.Session != "" && !text.IsSessionID(chip.Session):
+		return nil, errorf(apicode.GoingInput, "context.session must be an agent session id or empty")
 	case text.Units16(chip.Path) > 2000:
 		return nil, errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
-	case text.Units16(chip.Block) > 200:
-		return nil, errorf(apicode.GoingInput, "context.block is longer than 200 characters")
+	case text.Units16(chip.Block) > 2000:
+		return nil, errorf(apicode.GoingInput, "context.block is longer than 2000 characters")
+	case chip.Block != "" && !documentBlockRef(chip.Block):
+		return nil, errorf(apicode.GoingInput, "context.block must be the reference of a block of a document, such as dispatch://KEY/spec#b-<block id>, or empty")
 	}
 	return &chip, nil
+}
+
+func documentBlockRef(value string) bool {
+	ref, ok := text.CanonicalBlockRef(value)
+	return ok && text.InBound(ref)
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {

@@ -74,14 +74,25 @@ type Source interface {
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first.
+// conversation, the oldest first. Selected are the issues ticked in a list on the page, Block is
+// the block of a document that holds the text the person selected, and Session is the agent
+// session on the page.
 type Request struct {
-	Words   string
-	Earlier []Turn
-	Issue   string
-	Project string
-	Person  string
-	Now     time.Time
+	Words    string
+	Earlier  []Turn
+	Issue    string
+	Project  string
+	Selected []string
+	Block    *Block
+	Session  string
+	Person   string
+	Now      time.Time
+}
+
+// Block is a block of a document, as the person may read it: its reference and its text.
+type Block struct {
+	Ref  string `json:"ref"`
+	Text string `json:"text"`
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
@@ -183,6 +194,9 @@ type planner struct {
 	created  []draftIssue
 	texts    map[string]string
 	changes  []agentwire.PlanChange
+	ticked   map[string]*Issue
+	selected []string
+	unseen   []string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -261,6 +275,23 @@ func (p *planner) read() error {
 			p.request.Issue = ""
 		}
 	}
+	p.ticked = make(map[string]*Issue, len(p.request.Selected))
+	for _, key := range p.request.Selected {
+		if issue := p.issues[key]; issue != nil {
+			p.ticked[key] = issue
+		} else if issue, found, err := p.source.Issue(p.ctx, key); err != nil {
+			return err
+		} else if found {
+			p.ticked[key] = &issue
+		} else {
+			p.unseen = append(p.unseen, key)
+			continue
+		}
+		p.selected = append(p.selected, key)
+	}
+	if len(p.selected) != 0 {
+		return p.source.Note(p.ctx, "Read "+counted(len(p.selected), "selected issue"))
+	}
 	return nil
 }
 
@@ -285,6 +316,9 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 		state["this_issue"] = page
 	} else if p.request.Project != "" {
 		state["this_project"] = p.request.Project
+	}
+	if p.request.Block != nil {
+		state["this_block"] = p.request.Block
 	}
 	raw, err := json.Marshal(state)
 	if err != nil {
