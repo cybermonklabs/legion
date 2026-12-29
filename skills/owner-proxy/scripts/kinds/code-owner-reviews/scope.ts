@@ -37,10 +37,9 @@ export async function batches<T, R>(
 
 export function boundedRead(read: GitHubRead): GitHubRead {
   const started = performance.now();
-  let calls = 0;
   return async (...args) => {
-    if (++calls > 200 || performance.now() - started >= 4 * 60_000) {
-      throw new Error("GitHub review scan could not finish within its read budget");
+    if (performance.now() - started >= 4 * 60_000) {
+      throw new Error("GitHub review scan could not finish within four minutes");
     }
     return await read(...args);
   };

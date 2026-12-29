@@ -6,6 +6,8 @@ export interface DeploymentRef {
   revision: JsonValue;
 }
 
+export type DeploymentCandidate = DeploymentRef & { reason?: string };
+
 export type Preview = { artifact: string; link: string } & (
   | { status: "readable"; text: string; created?: string }
   | { status: "unreadable"; reason: string }
@@ -18,13 +20,14 @@ export type Comparison = { evidence: readonly Evidence[] } & (
 
 export type Order =
   | { status: "newest" }
-  | { status: "unknown"; reason: string }
+  | { status: "unknown"; reason: string; candidates?: readonly DeploymentCandidate[] }
   | {
       status: "newer";
-      replacement?: DeploymentRef & {
-        confirmation: "waiting" | "approved";
-        evidence?: readonly Evidence[];
-      };
+      replacement: DeploymentRef &
+        (
+          | { confirmation: "waiting" | "approved"; evidence?: readonly Evidence[] }
+          | { confirmation: "unconfirmed"; reason: string }
+        );
     };
 
 interface JudgedDeploymentJob {
@@ -71,8 +74,12 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
       act_text: `The owner's proxy rejects this deployment because the preview contains an unreviewed change: ${changed.quote}`,
     };
   }
-  if (comparison.status !== "incomplete" && order.status === "newer" && order.replacement) {
-    const { item, revision, confirmation, evidence: replacementEvidence = [] } = order.replacement;
+  const replacement = order.status === "newer" ? order.replacement : undefined;
+  if (
+    replacement?.confirmation === "approved" ||
+    (replacement?.confirmation === "waiting" && comparison.status !== "incomplete")
+  ) {
+    const { item, revision, confirmation, evidence: replacementEvidence = [] } = replacement;
     const waiting = confirmation === "waiting";
     const reason = waiting
       ? "The newer run must first be confirmed approved"
@@ -96,15 +103,28 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
         "The owner's proxy approves this deployment. It is the newest waiting run of this job, its head is merged on the default branch, and the preview's changes match the reviewed files and lines.",
     };
   }
+  const candidates: readonly DeploymentCandidate[] =
+    order.status === "unknown" ? (order.candidates ?? []) : replacement ? [replacement] : [];
+  const orderReason =
+    order.status === "unknown"
+      ? order.reason
+      : replacement?.confirmation === "unconfirmed"
+        ? replacement.reason
+        : undefined;
   const reason =
-    comparison.status === "incomplete"
-      ? comparison.reason
-      : order.status === "unknown"
-        ? order.reason
-        : "rule with no clause";
+    comparison.status === "incomplete" ? comparison.reason : (orderReason ?? "rule with no clause");
   return {
     verdict: "cannot_judge",
     cannot_judge_reason: reason,
-    evidence: [...evidence, { link: subject.item, quote: reason }],
+    evidence: [
+      ...evidence,
+      ...candidates.map((candidate) => ({
+        link: candidate.item,
+        quote: candidate.reason ?? orderReason ?? "The newer run has not been confirmed approved",
+      })),
+      ...(comparison.status === "incomplete" || candidates.length === 0
+        ? [{ link: subject.item, quote: reason }]
+        : []),
+    ],
   };
 }

@@ -7,7 +7,8 @@ const transport = new URL(
   "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts",
   import.meta.url
 ).pathname;
-const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url).pathname;
+const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url)
+  .pathname;
 const fixtureBearer = "fixture-owner-bearer";
 
 const broker = `#!/bin/sh

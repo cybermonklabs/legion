@@ -157,7 +157,10 @@ function reviewWake(
   alwaysAsk: string[] = []
 ) {
   const { source } = discovery(routes, prior);
-  const records: WakeEntry[] = [...prior];
+  const records: WakeEntry[] = [
+    { type: "start", kind: "proxy", id: "start", at: requested },
+    ...prior,
+  ];
   const notices: string[] = [];
   const execute = (now: string) =>
     runWake({
@@ -197,6 +200,28 @@ test("a configured team request is listed at its request time and current head",
     items: [{ item, project: "WORK", revision: head, arrived: requested }],
   });
   expect(calls).toEqual([directSearch, teamSearch, path, issueEvents]);
+});
+
+test("discovers all 100 eligible reviews even when verification takes more than 200 reads", async () => {
+  const matches = Array.from({ length: 100 }, (_, index) => {
+    const number = index + 1;
+    const html_url = `https://github.com/${repository}/pull/${number}`;
+    return { number, html_url, pull_request: { html_url } };
+  });
+  const routes: Record<string, unknown> = {
+    [directSearch]: noReviews,
+    [teamSearch]: { total_count: 100, incomplete_results: false, items: matches },
+  };
+  for (const { number, html_url } of matches) {
+    routes[`/repos/${repository}/pulls/${number}`] = { ...pull, number, html_url };
+    routes[`/repos/${repository}/issues/${number}/events?per_page=100`] = teamRequest;
+  }
+  const { records, execute } = reviewWake(routes);
+  const result = await execute("2026-01-04T10:06:00Z");
+  expect(result.sources.code_owner_reviews).toMatchObject({ ok: true, count: 100 });
+  expect(records.filter(({ type }) => type === "found").map(({ item }) => item)).toEqual(
+    matches.map(({ html_url }) => html_url)
+  );
 });
 
 test("an outside team with the same slug does not make a pull request wait on the owner", async () => {
@@ -341,7 +366,7 @@ test("an incomplete or truncated search reports an unreadable queue", async () =
   }
 });
 
-test("the read cap reports an unreadable queue when more scoped search requests remain", async () => {
+test("reads every scoped search before confirming there are no reviews", async () => {
   const repositories = Array.from({ length: 201 }, (_, n) => `example/repo-${n}`);
   const routes = Object.fromEntries(
     repositories.flatMap((repo) =>
@@ -353,11 +378,8 @@ test("the read cap reports an unreadable queue when more scoped search requests 
     read,
     projects: async () => new Map(repositories.map((repo) => [repo, "WORK"])),
   });
-  expect(await source.readWaiting(scope)).toMatchObject({
-    ok: false,
-    error: expect.stringContaining("read budget"),
-  });
-  expect(calls).toHaveLength(200);
+  expect(await source.readWaiting(scope)).toEqual({ ok: true, count: 0, items: [] });
+  expect(calls.sort()).toEqual(Object.keys(routes).sort());
 });
 
 async function makePackets(

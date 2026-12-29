@@ -250,7 +250,7 @@ test("reports unreadable replacement order for an unmerged run", () => {
   });
 });
 
-test("neither approves nor rejects on truncated comparison evidence", async () => {
+test("an incomplete older comparison still allows rejection when a newer gate is confirmed", async () => {
   expect(
     deploymentVerdict({
       ...facts,
@@ -265,7 +265,31 @@ test("neither approves nor rejects on truncated comparison evidence", async () =
       },
     })
   ).toMatchObject({
-    verdict: "cannot_judge",
-    cannot_judge_reason: expect.stringContaining("file patch is truncated"),
+    verdict: "act",
+    action: "reject",
+    evidence: [{ link: newer, quote: "The newer run is approved" }],
   });
+});
+
+test("an incomplete older comparison names the exact waiting run without directing rejection", () => {
+  const verdict = deploymentVerdict({
+    ...facts,
+    comparison: {
+      status: "incomplete",
+      evidence: [],
+      reason: "pull request file patch is truncated",
+    },
+    order: {
+      status: "newer",
+      replacement: { item: newer, revision: newerRevision, confirmation: "waiting" },
+    },
+  });
+  expect(verdict).toMatchObject({
+    verdict: "cannot_judge",
+    cannot_judge_reason: "pull request file patch is truncated",
+    evidence: expect.arrayContaining([
+      { link: newer, quote: expect.stringContaining("confirmed approved") },
+    ]),
+  });
+  expect("depends_on" in verdict).toBe(false);
 });

@@ -10,7 +10,7 @@ import {
 import { readDeploymentComparison } from "./compare.ts";
 import { deploymentRevision, type GateJob } from "./gate.ts";
 import { readPreview } from "./preview.ts";
-import type { Order } from "./rule.ts";
+import type { Comparison, DeploymentCandidate, Order } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
 
 export function newerRun(candidate: Run, current: Run): boolean | undefined {
@@ -34,7 +34,7 @@ async function approvalState(
   api: DeploymentReads,
   run: Run,
   environmentId: number
-): Promise<"approved" | "unknown" | "none"> {
+): Promise<"approved" | "none" | { reason: string }> {
   const history = await api.pages(`/actions/runs/${run.id}/approvals?per_page=100`);
   const decisions = history.filter((review) =>
     rows(review.environments, "deployment review environments").some(
@@ -42,9 +42,16 @@ async function approvalState(
     )
   );
   if (!decisions.some(({ state }) => state === "approved")) return "none";
-  return run.attempt === 1 && decisions.every(({ state }) => state === "approved")
-    ? "approved"
-    : "unknown";
+  if (decisions.some(({ state }) => state !== "approved"))
+    return {
+      reason:
+        "unreadable approval evidence: GitHub returned conflicting approval decisions for the newer environment",
+    };
+  if (run.attempt !== 1)
+    return {
+      reason: "unreadable approval evidence: GitHub did not bind approval to the newer run attempt",
+    };
+  return "approved";
 }
 
 export async function readOrder(
@@ -58,6 +65,12 @@ export async function readOrder(
       status: "unknown",
       reason: "unreadable gate evidence: GitHub did not bind this environment to a job",
     };
+  const provenCandidates: DeploymentCandidate[] = [];
+  const unknownOrder = (reason: string): Order => ({
+    status: "unknown",
+    reason,
+    ...(provenCandidates.length && { candidates: provenCandidates }),
+  });
   try {
     const query = new URLSearchParams({ created: `>=${run.created}`, per_page: "100" });
     const newer = (await api.pages(`/actions/runs?${query}`, "workflow_runs", 1000))
@@ -67,7 +80,9 @@ export async function readOrder(
           candidate.workflowFile === run.workflowFile && newerRun(candidate, run) !== false
       )
       .sort(newestFirst);
-    let uncertain = false;
+    const unboundGate =
+      "unreadable gate evidence: a possibly newer environment decision could not be ordered or bound to the job and attempt";
+    let uncertainty: string | undefined;
     let latest: { run: Run; job: GateJob; sourceJob?: GateJob; eligible: boolean } | undefined;
     for (const candidate of newer) {
       const pending =
@@ -80,12 +95,18 @@ export async function readOrder(
       if (!pending && approval === "none") continue;
       const proof = await packetGateJob(api, candidate, gate, pending !== undefined);
       if (proof.job && proof.job.name !== gate.job.name) continue;
-      if (!proof.job || newerRun(candidate, run) === undefined || approval === "unknown") {
-        uncertain = true;
+      if (!proof.job || newerRun(candidate, run) === undefined) {
+        uncertainty ??= unboundGate;
         continue;
       }
       const item = deploymentUrl(api.repository, candidate.id, gate.id);
       const revision = deploymentRevision(candidate, gate, proof.job);
+      if (typeof approval === "object") {
+        provenCandidates.push({ item, revision, reason: approval.reason });
+        uncertainty ??= approval.reason;
+        continue;
+      }
+      provenCandidates.push({ item, revision });
       if (approval === "approved")
         return { status: "newer", replacement: { item, revision, confirmation: "approved" } };
       if (latest === undefined)
@@ -95,27 +116,47 @@ export async function readOrder(
           sourceJob: proof.sourceJob,
           eligible: pending?.owned === true && pending.eligible,
         };
-      else if (newerRun(candidate, latest.run) === undefined) uncertain = true;
+      else if (newerRun(candidate, latest.run) === undefined) uncertainty ??= unboundGate;
     }
-    if (uncertain)
-      return {
-        status: "unknown",
-        reason:
-          "unreadable gate evidence: a possibly newer environment decision could not be bound to the job and attempt",
-      };
+    if (uncertainty) return unknownOrder(uncertainty);
     if (!latest) return { status: "newest" };
     const item = deploymentUrl(api.repository, latest.run.id, gate.id);
-    if (!latest.eligible) return { status: "newer" };
+    const revision = deploymentRevision(latest.run, gate, latest.job);
+    const unconfirmed = (reason: string): Order => ({
+      status: "newer",
+      replacement: {
+        item,
+        revision,
+        confirmation: "unconfirmed",
+        reason,
+      },
+    });
+    if (!latest.eligible)
+      return unconfirmed(
+        "rule with no clause: the newer gate does not request an eligible review from the owner"
+      );
     const preview = await readPreview(api, latest.run, artifact, item);
-    if (preview.status !== "readable") return { status: "newer" };
-    const { comparison } = await readDeploymentComparison(
-      api,
-      latest.run,
-      { ...gate, job: latest.job },
-      preview,
-      false
-    );
-    if (comparison.status !== "covered") return { status: "newer" };
+    if (preview.status !== "readable")
+      return unconfirmed(`unreadable newer preview (${preview.artifact}): ${preview.reason}`);
+    let comparison: Comparison;
+    try {
+      ({ comparison } = await readDeploymentComparison(
+        api,
+        latest.run,
+        { ...gate, job: latest.job },
+        preview,
+        false
+      ));
+    } catch (error) {
+      return unconfirmed(
+        `unreadable newer run comparison: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    if (comparison.status === "incomplete") return unconfirmed(comparison.reason);
+    if (comparison.status === "unreviewed")
+      return unconfirmed("rule with no clause: the newer preview includes an unreviewed change");
+    if (comparison.status === "not_merged")
+      return unconfirmed("rule with no clause: the newer run's head is not merged");
     return {
       status: "newer",
       replacement: {
@@ -126,9 +167,8 @@ export async function readOrder(
       },
     };
   } catch (error) {
-    return {
-      status: "unknown",
-      reason: `unreadable run order: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unknownOrder(
+      `unreadable run order: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }

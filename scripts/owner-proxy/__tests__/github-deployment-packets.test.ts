@@ -9,6 +9,7 @@ import {
   origin,
   originalRun,
   packets,
+  pending,
   pinnedPreview,
   preview,
   prHead,
@@ -110,32 +111,173 @@ test("rejects a preview archive member that traverses directories even though th
   });
 });
 
-test("uses approval history for the same environment and exact newer workflow job", async () => {
+test.each([true, false])(
+  "uses exact newer approval history whether or not the older comparison is complete (%s)",
+  async (comparisonComplete) => {
+    const table = routes(zip(comparisonComplete ? pinnedPreview : preview));
+    if (!comparisonComplete) table[`${base}/deployments?environment=sandbox&per_page=100`] = [];
+    const newer = {
+      ...originalRun,
+      id: 7,
+      run_number: 10,
+      status: "completed",
+      head_sha: olderHead,
+      created_at: "2026-12-01T00:21:00Z",
+    };
+    table[`${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`] = {
+      total_count: 2,
+      workflow_runs: [originalRun, newer],
+    };
+    table[`${base}/actions/runs/7/approvals?per_page=100`] = [
+      { state: "approved", environments: [environment] },
+    ];
+    Object.assign(table, jobProof(7, 851, olderHead, "completed"));
+    const { facts, verdict } = await packets(table);
+    expect(facts.deploymentFacts.comparison.status).toBe(
+      comparisonComplete ? "covered" : "incomplete"
+    );
+    expect(verdict).toMatchObject({
+      verdict: "act",
+      action: "reject",
+      act_text: expect.stringContaining(`${origin}/actions/runs/7#environment-5`),
+    });
+    expect("depends_on" in verdict).toBe(false);
+  }
+);
+
+test("retains the exact newer waiting run and reason when the owner cannot approve it", async () => {
   const table = routes();
-  const newer = {
+  const next = {
     ...originalRun,
-    id: 7,
+    id: 41,
     run_number: 10,
-    status: "completed",
     head_sha: olderHead,
     created_at: "2026-12-01T00:21:00Z",
   };
+  const nextItem = `${origin}/actions/runs/41#environment-5`;
   table[`${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`] = {
     total_count: 2,
-    workflow_runs: [originalRun, newer],
+    workflow_runs: [originalRun, next],
   };
-  table[`${base}/actions/runs/7/approvals?per_page=100`] = [
-    { state: "approved", environments: [environment] },
+  table[`${base}/actions/runs/41/pending_deployments`] = [
+    { ...pending[0], current_user_can_approve: false },
   ];
-  Object.assign(table, jobProof(7, 851, olderHead, "completed"));
-  const { verdict } = await packets(table);
+  Object.assign(table, jobProof(41, 851, olderHead));
+  const { facts, verdict } = await packets(table);
+  expect(facts.deploymentFacts.order).toMatchObject({
+    status: "newer",
+    replacement: {
+      item: nextItem,
+      revision: {
+        run_id: 41,
+        run_attempt: 1,
+        head: olderHead,
+        environment_id: 5,
+        environment: "sandbox",
+        workflow_file: workflow,
+        job_id: 851,
+        job_name: job,
+      },
+      confirmation: "unconfirmed",
+      reason: expect.stringContaining("eligible review"),
+    },
+  });
   expect(verdict).toMatchObject({
-    verdict: "act",
-    action: "reject",
-    act_text: expect.stringContaining(`${origin}/actions/runs/7#environment-5`),
+    verdict: "cannot_judge",
+    cannot_judge_reason: expect.stringContaining("rule with no clause"),
+  });
+  expect(verdict.evidence).toContainEqual({
+    link: nextItem,
+    quote: expect.stringContaining("eligible review"),
   });
   expect("depends_on" in verdict).toBe(false);
 });
+
+test.each(["tied creation times", "conflicting decisions", "later failed read"])(
+  "retains proven newer runs when the overall order is uncertain (%s)",
+  async (cause) => {
+    const table = routes();
+    const conflictingDecisions = cause === "conflicting decisions";
+    const next = {
+      ...originalRun,
+      id: 41,
+      run_number: 10,
+      head_sha: olderHead,
+      status: conflictingDecisions ? "completed" : "waiting",
+      created_at: "2026-12-01T00:21:00Z",
+    };
+    const tied = {
+      ...originalRun,
+      id: 42,
+      workflow_id: 56,
+      head_sha: "d".repeat(40),
+      created_at: next.created_at,
+    };
+    const nextItem = `${origin}/actions/runs/41#environment-5`;
+    const candidates = [originalRun, next];
+    Object.assign(table, jobProof(41, 851, olderHead, next.status));
+    if (conflictingDecisions) {
+      table[`${base}/actions/runs/41/approvals?per_page=100`] = [
+        { state: "approved", environments: [environment] },
+        { state: "rejected", environments: [environment] },
+      ];
+    } else {
+      candidates.push(tied);
+      table[`${base}/actions/runs/41/pending_deployments`] = pending;
+      table[`${base}/actions/runs/42/pending_deployments`] =
+        cause === "later failed read" ? new Response(null, { status: 500 }) : pending;
+      Object.assign(table, jobProof(42, 852, tied.head_sha));
+    }
+    table[`${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`] = {
+      total_count: candidates.length,
+      workflow_runs: candidates,
+    };
+    const reason = conflictingDecisions
+      ? "conflicting approval decisions"
+      : cause === "later failed read"
+        ? "HTTP 500"
+        : "possibly newer";
+    const { facts, verdict } = await packets(table);
+    expect(facts.deploymentFacts.order).toMatchObject({
+      status: "unknown",
+      candidates: [
+        {
+          item: nextItem,
+          revision: { run_id: 41, run_attempt: 1, head: olderHead, environment_id: 5, job_id: 851 },
+        },
+        ...(cause === "tied creation times"
+          ? [
+              {
+                item: `${origin}/actions/runs/42#environment-5`,
+                revision: {
+                  run_id: 42,
+                  run_attempt: 1,
+                  head: tied.head_sha,
+                  environment_id: 5,
+                  job_id: 852,
+                },
+              },
+            ]
+          : []),
+      ],
+    });
+    expect(verdict).toMatchObject({
+      verdict: "cannot_judge",
+      cannot_judge_reason: expect.stringContaining(reason),
+    });
+    expect(verdict.evidence).toContainEqual({
+      link: nextItem,
+      quote: expect.stringContaining(reason),
+    });
+    if (cause === "tied creation times") {
+      expect(verdict.evidence).toContainEqual({
+        link: `${origin}/actions/runs/42#environment-5`,
+        quote: expect.stringContaining(reason),
+      });
+    }
+    expect("depends_on" in verdict).toBe(false);
+  }
+);
 
 test.each([
   ["sandbox", "act"],
