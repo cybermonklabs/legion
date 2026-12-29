@@ -49,12 +49,12 @@ var aspects = map[string]string{
 	aspectChildren:   "Does `request` ask about the sub-issues or children of an issue, such as what is left of an epic, how its parts are going, or which of them are done?",
 	aspectDiscussion: "Does `request` ask what people or agents said, wrote, suggested or decided in comments, messages or a thread, or for a summary of an issue?",
 	aspectDocument:   "Does `request` ask what a spec, document, runbook, guide, handbook, checklist, postmortem, log or file says, or where one is?",
-	aspectAsks:       "Does `request` ask about a question that waits for an answer, an ask, or what someone answered to one?",
+	aspectAsks:       "Does `request` ask about a Dispatch ask, a question that someone put to a person and that waits for their answer, or about what someone answered to one? That `request` is itself a question does not make it about an ask.",
 	aspectWork:       "Does `request` ask about agent sessions or how work is going: which agent works on something or holds its claim, whether an agent is live, busy or stuck, what an agent is doing, or how far along some work is? An issue's assignee is a person, not an agent: a list or count of issues by assignee is not this.",
 	aspectHistory:    "Does `request` ask what happened to something over time, such as when it was closed, opened or changed, or what came out of it?",
 	aspectBlockers:   "Does `request` ask what blocks an issue, what an issue blocks, or why it cannot start?",
-	aspectListing:    "Does `request` ask for several issues that it describes by project, status, label, priority, assignee, claim, parent or time rather than by key, such as a list, a count, a table or a chart of them?",
-	aspectAskListing: "Does `request` ask for the asks of a whole project or of all of Dispatch, such as the open asks, a count of them or a chart of them, rather than the asks of one issue?",
+	aspectListing:    "Does `request` ask for several issues that it describes by project, status, label, priority, assignee, claim, parent or time rather than by key, such as a list, a count, a table or a chart of them? Answer no when it asks for asks, the questions that wait for a person to answer them, and not for issues.",
+	aspectAskListing: "Is `request` about Dispatch asks, the questions that wait for a person to answer them, across a whole project or all of Dispatch, such as a list, a count or a chart of the open asks, rather than about issues or the asks of one issue? The verb ask in the request, as in \"I ask\", does not make it about asks.",
 	aspectChart:      "Does `request` ask for a chart, a graph or a plot?",
 	aspectTable:      "Does `request` ask for a table, or for a breakdown of how many there are of each kind?",
 	aspectCount:      "Does `request` ask how many of something there are?",
@@ -64,6 +64,11 @@ type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
 	listing, askListing, chart, table, count                            bool
 	subject, scope                                                      string
+	listingNoul, askListingNoul                                         float64
+}
+
+func (l firstLook) listsAsks() bool {
+	return l.askListing && (!l.listing || l.askListingNoul > l.listingNoul)
 }
 
 func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop.Question {
@@ -94,6 +99,7 @@ func readFirstLook(found decisions) firstLook {
 		history: found.yes(aspectHistory), blockers: found.yes(aspectBlockers), listing: found.yes(aspectListing),
 		askListing: found.yes(aspectAskListing), chart: found.yes(aspectChart), table: found.yes(aspectTable),
 		count: found.yes(aspectCount), subject: found.pick(pickSubject), scope: found.pick(pickScope),
+		listingNoul: found[aspectListing].Noul, askListingNoul: found[aspectAskListing].Noul,
 	}
 }
 

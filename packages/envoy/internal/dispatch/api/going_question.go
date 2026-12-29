@@ -64,6 +64,9 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	if err != nil {
 		return question.Read{}, err
 	}
+	if !w.a.readsMounted(ctx, path) {
+		return question.Read{}, goingAgentRefusal(agentwire.CodeCallFailed, "the command bar reads no route at %s", path)
+	}
 	answer := w.a.serveRead(ctx, caller, path)
 	switch {
 	case ctx.Err() != nil:
@@ -87,6 +90,21 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 		return question.Read{}, refusal
 	}
 	return question.Read{Step: w.step, Status: answer.Status, Body: answer.Body}, nil
+}
+
+func (a *AgentListener) readsMounted(ctx context.Context, path string) bool {
+	probe, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
+	if err != nil {
+		return false
+	}
+	routes, matches := a.s.agentReads.(interface {
+		Handler(*http.Request) (http.Handler, string)
+	})
+	if !matches {
+		return true
+	}
+	_, pattern := routes.Handler(probe)
+	return pattern != ""
 }
 
 func questionReadArguments(path string) (json.RawMessage, error) {
