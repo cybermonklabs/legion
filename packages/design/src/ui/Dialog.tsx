@@ -164,9 +164,16 @@ const WIDE_WIDTHS: Record<DialogWidth, string> = {
   lg: "xl:max-w-lg",
   "2xl": "xl:max-w-2xl",
 };
+const SIDE_WIDTHS: Record<DialogWidth, string> = {
+  sm: "md:max-w-sm",
+  md: "md:max-w-md",
+  lg: "md:max-w-lg",
+  "2xl": "md:max-w-2xl",
+};
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
   if (placement === "top") return WIDE_WIDTHS[width];
+  if (placement === "left" || placement === "right") return SIDE_WIDTHS[width];
   return placement === "bottom" || placement === "below-bar" ? "" : WIDTHS[width];
 }
 
