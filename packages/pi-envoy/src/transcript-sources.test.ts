@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts";
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import type { HostSessionFiles, SessionContext } from "@legion/pi-shared/pi-types";
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { SubagentTranscripts } from "./subagent-transcripts";
@@ -674,6 +675,7 @@ test.each<[string, readonly object[], TranscriptSources]>([
 );
 
 test("a read that began before the host wrote the plan does not undo what the plan says", async () => {
+  jest.useFakeTimers();
   let session = manager({ id: "planner" });
   const reader = createTranscriptSources({
     changed: () => undefined,
@@ -688,8 +690,8 @@ test("a read that began before the host wrote the plan does not undo what the pl
   const reading = reader.reading();
   entries.push(APPROVED, said("Plan approved."));
   reader.grew();
-  await reading;
-  await Bun.sleep(20);
+  if (reading === undefined) throw new Error("the executor's first read did not start");
+  await settledInRealTime("the read that began before the plan was written", reading);
   expect(reader.current("executor")).toEqual({ kind: "sessions", sessions: ["planner"] });
 });
 
@@ -845,33 +847,51 @@ test("a parent that could not be read is asked for again at the next registratio
   expect(changes).toEqual([{ kind: "sessions", sessions: ["late"] }]);
 });
 
-test("a parent that stays unreadable is looked for at three registrations, and no more", async () => {
+test("an unreadable chain is searched at three registrations, and no more, even when each retry finds another parent", async () => {
+  jest.useFakeTimers();
   const header = { id: "fork", parentSession: "gone" };
-  const session = manager(header, { file: saved(header) });
+  const session = manager(header, { entries: WORDS, file: saved(header), skipped: 0 });
+  const changes: TranscriptSources[] = [];
   let looks = 0;
   const sources = createTranscriptSources({
-    changed: () => undefined,
+    changed: (id) => changes.push(sources.current(id)),
     files: () => ({
       ...files,
-      findSessionFiles: async (_id, root) => {
-        if (root === undefined) looks += 1;
-        return [];
+      findSessionFiles: (id, root) => {
+        if (id === "gone" && root !== undefined) looks += 1;
+        return files.findSessionFiles(id, root);
       },
     }),
     session: () => session,
   });
-  await sources.reading();
-  for (const registration of [2, 3]) {
-    void sources.reading();
-    await until("the next search", () => looks === registration);
-    await Bun.sleep(20);
+  const reading = sources.reading();
+  if (reading === undefined) throw new Error("the unreadable chain's first read did not start");
+  await settledInRealTime("the first search of the unreadable chain", reading);
+  jest.useRealTimers();
+  expect(looks).toBe(1);
+  expect(sources.current("fork")).toEqual({ kind: "incomplete", sessions: ["gone"] });
+  for (const [registration, id, parentSession, sessions] of [
+    [2, "gone", "deeper", ["gone", "deeper"]],
+    [3, "deeper", "deepest", ["gone", "deeper", "deepest"]],
+  ] as const) {
+    saved({ id, parentSession });
+    const before = changes.length;
+    expect(sources.reading()).toBeUndefined();
+    expect(looks).toBe(registration);
+    await until(
+      `registration ${registration} to finish reading the longer chain`,
+      () => changes.length > before
+    );
+    expect(changes.at(-1)).toEqual({ kind: "incomplete", sessions: [...sessions] });
   }
   for (const _later of [4, 5, 6]) {
-    void sources.reading();
-    await Bun.sleep(50);
+    expect(sources.reading()).toBeUndefined();
+    expect(looks).toBe(3);
   }
-  expect(looks).toBe(3);
-  expect(sources.current("fork")).toEqual({ kind: "incomplete", sessions: ["gone"] });
+  expect(sources.current("fork")).toEqual({
+    kind: "incomplete",
+    sessions: ["gone", "deeper", "deepest"],
+  });
 });
 
 test("a fork of a session whose sources are known names them at once, without a read", async () => {
@@ -944,11 +964,12 @@ test("a session in memory alone takes over what is known of the session it names
 });
 
 test("a session that an import made is read once, since no later look can prove it whole", async () => {
+  jest.useFakeTimers();
   const header = { id: "fork", parentSession: "imported" };
   const file = saved(header);
   saved({ id: "imported" }, "project", said("Its question"), imported);
   let searches = 0;
-  const session = manager(header, { file });
+  const session = manager(header, { entries: WORDS, file, skipped: 0 });
   const sources = createTranscriptSources({
     changed: () => undefined,
     files: () => ({
@@ -959,9 +980,13 @@ test("a session that an import made is read once, since no later look can prove 
     }),
     session: () => session,
   });
-  for (const _registration of [1, 2, 3]) {
-    await sources.reading();
-    await Bun.sleep(50);
+  const reading = sources.reading();
+  if (reading === undefined) throw new Error("the imported parent's first read did not start");
+  await settledInRealTime("the read of the imported parent to finish", reading);
+  expect(searches).toBe(1);
+  for (const _registration of [2, 3]) {
+    expect(sources.reading()).toBeUndefined();
+    expect(searches).toBe(1);
   }
   expect(sources.current("fork")).toEqual({
     kind: "incomplete",

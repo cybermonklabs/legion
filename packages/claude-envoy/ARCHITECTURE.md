@@ -193,7 +193,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So no list can say it, and the server looks for that mark in a transcript whose list is whole, as does the hook in the transcript of a parent.
   A mark that the server found counts for as long as it serves the session, also where the transcript is lost, and a file that took the transcript's place is read from its start.
   The server reads only what the transcript gained since its last statement, for 50 milliseconds at a time, and says `incomplete` until it has read to the end.
-  While somebody watches, the live view asks for the statement before each row that it shows, whichever way the row comes, and sends its state first where the statement changed.
+  While somebody watches, the live view asks for the statement before each row or work list that it shows, whichever way it comes, and sends its state first where the statement changed.
   It asks for no update of an answer that is still being written, and for no row that it lets go as it leaves a transcript, since the server may answer for the next one by then.
 
 - The server keeps the place of a list only once the transcript is written there: a list can stand alone where an earlier start with the same id was left before its first prompt, and the transcript then comes in another folder.
