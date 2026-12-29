@@ -183,6 +183,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 	t.Parallel()
 	type attempt struct {
+		kind    string
 		number  int
 		state   string
 		ofEvent bool
@@ -192,9 +193,10 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 		attempts []attempt
 		untimed  float64
 	}{
-		{"a person's Retry is pending", []attempt{{1, model.IntentFailed, true}, {2, model.IntentPending, true}}, 1},
-		{"the first attempt waits behind a newer one", []attempt{{1, model.IntentPending, true}, {2, model.IntentPending, false}}, 1},
-		{"the first attempt was sent before this batch", []attempt{{1, model.IntentSent, true}}, 0},
+		{"a person's Retry is pending", []attempt{{model.IntentPostMessage, 1, model.IntentFailed, true}, {model.IntentPostMessage, 2, model.IntentPending, true}}, 1},
+		{"the first attempt waits behind a newer one", []attempt{{model.IntentPostMessage, 1, model.IntentPending, true}, {model.IntentPostMessage, 2, model.IntentPending, false}}, 1},
+		{"a later release sends the attempt", []attempt{{model.IntentPostMessage, 1, model.IntentPending, true}, {model.IntentPostComment, 1, model.IntentPending, false}}, 1},
+		{"the first attempt was sent before this batch", []attempt{{model.IntentPostMessage, 1, model.IntentSent, true}}, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -216,8 +218,8 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 			for _, one := range test.attempts {
 				if _, err := database.Pool.Exec(ctx, `
 					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state)
-					values ('message', $1, 'session:s1', $2, case when $3::boolean then $4::bigint end, 'T-1', $5, 's1', 'direct', 'steer', 'timed', $6)
-				`, post, one.number, one.ofEvent, event.ID, event.Seq, one.state); err != nil {
+					values ($7, $1, 'session:s1', $2, case when $3::boolean then $4::bigint end, 'T-1', $5, 's1', 'direct', 'steer', 'timed', $6)
+				`, post, one.number, one.ofEvent, event.ID, event.Seq, one.state, one.kind); err != nil {
 					t.Fatalf("write attempt %d of the message's intent: %v", one.number, err)
 				}
 			}
