@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -12,16 +13,22 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
@@ -264,4 +271,124 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			}
 		})
 	})
+}
+
+func TestDatabaseGitHubHeadNoticeInvalidatesProxyAnswersAndAnOlderRead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/web"
+	head := strings.Repeat("c", 40)
+	pull := "/repos/" + repo + "/pulls/7"
+	otherPull := "/repos/" + repo + "/pulls/8"
+	checks := "/repos/" + repo + "/commits/" + head + "/check-runs"
+	runs := "/repos/" + repo + "/actions/runs?head_sha=" + head
+	var mu sync.Mutex
+	revision := 1
+	reads := map[string]int{}
+	started, release := make(chan struct{}), make(chan struct{})
+	releaseOld := sync.OnceFunc(func() { close(release) })
+	upstream := http.NewServeMux()
+	upstream.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":77,"app_slug":"test-app","permissions":{"pull_requests":"read","checks":"read","actions":"read"}}`)
+	})
+	upstream.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_proxy_notice_test","expires_at":%q,"permissions":{"pull_requests":"read","checks":"read","actions":"read"}}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	upstream.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		mu.Lock()
+		reads[path]++
+		read, version := reads[path], revision
+		mu.Unlock()
+		if path == pull && read == 2 {
+			close(started)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, version))
+		switch path {
+		case checks:
+			_, _ = fmt.Fprintf(w, `{"check_runs":[{"id":%d}]}`, version)
+		case runs:
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":%d}]}`, version)
+		default:
+			_, _ = fmt.Fprintf(w, `{"title":"revision %d"}`, version)
+		}
+	})
+	server := githubtest.Serve(t, githubtest.Spec{Handle: upstream.ServeHTTP})
+	defer releaseOld()
+	_, key := githubtest.Key(t)
+	database := storetest.Open(t)
+	hub := &pglisten.Hub{
+		Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		},
+		Owner: "the proxy notice regression",
+	}
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Store = database
+		options.Notices = hub
+		options.App = &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}
+		options.GitHubAPIBase = server.URL
+	})
+	connected, received, stopped := make(chan struct{}, 1), make(chan string, 1), make(chan struct{})
+	hub.OnConnected(func() {
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+	})
+	hub.Handle("dispatch_github_head_changed", func(payload string) { received <- payload })
+	ctx, stop := context.WithCancel(t.Context())
+	go func() {
+		defer close(stopped)
+		hub.Run(ctx)
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the notification listener to stop", stopped)
+	}()
+	testwait.Receive(t, "the proxy's database listener to connect", connected)
+
+	read := func(path string, force bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+githubapi.Prefix+strings.TrimPrefix(path, "/"), nil)
+		request.Header.Set("X-Dispatch-User", "alice@example.com")
+		if force {
+			request.Header.Set("Cache-Control", "no-cache")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	want := func(path string, answer *httptest.ResponseRecorder, body string) {
+		t.Helper()
+		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), body) {
+			t.Errorf("%s: got %d %s, want 200 containing %s", path, answer.Code, answer.Body.String(), body)
+		}
+	}
+	want(pull, read(pull, false), `"title":"revision 1"`)
+	want(otherPull, read(otherPull, false), `"title":"revision 1"`)
+	want(checks, read(checks, false), `"id":1`)
+	want(runs, read(runs, false), `"check_suite_id":1`)
+	old := make(chan *httptest.ResponseRecorder, 1)
+	go func() { old <- read(pull, true) }()
+	testwait.Receive(t, "the older upstream pull read to start", started)
+	mu.Lock()
+	revision = 2
+	mu.Unlock()
+	if _, err := database.Pool.Exec(t.Context(), `select pg_notify('dispatch_github_head_changed',
+		json_build_object('repo', $1::text, 'head', $2::text, 'number', 7)::text)`, repo, head); err != nil {
+		t.Fatal(err)
+	}
+	if payload := testwait.Receive(t, "the head notice to finish its handlers", received); !strings.Contains(payload, head) {
+		t.Fatalf("received %q, want the named head", payload)
+	}
+	releaseOld()
+	want(pull+" (already in flight)", testwait.Receive(t, "the older read to finish", old), `"title":"revision 1"`)
+	want(pull+" (after that read finished)", read(pull, false), `"title":"revision 2"`)
+	want(otherPull, read(otherPull, false), `"title":"revision 1"`)
+	want(runs, read(runs, false), `"check_suite_id":2`)
+	want(checks, read(checks, false), `"id":2`)
 }

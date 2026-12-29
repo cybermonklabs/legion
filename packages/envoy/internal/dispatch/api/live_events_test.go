@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1153,5 +1154,143 @@ func TestGitHubHeadNoticesAreCoalescedLiveAndScopedToLinkedIssues(t *testing.T) 
 			where repo = $1 and head_sha = $2 and number = 7`, baseRepo, head, state)
 		flush(baseRepo)
 		want(alice, "alice", 7, state)
+	}
+}
+
+func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/verdict"
+	head := strings.Repeat("e", 40)
+	rig := newLiveSocketRig(t, testServerOptions{clock: clocktest.Held(), relay: true}, nil)
+	db := rig.database
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices := rig.served.githubHeadNotices
+	feed, unsubscribe := notices.subscribe()
+	defer unsubscribe()
+	key := githubHeadKey{repo, head}
+	seedExec(t, db, "a linked pull", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key)
+		values ($1, 7, $2, 'work', 'main', 'open', now(), $3)`, repo, head, issue)
+	horizontest.PollInProcess(t, "the pull notice reaches the listener", db, func() bool {
+		notices.mu.Lock()
+		defer notices.mu.Unlock()
+		batch := notices.queued[key]
+		return batch != nil && len(batch.pulls) == 1
+	})
+	notices.flush(key)
+	testwait.Receive(t, "the linked pull notice", feed)
+	check := func(want bool) {
+		t.Helper()
+		horizontest.PollInProcess(t, "the CI notice reaches the listener", db, func() bool {
+			notices.mu.Lock()
+			defer notices.mu.Unlock()
+			batch := notices.queued[key]
+			return batch != nil && batch.ci
+		})
+		notices.flush(key)
+		select {
+		case frames := <-feed:
+			if !want || len(frames) != 1 || frames[0].frame.Head != head {
+				t.Errorf("got frames %+v, wanted one: %t", frames, want)
+			}
+		default:
+			if want {
+				t.Error("the changed CI verdict or newly whole record sent no frame")
+			}
+		}
+	}
+	writer := cieventstest.New(t, db.Pool)
+	run := cieventstest.Run{Repo: repo, SHA: head, Name: "build", ID: 11, SuiteID: 12, Status: "in_progress"}
+	writer.Runs(run)
+	check(true)
+	pending := run
+	pending.Name, pending.ID = "lint", 13
+	writer.Runs(pending)
+	check(false)
+	run.Status, run.Conclusion = "completed", "failure"
+	writer.Runs(run)
+	check(true)
+	pending.Status, pending.Conclusion = "completed", "success"
+	writer.Runs(pending)
+	check(false)
+	writer.Suite(cieventstest.Suite{Repo: repo, SHA: head, ID: 12, Count: 2})
+	check(true)
+}
+
+func TestGitHubHeadNoticesFindThePullAddressTheCardAccepts(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const url = "https://github.com/" + repo + "/pull/7"
+	head := strings.Repeat("b", 40)
+	rig := newLiveSocketRig(t, testServerOptions{relay: true}, nil)
+	db := rig.database
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	seedExec(t, db, "a pull linked only from its external URL", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+		values ($1, 7, $2, 'work', 'main', 'open', now())`, repo, head)
+	seedExec(t, db, "the external link", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, $2, 'github_pr')`, issue, url)
+	for _, address := range []string{
+		url,
+		url + "/",
+		"https://github.com/Acme/WidGets/pull/7",
+		url + "?tab=checks",
+		url + "/#discussion",
+	} {
+		t.Run(address, func(t *testing.T) {
+			seedExec(t, db, "write the link as a reader supplied it", `
+				update issue_external_links set url = $2 where issue_key = $1`, issue, address)
+			for _, batch := range []githubHeadBatch{{ci: true}, {pulls: []int{7}}} {
+				heads, err := rig.served.linkedGitHubHeads(t.Context(), githubHeadKey{repo, head}, batch)
+				if err != nil || len(heads) != 1 || heads[0].frame.Number != 7 || heads[0].frame.Head != head {
+					t.Errorf("lookup of %s with %+v returned %+v, %v, want one frame for pull seven at %s", address, batch, heads, err, head)
+				}
+			}
+		})
+	}
+}
+
+func TestAClosingPullStillReceivesAChangedCIVerdict(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/post-merge-ci"
+	head := strings.Repeat("c", 40)
+	rig := newLiveSocketRig(t, testServerOptions{clock: clocktest.Held(), relay: true}, nil)
+	db := rig.database
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices := rig.served.githubHeadNotices
+	feed, unsubscribe := notices.subscribe()
+	defer unsubscribe()
+	key := githubHeadKey{repo, head}
+	seedExec(t, db, "the linked pull has already merged", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key)
+		values ($1, 7, $2, 'work', 'main', 'merged', now(), $3),
+		       ($1, 8, $2, 'work', 'main', 'closed', now(), $3)`, repo, head, issue)
+	horizontest.PollInProcess(t, "both pull notices reach the listener", db, func() bool {
+		notices.mu.Lock()
+		defer notices.mu.Unlock()
+		batch := notices.queued[key]
+		return batch != nil && len(batch.pulls) == 2
+	})
+	notices.flush(key)
+	if frames := testwait.Receive(t, "both pull-state frames", feed); len(frames) != 2 {
+		t.Fatalf("got %+v, want both numbered state notices before the CI write", frames)
+	}
+	cieventstest.New(t, db.Pool).Head(cieventstest.Run{
+		Repo: repo, SHA: head, Name: "late check", ID: 11, SuiteID: 12, Conclusion: "failure",
+	})
+	horizontest.PollInProcess(t, "the late CI notice reaches the listener", db, func() bool {
+		notices.mu.Lock()
+		defer notices.mu.Unlock()
+		batch := notices.queued[key]
+		return batch != nil && batch.ci
+	})
+	notices.flush(key)
+	select {
+	case frames := <-feed:
+		if len(frames) != 2 || frames[0].frame.Number != 7 || frames[1].frame.Number != 8 {
+			t.Errorf("got %+v, want CI notices for the linked merged and closed pulls", frames)
+		}
+	default:
+		t.Error("the check finished after merge and Dispatch sent neither linked pull a CI notice")
 	}
 }

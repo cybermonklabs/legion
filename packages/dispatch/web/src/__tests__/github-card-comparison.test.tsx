@@ -1,0 +1,421 @@
+import { expect, jest, spyOn, test } from 'bun:test';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
+import { act, render } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { api } from '../api/client';
+import { useEventFeed } from '../api/event-feed';
+import { liveSocketFor } from '../api/live-socket';
+import type { LiveServerFrame } from '../api/types';
+import { GitHubLink } from '../features/issue/GitHubLink';
+import { Unfurl } from '../features/refs/Unfurl';
+import { quietConsoleError } from './act-warnings';
+import { appQueryClient, inABrowser } from './app-query-client';
+import { realClock, tick } from './fake-clock';
+import { installFakeLiveSockets } from './live-socket-harness';
+
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+const REPO = 'acme/matrix';
+const NUMBER = 7;
+const URL = `https://github.com/${REPO}/pull/${NUMBER}`;
+const PULL_PATH = `repos/${REPO}/pulls/${NUMBER}`;
+const UNFURL_PATH = `repos/${REPO}/issues/${NUMBER}`;
+const MINUTE = 60_000;
+const VISIBLE_WINDOW = 10 * MINUTE;
+const FALLBACK_WINDOW = 10 * MINUTE;
+const FRESH_WINDOW = 15_000;
+const baseline = process.env.DISPATCH_GITHUB_MATRIX === 'base';
+const filterNotices = !baseline && process.env.DISPATCH_GITHUB_MATRIX !== 'frozen';
+const residualMinutes = [1, 3, 6, 10, 15, 30] as const;
+type ResidualMinutes = (typeof residualMinutes)[number];
+
+type Check = 'empty' | 'pending' | 'success' | 'failure';
+type PullState = 'open' | 'merged' | 'closed';
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | `residual-${ResidualMinutes}`;
+type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
+type Entry = { body: string; validated: number; stale: boolean };
+type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
+
+class ProxyModel {
+  readonly hits: Hit[] = [];
+  readonly cache = new Map<string, Entry>();
+  readonly checks = new Map<string, { state: Check; revision: number; whole: boolean }>([
+    [A, { state: 'pending', revision: 1, whole: false }],
+    [B, { state: 'empty', revision: 1, whole: false }],
+  ]);
+  readonly fail = new Map<string, 'error' | 'keep'>();
+  missingFailure = false;
+  head = A;
+  state: PullState = 'open';
+  revision = 0;
+  storedPull = false;
+  updatedAt = Date.now();
+
+  updatePull(head: string, state: PullState): void {
+    this.head = head;
+    this.state = state;
+    this.updatedAt = Date.now();
+    this.revision += 1;
+  }
+
+  result(head: string, state: Check, whole = false): void {
+    const revision = (this.checks.get(head)?.revision ?? 0) + 1;
+    this.checks.set(head, { state, revision, whole });
+  }
+
+  invalidate(head: string, state?: PullState) {
+    for (const [path, entry] of this.cache) {
+      if (path.includes('/commits/' + head + '/') || path.includes('head_sha=' + head) ||
+        (state !== undefined && path === PULL_PATH)) entry.stale = true;
+    }
+  }
+
+  body(path: string, stored = false) {
+    if (path === PULL_PATH || path === UNFURL_PATH) {
+      const title = `Pull ${this.head === A ? 'A' : 'B'} v${this.revision} ${this.state}`;
+      const state = this.state === 'open' ? 'open' : 'closed';
+      return path === PULL_PATH
+        ? { title, head: { sha: this.head }, state, merged: this.state === 'merged', updated_at: new Date(this.updatedAt).toISOString() }
+        : { title: `Unfurl ${title}`, body: '', state, pull_request: { merged_at: this.state === 'merged' ? new Date(this.updatedAt).toISOString() : null } };
+    }
+    const parts = path.match(/\/commits\/([ab]+)\/check-runs\?|\/actions\/runs\?head_sha=([ab]+)/);
+    const head = parts?.[1] ?? parts?.[2];
+    if (head === undefined || head.length !== 40 || !path.endsWith('per_page=100&page=1')) throw Error(`unexpected real card request: ${path}`);
+    const check = this.checks.get(head);
+    if (check === undefined) throw Error(`unseeded head ${head}`);
+    if (parts?.[2]) return { total_count: 0, workflow_runs: [] };
+    return { check_runs: check.state === 'empty' ? [] : [
+      { id: check.revision, name: `build ${check.revision}`, status: check.state === 'pending' ? 'in_progress' : 'completed', conclusion: check.state === 'pending' ? null : check.state },
+      ...(this.missingFailure && !stored && head === A
+        ? [{ id: 1000, name: 'unrecorded check', status: 'completed', conclusion: 'failure' }]
+        : []),
+    ] };
+  }
+
+  prime(path: string): void {
+    this.cache.set(path, { body: JSON.stringify(this.body(path)), validated: Date.now(), stale: false });
+  }
+
+  read(pathWithSlash: string, init?: { readonly headers?: Readonly<Record<string, string>> }): Promise<Response> {
+    const path = pathWithSlash.replace(/^\/+/, '');
+    const now = Date.now();
+    const cacheControl = init?.headers?.['Cache-Control'];
+    const source = init?.headers?.['X-Dispatch-Source'];
+    const forced = cacheControl?.toLowerCase().split(',').some((part) => part.trim() === 'no-cache') ?? false;
+    const body = JSON.stringify(this.body(path));
+    const head = path.match(/\/commits\/([ab]+)\/check-runs\?|head_sha=([ab]+)/);
+    const stored = (path === PULL_PATH && this.storedPull) ||
+      (head !== null && this.checks.get(head[1] ?? head[2])?.whole === true);
+    const seen = (proxy: Hit['proxy'], upstream?: Hit['upstream']) => this.hits.push({ path, proxy, upstream, cacheControl, source, at: now });
+    const reply = (json: string, headers: HeadersInit) => Promise.resolve(new Response(json, { headers }));
+    if (source !== 'github' && stored) {
+      seen('stored');
+      return reply(JSON.stringify(this.body(path, true)), { 'X-Dispatch-Source': 'stored' });
+    }
+    const held = this.cache.get(path);
+    if (!forced && held !== undefined && !held.stale && now - held.validated < FRESH_WINDOW) {
+      seen('cache');
+      return reply(held.body, { 'X-Dispatch-Source': 'github' });
+    }
+    const fail = this.fail.get(path);
+    if (fail !== undefined) {
+      this.fail.delete(path);
+      if (fail === 'keep' && held !== undefined && !held.stale && now - held.validated <= FALLBACK_WINDOW) {
+        seen('kept', 503);
+        return reply(held.body, { 'X-Dispatch-Source': 'github', Age: String(Math.max(1, Math.floor((now - held.validated) / 1_000))) });
+      }
+      seen('upstream', 503);
+      return Promise.reject(new Error('fake GitHub upstream 503 with no usable kept answer'));
+    }
+    if (held?.body !== body && head?.[1]) {
+      const paired = this.cache.get(`repos/${REPO}/actions/runs?head_sha=${head[1]}&per_page=100&page=1`);
+      if (paired !== undefined) paired.stale = true;
+    }
+    seen('upstream', held?.body === body ? 304 : 200);
+    this.cache.set(path, { body, validated: now, stale: false });
+    return reply(body, { 'X-Dispatch-Source': 'github' });
+  }
+}
+
+function Feed({ children }: { children: ReactNode }) {
+  useEventFeed();
+  return children;
+}
+
+function mountUnfurl(name: Timing) {
+  return ['finalization-lag', 'merge-without-finalized', 'failed-pull-read', 'warm-mount'].includes(name);
+}
+
+function tally(hits: readonly Hit[]) {
+  return {
+    proxy: hits.length,
+    github: hits.filter((hit) => hit.upstream !== undefined).length,
+    charged200: hits.filter((hit) => hit.upstream === 200).length,
+    free304: hits.filter((hit) => hit.upstream === 304).length,
+    upstream503: hits.filter((hit) => hit.upstream === 503).length,
+    stored: hits.filter((hit) => hit.proxy === 'stored').length,
+    fresh: hits.filter((hit) => hit.proxy === 'cache').length,
+    kept: hits.filter((hit) => hit.proxy === 'kept').length,
+    pull: hits.filter((hit) => hit.path === PULL_PATH).length,
+    lists: hits.filter((hit) => hit.path.includes('/check-runs?') || hit.path.includes('/actions/runs?')).length,
+    unfurl: hits.filter((hit) => hit.path === UNFURL_PATH).length,
+  };
+}
+
+const cases: readonly Timing[] = [
+  'control', 'early-ci-fails', 'ci-without-dispatch-event', 'head-lag', 'finalization-lag',
+  'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci',
+  'settled-idle', 'never-settles', 'visible-focus', 'warm-mount', 'burst-ci', 'whole-with-unrecorded-failure',
+  'residual-1', 'residual-3', 'residual-6', 'residual-10', 'residual-15', 'residual-30',
+];
+
+test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
+  jest.useFakeTimers();
+  const sockets = installFakeLiveSockets();
+  let heartbeat: number | undefined;
+  const errors = quietConsoleError();
+  const client = appQueryClient();
+  const fake = new ProxyModel();
+  if (['settled-idle', 'visible-focus', 'age', 'warm-mount'].includes(name)) fake.result(A, 'success');
+  if (name === 'busy-ci' || name === 'burst-ci') fake.storedPull = true;
+  if (name === 'age') fake.updatePull(A, 'merged');
+  if (name === 'warm-mount') {
+    fake.prime(PULL_PATH);
+    fake.prime(UNFURL_PATH);
+    fake.updatePull(A, 'merged');
+  }
+  const github = spyOn(api, 'githubRest').mockImplementation((path, init) => fake.read(path, init));
+  const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  focusManager.setFocused(true);
+  const view = render(<QueryClientProvider client={client}><Feed>
+    <div data-testid="link"><GitHubLink link={{ kind: 'github_pr', url: URL }} /></div>
+    {mountUnfurl(name) && <div data-testid="unfurl"><Unfurl body={URL} /></div>}
+  </Feed></QueryClientProvider>);
+  const inspect = (): CardObservation => ({
+    link: view.getByTestId('link').textContent,
+    state: ['open', 'closed', 'merged'].find((word) => Array.from(view.getByTestId('link').querySelectorAll('span')).some((span) => span.textContent === word)) ?? 'absent',
+    checks: view.getByTestId('link').textContent?.match(/checks: (no checks yet|pending|success|failure|unavailable)/)?.[1] ?? 'absent',
+    observedHead: (client.getQueryData<{ head?: { sha: string } }>(['github-link', URL])?.head?.sha ?? '')[0] ?? 'absent',
+    unfurl: view.queryByTestId('unfurl')?.textContent ?? null,
+  });
+  const visible = () => expect(document.visibilityState).toBe('visible');
+  try {
+    visible();
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const { sub } = socket.subscribed('events');
+    const deliver = (frame: object) => act(() => socket.receive(frame as LiveServerFrame));
+    deliver({ type: 'events_start', sub, since: '0', replay_complete: false });
+    heartbeat = window.setInterval(() => socket.receive({ type: "heartbeat", round_trip_ms: 0 }), 10_000);
+    let id = 0;
+    const event = (type: string, payload: object) => {
+      id += 1;
+      deliver({ type: 'event', sub, id: String(id), event: { type, id, seq: id, actor: { kind: 'system', id: 'matrix' }, issue_key: 'CORE-1', project: 'CORE', time: new Date().toISOString(), payload } });
+    };
+    const check = (head: string) => event('check.state_changed', {
+      issue: 'CORE-1', repo: REPO, head, pull_requests: [NUMBER], pull_request_refs: [{ repo: REPO, number: NUMBER }],
+      check_artifact_id: null, check: null, check_version: null, checks: [], state: null, reason: '', roles: [], results: [], ci_case: '', serial: id + 1,
+    });
+    const finalized = () => event('pull_request.finalized', {
+      repository: REPO, number: NUMBER, head: A, merge: B, state: 'merged', protected: true, base: 'main',
+    });
+    let frames = 0;
+    const verdictsSent = new Map<string, string>();
+    const waiting = new Map<string, { state?: PullState }>();
+    const verdictOf = (head: string) => {
+      const check = fake.checks.get(head);
+      return check?.state + '/' + check?.whole;
+    };
+    const notice = (head: string, state?: PullState) => {
+      if (filterNotices) fake.invalidate(head, state);
+      const prior = waiting.get(head);
+      if (prior !== undefined) {
+        if (state !== undefined) prior.state = state;
+        return;
+      }
+      const batch = { state };
+      waiting.set(head, batch);
+      setTimeout(() => {
+        waiting.delete(head);
+        const verdict = verdictOf(head);
+        if (filterNotices && batch.state === undefined && verdictsSent.get(head) === verdict) return;
+        if (batch.state === undefined) verdictsSent.set(head, verdict);
+        frames += 1;
+        if (!baseline) deliver({ type: 'github_head_changed', sub, repo: REPO, number: NUMBER, head, state: batch.state });
+      }, 10_000);
+    };
+    await tick(100, 100);
+    const started = Date.now();
+    const initial = inspect();
+    expect(fake.hits.some((hit) => hit.path === PULL_PATH)).toBe(true);
+    expect(initial.observedHead).toBe('a');
+    expect(initial.link).toContain('Pull A');
+    expect(initial.checks).toBe(['settled-idle', 'visible-focus', 'age', 'warm-mount'].includes(name) ? 'success' : 'pending');
+    if (mountUnfurl(name)) expect(initial.unfurl).toContain('Unfurl Pull A');
+    const at = async (offset: number) => {
+      const remaining = started + offset - Date.now();
+      if (remaining < 0) throw Error(`crossed checkpoint ${offset} in ${name}`);
+      await tick(remaining, 500);
+    };
+    let intermediate: CardObservation | undefined;
+    let recovery: number | null = null;
+    let observedFor: number | undefined;
+    let residualAppearance: number | undefined;
+    let lastListBeforeFailure: number | undefined;
+
+    switch (name) {
+      case 'control':
+        await at(2_000); fake.result(A, 'success'); check(A);
+        break;
+      case 'early-ci-fails':
+        await at(2_000); fake.updatePull(B, 'open'); check(B);
+        await at(8_000); intermediate = inspect();
+        await at(45_000); fake.result(B, 'failure'); notice(B);
+        break;
+      case 'ci-without-dispatch-event':
+        await at(45_000); fake.result(A, 'success'); notice(A);
+        break;
+      case 'head-lag':
+        fake.result(B, 'success');
+        await at(2_000); check(B);
+        await at(7_000); fake.updatePull(B, 'open');
+        break;
+      case 'finalization-lag':
+        await at(2_000); finalized();
+        await at(7_000); fake.updatePull(A, 'merged');
+        break;
+      case 'merge-without-finalized':
+        await at(45_000); fake.updatePull(A, 'merged'); notice(A, 'merged');
+        break;
+      case 'failed-pull-read':
+        await at(2_000);
+        fake.updatePull(A, 'merged');
+        fake.cache.delete(PULL_PATH);
+        fake.fail.set(PULL_PATH, 'error');
+        finalized();
+        await at(8_000); intermediate = inspect();
+        break;
+      case 'failed-check-read': {
+        await at(2_000);
+        fake.result(A, 'success');
+        const path = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
+        fake.cache.delete(path);
+        fake.fail.set(path, 'error');
+        check(A);
+        break;
+      }
+      case 'age':
+        await at(2_000);
+        fake.updatePull(A, 'merged');
+        fake.fail.set(PULL_PATH, 'keep');
+        // The kept pull already says merged. Its title can update only if Age starts a reread.
+        finalized();
+        break;
+      case 'burst-ci':
+        for (let number = 0; number < 20; number += 1) {
+          await at(4_000 + number * 5_000);
+          const last = number === 19;
+          fake.result(A, last ? 'success' : 'pending', last);
+          notice(A);
+        }
+        break;
+      case 'busy-ci':
+        for (let number = 0; number < 20; number += 1) {
+          await at(2_000 + number * 23_000);
+          const last = number === 19;
+          fake.result(A, last ? 'success' : 'pending', last);
+          notice(A);
+        }
+        break;
+      case 'visible-focus':
+        await at(31_000);
+        fake.updatePull(A, 'merged');
+        act(() => window.dispatchEvent(new Event('focus')));
+        await at(37_000); intermediate = inspect();
+        break;
+      case 'whole-with-unrecorded-failure':
+        await at(2_000);
+        notice(A);
+        await at(72_000);
+        fake.missingFailure = true;
+        fake.result(A, 'success', true);
+        notice(A);
+        break;
+      case 'residual-1':
+      case 'residual-3':
+      case 'residual-6':
+      case 'residual-10':
+      case 'residual-15':
+      case 'residual-30': {
+        await at(2_000);
+        notice(A);
+        const appear = 12_000 + Number(name.slice('residual-'.length)) * MINUTE;
+        await at(appear);
+        expect(inspect().checks).toBe('pending');
+        expect(fake.checks.get(A)).toMatchObject({ state: 'pending', whole: false });
+        lastListBeforeFailure = fake.hits.findLast((hit) => hit.path.includes('/check-runs?'))?.at;
+        if (filterNotices && name === 'residual-30') {
+          expect(lastListBeforeFailure).toBeLessThan(Date.now() - 5 * MINUTE);
+        }
+        if (lastListBeforeFailure !== undefined) lastListBeforeFailure -= started;
+        fake.missingFailure = true;
+        residualAppearance = appear - 12_000;
+        while (Date.now() < started + appear + 10 * MINUTE) {
+          await tick(500, 500);
+          if (inspect().checks === 'failure') {
+            recovery = Date.now() - started - appear;
+            break;
+          }
+        }
+        observedFor = Date.now() - started - appear;
+        break;
+      }
+      case 'settled-idle':
+      case 'never-settles':
+      case 'warm-mount':
+        break;
+    }
+
+    if (Date.now() < started + VISIBLE_WINDOW) await at(VISIBLE_WINDOW);
+    visible();
+    expect(sockets.latest()).toBe(socket);
+    expect(socket.readyState).toBe(1);
+    const ten = tally(fake.hits);
+    const end = inspect();
+    let hour: ReturnType<typeof tally> | undefined;
+    if (name === 'never-settles') {
+      await at(60 * MINUTE);
+      expect(sockets.latest()).toBe(socket);
+      expect(socket.readyState).toBe(1);
+      hour = tally(fake.hits);
+    }
+    if (name === 'age') expect(fake.hits.some((hit) => hit.proxy === 'kept')).toBe(true);
+    if (name === 'failed-pull-read' || name === 'failed-check-read') {
+      expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
+    }
+    expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure }));
+    if (name === 'busy-ci') {
+      expect({ upstreamWithinBase: ten.github <= 30, chargedWithinBase: ten.charged200 <= 16 })
+        .toEqual({ upstreamWithinBase: true, chargedWithinBase: true });
+      if (filterNotices) expect(frames).toBe(2);
+    }
+    if (name === 'warm-mount' || name === 'visible-focus') expect(end.state).toBe('merged');
+    if (residualAppearance !== undefined) {
+      expect(recovery ?? Infinity).toBeLessThanOrEqual(baseline ? 45_000 : 5 * MINUTE);
+    }
+  } finally {
+    window.clearInterval(heartbeat);
+    errors.mockRestore();
+    view.unmount();
+    liveSocketFor(client).close();
+    client.clear();
+    github.mockRestore();
+    sockets.restore();
+    if (visibility === undefined) Reflect.deleteProperty(document, 'visibilityState');
+    else Object.defineProperty(document, 'visibilityState', visibility);
+    focusManager.setFocused(undefined);
+    realClock();
+  }
+}));
