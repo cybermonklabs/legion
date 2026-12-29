@@ -204,7 +204,7 @@ go_test(
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
-        "postgres_daemon",
+        "postgres_daemon_dispatch",
     ],
     shard_resources = {
         16: {

@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 7)); then
-  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT
-Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version." >&2
+if (($# < 7)); then
+  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER [BUILDER ...] TAR OUT
+Start one server at the latest of the builders' fixed times, run each builder with its socket directory, stop the server, and write the cluster to OUT." >&2
   exit 2
 fi
-launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7
+launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4
+shift 4
+builders=("${@:1:$#-2}")
+tar=${@: -2:1} out=${!#}
 libc=$(LC_ALL=C getconf GNU_LIBC_VERSION)
-FIXED_CLOCK=$("$builder" clock)
+FIXED_CLOCK=0
+for builder in "${builders[@]}"; do
+  builder_clock=$("$builder" clock)
+  if ((builder_clock > FIXED_CLOCK)); then
+    FIXED_CLOCK=$builder_clock
+  fi
+done
 export FIXED_CLOCK
 work=$(mktemp -d /tmp/pg-snapshot.XXXXXXXX)
 data=$work/pg-5432
@@ -42,7 +51,9 @@ if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 
-"$builder" "$work" || fail "$builder failed"
+for builder in "${builders[@]}"; do
+  "$builder" "$work" || fail "$builder failed"
+done
 "$bin/pg_ctl" -D "$data" -w -m fast stop
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"

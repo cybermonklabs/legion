@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_dispatch"]`, `["postgres_daemon"]`, `["postgres_autovacuum"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept the `services` names in `bazel/go/services.bzl`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -75,8 +75,10 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 The Dispatch event-store boot proof combines `postgres_dispatch` with `clickhouse_before_starting_state` to check the earlier ClickHouse migration records and the pending migrations.
 The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
 
-The daemon's main and sandbox suites select `postgres_daemon` to restore their own migrated schema and claim indexes.
-Each test process reads the SQL catalog from that server before cloning the template.
+The daemon sandbox suite uses `postgres_daemon` to restore its migrated schema and claim indexes.
+The shared `daemon_test` suite uses `postgres_daemon_dispatch` so the daemon and scratch Dispatch can clone their prepared databases from the same `LEGION_TEST_PG_DSN`.
+The combined service restores one archive made by running both builders with one server whose clock stands at their latest migration time.
+It sets `LEGION_TEST_PG_SNAPSHOT` and `DISPATCH_TEST_BAZEL_TEMPLATE`, and its database URL aliases point to that same server.
 
 A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.

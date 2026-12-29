@@ -171,7 +171,7 @@ cc_binary(
 postgres_snapshot(
     name = "daemon_snapshot",
     testonly = True,
-    builder = "//packages/daemon/internal/testpg/cmd/buildtemplate",
+    builders = ["//packages/daemon/internal/testpg/cmd/buildtemplate"],
 )
 
 postgres_server(
@@ -182,7 +182,22 @@ postgres_server(
 
 postgres_snapshot(
     name = "dispatch_snapshot",
-    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    builders = ["//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate"],
+)
+
+postgres_snapshot(
+    name = "daemon_dispatch_snapshot",
+    testonly = True,
+    builders = [
+        "//packages/daemon/internal/testpg/cmd/buildtemplate",
+        "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    ],
+)
+
+postgres_server(
+    name = "server_daemon_dispatch",
+    snapshot = ":daemon_dispatch_snapshot",
+    visibility = ["//visibility:public"],
 )
 
 _DISPATCH_SNAPSHOT_INPUTS = [
