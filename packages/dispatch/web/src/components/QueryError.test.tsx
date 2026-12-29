@@ -110,6 +110,46 @@ test.each([
   }
 });
 
+function ReadBelowWrite({ deleteAgain }: { deleteAgain: () => void }): ReactNode {
+  const [error, setError] = useState<Error | null>(new Error("down"));
+  return (
+    <main>
+      <button type="button">Back</button>
+      <QueryError
+        message="Dispatch did not say whether the source was deleted."
+        onRetry={deleteAgain}
+        retryLabel="Delete again"
+      />
+      {error === null ? null : (
+        <QueryError
+          message="Could not load the sources."
+          onRetry={() => setError(null)}
+          reads={[{ error, fetchStatus: "idle" }]}
+        />
+      )}
+    </main>
+  );
+}
+
+test("a read's Retry that goes hands the focus past the Retry of a write, which sends at the next key", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  let sent = 0;
+  const view = render(<ReadBelowWrite deleteAgain={() => (sent += 1)} />);
+  try {
+    const user = userEvent.setup();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    await user.keyboard(" ");
+    expect(sent).toBe(0);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
 test.each([
   ["QueryError", QueryError],
   ["DetailsErrorLine", DetailsErrorLine],

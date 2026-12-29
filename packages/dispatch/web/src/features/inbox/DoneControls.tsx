@@ -125,6 +125,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`${ACT_CONTROL} flex items-center gap-1 ${agreed ? surfaceMutedBg : ""}`}
+        data-acts-at-once={press["data-acts-at-once"]}
         data-done-agree={answer.event_id}
         onClick={press.onClick}
         type="button"

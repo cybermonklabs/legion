@@ -12,7 +12,7 @@ import {
   patchIssue,
 } from "./api";
 import { listTrigger } from "./filters";
-import { expectFocus } from "./held-press";
+import { expectFocus, untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
@@ -587,8 +587,23 @@ async function openBrokenSettings(
   return reads;
 }
 
+async function expectNothingActsAtOnce(part: Locator): Promise<void> {
+  const acts =
+    "[data-acts-at-once], [type='submit'], select, input, textarea, [role='switch'], [role='checkbox'], [role='radio']";
+  const focused = () =>
+    part.evaluate((node, selector) => {
+      const { activeElement } = document;
+      if (activeElement === node) return "the part itself";
+      const control = activeElement?.matches("a[href], button") && !activeElement.matches(selector);
+      return control ? "a control at which no key acts at once" : activeElement?.outerHTML;
+    }, acts);
+  await expect
+    .poll(focused, { message: "where the focus goes as the error goes" })
+    .toMatch(/^(the part itself|a control at which no key acts at once)$/);
+}
+
 // SLOW(>=2s): Every read of Settings fails with its retries, then the network goes and comes back.
-test("the last Retry of Settings hands its focus to its section when the sections above it fill first and the browser moves the scroll", async ({
+test("the last Retry of Settings hands its focus on when the sections above it fill first and the browser moves the scroll", async ({
   page,
 }) => {
   const daemon = (path: string) => path.endsWith("/legion/daemon");
@@ -606,10 +621,7 @@ test("the last Retry of Settings hands its focus to its section when the section
   await expect(errors).toHaveCount(1);
   reads.answer();
   await expect(retry).toHaveCount(0);
-  await expectFocus(page.getByRole("region", { name: "Legion" }), {
-    message: "the section of the last error has the focus",
-    timeout: 5000,
-  });
+  await expectNothingActsAtOnce(page.getByRole("region", { name: "Legion" }));
 });
 
 for (const [how, scroll] of [
@@ -793,7 +805,7 @@ for (const { by, scrolls, status } of [
 }
 
 // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-test("the Retry of the delivery settings gives its focus to no button of another section, when the sections above it fill in first", async ({
+test("the Retry of the delivery settings gives its focus to no control that acts at the next key, when the sections above it fill in first", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -829,11 +841,14 @@ test("the Retry of the delivery settings gives its focus to no button of another
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
   await expect(error).toHaveCount(0);
   const part = page.getByRole("region", { name: "Delivery timeline" });
-  await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
+  await expectNothingActsAtOnce(part);
+  const written: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") written.push(`${request.method()} ${request.url()}`);
+  });
   await page.keyboard.press("Space");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.keyboard.press("Tab");
-  await expect(page.getByLabel("Deploy repository")).toBeFocused();
+  await untilRoutesSeeRequests(page);
+  expect(written).toEqual([]);
 });
 
 // SLOW(>=2s): Open the issue page, save, scroll through a long spec, and wait for the refused read.

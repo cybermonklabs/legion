@@ -75,6 +75,7 @@ export function PressButton({
   return (
     <>
       <button
+        data-acts-at-once={pending === undefined && type !== "submit" ? undefined : ""}
         {...props}
         {...usePaletteMark()}
         aria-busy={pending || undefined}
@@ -82,7 +83,6 @@ export function PressButton({
         aria-disabled={held || undefined}
         className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
         data-design-focus={nativeFocus ? undefined : ""}
-        data-acts-at-once={pending === undefined && type !== "submit" ? undefined : ""}
         onClick={(event) => {
           if (held) {
             event.preventDefault();

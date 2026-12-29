@@ -70,6 +70,7 @@ export function QueryError({
             className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
             {...retry.props}
             {...reason}
+            data-acts-at-once={reads === undefined ? "" : undefined}
             type="button"
           >
             {retry.label}

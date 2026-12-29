@@ -80,6 +80,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
         <button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
+          data-acts-at-once=""
           draggable
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
