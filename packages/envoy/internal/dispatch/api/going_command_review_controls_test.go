@@ -562,6 +562,38 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	}
 }
 
+func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+
+	canonical := w.server.goingWrites
+	silent := http.NewServeMux()
+	silent.HandleFunc("/", func(http.ResponseWriter, *http.Request) {})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-no-answer")
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	w.server.goingWrites = silent
+	broken := send()
+	w.server.goingWrites = canonical
+	if broken.Code != http.StatusInternalServerError {
+		t.Errorf("the reversal whose write answered nothing: HTTP %d %s, want 500", broken.Code, broken.Body)
+	}
+	again := send()
+	if again.Code != http.StatusOK || replayed(again) {
+		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
+}
+
 func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 	t.Parallel()
 	const key = "reverse-under-a-lost-key"
