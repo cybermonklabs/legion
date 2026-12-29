@@ -44,7 +44,6 @@ PUBLISH_ORDER = {
 KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test',
     '//packages/claude-envoy:bun_test_codex_working_copy',
-    '//packages/contracts:check_go',
     '//packages/daemon/cmd/legion:codex_child_shell_test',
     '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/daemon/internal/intake:intake_source_walk_test',
@@ -56,7 +55,6 @@ KNOWN_FAILURES = {
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/checks/subject-order:subject_order_test',
     '//packages/envoy/checks/subject-order:subject_order_testhooks_test',
-    '//packages/envoy/internal/dispatch/delivery:delivery_alone_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',

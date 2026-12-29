@@ -328,13 +328,21 @@ jobs:
               shift
               metadata=$(curl --fail --silent --show-error --max-time 20 \
                 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree") || return
-              entry=$(jq -er --arg sha "$tree" --arg name "$component" '
-                select(.sha == $sha and .truncated == false and (.tree | type == "array"))
+              entry=$(jq -ers --arg sha "$tree" --arg name "$component" '
+                select(length == 1) | .[0]
+                | select(type == "object" and .sha == $sha and .truncated == false and (.tree | type == "array"))
+                | if all(.tree[];
+                    type == "object"
+                    and (.path | type == "string" and length > 0)
+                    and (.type == "blob" or .type == "tree" or .type == "commit")
+                    and (.sha | type == "string" and test("\\A[0-9a-f]{40}\\z")))
+                  then .
+                  else error("Invalid Git tree entry")
+                  end
                 | [.tree[] | select(.path == $name)]
                 | if length == 0 then "missing"
-                  elif length == 1 and (.[0].sha | test("^[0-9a-f]{40}$"))
-                  then .[0] | [.type, .sha] | @tsv
-                  else error("Invalid Git tree entry")
+                  elif length == 1 then .[0] | [.type, .sha] | @tsv
+                  else error("Ambiguous Git tree path")
                   end
               ' <<< "$metadata") || return
               if [[ $entry == missing ]]; then

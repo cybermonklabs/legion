@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sourced by the harnesses of the private-name check: check-private-names.test.sh (the rules the
 # script spells and its modes), check-private-names-pr-{text,history,lists,reads}.test.sh (pull request
-# text), check-private-names-terms.test.sh (the deployment's own term list) and
+# text), check-private-names-terms.test.sh and check-private-names-terms-pr-text.test.sh (the
+# deployment's own term list, over a tree and over a pull request's text) and
 # check-private-names-audited.test.sh (the audited upstream files):
 # what they read in common. It creates the run's temporary directory, tees the harness's own output
 # to a log that finish_self_log scans with the guard at the end, sources bazel/sh/test-lib.sh, and
