@@ -1034,6 +1034,51 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 	}
 }
 
+// TestARetiredIndexTakesNoSearchProgress opens a stretch of a role's lane in an index, has a pass
+// keep the index for the drains while it carries names (forgetFound), then has a drain note
+// progress in the stretch, as a drain that read under the former leader and was in flight when the
+// pass began would. The index must take no progress until it is published again, and must take it
+// after that. The control row notes the progress without the retirement, so the index takes it.
+func TestARetiredIndexTakesNoSearchProgress(t *testing.T) {
+	t.Parallel()
+	lane := keptLane{role: "retired-index"}
+	now := time.Now()
+	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
+	publish := func(x *keptLaneIndex) {
+		var open keptCopyWalk
+		open.openLane(lane, keptOpenRange{from: 5, through: 9})
+		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: "a-leader"})
+	}
+	for _, row := range []struct {
+		name    string
+		retired bool
+	}{
+		{name: "the index is kept while the sweep carries names", retired: true},
+		{name: "control: the index is not retired"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newKeptLaneIndex()
+			publish(x)
+			if row.retired {
+				x.forgetFound()
+			}
+			x.noteFound(lane, 5, found)
+			if noted, ok := x.foundIn("stream", lane); ok == row.retired {
+				t.Fatalf("the index holds the progress %+v (%v), want it held only where the index is not retired (retired %v)", noted, ok, row.retired)
+			}
+			if !row.retired {
+				return
+			}
+			publish(x)
+			x.noteFound(lane, 5, found)
+			if _, ok := x.foundIn("stream", lane); !ok {
+				t.Fatal("once the index was published again it took no progress, want the progress noted")
+			}
+		})
+	}
+}
+
 // TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice ends a role's copy, lets a pass with
 // no record list the lanes and read the role's head, then removes every message below the message
 // the passes read through, as age removes them, so a drain from the lane's cursor starts below the
