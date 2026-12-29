@@ -41,7 +41,7 @@ export function KeptWrites(): ReactNode {
       {logins.map((login) => (
         <div key={login}>
           <p className={textSecondaryOnSurface}>Kept until you sign in again as {login}:</p>
-          <ul className="mt-2 space-y-1">
+          <ul className="mt-2 space-y-1 xl:any-pointer-coarse:space-y-3">
             {rows
               .filter((row) => row.login === login)
               .map((row) => (
