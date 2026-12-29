@@ -63,14 +63,13 @@ func newRig(t *testing.T) *rig {
 		Environment:    []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role",
 		RoleType:       "implementer",
-		Dispatch:       "/opt/legion/bin/dispatch",
 		NewTries:       3,
 		Socket:         filepath.Join(dir, "agent.sock"),
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}}
-	r.host = &host{agent: agent, saved: r.settings.Saved, refused: make(map[string]bool)}
+	r.host = &host{agent: agent}
 	t.Cleanup(func() {
 		if r.ended != nil {
 			_ = r.end()
@@ -432,13 +431,11 @@ func (p *pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
 type host struct {
 	agent *agentruntest.Agent
-	saved string
 
 	mu       sync.Mutex
 	commands []agentrun.Command
 	program  agentrun.Command
 	process  *process
-	refused  map[string]bool
 	fail     error
 	gate     chan struct{}
 	last     chan struct{}
@@ -473,27 +470,7 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	if h.fail != nil {
-		return h.fail
-	}
-	if command.Argv[1] != "resend" {
-		return nil
-	}
-	key := strings.TrimSuffix(filepath.Base(command.Argv[2]), launcherwire.SavedRequestSuffix)
-	if h.refused[key] || h.refused["all"] {
-		return errors.New("exit status 1: Dispatch did not answer")
-	}
-	data, err := json.Marshal(launcherwire.SavedAnswer{Status: 200, Body: "{}", At: time.Now().UTC()})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(h.saved, key+launcherwire.SavedAnswerSuffix), data, 0o600)
-}
-
-func (h *host) refuse(key string, refused bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.refused[key] = refused
+	return h.fail
 }
 
 func (h *host) die() {
@@ -553,9 +530,11 @@ type daemon struct {
 	states   []agentrun.State
 	got      []journal.End
 	waits    []launcherwire.SavedWait
+	reports  []string
 	asked    int
 	down     bool
 	noWaits  bool
+	noReport bool
 	untaken  bool
 	answer   agentrun.StartAnswer
 	onEnd    func()
@@ -564,10 +543,16 @@ type daemon struct {
 
 var errDown = errors.New("the daemon is down")
 
+const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
+
 func (d *daemon) set(change func(*daemon)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	change(d)
+}
+
+func (d *daemon) dispatchAway(away bool) {
+	d.set(func(d *daemon) { d.noReport = away })
 }
 
 func (d *daemon) last() agentrun.State {
@@ -606,6 +591,16 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	}
 	d.got = append(d.got, end)
 	return nil
+}
+
+func (d *daemon) SendReport(_ context.Context, report json.RawMessage) (int, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reports = append(d.reports, string(report))
+	if d.down || d.noReport {
+		return 0, "", errDown
+	}
+	return 200, receipt, nil
 }
 
 func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {

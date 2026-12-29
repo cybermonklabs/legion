@@ -201,8 +201,9 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
-	// neither without it, because an unknown frame ends the connection.
+	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
+	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
+	// connection.
 	AgentRuns bool `json:"agentRuns,omitempty"`
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
@@ -1392,6 +1393,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

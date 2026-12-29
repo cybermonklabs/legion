@@ -12,16 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
-	"golang.org/x/sys/unix"
 )
-
-const lockAgain = 100 * time.Millisecond
-
-var errLeftAlone = errors.New("no saved wait has this key")
 
 type savedRequest struct {
 	key      string
 	path     string
+	content  json.RawMessage
 	request  launcherwire.SavedRequest
 	savedAt  time.Time
 	answered bool
@@ -73,7 +69,7 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	if err != nil {
 		return savedRequest{}, err
 	}
-	saved := savedRequest{key: key, path: path, request: request}
+	saved := savedRequest{key: key, path: path, content: data, request: request}
 	switch request := request.(type) {
 	case launcherwire.SavedReport:
 		saved.savedAt = request.SavedAt
@@ -131,85 +127,44 @@ func (r *runner) holdsBack(key string) bool {
 	return !wait || !r.untaken[key]
 }
 
-func (r *runner) sendReports(ctx context.Context) (left bool) {
+func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
 	for _, request := range requests {
-		if _, report := request.request.(launcherwire.SavedReport); !report || request.answered {
+		if _, wait := request.request.(launcherwire.SavedWait); wait != waits || request.answered {
 			continue
 		}
-		if err := r.host.Run(ctx, Command{
-			Argv:        []string{r.settings.Dispatch, "resend", request.path},
-			Environment: r.settings.Environment,
-			Directory:   r.settings.Directory,
-		}); err != nil {
-			r.log.Warn("a saved report was not sent", "key", request.key, "error", err)
-		}
-		if _, err := r.savedAnswer(request.key); err != nil {
+		if _, err := r.forward(ctx, request); err != nil {
+			r.log.Warn("a saved request has no final answer yet", "key", request.key, "error", err)
 			left = true
 		}
 	}
 	return left
 }
 
-func (r *runner) sendWaits(ctx context.Context) (left bool) {
-	requests, all := r.savedRequests()
-	left = !all
-	for _, request := range requests {
-		if _, wait := request.request.(launcherwire.SavedWait); !wait || request.answered {
-			continue
+func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwire.SavedAnswer, error) {
+	answer, err := r.savedAnswer(request.key)
+	if err == nil {
+		return answer, nil
+	}
+	var status int
+	var body string
+	switch saved := request.request.(type) {
+	case launcherwire.SavedReport:
+		status, body, err = r.daemon.SendReport(ctx, request.content)
+	case launcherwire.SavedWait:
+		status, body, err = r.daemon.DeclareWait(ctx, saved)
+		if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
+			r.mu.Lock()
+			r.untaken[request.key] = untaken
+			r.mu.Unlock()
 		}
-		if _, err := r.sendWait(ctx, request.key); err != nil {
-			r.log.Warn("a saved wait has no final answer yet", "key", request.key, "error", err)
-			left = true
-		}
-	}
-	return left
-}
-
-func (r *runner) sendWait(ctx context.Context, key string) (launcherwire.SavedAnswer, error) {
-	var answer launcherwire.SavedAnswer
-	file, err := os.Open(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix))
-	if err != nil {
-		return answer, err
-	}
-	defer func() { _ = file.Close() }()
-	for {
-		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return answer, fmt.Errorf("lock the saved wait: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return answer, ctx.Err()
-		case <-time.After(lockAgain):
-		}
-	}
-	saved, err := r.savedRequest(key)
-	if err != nil {
-		return answer, err
-	}
-	if saved.answered {
-		return r.savedAnswer(key)
-	}
-	wait, ok := saved.request.(launcherwire.SavedWait)
-	if !ok {
-		return answer, errLeftAlone
-	}
-	status, body, err := r.daemon.DeclareWait(ctx, wait)
-	if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
-		r.mu.Lock()
-		r.untaken[key] = untaken
-		r.mu.Unlock()
 	}
 	if err != nil {
-		return answer, err
+		return launcherwire.SavedAnswer{}, err
 	}
 	answer = launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}
-	return answer, r.saveAnswer(key, answer)
+	return answer, r.saveAnswer(request.key, answer)
 }
 
 func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) error {

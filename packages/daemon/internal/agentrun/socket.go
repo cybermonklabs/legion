@@ -215,7 +215,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	if r.isClosing() {
 		return wait("This agent is being ended. There is nothing to start now.")
 	}
-	if r.sendReports(ctx) {
+	if r.forwardSaved(ctx, false) {
 		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
 	}
 	answer, err := r.daemon.StartTask(ctx)
@@ -264,7 +264,7 @@ func (r *runner) declareWait(ctx context.Context, q launcherwire.DeclareWaitRequ
 	if _, wait := saved.request.(launcherwire.SavedWait); !wait {
 		return unknown
 	}
-	answer, err := r.sendWait(ctx, q.Key)
+	answer, err := r.forward(ctx, saved)
 	if err != nil {
 		r.log.Warn("a saved wait has no final answer yet", "key", q.Key, "error", err)
 		r.poke()

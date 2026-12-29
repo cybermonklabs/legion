@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"sync"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -307,6 +308,26 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
+// SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
+func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
+	answer, err := d.m.agentCall(ctx, frame.ID, frame)
+	if err != nil {
+		return 0, "", err
+	}
+	said, ok := answer.(shimwire.LauncherSavedReportAnswer)
+	if !ok {
+		return 0, "", fmt.Errorf("the daemon answered %T, want a launcher_saved_report_answer", answer)
+	}
+	if err := said.Validate(); err != nil {
+		return 0, "", err
+	}
+	if said.Error != "" {
+		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
+	}
+	return said.Status, said.Body, nil
+}
+
 // errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
 // the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
 var errWaitNotTaken = agentrun.ErrWaitNotTaken
@@ -399,6 +420,8 @@ func (m *manager) agentAnswerFrame(frame shimwire.Frame) bool {
 	case shimwire.LauncherStartTaskAnswer:
 		m.agentAnswer(answer.ID, answer)
 	case shimwire.LauncherTurnEndedAnswer:
+		m.agentAnswer(answer.ID, answer)
+	case shimwire.LauncherSavedReportAnswer:
 		m.agentAnswer(answer.ID, answer)
 	default:
 		return false
