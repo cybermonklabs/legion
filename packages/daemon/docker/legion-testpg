@@ -166,7 +166,7 @@ holders() {
 			cd / || continue
 			cd -P "$entry/cwd" 2> /dev/null || continue
 			[ "$PWD" = "$target" ] || continue
-			ours "${entry#/proc/}" || continue
+			: # LC3 PLANT holders-anyns
 			echo "${entry#/proc/}"
 			break
 		done
