@@ -218,8 +218,8 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 
 // Serves answers what Stored answers, to a listener that is about to serve l's session on Legacy, and
 // keeps a stored Legacy from lapsing: it renews the day of its last use alone. A session without a path
-// gets Legacy where Admit would store Legacy for l. Where Admit would store another path or refuse l,
-// nothing is stored, and the answer is StoredNone with TryAgain.
+// gets Legacy where Admit would store Legacy for l. Where Admit would store another path or refuse l, or
+// the hub refuses it before (Login.Refused), nothing is stored, and the answer is StoredNone with TryAgain.
 func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, error) {
 	if rules.Offer == Restoring {
 		return s.Stored(ctx, rules, l)
@@ -235,7 +235,7 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 		}
 		kept := true
 		switch {
-		case path == "" && (l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
 		case path == "":
 			path = Legacy
@@ -253,8 +253,8 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its
-// holder where the session has a path, also while rules say Restoring, and stores no path: the
-// first login does. A request that names no program gets neither field, but an actor's always gets
+// holder where the session has a path, also while rules say Restoring, and stores no path: the first login
+// or a listener's word does (Admit, Serves). A request that names no program gets neither field, but an actor's always gets
 // them.
 func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
 	programs := knownOf(r.Programs)
@@ -323,7 +323,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
 	switch {
-	case !slices.Contains(canRun(r.Actor, programs), Native):
+	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
 	case replaced != nil && !replaced.Known():
 		return "", ErrUnknownPath
