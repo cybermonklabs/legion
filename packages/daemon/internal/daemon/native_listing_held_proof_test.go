@@ -78,7 +78,7 @@ type listedProofRig struct {
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logged := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
@@ -96,6 +96,33 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		beneath, err := queue.recordedBeneath(context.Background(), writeChild)
+		t.Logf("recorded beneath %s: %v, %v", writeChild, beneath, err)
+		rows, err := w.pool.Query(context.Background(), `select key, stopped_by, tree, parent, generation, last_dispatch_seq from issues order by key`)
+		if err != nil {
+			t.Logf("read the issues: %v", err)
+		} else {
+			for rows.Next() {
+				var key, stoppedBy, tree string
+				var parent *string
+				var generation, seq int64
+				if err := rows.Scan(&key, &stoppedBy, &tree, &parent, &generation, &seq); err != nil {
+					t.Logf("scan an issue: %v", err)
+					break
+				}
+				t.Logf("issue %s stopped_by %q tree %s parent %v generation %d cursor %d", key, stoppedBy, tree, parent, generation, seq)
+			}
+			rows.Close()
+		}
+		snaps.mu.Lock()
+		t.Logf("snapshot reads %v, applied %v", snaps.reads, snaps.applied)
+		snaps.mu.Unlock()
+		t.Logf("the daemon's log:\n%s", logged.String())
+	})
 	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps}
 }
 
