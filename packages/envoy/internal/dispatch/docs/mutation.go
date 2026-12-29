@@ -805,8 +805,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var unchanged bool
 	var written renderedTree
 	var whole wholeText
+	var roomRemovals map[string]map[string]heldRemoval
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		unchanged = false
+		unchanged, roomRemovals = false, nil
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -853,7 +854,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 			authors, err := s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 			if err == nil {
-				err = holdRoomRemovals(ctx, tx, artifactID, current, authors)
+				roomRemovals, err = ledgerFrom(ctx).captureRemovals(func() error {
+					return holdRoomRemovals(ctx, tx, artifactID, current, authors)
+				})
 			}
 			if err != nil {
 				return err
@@ -947,6 +950,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
 	}
 	ledger := ledgerFrom(ctx)
+	ledger.stageRemovals(roomRemovals)
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, whole)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil

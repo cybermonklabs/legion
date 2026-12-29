@@ -335,3 +335,73 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
 	}
 }
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
+	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	agent := model.Actor{Kind: "session", ID: "session-overtaken-removal"}
+	for _, row := range []struct {
+		name    string
+		browser bool
+		actor   model.Actor
+		stated  bool
+	}{
+		{name: "a person's drop of the answered ask", actor: alice},
+		{name: "the room's removal of the answered ask", browser: true, actor: agent, stated: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			ask := issue.answer(issue.spec, "q-own", "The database we run.")
+			if row.browser {
+				browserReplaceText(t, issue.service, issue.spec, head, alice)
+			}
+			checks := 0
+			issue.service.OnWriteSchemaCheckForTest(func() {
+				checks++
+				switch checks {
+				case 1:
+					installRespellingSchema(t)
+				case 2:
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+						t.Errorf("install the first schema again: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
+			var between time.Time
+			if err := joinedWrite(issue.service, func(ctx context.Context) error {
+				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
+				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
+					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
+				}
+				between = time.Now()
+				if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {
+					return err
+				}
+				written, err := issue.service.SnapshotVersion(ctx, issue.spec, alice)
+				if err != nil {
+					return err
+				}
+				if !written.Wrote {
+					t.Fatal("the write's snapshot wrote no version, so no removal is stated")
+				}
+				tx, _ := txFromContext(ctx)
+				return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+			}); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			held := heldRemovalsOf(t, issue, ask)
+			if !row.stated {
+				if len(held) != 0 {
+					t.Errorf("the ask %s holds the removals %+v, want none: only the overtaken upload dropped it", ask, held)
+				}
+				return
+			}
+			if len(held) != 1 || !held[0].Asserted || held[0].ToID != "alice" || held[0].At.Before(between) {
+				t.Errorf("the ask %s holds the removals %+v, want one asserted to alice that the version decided after %s", ask, held, between)
+			}
+		})
+	}
+}
