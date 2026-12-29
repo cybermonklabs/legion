@@ -3541,7 +3541,7 @@
       "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
       "corrupt"
     ],
-    ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
+    ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "corrupt"],
     ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "corrupt"],
     ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "dispatch"],
     ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "dispatch"],
@@ -3579,7 +3579,7 @@
     [
       "D14-project-event-fallback",
       "notifications.dispatch.issue.EXAMPLE-1.user_state.updated",
-      "unknown"
+      "corruptWithoutIdle"
     ],
     [
       "D15-no-status-event-fallback",
@@ -3675,9 +3675,17 @@
       "unknown",
       { "repeat": ["7", 3999], "suffix": ".>" }
     ],
-    ["unpublished-project-controller-feed", "dispatch.project.TT.controller.feed", "unknown"],
-    ["issue-artifact-test-hook", "dispatch.issue.T-1.artifact.restored", "unknown"],
-    ["issue-only-check-state", "dispatch.document.EXAMPLE.notes.check.state_changed", "unknown"],
+    [
+      "unpublished-project-controller-feed",
+      "dispatch.project.TT.controller.feed",
+      "corruptWithoutIdle"
+    ],
+    ["issue-artifact-test-hook", "dispatch.issue.T-1.artifact.restored", "corruptWithoutIdle"],
+    [
+      "issue-only-check-state",
+      "dispatch.document.EXAMPLE.notes.check.state_changed",
+      "corruptWithoutIdle"
+    ],
     ["qualified-issue-without-event", "dispatch.issue.TT.T-1", "unknown"],
     ["E05-epoch-body", "github.example.project.body", "unknown"],
     ["E19-agent-discriminator", "agent.ses_sample.>", "unknown"],
@@ -3713,7 +3721,7 @@
     [
       "wrapped-dispatch-inactive",
       "envoy.exceptions.notifications.dispatch.project.TT.controller.feed",
-      "unknown"
+      "corruptWithoutIdle"
     ],
     [
       "wrapped-pull-request-generic",
@@ -3728,7 +3736,7 @@
     [
       "route-unpublished-dependency-legacy",
       "dispatch.issue.EXAMPLE-1.workflow.task.dependency_changed",
-      "unknown",
+      "corruptWithoutIdle",
       { "publication": "2026-12-29T05:04:59Z", "call_offset_ms": 1 }
     ],
     [

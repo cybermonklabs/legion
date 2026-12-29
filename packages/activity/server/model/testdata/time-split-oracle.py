@@ -139,10 +139,13 @@ class SubjectPattern:
     suffix: tuple = ()
     open_run: int | None = None
     since: int | None = None
+    requires_event_token: bool = False
 
     def matches(self, tokens):
         wildcard = tokens[-1] == '>'
         fixed_count = len(tokens) - wildcard
+        if self.requires_event_token and fixed_count <= len(self.prefix):
+            return False
         arity = len(self.prefix) + len(self.suffix)
         if self.open_run is None:
             if len(tokens) > arity or (not wildcard and arity != fixed_count):
@@ -203,7 +206,7 @@ def fixed_patterns(options):
     return (tuple(itertools.chain.from_iterable(parts)) for parts in itertools.product(*options))
 
 
-def compile_publisher(row, dispatch_events):
+def compile_publisher(row):
     slots = row['slots']
     options = [slot_options(slot) for slot in slots]
     anchor = tuple(SEGMENT if slot.get('waived_by_anchor') else choices[0][0]
@@ -215,7 +218,7 @@ def compile_publisher(row, dispatch_events):
     if tail is not None:
         domain = tail['domain']
         if domain in ('dispatch_event_vocabulary', 'closed_set'):
-            events = dispatch_events if domain == 'dispatch_event_vocabulary' else tail['members']
+            events = (*event_allow, *supplemental) if domain == 'dispatch_event_vocabulary' else tail['members']
             tails = tuple(tuple(event.split('.')) for event in events)
         elif domain == 'rolePath':
             tails = slot_options(tail)
@@ -258,6 +261,11 @@ def compile_publisher(row, dispatch_events):
     else:
         anchors = tuple(SubjectPattern(anchor + (SEGMENT,) * (length - len(anchor)), open_run=open_tail)
                         for length in sorted(lengths))
+    event_slot = tail or slots[-1]
+    if (row['key'].startswith('notifications.dispatch.')
+            and event_slot.get('domain') in ('dispatch_event_vocabulary', 'closed_set')):
+        anchors += tuple(SubjectPattern(prefix, open_run=1, requires_event_token=True)
+                         for prefix in fixed_patterns(options[:event_slot['index']]))
     pr = row.get('pr')
     number = next((slot['index'] for slot in slots if slot.get('name') == 'number'), None) if pr == 'numbered' else None
     kind = 'pull_request' if pr else 'dispatch' if row['dispatch_issue'] else 'other'
@@ -266,8 +274,7 @@ def compile_publisher(row, dispatch_events):
 
 def compile_publishers(facts):
     rows = facts['rows']
-    direct = tuple(compile_publisher(row, facts['dispatch_grammar_vocabulary'])
-                   for row in rows if row['matcher'] and not row['wrapper'])
+    direct = tuple(compile_publisher(row) for row in rows if row['matcher'] and not row['wrapper'])
     wrapped = tuple(body.wrap(tuple(slot['v'] for slot in marker['slots']), marker['key'])
                     for marker in rows if marker['wrapper'] for body in direct if body.grammar)
     return direct + wrapped
@@ -1694,6 +1701,9 @@ def fixture_mismatches(case, record, mutate):
 
 def topic_fixture_cases(corpus):
     for ident, topic, expected, *overrides in corpus.get('topic_cases', []):
+        without_idle = expected in ('unknown', 'corruptWithoutIdle')
+        if expected == 'corruptWithoutIdle':
+            expected = 'corrupt'
         options = overrides[0] if overrides else {}
         segment, repetitions = options.get('repeat', ('', 0))
         topic += segment * repetitions + options.get('suffix', '')
@@ -1738,7 +1748,7 @@ def topic_fixture_cases(corpus):
                 'absent': ('cause_unknown', 'gap', [[label, topic, 'absent']]),
                 'corrupt': ('cause_unknown', 'gap', [[label, topic, 'corrupt']]),
             }[expected]
-            if expected == 'unknown':
+            if without_idle:
                 rows['kind'] = 'other'
             if expected == 'ci':
                 rows['pullRequestSpans'] = [{'pr': 7, 'active': [[from_ms, to_ms]]}]

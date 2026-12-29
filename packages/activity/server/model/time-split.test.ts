@@ -3455,7 +3455,7 @@ const topicCases: readonly TopicCase[] = [
     "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
     "corrupt",
   ],
-  ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
+  ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "corrupt"],
   ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "corrupt"],
   ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "agent"],
   ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "agent"],
@@ -3484,7 +3484,11 @@ const topicCases: readonly TopicCase[] = [
     "notifications.github.example.project.stream.7.updated",
     "corruptWithoutIdle",
   ],
-  ["D14 without idle", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "unknown"],
+  [
+    "D14 without idle",
+    "notifications.dispatch.issue.EXAMPLE-1.user_state.updated",
+    "corruptWithoutIdle",
+  ],
   ["D14 project", "notifications.dispatch.project.EXAMPLE.user_state.updated", "agent"],
   ["historical issue key", "notifications.dispatch.issue.T-1.issue.updated", "agent"],
   ["qualified historical issue key", "notifications.dispatch.issue.TT.T-1.issue.updated", "agent"],
@@ -3576,6 +3580,11 @@ const topicCases: readonly TopicCase[] = [
   ["B5 exactly 4,032 wire bytes", `team.${"x".repeat(4013)}`, "agent"],
   ["B5 over the wire limit by one", `team.${"x".repeat(4014)}`, "corrupt"],
   ["wildcard requires more publishable bytes", `*.role.*.${"x".repeat(4023)}`, "unknown"],
+  [
+    "Dispatch wildcard requires more publishable bytes",
+    `dispatch.issue.T-${"7".repeat(3999)}.>`,
+    "unknown",
+  ],
 ];
 
 const topicIdle: LegionRecords = {
@@ -3737,15 +3746,15 @@ for (const [path, inputSource, rule] of [
   ["subscription", "envoyCalls", "7"],
 ] as const) {
   test.each([
-    ["qualified 1 ms before release", qualifiedDependency, -1, false],
-    ["qualified at release", qualifiedDependency, 0, true],
-    ["qualified 1 ms after release", qualifiedDependency, 1, true],
-    ["legacy 1 ms after release", legacyDependency, 1, false],
-    ["wrapped 1 ms before release", wrappedDependency, -1, false],
-    ["wrapped at release", wrappedDependency, 0, true],
+    ["qualified 1 ms before release", qualifiedDependency, -1, "inactive"],
+    ["qualified at release", qualifiedDependency, 0, "credit"],
+    ["qualified 1 ms after release", qualifiedDependency, 1, "credit"],
+    ["legacy 1 ms after release", legacyDependency, 1, "corrupt"],
+    ["wrapped 1 ms before release", wrappedDependency, -1, "inactive"],
+    ["wrapped at release", wrappedDependency, 0, "credit"],
   ] as const)(
     `${path} dependency wake uses the original call start for %s`,
-    (_, raw, offset, credits) => {
+    (_, raw, offset, expected) => {
       const callAt = dependencyRelease + offset;
       const direct = path === "direct";
       const set = recordedEnvoyWait(direct ? raw : null, dependencyWaitFrom, dependencyWaitTo);
@@ -3762,11 +3771,13 @@ for (const [path, inputSource, rule] of [
         source(inputSource, key, "unrecognized"),
         source("intervals", `message_wait [${dependencyWaitFrom},${dependencyWaitTo})`, "absent"),
       ];
-      expect(split.slices.map(topicSlice)).toEqual(
-        credits
-          ? [["agent_wait", fromNs, toNs, rule, [source(inputSource, key, null)]]]
-          : [["cause_unknown", fromNs, toNs, "14", fallback]]
-      );
+      const verdict = {
+        credit: ["agent_wait", rule, [source(inputSource, key, null)]],
+        inactive: ["cause_unknown", "14", fallback],
+        corrupt: ["cause_unknown", "gap", [source(inputSource, raw, "corrupt")]],
+      } as const;
+      const [member, ruleId, sources] = verdict[expected];
+      expect(split.slices.map(topicSlice)).toEqual([[member, fromNs, toNs, ruleId, sources]]);
     }
   );
 }

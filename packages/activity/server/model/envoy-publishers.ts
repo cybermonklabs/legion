@@ -53,7 +53,7 @@ type SlotDomain = { minBytes: number; accepts: (token: string) => boolean };
 type SubjectSlot = string | SlotDomain;
 type Shape = {
   slots: readonly SubjectSlot[];
-  repeat?: { index: number; minTokens: number; slot: SlotDomain };
+  repeat?: { index: number; minTokens: number; slot: SlotDomain; requiresExplicitToken?: boolean };
 };
 type Credit = { shape: Shape; since?: number };
 type Publisher = {
@@ -147,7 +147,6 @@ function compile(row: PublisherFact): Publisher {
   if (tail === undefined) {
     grammar = [{ slots }];
   } else if (tail.domain === "dispatch_event_vocabulary") {
-    grammar = facts.dispatch_grammar_vocabulary.map(eventShape);
     credit = [
       ...(row.event_allow ?? []).map((event) => ({ shape: eventShape(event), since })),
       ...Object.entries(row.event_supplemental ?? {}).map(([event, start]) => ({
@@ -155,6 +154,7 @@ function compile(row: PublisherFact): Publisher {
         since: Date.parse(start),
       })),
     ];
+    grammar = credit.map(({ shape }) => shape);
   } else if (tail.finite_for !== undefined) {
     const members = fixed.at(-1)?.members ?? [];
     const prefix = slots.slice(0, -1);
@@ -203,6 +203,16 @@ function compile(row: PublisherFact): Publisher {
         slots: [...anchor.slots, ...Array.from({ length }, () => segment)],
       }))
     : [anchor];
+  const eventSlot = tail ?? fixed.at(-1);
+  if (
+    row.key.startsWith("notifications.dispatch.") &&
+    (eventSlot?.domain === "dispatch_event_vocabulary" || eventSlot?.domain === "closed_set")
+  ) {
+    anchors.push({
+      slots: slots.slice(0, eventSlot.index),
+      repeat: { index: eventSlot.index, minTokens: 1, slot: segment, requiresExplicitToken: true },
+    });
+  }
   return {
     key: row.key,
     origin: row.origin,
@@ -265,6 +275,7 @@ export function envoyPublisherCoverage() {
 function intersects(tokens: readonly string[], { slots, repeat }: Shape): boolean {
   const trailing = tokens.at(-1) === ">";
   const prefixLength = tokens.length - Number(trailing);
+  if (repeat?.requiresExplicitToken && prefixLength <= repeat.index) return false;
   const minLength = slots.length + (repeat?.minTokens ?? 0);
   const length = trailing ? Math.max(minLength, tokens.length) : tokens.length;
   if (length < minLength || (length > slots.length && repeat === undefined)) return false;
