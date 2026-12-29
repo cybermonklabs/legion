@@ -57,7 +57,7 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 		if err := keep(instructionsCopy{
 			source:   cfg.PlanGuidancePath,
 			contents: reads.planGuidance,
-			read:     cfg.ReadPlanGuidance,
+			read:     func() ([]byte, error) { return reads.planGuidance, nil },
 			write: func(contents []byte) error {
 				return config.WritePlanGuidance(contents, cfg.StateDir, cfg.Project)
 			},
