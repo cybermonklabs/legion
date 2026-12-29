@@ -126,8 +126,8 @@ function TreeLineView({
         </span>
       </span>
       <div
-        // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its field are both 16 px
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-md:text-base max-md:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-3" : ""}`}
+        // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-3" : ""}`}
         /* The same column as a saved row's words, and marked as such: on a touch screen the words
            of a row stand 8 px further in, and the line a writer types in must stand there too, so
            nothing moves when the line saves itself and the row takes its place. */

@@ -323,25 +323,50 @@ test.describe("with a finger", () => {
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 800 });
-    const key = await newIssue("Write a first row");
+    const key = await newIssue("Write a row between two");
+    const above = await comment(
+      key,
+      `dispatch://${key}`,
+      "A thought the new row is written after."
+    );
+    await comment(key, `dispatch://${key}`, "A thought that stands under the one being written.");
+    const long =
+      "A store whose readers agree, each reading its own lease, and giving it back when the lease runs out, so that no reader is left holding one.";
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
-    const field = page.locator("[data-tree-line]").getByRole("textbox").first();
-    await expect(field).toBeVisible();
-    const writing = await field.boundingBox();
-    await field.fill("A store whose readers agree.");
-    await field.press("Escape");
+    const first = rowOf(page, `comment/${above}`);
+    await expect(first).toBeVisible();
+    await first.click();
+    await first.press("Enter");
+    const line = page.locator("[data-tree-line]").getByRole("textbox").first();
+    await expect(line).toBeVisible();
+    await line.fill(long);
+    const writing = await line.boundingBox();
+    const size = await line.evaluate((element) => getComputedStyle(element).fontSize);
+    const below = await page
+      .locator("[data-tree-row]")
+      .filter({ hasText: "A thought that stands under the one being written." })
+      .first()
+      .boundingBox();
+    await line.press("Escape");
     const words = page
-      .locator("[data-tree-row] [data-tree-words]")
-      .filter({ hasText: "A store whose readers agree." })
+      .locator("[data-tree-row] [data-tree-words] .dispatch-markdown")
+      .filter({ hasText: long })
       .first();
     await expect(words).toBeVisible();
-    const saved = await words.evaluate((element) => {
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      return range.getBoundingClientRect().x;
-    });
+    const saved = await words.boundingBox();
+    const savedSize = await words.evaluate((element) => getComputedStyle(element).fontSize);
+    const movedBelow = await page
+      .locator("[data-tree-row]")
+      .filter({ hasText: "A thought that stands under the one being written." })
+      .first()
+      .boundingBox();
     expect(writing, "the line draws a field").not.toBeNull();
-    expect(saved, "the saved words start where the field's words stood").toBe(writing?.x);
+    expect(saved, "the row draws the words").not.toBeNull();
+    expect(savedSize, "the words are drawn at the size the field is drawn at").toBe(size);
+    expect(saved?.x, "the words start where the field stood").toBe(writing?.x);
+    expect(saved?.width, "and they are as wide").toBe(writing?.width);
+    expect(saved?.height, "and as tall, so the lines wrap the same way").toBe(writing?.height);
+    expect(movedBelow?.y, "the row below stands where it stood").toBe(below?.y);
   });
 
   // SLOW(>=2s): one page load of a tree long enough to scroll, and a menu opened at its foot.

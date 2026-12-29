@@ -789,8 +789,8 @@ function TreeRowView({
         ) : null}
       </span>
       <div
-        // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its edit field are both 16 px
-        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+        // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
         data-tree-words=""
         ref={words}
       >
