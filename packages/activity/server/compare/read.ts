@@ -1,13 +1,14 @@
+import { canonicalCost } from "../../shared/canonical-cost";
 import {
   type Comparison,
   type ComparisonRequest,
-  canonicalCost,
   checkRequest,
   compare,
   type Design,
   design,
   type MeasureResult,
   type Method,
+  type NativeCost,
   notFinite,
   quartersOf,
   type RouteNumber,
@@ -106,6 +107,12 @@ export interface ItemNumbers {
     usd_unknown: string | null;
     /** Optional decimal text of the same amount rounded to six places for display. */
     usd_decimal?: string;
+    /**
+     * The cost as the native Experiment read computed it, from a reader in the same process. The
+     * item route never sends it. With it, the measures use its micro-dollars, or its reason and
+     * then `usd_unknown` when that differs, and the answer shows `usd` as given.
+     */
+    canonical?: NativeCost;
   };
   sources: ItemSources;
 }
@@ -271,8 +278,10 @@ function joined(reasons: (string | null)[]): string | null {
 
 /**
  * One window of the item answer, read once: its numbers for the measures and its numbers as the
- * answer shows them. The cost is rounded once for display and comparison. Other numbers stay
- * as read when they are finite. An unknown number is null with
+ * answer shows them. The cost is rounded once for display and comparison; a cost that the native
+ * Experiment read computed is compared as that read gives it, its reason first and then the route's
+ * reason when that differs, and shown as the route gives it. Other numbers stay as read when they
+ * are finite. An unknown number is null with
  * the reason the item route gives (a fixed text when the route gives none, or an empty one, so that
  * no null number goes without a reason), and with the short read of its source: the session records
  * give the agent time open, the parts, the tools and each role's work; the model calls the cost;
@@ -330,7 +339,15 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     }),
   ]);
   const usd = routeNumber(cost.usd, cost.usd_unknown, "model cost");
-  const canonical = usd.value === null ? undefined : canonicalCost(usd.value, cost.usd_decimal);
+  const native = cost.canonical;
+  const rounded =
+    native === undefined && usd.value !== null
+      ? canonicalCost(usd.value, cost.usd_decimal)
+      : undefined;
+  const measuredUsd: RouteNumber =
+    native !== undefined && native.micros === null
+      ? { value: null, unknown: joined([native.reason, given(cost.usd_unknown)]) ?? native.reason }
+      : usd;
   const measured: WindowNumbers = {
     from,
     to,
@@ -339,9 +356,9 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       short: merges,
     },
     usd: {
-      ...usd,
+      ...measuredUsd,
       short: calls,
-      canonical,
+      canonical: native ?? rounded,
     },
     openMs: {
       ...routeNumber(total.open_ms, total.open_ms_unknown, "agent time"),
@@ -362,7 +379,7 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
     work_ms: work.value,
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
-    usd: canonical?.displayed ?? usd.value,
+    usd: rounded?.displayed ?? usd.value,
     usd_reason: reasonOf(measured.usd, "model cost"),
     open_ms: measured.openMs.value,
     open_ms_unknown:

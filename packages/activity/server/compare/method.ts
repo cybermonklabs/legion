@@ -8,6 +8,8 @@
  * measure needs.
  */
 
+import { canonicalCost, microDollars } from "../../shared/canonical-cost";
+
 /** Each selection is cut into this many equal periods (see `quartersOf`). */
 export const periods = 4;
 
@@ -134,8 +136,12 @@ export interface WindowNumbers {
   to: number;
   /** The delivered proofs, from the merge facts. */
   proofs: SourceNumber;
-  /** The model cost in USD, with the item's canonical amount when the reader computed it. */
-  usd: SourceNumber & { canonical?: CanonicalCost };
+  /**
+   * The model cost in USD, with its canonical amount when a reader has one: the amount the
+   * comparison rounded from the item route's cost, or the one the native Experiment read computed.
+   * The measures divide by its micro-dollars.
+   */
+  usd: SourceNumber & { canonical?: NativeCost };
   /**
    * The agent time that the sessions were open, in ms, from the session records: the divisor of
    * each part and tool share.
@@ -277,7 +283,7 @@ function exact(x: number): Ratio {
 }
 
 /**
- * A cost, margin or hours minimum as the shortest decimal that gives back the same double.
+ * A margin or hours minimum as the shortest decimal that gives back the same double.
  * Treating 1.2 as the exact value of its double would make a difference of exactly 1.2 times the
  * spread read "real". Treating 1.1 that way would make exactly 1.1 hours read as under its minimum.
  */
@@ -317,51 +323,14 @@ function operand(n: SourceNumber, what: string): Value {
   return { value: exact(n.value), reasons: null };
 }
 
-type CanonicalCost = { displayed: number } & (
-  | { micros: bigint; reason: null }
-  | { micros: null; reason: string }
-);
-
-const microDollars = 1_000_000n;
-const numericCostLimit = 2n ** 33n * microDollars;
-
-/** Round the item's cost to six decimal places, half away from zero, for display and comparison. */
-export function canonicalCost(usd: number, claimed?: string): CanonicalCost {
-  const amount = decimal(Math.abs(usd));
-  const magnitude = (2n * amount.n * microDollars + amount.d) / (2n * amount.d);
-  const negative = usd < 0 && magnitude > 0n;
-  const micros = negative ? -magnitude : magnitude;
-  const whole = magnitude / microDollars;
-  const fraction = String(magnitude % microDollars).padStart(6, "0");
-  const displayed = Number(`${negative ? "-" : ""}${whole}.${fraction}`);
-
-  const parts = typeof claimed === "string" ? /^(-?)(\d+)(?:\.(\d{1,6}))?$/.exec(claimed) : null;
-  if (claimed !== undefined && parts === null)
-    return {
-      displayed,
-      micros: null,
-      reason: "The item route gives an invalid exact decimal model cost.",
-    };
-
-  if (magnitude >= numericCostLimit)
-    return {
-      displayed,
-      micros: null,
-      reason:
-        "The exact model cost cannot be shown to six decimal places at a magnitude of at least 8,589,934,592 USD.",
-    };
-
-  if (parts !== null) {
-    const [, sign = "", dollars = "0", tail = ""] = parts;
-    if (BigInt(`${sign}${dollars}${tail.padEnd(6, "0")}`) !== micros)
-      return {
-        displayed,
-        micros: null,
-        reason: "The exact model cost does not match the model cost rounded to six decimal places.",
-      };
-  }
-  return { displayed, micros, reason: null };
-}
+/**
+ * The model cost of a window as the native Experiment read computed it with `canonicalCost`, or
+ * with no amount and the reason when that read had no cost to convert. It stays inside the server:
+ * the measures take its micro-dollars and reason, and the answer takes `usd` from the item.
+ */
+export type NativeCost =
+  | ReturnType<typeof canonicalCost>
+  | { displayed: null; micros: null; reason: string };
 
 function costOperand(cost: WindowNumbers["usd"]): Value {
   const reasons = reasonsOf(cost, "model cost");
