@@ -1013,7 +1013,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
-	"workflow_nodes.kind": {meets: "the fixed plan kind of workflow_plan_cancellation_answers_plan_kind_plan_id_fkey", literal: "'plan'"},
+	"workflow_nodes.kind":                 {meets: "the fixed plan kind of workflow_plan_cancellation_answers_plan_kind_plan_id_fkey", literal: "'plan'"},
 	"workflow_run_report_refusals.status": {meets: "workflow_run_report_refusals_status_check", literal: "409"},
 	"workflow_run_reports": {
 		meets: "workflow_run_reports_state_check and the return reason check",
