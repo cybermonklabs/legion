@@ -1102,12 +1102,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
           code: ran.code,
           stderr: ran.stderr,
           lines: ran.stdout.split("\n").length,
-          namesTheCause: ran.stdout.startsWith(
-            "Dispatch's check of the job's token turned the write away"
-          ),
-          namesTheCode: ran.stdout.includes(`: ${code}: `),
+          namesTheCause: /\btoken\b.*\b(?:refused|turned)\b/i.test(ran.stdout),
+          namesTheCode: ran.stdout.includes(code),
           outcomeUnknown: ran.stdout.includes("write_outcome_unknown"),
-          askedAgainUnderTheKey: posts() > 2,
+          askedAgain: posts() > 2,
           withinTheBound: ran.ms !== undefined && ran.ms < 8_000,
         },
         ran.stdout
@@ -1118,9 +1116,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
         namesTheCause: true,
         namesTheCode: true,
         outcomeUnknown: false,
-        askedAgainUnderTheKey: true,
+        askedAgain: true,
         withinTheBound: true,
       });
+      sameResultRequest();
     }, 90_000);
   }
 

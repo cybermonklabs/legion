@@ -947,6 +947,7 @@ interface ReadRepeat {
 
 interface SentRequest {
   readonly answer: Response;
+  readonly priorRateLimit?: Response;
   readonly presentations: readonly Readonly<Record<string, string>>[];
 }
 
@@ -3109,6 +3110,21 @@ export class DispatchClient {
         ? "Send the same handoff_complete call again to get its receipt."
         : "Read the same report receipt again.";
     const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
+    const receiptOf = (answer: unknown): WorkflowRunReportReceipt | undefined => {
+      const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
+      if (
+        !parsed.success ||
+        parsed.data.issue !== issue ||
+        parsed.data.run !== runId ||
+        parsed.data.launch !== input.launch ||
+        (receiptId === undefined
+          ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+          : parsed.data.id !== receiptId)
+      ) {
+        return undefined;
+      }
+      return parsed.data;
+    };
     let answer: unknown;
     try {
       answer =
@@ -3122,6 +3138,10 @@ export class DispatchClient {
               {},
               {
                 [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+              },
+              {
+                acknowledges: (answer) => receiptOf(answer) !== undefined,
+                sensitive: [input.binding_id],
               }
             )
           : await this.#json(
@@ -3173,16 +3193,8 @@ export class DispatchClient {
       }
       throw new Error(`Dispatch did not confirm the task report. ${retryWords}`);
     }
-    const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
-    if (
-      !parsed.success ||
-      parsed.data.issue !== issue ||
-      parsed.data.run !== runId ||
-      parsed.data.launch !== input.launch ||
-      (receiptId === undefined
-        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
-        : parsed.data.id !== receiptId)
-    ) {
+    const receipt = receiptOf(answer);
+    if (receipt === undefined) {
       throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
     }
     const redactValues = (fields: Record<string, unknown>): void => {
@@ -3196,8 +3208,8 @@ export class DispatchClient {
         }
       }
     };
-    redactValues(parsed.data);
-    return parsed.data;
+    redactValues(receipt);
+    return receipt;
   }
 
   async writeHandoff(
@@ -3552,7 +3564,11 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: DocumentRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    receipt?: {
+      readonly acknowledges: (answer: unknown) => boolean;
+      readonly sensitive: readonly string[];
+    }
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
@@ -3560,7 +3576,7 @@ export class DispatchClient {
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
     return this.#noRoute(async () => {
-      const { answer: response } = await this.#send(
+      const { answer: response, priorRateLimit } = await this.#send(
         method,
         url,
         writes,
@@ -3570,9 +3586,14 @@ export class DispatchClient {
         headers,
         repeat
       );
-      return this.#answerAtCut(url, response, read, () =>
-        this.#response<T>(method, url, response, writes)
-      );
+      return this.#answerAtCut(url, response, read, async () => {
+        const payload = this.#response<T>(method, url, response, writes, receipt?.sensitive);
+        if (priorRateLimit === undefined || receipt === undefined) return payload;
+        const answer = await payload.catch(() => undefined);
+        return answer !== undefined && receipt.acknowledges(answer)
+          ? answer
+          : this.#response<T>(method, url, priorRateLimit, writes, receipt.sensitive);
+      });
     }, signal);
   }
 
@@ -3886,7 +3907,7 @@ export class DispatchClient {
       }
       const { answer } = sent;
       if (writes && answer.status === 429) {
-        received429 = { answer, presentations };
+        received429 ??= { answer, presentations };
         if (attempt > WAIT_OUT_RETRIES) return received429;
         const key = new Headers(headers).get(IDEMPOTENCY_KEY_HEADER);
         const basePath = new URL(`${this.#baseUrl}/`).pathname;
@@ -3920,7 +3941,11 @@ export class DispatchClient {
       if (!answer.ok && received429 !== undefined) return received429;
       const refusal = await refusalToWaitOut(method, answer);
       if (refusal === undefined) {
-        current = { answer, presentations };
+        current = {
+          answer,
+          presentations,
+          ...(received429 === undefined ? {} : { priorRateLimit: received429.answer }),
+        };
         break;
       }
       const asked = retryAfterMs(answer.headers);
@@ -4664,7 +4689,13 @@ export class DispatchClient {
     return url.toString();
   }
 
-  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
+  async #response<T>(
+    method: string,
+    url: string,
+    response: Response,
+    writes: boolean,
+    sensitive: readonly string[] = []
+  ): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
@@ -4678,7 +4709,8 @@ export class DispatchClient {
       method,
       url,
       { response, text, json: parsedJson(response, text) },
-      writes
+      writes,
+      sensitive
     );
   }
 
@@ -4686,7 +4718,8 @@ export class DispatchClient {
     method: string,
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
-    writes: boolean
+    writes: boolean,
+    sensitive: readonly string[] = []
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
@@ -4695,6 +4728,7 @@ export class DispatchClient {
         const { code } = asErrorShape(json?.value);
         throw this.#gatewayError(method, url, response, text, "a conclusive write answer", writes, {
           code: typeof code === "string" ? code : undefined,
+          sensitive,
         });
       }
       const refusal = refusalIn(json);
@@ -4745,9 +4779,10 @@ export class DispatchClient {
       readonly advice?: string;
       readonly also?: string;
       readonly code?: string | undefined;
+      readonly sensitive?: readonly string[];
     } = {}
   ): DispatchGatewayError {
-    const tokens = this.#sent.with(this.token);
+    const tokens = [...this.#sent.with(this.token), ...(caller.sensitive ?? [])];
     const body = printable(bodyForText(text, tokens, notWhat));
     const reasonPhrase = printable(excerpt(response.statusText, tokens));
     const reason = reasonPhrase === "" ? "" : ` ${reasonPhrase}`;

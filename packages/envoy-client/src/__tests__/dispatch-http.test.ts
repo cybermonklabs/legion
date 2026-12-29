@@ -2643,6 +2643,117 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
+  test.each(["HTML", "interrupted JSON", "mismatched receipt"] as const)(
+    "a task report keeps an unresolved 429 after a successful status with %s",
+    async (body) => {
+      const run = "00000000-0000-4000-8000-000000000abc";
+      const input = {
+        launch: 2,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        summary: "Checked the integration.",
+      };
+      const unconfirmed =
+        body === "HTML"
+          ? new Response("<h1>Gateway page</h1>", { headers: { "Content-Type": "text/html" } })
+          : body === "interrupted JSON"
+            ? new Response(
+                new ReadableStream({
+                  pull(controller) {
+                    controller.error(new Error("response body interrupted"));
+                  },
+                }),
+                { headers: { "Content-Type": "application/json" } }
+              )
+            : jsonResponse({
+                id: "00000000-0000-4000-8000-000000000def",
+                issue: "DSP-9",
+                run,
+                launch: input.launch,
+                session: "ses_checker",
+                summary: input.summary,
+                body: "",
+                status: "accepted",
+              });
+      const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), unconfirmed]);
+      const { state, writeRetry } = fakeClock();
+      const key = "report-attempt";
+      const error = await retryClient(fetchImpl, writeRetry)
+        .reportWorkflowRun("DSP-1", run, input, undefined, key)
+        .catch((caught: unknown) => caught);
+
+      expect(keysOf(requests)).toEqual([key, key]);
+      expect(requests.map(({ init }) => init.body)).toEqual([
+        JSON.stringify(input),
+        JSON.stringify(input),
+      ]);
+      expect(state.waits).toHaveLength(1);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect(messageFor(error)).toMatch(/same handoff_complete/i);
+    }
+  );
+
+  test("a task report keeps the first 429 code after a later 429 body breaks", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const truncated = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("response body interrupted"));
+        },
+      }),
+      { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "3" } }
+    );
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "UPSTREAM_QUOTA", "2"),
+      truncated,
+      refusal(401, "UNAUTHORIZED"),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const key = "report-attempt";
+    const error = await retryClient(fetchImpl, writeRetry)
+      .reportWorkflowRun("DSP-1", run, input, undefined, key)
+      .catch((caught: unknown) => caught);
+
+    expect(keysOf(requests)).toEqual([key, key, key]);
+    expect(new Set(requests.map(({ init }) => init.body))).toEqual(
+      new Set([JSON.stringify(input)])
+    );
+    expect(state.waits).toHaveLength(2);
+    expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
+    expect(state.waits[1]).toBeGreaterThanOrEqual(3_000);
+    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+  });
+
+  test("a task report removes its reflected binding before truncating a 429 code", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const binding = crypto.randomUUID();
+    const input = { launch: 2, binding_id: binding, summary: "Checked the integration." };
+    const code = `${"Q".repeat(104)}:${binding}`;
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, code, "2"),
+      refusal(401, "UNAUTHORIZED"),
+    ]);
+    const { writeRetry } = fakeClock();
+    const error = await retryClient(fetchImpl, writeRetry)
+      .reportWorkflowRun("DSP-1", run, input, undefined, "report-attempt")
+      .catch((caught: unknown) => caught);
+
+    expect(requests).toHaveLength(2);
+    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ status: 429, code: expect.stringContaining("[redacted]") });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect(JSON.stringify(error)).not.toContain(binding.slice(0, 12));
+    expect(messageFor(error)).not.toContain(binding.slice(0, 12));
+  });
+
   test.each(["raw", "keyed"] as const)(
     "a %s write keeps status 429 if the response stream ends early",
     async (kind) => {

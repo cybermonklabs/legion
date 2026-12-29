@@ -7005,9 +7005,16 @@ describe("executeDispatchTool", () => {
       expect(failure).toContain("dispatch://ACME-175/message/message-7");
       expect(failure).toMatch(/close may or may not have taken effect/i);
       expect(failure).toMatch(/read.*status.*before retry/i);
+      expect(failure).toMatch(/\bdone\b.*\bclosed\b.*\botherwise\b.*\bretry\b/i);
       expect(failure).toMatch(/retry.*reason.*message-7/i);
+      expect(failure).toMatch(/retrying.*\bposts?\b.*\breason\b.*\bagain\b/i);
       expect(failure).not.toContain("did not close");
       asked(patches);
+      expect(server.requests.map(({ method }) => method)).toEqual([
+        "GET",
+        "POST",
+        ...Array<string>(patches).fill("PATCH"),
+      ]);
     }
   });
 
