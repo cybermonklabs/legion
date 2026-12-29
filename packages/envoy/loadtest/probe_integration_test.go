@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,6 +32,9 @@ func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 	t.Cleanup(srv.Close)
 	if err := writeProbeProjects(context.Background(), database, rec, srv.Client(), srv.URL, nil, probeTestNonce); err != nil {
 		t.Fatalf("writeProbeProjects: %v", err)
+	}
+	if err := switchProbeProjects(context.Background(), database.Pool, model.ProjectPrivate, log.New(io.Discard, "", 0)); err != nil {
+		t.Fatal(err)
 	}
 	return database, srv, rec.Probe
 }
@@ -420,5 +425,47 @@ func TestTheHeadsSearchShowsAReaderOfOneProjectNoReversedRank(t *testing.T) {
 	}
 	if r.Unmeasured != "" || r.Items == 0 {
 		t.Errorf("probe-ab's search family = %+v, want it measured with the PROBEB items it may read", *r)
+	}
+}
+
+func TestNoWriteOfTheReplayIsDrawnFromTheProbeProjects(t *testing.T) {
+	t.Parallel()
+	database, srv, _ := newProbeServer(t)
+	ctx := t.Context()
+	if err := switchProbeProjects(ctx, database.Pool, model.ProjectPublic, log.New(io.Discard, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	drawn := func(name, query string, args ...any) {
+		t.Helper()
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+query+`) drawn`, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n != 0 {
+			t.Errorf("%s holds %d rows of a copy whose only projects are the probe's, want none", name, n)
+		}
+	}
+	for _, mount := range sortedKeys(mixTargetSpecs) {
+		drawn(mount, mixTargetSpecs[mount].held)
+		if refused := mixTargetSpecs[mount].refused; refused != "" {
+			drawn(mount+" (refused)", refused)
+		}
+	}
+	drawn("the issues an issue write may name", `select i.key from public.issues i where `+mixSharedTokenIssue)
+	drawn("the issue the staged pull requests credit", attributionStageIssueQuery)
+	var bearer []byte
+	if err := database.Pool.QueryRow(ctx, `select `+access.ResolveArgumentSQL("$1"), sharedTokenCredential).Scan(&bearer); err != nil {
+		t.Fatal(err)
+	}
+	drawn("the documents the open-documents drive edits", `select a.id `+openDocsReadDocuments("$1"), bearer)
+
+	postAs(t, srv, "/api/v1/projects", `{"key":"PUB","name":"Public source"}`, "dispatch-copy")
+	postAs(t, srv, "/api/v1/issues", `{"project":"PUB","title":"A public issue","spec":"# Spec\n\nPublic.\n","force":true}`, "dispatch-copy")
+	var open int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.issues i where `+mixSharedTokenIssue).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if open != 1 {
+		t.Errorf("the replay's issue writes may name %d issues of a copy that holds one outside the probe's projects, want 1", open)
 	}
 }
