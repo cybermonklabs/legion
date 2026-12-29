@@ -719,7 +719,7 @@ func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) [
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		if _, err := pgxConnOf(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("run %.60q: %v", statement, err)
 		}
 	}
