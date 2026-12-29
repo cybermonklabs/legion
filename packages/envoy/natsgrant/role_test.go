@@ -119,7 +119,7 @@ func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 			callers[builder] = true
 		}
 	}
-	for _, builder := range []string{"RoleSession", "RoleDispatch"} {
+	for _, builder := range []string{"RoleSession", "RoleDispatch", "WithinProjects"} {
 		require.True(t, callers[builder], "%s publishes its own send", builder)
 	}
 }

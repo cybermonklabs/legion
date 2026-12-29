@@ -329,10 +329,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := struct {
-			Notice
-			Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
-		}{}
+		value := StoredNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
