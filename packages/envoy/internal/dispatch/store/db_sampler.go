@@ -81,14 +81,15 @@ type ciReceiptsSample struct {
 // with another's time. The three CI series are another. While event-fed CI serves,
 // CIOldestUnreadHeadMetric is the age of the oldest receipt that Dispatch still awaits, 0 where it
 // awaits none, and CIReceiptsSetAsideMetric counts those that nothing will cover, both from the last
-// read of the CI receipts. Where that read finds that event-fed CI does not serve, or the sampler has
-// no such read, CIReceiptsSetAsideMetric is not served, and CIOldestUnreadHeadMetric comes from the
-// newest CI reconcile pass that read its heads in the ciOwedFresh before the read: the read's time
+// read of the CI receipts. Where that read finds that event-fed CI does not serve, or the sampler was
+// given no ciReceipts, CIReceiptsSetAsideMetric is not served, and CIOldestUnreadHeadMetric comes from
+// the newest CI reconcile pass that read its heads in the ciOwedFresh before the read: the read's time
 // less the oldest dated head it owed, 0 where it owed none, and nothing where it owed only undated
 // heads, whose age is not known. CIUnreadUndatedHeadsMetric counts that pass's undated heads. None of
 // the seven is served before the first read it comes from, nor once the last is older than
-// dbSampleStale: with no such read of the CI receipts, which series counts is not known, so
-// CIOldestUnreadHeadMetric never falls back to a pass from before a switch.
+// dbSampleStale. A sampler whose last good read of the CI receipts is missing or that old does not
+// know which mode serves, so CIOldestUnreadHeadMetric has no sample then, and never falls back to a
+// pass from before a switch.
 type DBSampler struct {
 	pool     *Pool
 	interval time.Duration
