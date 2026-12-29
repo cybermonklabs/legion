@@ -1292,6 +1292,43 @@
       "points": [["1499999999", "idle", "10", []], ["1500000000", "idle", "10", []]]
     },
     {
+      "id": "C-CUT-explicit-empty-then-omitted-dispositions",
+      "rows": {
+        "calls": [
+          { "call_id": "cut", "newest": ["eval", 0, false, "{", true] },
+          { "call_id": "empty", "newest": ["eval", 500, false, "{\"code\":\"await envoy_unsubscribe({'topics': []})\"}", false] },
+          { "call_id": "omitted", "newest": ["eval", 1500, false, "{\"code\":\"await envoy_unsubscribe({})\"}", false] }
+        ],
+        "dispositions": {
+          "empty": { "op": "envoy_unsubscribe", "topics": [] },
+          "omitted": { "op": "envoy_unsubscribe", "topics": null }
+        }
+      },
+      "fields": { "parts.idle": "2000000000", "cut_call_ns": "1500000000" }
+    },
+    {
+      "id": "C-CUT-same-instant-omitted-topics",
+      "rows": {
+        "calls": [
+          { "call_id": "cut", "newest": ["eval", 0, false, "{", true] },
+          { "call_id": "reset", "newest": ["envoy_unsubscribe", 0, false, "{}", false] }
+        ]
+      },
+      "fields": { "parts.idle": "2000000000", "cut_call_ns": "2000000000" }
+    },
+    {
+      "id": "C-SUBSCRIBE-explicit-empty-list-is-a-no-op",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          { "call_id": "empty-subscribe", "newest": ["envoy_subscribe", 0, null, "{\"topics\":[]}", false] }
+        ]
+      },
+      "points": [
+        ["0", "cause_unknown", "14", [["intervals", "message_wait [0,2000)", "absent"]]]
+      ]
+    },
+    {
       "id": "C-CUT2-gap-has-no-note",
       "rows": {
         "calls": [{ "call_id": "cut", "newest": ["eval", 0, false, "{", true] }],
@@ -2142,7 +2179,9 @@
               "envoy_subscribe", 900, null,
               "{\"topics\":[\"notifications.github.example.project.pr.7.checks\"]}", false
             ]
-          }
+          },
+          { "call_id": "empty-confirmed", "newest": ["envoy_unsubscribe", 950, false, "{\"topics\":[]}", false] },
+          { "call_id": "empty-unknown", "newest": ["envoy_unsubscribe", 960, null, "{\"topics\":[]}", false] }
         ],
         "pullRequestSpans": [
           {

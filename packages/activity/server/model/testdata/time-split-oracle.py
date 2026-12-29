@@ -356,6 +356,10 @@ def wire_tokens(topic):
     return tokens
 
 
+def topic_list(value):
+    return isinstance(value, list) and all(isinstance(topic, str) for topic in value)
+
+
 def raw_call(row, disposition, legacy):
     tool, at, error, text, cut = row['newest']
     ident = row['call_id']
@@ -382,10 +386,11 @@ def raw_call(row, disposition, legacy):
         op, topics = DECLARE, []
     elif tool in DIRECT:
         op = tool
-        topics = args.get('topics', []) if args else []
+        topics = args.get('topics') if args is not None else None
         if error is True:
             return None
-        if args is None or not isinstance(topics, list) or any(not isinstance(t, str) for t in topics) or op == SUBSCRIBE and not topics:
+        if (args is None or ('topics' in args and not topic_list(topics))
+                or (op == SUBSCRIBE and topics is None)):
             return (at, ident, DECLARE if op == DECLARE else 'wildcard', None, 'corrupt', None)
     else:
         return None
@@ -401,7 +406,7 @@ def raw_call(row, disposition, legacy):
         except (KeyError, TypeError, ValueError):
             return (at, ident, DECLARE, None, 'corrupt', None)
         return (at, ident, DECLARE, wait, defect, wake)
-    return (at, ident, op, tuple(topics), defect, None)
+    return (at, ident, op, None if topics is None else tuple(topics), defect, None)
 
 
 def failed_mark(row):
@@ -733,11 +738,11 @@ class Session:
                             attempts[-1] = dataclasses.replace(
                                 earlier, sources=ordered_sources([*earlier.sources, source]))
             elif op == UNSUBSCRIBE:
-                affected = tuple(map(topic_key, value)) if value else tuple(states)
+                affected = tuple(states) if value is None else tuple(map(topic_key, value))
                 if defect is None:
                     for topic in affected:
                         states.pop(topic, None)
-                    if not value:
+                    if value is None:
                         wildcard.clear()
                 else:
                     for topic in affected:
@@ -1029,8 +1034,9 @@ class Session:
                 break
             if op == 'cut':
                 cut[value] = at
-            elif op == UNSUBSCRIBE and not value and defect is None:
-                cut.clear()
+            elif op == UNSUBSCRIBE and value is None and defect is None:
+                # A cut call in the same millisecond can still have acted after the reset.
+                cut = {tool: start for tool, start in cut.items() if start == at}
         notes = set()
         for tool, at in cut.items():
             label = {'eval':'an eval cell cut at 4,000 characters',
@@ -1872,8 +1878,9 @@ def verified_dispositions(outcomes_path, dispositions_path, review_path, manifes
     for key,row in entries.items():
         fields = row.keys()-names
         if fields=={'op','topics'}:
-            demand(row['op'] in DIRECT and type(row['topics']) is list and all(type(t) is str for t in row['topics']),
-                   'invalid operation disposition')
+            topics = row['topics']
+            demand(row['op'] in DIRECT and (topic_list(topics) or
+                   (row['op'] == UNSUBSCRIBE and topics is None)), 'invalid operation disposition')
         elif fields=={'cut'}:
             demand(row['cut'] is True and listed[key]['cut'] is True,'invalid cut disposition')
         elif fields in ({'no_call'},{'unparsed'}):
