@@ -1,10 +1,7 @@
+import { dlopen, FFIType } from "bun:ffi"
 import { createHash } from "node:crypto"
-import { realpathSync, unlinkSync } from "node:fs"
-import {
-  createConnection,
-  createServer as createNetServer,
-  type Server as NetServer,
-} from "node:net"
+import { closeSync, openSync, realpathSync } from "node:fs"
+import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -46,11 +43,11 @@ if (socketPath === undefined || socketPath === "") {
 }
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
-
-// Exclusive reader guard. On Linux, bind an abstract Unix socket (kernel-managed,
-// released on process death including SIGKILL, no stale cleanup). On Darwin,
-// abstract sockets are unsupported, so use a filesystem socket with a liveness
-// probe (connect to check if the owner is alive, unlink if dead, retry once).
+// Exclusive reader guard. On Linux, bind an abstract Unix socket keyed by
+// the canonical launcher path. The kernel releases it on process death
+// (including SIGKILL); no stale cleanup. On Darwin, abstract sockets are
+// unsupported: use flock(LOCK_EX|LOCK_NB) on a lockfile via Bun FFI.
+// flock is also kernel-managed (released on fd close or process death).
 const resolvedSocketPath = (() => {
   try {
     return realpathSync(socketPath)
@@ -60,65 +57,62 @@ const resolvedSocketPath = (() => {
 })()
 const pathHash = createHash("sha256").update(resolvedSocketPath).digest("hex").slice(0, 40)
 const isLinux = platform() === "linux"
-const guardName = isLinux ? `\0fg:${pathHash}` : `${socketPath}.guard-${pathHash.slice(0, 12)}`
+
 let guardServer: NetServer | undefined
+let guardFd: number | undefined
 
 async function acquireGuard(): Promise<void> {
-  const server = createNetServer()
-  const bind = (): Promise<string | undefined> =>
-    new Promise((resolve) => {
+  if (isLinux) {
+    // Abstract socket: kernel-managed, no filesystem path
+    const guardName = `\0fg:${pathHash}`
+    const server = createNetServer()
+    const code = await new Promise<string | undefined>((resolve) => {
       server.once("error", (err: NodeJS.ErrnoException) => resolve(err.code))
       server.listen(guardName, () => {
         server.removeAllListeners("error")
         resolve(undefined)
       })
     })
-
-  const first = await bind()
-  if (first === undefined) {
-    guardServer = server
-    return
-  }
-  if (first !== "EADDRINUSE") throw new Error(`guard bind failed: ${first}`)
-
-  if (isLinux) {
-    // Abstract socket: EADDRINUSE means the owner is alive (kernel-managed)
-    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
-    process.exit(5)
+    if (code === undefined) {
+      guardServer = server
+      return
+    }
+    if (code === "EADDRINUSE") {
+      process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+      process.exit(5)
+    }
+    throw new Error(`guard bind failed: ${code}`)
   }
 
-  // Darwin: filesystem socket — probe whether the owner is alive
-  const alive = await new Promise<boolean>((resolve) => {
-    const conn = createConnection(guardName)
-    conn.on("connect", () => { conn.destroy(); resolve(true) })
-    conn.on("error", () => resolve(false))
+  // Darwin (or any non-Linux): flock on a lockfile.
+  // libSystem.B.dylib is Darwin's libc; flock constants match POSIX.
+  const lib = dlopen("libSystem.B.dylib", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
   })
-  if (alive) {
-    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
-    process.exit(5)
-  }
-
-  // Owner is dead — unlink stale socket and retry once.
-  // If the retry also gets EADDRINUSE, another process won the race.
-  warn("replacing stale guard from dead owner")
-  try { unlinkSync(guardName) } catch {}
-  const retry = await bind()
-  if (retry === undefined) {
-    guardServer = server
+  const LOCK_EX = 2
+  const LOCK_NB = 4
+  const lockPath = `/tmp/fallback-guard-${pathHash.slice(0, 24)}`
+  const fd = openSync(lockPath, "w")
+  const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
+  lib.close()
+  if (result === 0) {
+    guardFd = fd
     return
   }
-  if (retry === "EADDRINUSE") {
-    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
-    process.exit(5)
-  }
-  throw new Error(`guard bind retry failed: ${retry}`)
+  // flock returned -1 (EWOULDBLOCK): another reader holds the lock
+  closeSync(fd)
+  process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+  process.exit(5)
 }
 
 function releaseGuard(): void {
-  guardServer?.close()
-  guardServer = undefined
-  if (!isLinux) {
-    try { unlinkSync(guardName) } catch {}
+  if (guardServer !== undefined) {
+    guardServer.close()
+    guardServer = undefined
+  }
+  if (guardFd !== undefined) {
+    closeSync(guardFd)
+    guardFd = undefined
   }
 }
 
