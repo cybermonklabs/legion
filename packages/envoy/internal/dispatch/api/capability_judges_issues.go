@@ -540,8 +540,11 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	create, err := s.readIssueCreate(ctx, q, writer, input, false, nil)
-	if err != nil || create.existing != "" {
+	if err != nil {
 		return nil, err
+	}
+	if create.existing != "" {
+		return nil, externalProjectRefusal(ctx, q, input.External, create.existing, input.Project)
 	}
 	if input.External == "" && !input.Force {
 		return ruleAtCallOf(apicode.PossibleDuplicate,

@@ -792,18 +792,22 @@ func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, 
 	if err != nil {
 		return "", err
 	}
+	return key, externalProjectRefusal(ctx, q, ref, key, project)
+}
+
+func externalProjectRefusal(ctx context.Context, q queryer, ref, key, project string) error {
 	var ownerProject string
 	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
-		return "", fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
+		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {
-		return key, nil
+		return nil
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
 	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
 		linked = "an issue of another project"
 	}
-	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
+	return errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
