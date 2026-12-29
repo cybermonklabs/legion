@@ -15,6 +15,9 @@ import (
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	// The first frame can carry the notice already. A host that confirms gets it there and at its registration under one key.
+	back := expiryReturn{confirms: true}
+	rig.requireNoLoss(t, "before any mail", back)
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -30,7 +33,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 	}
 	info.Release()
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
-	rig.requireToldOnce(t, "after the session answered the waiting message", expiryReturn{confirms: true}, lost)
+	rig.requireToldOnce(t, "after the session answered the waiting message", back, lost)
 }
 
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {

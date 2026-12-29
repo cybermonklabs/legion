@@ -289,6 +289,7 @@ type sessionRelays struct {
 	refusals                       map[string]map[relayRefusal]relayRefused
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
 	judgingAnswers                 map[string]bool
+	answerWrites                   sessionLocks
 	lines                          inflight
 	runStarts                      uint64
 
@@ -2249,6 +2250,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	m.expiryPulls(run, pull)
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()

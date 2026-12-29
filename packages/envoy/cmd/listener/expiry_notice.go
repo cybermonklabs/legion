@@ -122,7 +122,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 				}
 				read = &taken
 			}
-			expiry.Reconcile(m.writtenExpiry(*read))
+			expiry.Reconcile(m.writtenExpiry(sessionID, *read))
 		}
 		if framed {
 			answered = m.frontAnswered(sessionID, *ask.gone)
@@ -161,6 +161,11 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 }
 
 func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (session.ExpiryRead, error) {
+	if start == nil {
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+			start = relay.Looked(m.expiryLook(sessionID, streamID))
+		}
+	}
 	stream, err := m.cfg.client.ExpiryStream(ctx)
 	if err != nil {
 		return session.ExpiryRead{}, err
@@ -254,7 +259,7 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
 			}
-			record.Expiry.Reconcile(relays.writtenExpiry(read))
+			record.Expiry.Reconcile(relays.writtenExpiry(sessionID, read))
 			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: stream.StreamID, FirstSequence: max(stream.First, walk.Through+1), Sequence: look.answer.Position.Floor})
 			record.Expiry.Stop()
 			return nil

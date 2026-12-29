@@ -135,6 +135,72 @@ func TestAMessageAnsweredWhileItsJudgementIsWrittenIsNotOwed(t *testing.T) {
 	}
 }
 
+// The answer's write lands between a judgement's look at the record and its write, so the judgement tries again with
+// what it had noted. The listener ends before it takes that back.
+func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
+	t.Parallel()
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	lost := rig.store(t, rig.inbox())
+	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
+	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	standIn := rig.attach(t, answerReceived)
+	frames := standIn.receive(t, 2)
+	rig.awaitStartJudged(t)
+	told := rig.comeBack(t, expiryReturn{confirms: true})
+	if told.key == nil {
+		t.Fatalf("UNKNOWN: the message at %d expired unread and the answer names no notice: %s", lost, told.raw)
+	}
+	key := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: read}
+	if owed := rig.readExpiry(t, rig.sessionID); !owed.Owes(key) {
+		t.Fatalf("UNKNOWN: the record owes %v, want the message at %d that waits for its answer", expirySequences(owed.Owed), read)
+	}
+
+	var writes atomic.Int32
+	probe.set(func() {
+		probe.beforeSend = func(_, sessionID string) error {
+			if sessionID != rig.sessionID {
+				return nil
+			}
+			switch n := writes.Add(1); {
+			case n == 1:
+				standIn.reply(frames[0], bus.RelayReplyDone)
+				awaitAckState(t, rig.consumers, rig.sessionID, 1, read)
+				testwait.Eventually(t, "the write of the answer to land", func() bool {
+					record := rig.readExpiry(t, rig.sessionID)
+					return !record.Owes(key)
+				})
+			case n > 3:
+				return errWalkEnded
+			}
+			return nil
+		}
+	})
+	confirmed := session.ExpiryKey(*told.key)
+	_, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), &confirmed, nil)
+	if n := writes.Load(); n < 3 {
+		t.Fatalf("UNKNOWN: the record was written %d times (%v), want the judgement's first try, the answer and the second try", n, err)
+	}
+	if owed := rig.readExpiry(t, rig.sessionID); owed.Owes(key) {
+		t.Errorf("the session answered the message at %d between two tries of a judgement, and its record owes %v", read, expirySequences(owed.Owed))
+	}
+
+	rig.relays.setOwned(false)
+	standIn.close()
+	next := rig.nextListener(t)
+	next.ageOut(t, waits)
+	answer := next.comeBack(t, expiryReturn{confirms: true})
+	if answer.key == nil {
+		t.Fatalf("the message at %d expired unread and the next listener names no notice: %s", waits, answer.raw)
+	}
+	if named := next.reported(t, next.sessionID, *answer.key); slices.Contains(named, key) {
+		t.Errorf("the next listener's notice names %+v, want no message that the session has read", named)
+	}
+}
+
 // A purge leaves the consumer's acknowledgement floor behind the messages that the session answers next, if it removed
 // mail that had been handed out twice. Mail that leaves by its age does not. The listener reads that floor as mail that
 // it cannot vouch for, so it can tell of a possible loss that was none.
@@ -219,24 +285,10 @@ func TestAPurgeUnderMailHandedOutTwiceCostsOneNoticeAtMost(t *testing.T) {
 	}
 }
 
-// shiftedRelayRig is a rig whose listener hears each time of the server at url through passed. A listener reads its
-// sessions' consumers on a connection of their own, so both go through the relay that shifts the times. Hosts, and
-// helpers that look into the server, dial the server itself.
-func shiftedRelayRig(t *testing.T, url string, passed *randomTime, options ...bus.ConnectOption) *relayRig {
-	t.Helper()
-	server := testnats.StartPublishRewriteRelayOn(t, url, storedReads, func(request []byte) ([]byte, error) { return request, nil })
-	server.ShiftTimes(passed.at)
-	client := relayRigClient(t, server.URL(), append([]bus.ConnectOption{bus.WithKeepInterval(backgroundReadsHeld)}, options...)...)
-	rig := newRelayRigUnownedOn(t, client, server.URL(), relayPauseFirst, relayPauseMax)
-	rig.url = url
-	return rig
-}
-
 // agingRig is a rig on whose stream mail leaves at its age while the hours pass, with other sessions' mail in each.
 type agingRig struct {
 	*expiryRig
-	passed *randomTime
-	mail   []agedMessage
+	mail []agedMessage
 }
 
 type agedMessage struct {
@@ -248,30 +300,21 @@ const agedMailLife = 72 * time.Hour
 
 func (r *agingRig) keep(t *testing.T, subject string) uint64 {
 	t.Helper()
-	r.mail = append(r.mail, agedMessage{r.store(t, subject), r.passed.now()})
+	r.mail = append(r.mail, agedMessage{r.store(t, subject), r.times.now()})
 	return r.mail[len(r.mail)-1].sequence
 }
 
 func (r *agingRig) hourPasses(t *testing.T) {
 	t.Helper()
 	r.keep(t, contracts.LegacyAgentSubject("ses_expiry_bystander"))
-	r.passed.pass(time.Hour)
+	r.times.pass(time.Hour)
 	gone := uint64(0)
-	for ; r.passed.now().Sub(r.mail[0].at) >= agedMailLife; r.mail = r.mail[1:] {
+	for ; r.times.now().Sub(r.mail[0].at) >= agedMailLife; r.mail = r.mail[1:] {
 		gone = r.mail[0].sequence
 	}
 	if gone > 0 {
 		r.ageOut(t, gone)
 	}
-}
-
-// newShiftedExpiryRig is a rig whose server tells the time that has passed, so that new mail is young after old mail.
-func newShiftedExpiryRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *randomTime) {
-	t.Helper()
-	passed := &randomTime{}
-	rig := expiryRigOn(t, shiftedRelayRig(t, testnats.URL(t), passed), options...)
-	rig.join(t, expirySession)
-	return rig, passed
 }
 
 // A machine can sleep between what its listener knows of a session and the write of it. The session's mail grows old
@@ -304,11 +347,12 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, passed := newShiftedExpiryRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
 			old := rig.store(t, rig.inbox())
 			rig.store(t, contracts.LegacyAgentSubject("ses_expiry_bystander"))
-			passed.pass(walkedAge)
-			rig.pass(t, time.Until(passed.now()))
+			rig.times.pass(walkedAge)
+			rig.pass(t, 0)
 			rig.requireOwed(t, "before the session reads it", old)
 			first := rig.readExpiry(t, rig.sessionID).Owed[0]
 			standIn := rig.attach(t, answerReceived)
@@ -324,9 +368,9 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 
 			sleep := func(t testing.TB) {
 				t.Helper()
-				passed.pass(walkedAge)
-				rig.setClock(passed.now())
-				if _, err := rig.relays.moveExpiryPlace(testwait.Context(t), passed.now()); err != nil {
+				rig.times.pass(walkedAge)
+				rig.setClock(rig.now())
+				if _, err := rig.relays.moveExpiryPlace(testwait.Context(t), rig.now()); err != nil {
 					t.Fatalf("walk while the judgement waits: %v", err)
 				}
 				standIn.reply(frames[0], bus.RelayReplyDone)
@@ -382,7 +426,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
 			}
 
-			rig.pass(t, time.Until(passed.now()))
+			rig.pass(t, 0)
 			rig.requireOwed(t, "at the next cycle", waits)
 			standIn.close()
 			rig.relays.setOwned(false)
@@ -403,7 +447,7 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	rig := expiryRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 	rig.join(t, expirySession)
 	last := rig.store(t, rig.inbox())
-	fake.Set(time.Now().Add(walkedAge))
+	rig.setClock(rig.now().Add(walkedAge))
 	began := fake.Now()
 	var sleep sync.Once
 	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
@@ -417,20 +461,30 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	}
 }
 
+const earlyWalk = 2 * time.Hour
+
+// earlyRelayOn is a relay rig whose server answers with a time that is too late by earlyWalk. Beside a listener whose
+// clock is as far ahead, the walk passes mail that is still young. So does the walk of an older listener, which asks its
+// own clock alone.
+func earlyRelayOn(t *testing.T, url string, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
+	server.AnswerAhead(earlyWalk)
+	return expiryRelayOn(t, before(t, url, server.URL()), options...)
+}
+
 // One walk serves the sessions of every machine. A listener whose clock runs ahead takes it over and passes mail that is
 // still young to the listener of the session: it records the first message for both, and the session answers that one.
 // While the session runs, its relay knows the second message as unanswered and records it once it is old, so the open
 // set shows only where the session stops before that.
 func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) {
 	t.Parallel()
-	passed, url := &randomTime{}, testnats.URL(t)
-	rig := expiryRigOn(t, shiftedRelayRig(t, url, passed))
-	rig.join(t, expirySession)
-	ahead := unwalkedExpiryRigOn(t, shiftedRelayRig(t, url, passed))
+	rig := newExpiryRig(t)
+	ahead := unwalkedExpiryRigOn(t, earlyRelayOn(t, expiryURL(t)))
 	old := rig.store(t, rig.inbox())
 	rig.store(t, contracts.LegacyAgentSubject("ses_expiry_bystander"))
-	passed.pass(walkedAge)
-	rig.pass(t, time.Until(passed.now()))
+	rig.times.pass(walkedAge)
+	rig.pass(t, 0)
 	rig.requireOwed(t, "before the session reads it", old)
 	standIn := rig.attach(t, answerReceived)
 	opened := standIn.receive(t, 1)[0]
@@ -446,10 +500,10 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 		t.Fatalf("UNKNOWN: with young mail at hand the record holds %+v, want the set of the first message closed", record)
 	}
 
-	passed.pass(46*time.Hour + 30*time.Minute)
-	rig.setClock(passed.now())
-	early := passed.now().Add(2 * time.Hour)
-	ahead.setClock(early)
+	rig.times.pass(46*time.Hour + 30*time.Minute)
+	rig.setClock(rig.now())
+	early := rig.now().Add(earlyWalk)
+	ahead.ahead.set(early)
 	if place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early); err != nil || place.Through < waits {
 		t.Fatalf("UNKNOWN: the walk whose clock is two hours ahead stands at %d (%v), want it past %d", place.Through, err, waits)
 	}
@@ -469,8 +523,8 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 
 	rig.leave(t)
 	standIn.close()
-	passed.pass(26 * time.Hour)
-	rig.pass(t, time.Until(passed.now()))
+	rig.times.pass(26 * time.Hour)
+	rig.pass(t, 0)
 	rig.ageOut(t, waits)
 	rig.requireLoss(t, "back after a message that the early walk had passed expired unread", expiryReturn{resume: &answered}, waits)
 }
@@ -480,23 +534,23 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 // servers, since the consumer then says how far it has looked.
 func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	t.Parallel()
-	passed, url := &randomTime{}, testnats.StartCluster(t, 3).URLs()[0]
-	listen := func() *expiryRig {
+	url := timedURL(t, testnats.StartCluster(t, 3).URLs()[0])
+	listen := func(relayOn func(*testing.T, string, ...bus.ConnectOption) *relayRig) *expiryRig {
 		t.Helper()
-		return unwalkedExpiryRigOn(t, shiftedRelayRig(t, url, passed, bus.WithReplicas(3)), session.WithKnownSessionReplicas(3))
+		return unwalkedExpiryRigOn(t, relayOn(t, url, bus.WithReplicas(3)), session.WithKnownSessionReplicas(3))
 	}
-	rig := &agingRig{expiryRig: listen(), passed: passed}
+	rig := &agingRig{expiryRig: listen(expiryRelayOn)}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, rig.harness.client.JS(), bus.Stream).Cluster); copies != 3 {
 		t.Fatalf("UNKNOWN: %d servers hold a copy of the stream, want 3", copies)
 	}
-	ahead := listen()
+	ahead := listen(earlyRelayOn)
 	rig.pass(t, 0)
 	rig.join(t, expirySession)
 	last := rig.keep(t, rig.inbox())
 	for range int(walkedAge / time.Hour) {
 		rig.hourPasses(t)
 	}
-	rig.pass(t, time.Until(passed.now()))
+	rig.pass(t, 0)
 	rig.requireOwed(t, "before the session reads it", last)
 	standIn := rig.attach(t, answerDone)
 	rig.finish(t, standIn)
@@ -504,17 +558,17 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	hourPasses := func() {
 		t.Helper()
 		rig.hourPasses(t)
-		early := passed.now().Add(2 * time.Hour)
-		ahead.setClock(early)
+		early := rig.now().Add(earlyWalk)
+		ahead.ahead.set(early)
 		place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early)
-		if age := passed.now().Sub(time.UnixMilli(place.PassedAt)); err != nil || age >= 47*time.Hour {
+		if age := rig.now().Sub(time.UnixMilli(place.PassedAt)); err != nil || age >= 47*time.Hour {
 			t.Fatalf("UNKNOWN: the walk that runs ahead passed a message of %s last (%v), want one that is young to the session's listener", age, err)
 		}
 		testwait.Eventually(t, "the session's listener to hear of the walk's place", func() bool {
 			held, _ := rig.deps.known.CachedExpiryWalk()
 			return held.Through >= place.Through
 		})
-		rig.pass(t, time.Until(passed.now()))
+		rig.pass(t, 0)
 	}
 	for range 72 {
 		hourPasses()
@@ -537,82 +591,112 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	}
 }
 
-// On one server the listener does not learn that a session has caught up which has no mail after an old message: the
-// consumer reports its last delivery, and not how far it has looked. So a possible loss that was none is told, at most
-// once more at each return, until the session answers a new message.
-func TestAQuietSessionWhoseLastMessageWasOldIsToldOnceMoreAtMostAtEachReturn(t *testing.T) {
+// A consumer with one copy reports its last delivery, and not how far it has looked. The pull's heartbeats say that, so a
+// session with no mail after an old message has caught up all the same, and hears of what it lost alone. Where its mail
+// expired before its relay ran, nothing shows what else left the stream until then: it hears of that once, after its loss.
+func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		reads bool
+		name                      string
+		relayed, read, asksBefore bool
+		want                      int
 	}{
-		{"after a last message that it read", true},
-		{"after a last message that expired unread", false},
+		{"after a last message that it read", true, true, false, 0},
+		{"after a last message that it was handed and did not read", true, false, false, 1},
+		{"after such a message whose loss its registration finds", true, false, true, 1},
+		{"after a last message that expired before its relay ran", false, false, false, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			shifted, passed := newShiftedExpiryRig(t)
-			rig := &agingRig{expiryRig: shifted, passed: passed}
-			hourPasses := func() {
-				t.Helper()
-				rig.hourPasses(t)
-				rig.pass(t, time.Until(passed.now()))
-			}
+			rig := &agingRig{expiryRig: newExpiryRig(t)}
+			rig.deps.consumers.consumers.SetPullHeartbeat(300 * time.Millisecond)
+			relayed := false
 			var heard []string
-			began := passed.now()
+			began := rig.now()
 			back := expiryReturn{confirms: true}
-			hoursPass := func(hours int) (told int) {
+			var standIn *sessionStandIn
+			hoursPass := func(hours int) {
 				t.Helper()
 				for range hours {
-					hourPasses()
+					rig.hourPasses(t)
+					if relayed {
+						rig.awaitLook(t)
+					}
+					if !row.asksBefore {
+						rig.pass(t, 0)
+					}
 					answer := rig.comeBack(t, back)
-					back.confirmed = answer.key
-					if answer.gap {
-						told++
-						heard = append(heard, fmt.Sprintf("%s old: %+v", passed.now().Sub(began).Round(time.Hour), rig.reported(t, rig.sessionID, *answer.key)))
+					relayed = standIn != nil
+					if back.confirmed = answer.key; answer.gap {
+						heard = append(heard, fmt.Sprintf("%s old: %+v", rig.now().Sub(began).Round(time.Hour), rig.reported(t, rig.sessionID, *answer.key)))
+					}
+					if row.asksBefore {
+						rig.pass(t, 0)
 					}
 				}
-				return told
+			}
+			stopsPass := func() {
+				t.Helper()
+				for range 3 {
+					rig.leave(t)
+					relayed = false
+					hoursPass(12)
+				}
 			}
 
 			last := rig.keep(t, rig.inbox())
 			for range int(walkedAge / time.Hour) {
-				hourPasses()
+				rig.hourPasses(t)
+				rig.pass(t, 0)
 			}
 			rig.requireOwed(t, "before the session reads it", last)
-			told := 0
-			if !row.reads {
-				told = hoursPass(int((agedMailLife - walkedAge) / time.Hour))
+			if !row.relayed {
+				hoursPass(int((agedMailLife - walkedAge) / time.Hour))
 			}
-			standIn := rig.attach(t, answerDone)
-			if row.reads {
+			var reads atomic.Bool
+			reads.Store(row.read)
+			standIn = rig.attach(t, func(frame relayedFrame) []string {
+				if reads.Load() {
+					return answerDone(frame)
+				}
+				return answerReceived(frame)
+			})
+			switch {
+			case row.read:
 				rig.finish(t, standIn)
 				back.resume = &last
+			case row.relayed:
+				standIn.receive(t, 1)
 			}
-			if told += hoursPass(48); told > 1 || !row.reads && told == 0 {
-				t.Fatalf("in two quiet days after its last message the session is told %d times, want its loss once, and at most one notice where it lost nothing", told)
-			}
-			for stop := 1; stop <= 3; stop++ {
-				rig.leave(t)
-				if again := hoursPass(12); again > 1 {
-					t.Fatalf("in the 12 hours after stop %d the session is told %d times, want once at most; it has heard, by the age of its last message then,\n%s", stop, again, strings.Join(heard, "\n"))
-				}
-			}
-			before := len(heard)
+			rig.awaitStartJudged(t)
+			relayed = true
+			hoursPass(48)
+			reads.Store(true)
+			stopsPass()
 			last = rig.keep(t, rig.inbox())
 			if got := rig.finish(t, standIn); got != last {
 				t.Fatalf("UNKNOWN: the session answers the message at %d, want the new one at %d", got, last)
 			}
 			back.resume = &last
 			hoursPass(12)
-			for range 3 {
-				rig.leave(t)
-				hoursPass(12)
-			}
-			t.Logf("the session has heard, by the age of its last old message then,\n%s", strings.Join(heard, "\n"))
-			if len(heard) != before {
-				t.Fatalf("after it has answered a new message the session is told %d times, want never; its record: %s", len(heard)-before, mustJSON(t, rig.readExpiry(t, rig.sessionID)))
+			stopsPass()
+			if len(heard) != row.want {
+				t.Fatalf("the session is told %d times, want %d; it has heard, by the age of its first message then,\n%s\nits record: %s",
+					len(heard), row.want, strings.Join(heard, "\n"), mustJSON(t, rig.readExpiry(t, rig.sessionID)))
 			}
 		})
 	}
+}
+
+// awaitLook waits for a heartbeat that names the stream's last message.
+func (r *expiryRig) awaitLook(t *testing.T) {
+	t.Helper()
+	info, err := r.harness.client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream's last message: %v", err)
+	}
+	streamID := r.streamID(t)
+	testwait.Eventually(t, "a heartbeat of the session's pull to name the stream's last message", func() bool {
+		return r.relays.expiryLook(r.sessionID, streamID).Stream >= info.State.LastSeq
+	})
 }
