@@ -59,6 +59,7 @@ import {
   TranscriptRows,
   type UncountedRows,
 } from "./agent-stream-history";
+import { toolCallTitle } from "./agent-stream-tool-title";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
@@ -414,11 +415,13 @@ function conversationParts(content: unknown): AgentStreamPart[] {
     } else if (part.type === "thinking" && typeof part.thinking === "string") {
       parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
     } else if (part.type === "toolCall" && typeof part.id === "string") {
+      const title = toolCallTitle(part.arguments);
       parts.push({
         argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
         toolCallId: part.id,
         toolName: typeof part.name === "string" ? part.name : "tool",
         type: "tool-call",
+        ...(title === undefined ? {} : { title }),
       });
     } else if (typeof part.type === "string") {
       parts.push({ text: blockPlaceholder(part.type), type: "text" });

@@ -29,7 +29,7 @@ The project and its issues are made through Dispatch's routes, and the daemon's 
 Each case registers the fixture it needs: the project key its fixtures name, if any, the repository Dispatch files its issues in, and, for a case that starts the tester pane, the issue and pull request whose tester runs there.
 The project's default repository is the first selected case's.
 Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
-A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, Dispatch's `check_states`, and what the daemon holds; its case document names what else it reads.
+A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…` and Dispatch's `check_states`; its case document names what else it reads.
 
 Dispatch runs with `DISPATCH_TEST_HOOKS=1` and three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI-results repair and its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), where a deployment runs it every five minutes; and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two.
 A selected case's stack parts add settings of their own; no setting touches the settler or the intakes.
