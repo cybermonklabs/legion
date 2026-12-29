@@ -10,14 +10,16 @@ body: |-
   deadline; the CI intake ends the claim of the answer's own generation, and a read whose answer is
   lost, denied, rate-limited or a server error is read again once the lease ends. A stored covering
   answer extends the claim to a day, so an answer no intake applies costs at most one reread of its
-  key a day (`envoy_dispatch_ci_repair_rereads_total{reason}`). A 404, 410, 422 or too-large answer,
+  key a day for each stored answer (`envoy_dispatch_ci_repair_rereads_total{reason}`). A 404, 410,
+  422 or too-large answer, an answer the hub stores without its body included,
   or 3 answers that do not show the receipt's status version, end reads of that version
   (`ci_receipt_ends`); the receipt stays uncovered evidence. A claim hides no receipt from the loss
   scan. No pass stores a finished loss range: each pass reads whether a range is finished, inspects
   at most 8 ranges least recently inspected first and moves each to the back, keeps a range whose
   receipt window is complete in discovery, and writes its cursors only from the position it read.
   The prune deletes a receipt only while that row is covered, and marks a receipt whose own delivery
-  applied (`covered_seq`). Each Dispatch process registers that it repairs by key
+  applied (`covered_seq`). A change of a row's status version drops that mark in the database, so a
+  write by the release before drops it too. Each Dispatch process registers that it repairs by key
   (`server_process_ci_receipt_repair`); while a live process of the release before serves, the
   coverage reads that release's rule and this release's repair pass does nothing, and after it no
   mark of that release covers anything. The read role reads the new tables, column and view.

@@ -41,8 +41,8 @@ body: |-
   marker, which dropped its status's id, and no status older than the stored one clears a marker.
   A delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
-  listener of the release before could not. An answer applied before the row named a version proved
-  nothing about it, so learning the version opens the debt again, to the loss scan as well, while the coverage an applied
+  listener of the release before could not. Learning or changing the version opens the debt again,
+  to the loss scan as well, unless a stored proof shows that version or a newer one, while the coverage an applied
   copy gives stays. A merge-window view this release writes carries
   `lane_gap_rule`, and the validator refuses a view without it while the head holds a status known
   before the live gap end, so a pass an earlier release wrote from a pre-gap status is never

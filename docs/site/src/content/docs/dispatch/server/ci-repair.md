@@ -51,17 +51,18 @@ A status answer read through GraphQL names no id, so it covers no receipt of its
 A read runs under a claim of its key (`ci_receipt_repairs`), with a generation and a lease of 30 minutes, and the request's deadline is the claim's end, so a read paused past its lease sends nothing.
 The CI intake ends the claim of the read's own generation when it applies the answer; an answer of an older generation still adds its proof and leaves a newer claim alone.
 A read whose answer is lost is read again once the lease ends.
-Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
+Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day for each stored answer, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
+A process that stops between the broker's acknowledgement and the claim's extension leaves the 30-minute lease, so its key is read once more after that lease (`reason="lease"`).
 A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
 A read the pass's request budget refuses before it is sent releases its claim and counts as no read.
 A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
-A 404, 410 or 422 answer, or a body too large for the hub, ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
+A 404, 410 or 422 answer, or a body too large for the GitHub client or for the hub (which then stores the answer with no body), ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
 An answer that shows neither the receipt's object nor its status version counts one read of that version, and after 3 such reads reads of the version end the same way.
 A proof added later starts the count again for the versions it proves.
 A GraphQL read after the status list that the pass's request budget refuses is never sent and counts as none of the three.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
-Learning a row's status version drops the mark the loss scan wrote on it (`covered_seq`), so the row is owed and in the loss scan again; the coverage an applied copy gives is not a debt and stays.
+Learning or changing a row's status version drops the mark the loss scan wrote on it (`covered_seq`), in the database, so a write by the release before drops it too, and the row is owed and in the loss scan again; the coverage an applied copy gives is not a debt and stays.
 Each Dispatch process of this release records that it repairs receipts by key (`server_process_ci_receipt_repair`).
 While a live process of the release before serves, the receipt coverage reads that release's rule (`answered_through`) and the repair pass of this release does nothing.
 Once none is left, the coverage reads only the proofs, the marks and the facts, and a mark the release before wrote covers nothing.
@@ -117,7 +118,7 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 - A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
   The durable cursor records that outcome before Dispatch emits the alarm.
 
-- `dispatch ci loss recovery: scan`: the proven range, the receipt rows scanned and processed in the pass, the claims taken (`claims_taken`), the covered rows marked (`marked`), and whether the range is finished.
+- `dispatch ci loss recovery: scan`: the proven range, the receipt rows scanned and processed in the pass, the reads started (`reads_started`), the covered rows marked (`marked`), and whether the range is finished.
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
@@ -127,7 +128,7 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 
 - `envoy_dispatch_ci_repair_rereads_total{reason}`: reads of a key whose earlier claim lapsed.
   Reason `lease` counts a read whose earlier answer was lost; reason `stored_answer` counts one whose earlier answer the broker stored and no intake applied within a day.
-  This is the bound on an answer the intake never applies: at most one reread of a key a day.
+  This is the bound on an answer the intake never applies: at most one reread of a key a day for each stored answer.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
