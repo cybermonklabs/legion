@@ -22,7 +22,7 @@ import (
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
+	feedTopic  = "notifications.role.TT.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )

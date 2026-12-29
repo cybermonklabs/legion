@@ -8,11 +8,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,7 +64,7 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 	moveTheRouting(t, database, w)
 
 	deps := withHeldRoles(Deps{Store: database})
-	pending, _, _, err := readBatch(ctx, deps)
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
@@ -145,7 +149,7 @@ func listedRowsOf(eventType string) []storetest.RecipientRow {
 
 func recipientSubject(row storetest.RecipientRow) string {
 	if row.Kind == "role" {
-		return contracts.RoleTopicPrefix + row.Addressee
+		return roleTopicOf(row.Addressee)
 	}
 	return contracts.LegacyAgentSubject(row.Addressee)
 }
@@ -403,9 +407,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString()}}).ID
 	}
-	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
-	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
-	atCap := randRole(2696 - len(contracts.RoleTopicPrefix))
+	atCap := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleSubject(contracts.NoProject, "")))
 	routeIssue("T-2", 2, atCap)
 	routed := personsComment("T-2")
 	overCap := randRole(len(atCap) + 1)
@@ -471,7 +473,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	if row.publishedAt == nil {
 		t.Fatalf("the batch did not publish the edit %d on the issue of the role of %d bytes", edit, len(overCap))
 	}
-	if !slices.Contains(row.destinations, contracts.RoleTopicPrefix+overCap) {
+	if !slices.Contains(row.destinations, roleTopicOf(overCap)) {
 		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
 	}
 	if rows := rowsInBrief(t, database, edit); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
@@ -491,8 +493,8 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	const next, claimant = "session-next-holder", "session-claimant"
-	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
-	roleSubject, claimantSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(claimant)
+	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleSubject(contracts.NoProject, "")) + 1)
+	roleSubject, claimantSubject := roleTopicOf(role), contracts.LegacyAgentSubject(claimant)
 	comment := uuid.NewString()
 	seedMentionDelivery(t, database, comment, next, "sent")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
@@ -552,8 +554,8 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	const movedTo = "session-the-route-moved-to"
-	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
-	roleSubject := contracts.RoleTopicPrefix + role
+	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleSubject(contracts.NoProject, "")) + 1)
+	roleSubject := roleTopicOf(role)
 	owners := []string{
 		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
@@ -605,6 +607,146 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	slices.Sort(rows)
 	if want := []string{roleRow, fmt.Sprintf("session route of %d bytes", len(movedTo))}; !slices.Equal(rows, want) {
 		t.Errorf("after the next holder's batch the message has the rows %v, want %v", rows, want)
+	}
+}
+
+func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T) {
+	t.Parallel()
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marked=%t", marked), func(t *testing.T) {
+			t.Parallel()
+			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+			scene.routeToReader(t)
+			written := make([]model.Event, 5)
+			comments := make([]string, len(written))
+			ids := make([]int64, len(written))
+			for index := range written {
+				comments[index] = uuid.NewString()
+				written[index] = insertUnmarkedEvent(t, scene.database, model.Event{
+					IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: map[string]any{"id": comments[index], "body": "copied"},
+				})
+				ids[index] = written[index].ID
+				if marked {
+					storetest.MarkWithRows(t, scene.database, written[index].ID, model.PersonWordsEventTypesSQL,
+						[]storetest.RecipientRow{{Kind: "session", Addressee: laneReader, Reason: "route", Place: 1}})
+				}
+			}
+			snapshot := func() string {
+				t.Helper()
+				var rows string
+				if err := scene.database.Pool.QueryRow(t.Context(), `
+					select coalesce(jsonb_agg(to_jsonb(r) order by event_id, place), '[]'::jsonb)::text
+					from event_recipients r where event_id = any($1::bigint[]) and at_commit
+				`, ids).Scan(&rows); err != nil {
+					t.Fatalf("read the committed recipient snapshot: %v", err)
+				}
+				return rows
+			}
+			before := snapshot()
+			last := scene.proxy.Withhold(laneReaderSubject(), laneEventKey(written[4]))
+			defer last.Drop()
+			run := scene.scanToTheCopies(t, laneReads(), written, func() {})
+			testwait.Receive(t, "the session batch's commit held at the proxy", last.Held())
+			pings := scene.proxy.Withhold("", "")
+			defer pings.Drop()
+			lapseHold(t, scene.database, scene.outbox.instance)
+			last.Release()
+			pings.Release()
+			testwait.Receive(t, "the pass whose take expired", run.done)
+			calls, _ := scene.publisher.snapshot()
+			if !run.end.fenced || len(calls) != 2 || len(calls[1].items) != 4 || calls[1].outcome.Stored != 4 {
+				t.Fatalf("the pass ended %+v with batches %+v, want it fenced after four covered session copies", run.end, calls)
+			}
+			for _, item := range calls[1].items {
+				if item.Topic != laneReaderSubject() {
+					t.Fatalf("the session batch contains %s, want %s", item.Topic, laneReaderSubject())
+				}
+			}
+			rows := storetest.ReadRecipientRows(t, scene.database, ids)
+			for index, event := range written {
+				want := []storetest.RecipientRow{}
+				if marked {
+					want = append(want, storetest.RecipientRow{
+						Kind: "session", Addressee: laneReader, Reason: "route", Place: 1, PersonWords: true, AtCommit: true,
+					})
+				} else if index == 0 {
+					want = append(want, storetest.RecipientRow{
+						Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+					})
+				}
+				if !slices.Equal(rows[event.ID], want) {
+					t.Errorf("event %d after take loss has recipient rows %+v, want %+v", event.ID, rows[event.ID], want)
+				}
+				row := readEventRow(t, scene.database, event.ID)
+				wantDestinations := []string{}
+				if index == 0 {
+					wantDestinations = append(wantDestinations, laneReaderSubject())
+				}
+				if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil || !slices.Equal(row.destinations, wantDestinations) {
+					t.Errorf("event %d after take loss is %+v, want it unpublished and unscheduled with destinations %v", event.ID, row, wantDestinations)
+				}
+				deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
+				if want := map[bool]int{true: 1, false: 0}[index == 0]; len(deliveries) != want {
+					t.Errorf("event %d after take loss has deliveries %+v, want %d", event.ID, deliveries, want)
+				}
+			}
+			if got := snapshot(); got != before {
+				t.Fatalf("take loss changed the committed recipient snapshot from %s to %s", before, got)
+			}
+
+			next := New(scene.outbox.deps)
+			hold := takeHold(t, next)
+			if end := next.readPriorSends(t.Context()); end != "" {
+				t.Fatalf("read the events before the next take: %q", end)
+			}
+			since := scene.mark()
+			if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
+				t.Fatalf("the next holder's scan ended %+v", end)
+			}
+			calls, singles := scene.publisher.snapshot()
+			if len(calls) != since.calls {
+				t.Fatalf("the next holder made %d fast batches, want none", len(calls)-since.calls)
+			}
+			rows = storetest.ReadRecipientRows(t, scene.database, ids)
+			for index, event := range written {
+				want := storetest.RecipientRow{
+					Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+				}
+				if marked {
+					want.Place, want.AtCommit = 1, true
+				}
+				if !slices.Equal(rows[event.ID], []storetest.RecipientRow{want}) {
+					t.Errorf("recovered event %d has recipient rows %+v, want %+v", event.ID, rows[event.ID], want)
+				}
+				destinations := append(laneSubjectsOf("comment.created"), laneReaderSubject())
+				row := readEventRow(t, scene.database, event.ID)
+				if row.publishedAt == nil || row.attempts != 0 || len(row.destinations) != len(destinations) {
+					t.Errorf("recovered event %d is %+v, want it published once to %v", event.ID, row, destinations)
+				}
+				for _, subject := range destinations {
+					if !slices.Contains(row.destinations, subject) {
+						t.Errorf("recovered event %d has no recorded destination %s", event.ID, subject)
+					}
+					if index == 0 && subject == laneReaderSubject() {
+						continue
+					}
+					if !slices.ContainsFunc(singles[since.singles:], func(item contracts.Envelope) bool {
+						return item.SourceEventID == fmt.Sprint(event.ID) && item.Topic == subject
+					}) {
+						t.Errorf("the next holder did not send event %d alone to %s", event.ID, subject)
+					}
+				}
+				deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
+				if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindSession || deliveries[0].ToID != laneReader || deliveries[0].SourceEvent != event.ID {
+					t.Errorf("recovered event %d has deliveries %+v, want one to %s", event.ID, deliveries, laneReader)
+				}
+			}
+			if got := snapshot(); got != before {
+				t.Fatalf("recovery changed the committed recipient snapshot from %s to %s", before, got)
+			}
+			scene.assertStoredOn(t, written, append(laneSubjectsOf("comment.created"), laneReaderSubject())...)
+		})
 	}
 }
 
@@ -745,7 +887,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 					commit()
 				}
 			}}
-			deps := Deps{Store: database, Publisher: former, Broker: events.NewBroker()}
+			deps := Deps{Store: database, Publisher: former, Broker: events.NewBroker(), prior: &priorSends{unmarked: map[int64]struct{}{}}}
 			holder := holding(t, deps).instance
 			scanned := make(chan error, 1)
 			go func() {
@@ -775,6 +917,9 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			}
 			if !open || !slices.Contains(published, contracts.LegacyAgentSubject(reached)) {
 				t.Fatalf("after the late record the event is open=%t with the destinations %v, want it open with %s among them", open, published, reached)
+			}
+			if !deps.prior.mayInclude(event.ID) {
+				t.Error("the open event counts as recorded, so a fast batch could send again what it already sent")
 			}
 
 			next := &countingPublisher{}
