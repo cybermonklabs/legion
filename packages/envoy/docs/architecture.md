@@ -532,7 +532,7 @@ holder (`writeGrantGuardRefusal`, `store.ErrRoleClaimRevisionMismatch`, `store.E
 agent subject carries the envelope's `holder_epoch` from the claim its resolution read
 (`envelopeHolderEpoch`, which leaves an epoch past the `int64` range off rather than wrap it): the
 role lane's forward (`roleForward.forwarded`, `cmd/listener/role_lane.go`), the publish route's
-(`roleSend.forwarded` and `sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
+(`roleSend.forwardedTo` and `sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
 (`resolveRoleForward`, `cmd/listener/delivery.go`), the kept lane walk's
 (`cmd/listener/role_keep.go`), and a role-marked send to the target that holds the role
 (`sendHandler` and `resolveMarkedKeepSend`, `cmd/listener/send_role.go`). The relay's notice in

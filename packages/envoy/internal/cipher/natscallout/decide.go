@@ -151,6 +151,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID))
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+	case config.NATSRoleService:
+		return natsgrant.RoleService()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -184,8 +186,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
-	case config.NATSRoleService:
-		return natsgrant.RoleService()
 	case config.NATSRoleStorage:
 		return natsgrant.RoleStorage()
 	case config.NATSAuditRead:
