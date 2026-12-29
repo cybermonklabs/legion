@@ -390,8 +390,12 @@ export function routeIsConversationTree(pathname: string, search = ""): boolean 
   return kind !== undefined && TREE_MODE_KINDS.has(kind) && conversationIsTree(search);
 }
 
-export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (unknownToShell(pathname) || routeIsConversationTree(pathname, search)) return false;
+export function routeHasMargin(
+  pathname: string,
+  search = "",
+  conversationTree = routeIsConversationTree(pathname, search)
+): boolean {
+  if (unknownToShell(pathname) || conversationTree) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

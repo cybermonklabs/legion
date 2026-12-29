@@ -155,6 +155,7 @@ export function SplitButton({
       <button
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
+        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
         className={`${SIZES[size].action} rounded-l-[7px] font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
@@ -189,6 +190,7 @@ export function SplitButton({
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
+        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
         className={`${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`}
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}

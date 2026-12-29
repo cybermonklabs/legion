@@ -47,6 +47,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { useConversationTreeHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -667,7 +668,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const hasMargin = routeHasMargin(location.pathname, location.search);
+  const treeHere = useConversationTreeHere(location.pathname, location.search);
+  const hasMargin = routeHasMargin(location.pathname, location.search, treeHere);
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);

@@ -189,7 +189,7 @@ test("opening the answer moves no row of the window unless the field would be ou
       for (const each of cases) {
         const question = rowOf(page, each.id);
         const above = rowOf(page, each.above);
-        await expect(question.locator("[data-tree-options] li")).toHaveCount(2);
+        await expect(question.locator("label:has(> [data-ask-option])")).toHaveCount(2);
         await question.evaluate((element) => element.scrollIntoView({ block: "center" }));
         if (each.id === `ask/${middle}`) {
           const room = await question.evaluate((element) => {
@@ -215,9 +215,12 @@ test("opening the answer moves no row of the window unless the field would be ou
             `${size.width} px: the page cannot scroll down from the middle question`
           ).toBeLessThan(room.max);
         }
-        const option = question.locator("[data-tree-options] li").filter({ hasText: each.pick });
+        const option = question
+          .locator("label:has(> [data-ask-option])")
+          .filter({ hasText: each.pick });
         const before = await windowTops(option, above);
         await option.click();
+        await page.keyboard.press("Enter");
         const field = question.locator("[data-ask-answer]");
         await expect(field).toBeFocused();
         await page.waitForTimeout(300);

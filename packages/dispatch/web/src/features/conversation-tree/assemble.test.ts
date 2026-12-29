@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   answerRowId,
+  askedBy,
   assembleTree,
   checksServingOnly,
   hereOf,
@@ -181,12 +182,12 @@ test("a rejected or withdrawn row stands in its place with what is under it, and
     isRemoved("gone"),
     isRemoved("proposed"),
   ]).toEqual([true, true, true, false]);
-  const map = treeMap(tree, true);
+  const map = treeMap(tree, true, READER.id);
   expect(map.find((entry) => entry.id === ANSWER)?.requirements).toBe(1);
   expect(map.find((entry) => entry.id === POST)?.requirements).toBe(0);
   const r3 = tree.rows.get(R3);
   if (r3 === undefined) throw new Error("the tree holds no withdrawn row");
-  expect(waitsOnReader(r3, true)).toBe(false);
+  expect(waitsOnReader(r3, true, READER.id)).toBe(false);
 });
 
 test("rejecting a requirement takes the checks that serve only it, and leaves a check that also serves another live requirement", () => {
@@ -202,7 +203,7 @@ test("rejecting a requirement takes the checks that serve only it, and leaves a 
 
 test("the map lists each root, the rows that hold requirements, and marks what waits: an open question for any reader, a proposal only for a reader who may settle", () => {
   const tree = assembleTree(sampleNodes());
-  const settling = treeMap(tree, true);
+  const settling = treeMap(tree, true, READER.id);
   expect(settling.map((entry) => [entry.id, entry.sub, entry.requirements, entry.waiting])).toEqual(
     [
       [Q1, false, 2, true],
@@ -213,7 +214,7 @@ test("the map lists each root, the rows that hold requirements, and marks what w
     ]
   );
   expect(
-    treeMap(tree, false)
+    treeMap(tree, false, READER.id)
       .filter((entry) => entry.waiting)
       .map((entry) => entry.id)
   ).toEqual([rowIdOf("ask", IDS.q2)]);
@@ -225,7 +226,7 @@ test("the map marks a row as waiting while a proposal anywhere under it waits, a
   });
   const tree = assembleTree(nodes);
   expect(tree.rows.get(C1)).toMatchObject({ parent: R1, state: "proposed" });
-  const answer = treeMap(tree, true).find((entry) => entry.id === ANSWER);
+  const answer = treeMap(tree, true, READER.id).find((entry) => entry.id === ANSWER);
   expect(answer).toMatchObject({ requirements: 1, waiting: true });
 });
 
@@ -234,11 +235,11 @@ test("the map marks a branch whose only waiting row is an open question under it
   for (const id of [IDS.r1, IDS.r2, IDS.r3, IDS.c1, IDS.c2]) {
     nodes = withState(nodes, id, { state: "settled" });
   }
-  const settled = treeMap(assembleTree(nodes), true);
+  const settled = treeMap(assembleTree(nodes), true, READER.id);
   expect(settled.find((entry) => entry.id === ANSWER)?.waiting).toBe(false);
   const under = nodes.find((node) => node.id === IDS.r1)?.parent;
   if (under == null) throw new Error("the sample's requirement stands under nothing");
-  const map = treeMap(assembleTree(withState(nodes, IDS.q2, { parent: under })), true);
+  const map = treeMap(assembleTree(withState(nodes, IDS.q2, { parent: under })), true, READER.id);
   expect(map.find((entry) => entry.id === Q1)?.waiting).toBe(true);
   expect(map.find((entry) => entry.id === ANSWER)?.waiting).toBe(true);
 });
@@ -340,8 +341,8 @@ test("a question closed with no answer, or a deleted post, no longer waits on th
     if (row === undefined) throw new Error("the tree holds no question");
     return row;
   };
-  expect(waitsOnReader(rowOf(open), true)).toBe(true);
-  expect(waitsOnReader(rowOf(closed), true)).toBe(false);
+  expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
+  expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
   expect(isRemoved("deleted")).toBe(true);
 });
 
@@ -359,4 +360,52 @@ test("a node the read drops while a written row stands under it or after it stay
   const rejected = withState(previous, IDS.r2, { state: "rejected" });
   const again = keepStanding(read, rejected, new Set([R2]));
   expect(assembleTree(again).rows.get(R2)?.state).toBe("rejected");
+});
+
+test("a question the reader asked never waits on the reader and is not where she is; to another reader it waits", () => {
+  const elsewhere = treeNode({
+    id: "a-elsewhere",
+    kind: "ask",
+    made_at: "2026-12-19T10:00:00Z",
+    text: "Which name does the store take?",
+  });
+  const post = treeNode({
+    id: "c-own-post",
+    kind: "comment",
+    text: "A store that keeps its order.",
+  });
+  const own = treeNode(
+    {
+      author: [READER],
+      id: "a-own",
+      kind: "ask",
+      made_at: "2026-12-20T11:00:00Z",
+      text: "Does the order hold after a restart?",
+    },
+    post
+  );
+  const tree = assembleTree([elsewhere, post, own]);
+  const row = tree.rows.get(rowIdOf("ask", "a-own"));
+  if (row === undefined) throw new Error("the tree holds no question");
+  const other = rowIdOf("ask", "a-elsewhere");
+  expect(askedBy(row, READER.id)).toBe(true);
+  expect(waitsOnReader(row, true, READER.id)).toBe(false);
+  expect(waitsOnReader(row, true, "someone-else")).toBe(true);
+  expect(hereOf(tree, READER.id, true)).toBe(other);
+  const waiting = (reader: string) =>
+    treeMap(tree, true, reader)
+      .filter((entry) => entry.waiting)
+      .map((entry) => entry.id);
+  expect(waiting(READER.id)).toEqual([other]);
+  expect(waiting("someone-else")).toEqual([other, rowIdOf("comment", "c-own-post"), row.id]);
+});
+
+test("the map lists a question nested under a post, with no requirement under it, and marks it while it waits", () => {
+  const post = treeNode({ id: "c-top", kind: "comment", text: "A first thought." });
+  const nested = treeNode({ id: "a-nested", kind: "ask", text: "Which store first?" }, post);
+  const map = treeMap(assembleTree([post, nested]), true, READER.id);
+  expect(map.map((entry) => [entry.id, entry.sub, entry.waiting])).toEqual([
+    [rowIdOf("comment", "c-top"), false, true],
+    [rowIdOf("ask", "a-nested"), true, true],
+  ]);
 });

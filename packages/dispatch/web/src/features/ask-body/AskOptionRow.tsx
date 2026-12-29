@@ -181,6 +181,7 @@ export function AskChoiceRow({
     >
       <input
         {...heldChoice(held, onChange)}
+        // biome-ignore lint/plugin/literal-style: main's mt-0.5 centres the card's 16 px mark on its first line; the quiet 12 px mark takes mt-1
         className={quiet ? "mt-1 size-3 shrink-0" : "mt-0.5 size-4 shrink-0"}
         checked={checked}
         data-ask-option={other ? undefined : ""}

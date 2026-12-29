@@ -1,4 +1,4 @@
-import type { Actor, IssueAskRow } from "../../api/types";
+import type { Actor, AskRead, IssueAskRow } from "../../api/types";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";
@@ -257,4 +257,21 @@ export function sampleAsks(nodes: readonly ConversationNode[] = sampleNodes()): 
   return nodes.flatMap((node) =>
     node.kind === "ask" ? [askRowOf(node, ASK_OPTIONS[node.id])] : []
   );
+}
+
+export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | undefined {
+  const ask = asks.find((row) => row.id === id);
+  if (ask === undefined) return undefined;
+  return {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
 }

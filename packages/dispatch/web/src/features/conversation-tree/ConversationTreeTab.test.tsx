@@ -16,7 +16,7 @@ import type {
   NodeOperationResult,
   NodeOperationsAnswer,
 } from "./conversation-wire";
-import { AGENT, IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
+import { AGENT, askReadOf, IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -102,10 +102,15 @@ async function withTree(
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () =>
-      Response.json(given.asks ?? sampleAsks(given.page.nodes))
-    )
+    http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const read = askReadOf(asks(), String(params.id));
+      return read === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json(read);
+    })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
@@ -233,14 +238,14 @@ test("a question closed with no answer draws closed: Declined by who and when in
   });
   await withTree(given, async ({ row, user }) => {
     await waitFor(() =>
-      expect(row(`ask/${IDS.q1}`).querySelector("[data-tree-options]")).not.toBeNull()
+      expect(row(`ask/${IDS.q1}`).querySelector("[data-ask-option-label]")).not.toBeNull()
     );
     const q2 = row(`ask/${IDS.q2}`);
     expect(q2.querySelector("[data-tree-closed]")?.textContent).toMatch(
       new RegExp(`^${TREE_WORDS.closed.declined} ${TREE_WORDS.by} ${READER.id} · `)
     );
     expect(q2.querySelector("[data-tree-reason]")?.textContent).toBe(reason);
-    expect(q2.querySelector("[data-tree-options]")).toBeNull();
+    expect(q2.querySelector("[data-ask-option-label]")).toBeNull();
     expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
     await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
     await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
@@ -337,44 +342,52 @@ test("an undo refused as NODE_CHANGED says it was not undone", async () => {
   });
 });
 
-test("keys alone choose an option: Shift+Tab from the answer field reaches the first option, and the arrows move between the options without leaving the question", async () => {
+test("keys alone answer a question as in the Inbox: a digit picks that option and focuses it, the arrows move the choice, Enter puts the caret in the answer field, and Ctrl+Enter sends", async () => {
   const given = server();
   const three = ["The first way", "The second way", "The third way"];
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
     ask.id === IDS.q2 ? { ...ask, options: three.map((label) => ({ label })) } : ask
   );
-  await withTree(given, async ({ row, user }) => {
-    const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() => expect(q2.querySelectorAll("[data-tree-options] li")).toHaveLength(3));
-    await user.click(
-      within(q2).getByText(given.page.nodes.find((n) => n.id === IDS.q2)?.text ?? "")
-    );
-    await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
-    await user.keyboard("{Enter}");
-    const field = await waitFor(() => {
-      const found = q2.querySelector<HTMLElement>("[data-ask-answer]");
-      if (found === null) throw new Error("Enter opened no answer field");
-      return found;
+  const answers: unknown[][] = [];
+  const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
+    answers.push(call);
+    const ask = given.asks?.find((each) => each.id === IDS.q2);
+    return { ...ask, state: "answered" };
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      const radio = (name: string) => within(q2).getByRole("radio", { name });
+      await waitFor(() =>
+        expect(within(q2).queryAllByRole("radio", { name: three[2] })).toHaveLength(1)
+      );
+      await user.click(
+        within(q2).getByText(given.page.nodes.find((n) => n.id === IDS.q2)?.text ?? "")
+      );
+      await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("2");
+      await waitFor(() => expect(document.activeElement).toBe(radio("The second way")));
+      expect((radio("The second way") as HTMLInputElement).checked).toBe(true);
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(radio("The third way"));
+      expect((radio("The third way") as HTMLInputElement).checked).toBe(true);
+      await user.keyboard("{ArrowUp}");
+      expect(document.activeElement).toBe(radio("The second way"));
+      expect(q2.getAttribute("aria-selected")).toBe("true");
+      await user.keyboard("{Enter}");
+      const field = q2.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(answers).toHaveLength(0);
+      await user.keyboard("Because it reads well.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(answers).toHaveLength(1));
+      expect(answers[0]?.[0]).toBe(IDS.q2);
+      expect(answers[0]?.[1]).toMatchObject({ selected: ["The second way"] });
+      expect(JSON.stringify(answers[0]?.[1])).toContain("Because it reads well.");
     });
-    await waitFor(() => expect(document.activeElement).toBe(field));
-    const radio = (name: string) => within(q2).getByRole("radio", { name });
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-    expect(document.activeElement).toBe(radio("The first way"));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(radio("The second way"));
-    expect(radio("The second way").getAttribute("aria-checked")).toBe("true");
-    await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(document.activeElement).toBe(radio("The first way"));
-    expect(radio("The first way").getAttribute("aria-checked")).toBe("true");
-    await user.keyboard("{ArrowUp}");
-    expect(document.activeElement).toBe(radio("The third way"));
-    await user.keyboard("{ArrowDown}");
-    expect(radio("The first way").getAttribute("aria-checked")).toBe("true");
-    expect(q2.getAttribute("aria-selected")).toBe("true");
-    expect(
-      [...q2.querySelectorAll("[role=radio]")].map((each) => each.getAttribute("tabindex"))
-    ).toEqual(["0", "-1", "-1"]);
-  });
+  } finally {
+    answer.mockRestore();
+  }
 });
 
 test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {

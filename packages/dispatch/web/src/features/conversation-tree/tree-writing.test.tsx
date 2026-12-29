@@ -10,7 +10,15 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
-import { conversationPage, IDS, KEY, READER, sampleAsks, sampleNodes } from "./tree-fixtures";
+import {
+  askReadOf,
+  conversationPage,
+  IDS,
+  KEY,
+  READER,
+  sampleAsks,
+  sampleNodes,
+} from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -77,7 +85,13 @@ async function withTree(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(store.nodes)))
+    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(store.nodes))),
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const read = askReadOf(sampleAsks(store.nodes), String(params.id));
+      return read === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json(read);
+    })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {

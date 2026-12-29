@@ -7,13 +7,12 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { assembleTree, rowIdOf } from "./assemble";
+import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import { type RowHands, TreeRowItem } from "./TreeRow";
-import { AGENT, answered, IDS, sampleAsks, treeNode } from "./tree-fixtures";
+import { AGENT, answered, askReadOf, IDS, sampleAsks, treeNode } from "./tree-fixtures";
 
 const HANDS: RowHands = {
   act: () => undefined,
-  answer: () => undefined,
   draft: () => undefined,
   leave: () => undefined,
   stopAnswer: () => undefined,
@@ -38,10 +37,11 @@ function drawn(
           editing={false}
           folded={false}
           hands={HANDS}
+          asked={false}
           here={false}
           issueKey="CORE-1"
           maySettle={false}
-          mayWrite={false}
+          mayWrite={answering}
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
@@ -64,6 +64,47 @@ function drawn(
     expect(text).not.toBe("");
     return text;
   }).finally(() => view.unmount());
+}
+
+function kindWords(nodes: ReturnType<typeof treeNode>[], id: string): readonly [string, number] {
+  const row = assembleTree(nodes).rows.get(id);
+  if (row === undefined) throw new Error(`the tree holds no row ${id}`);
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NoTooltips>
+        <TreeRowItem
+          answering={false}
+          asked={false}
+          draft=""
+          editing={false}
+          folded={false}
+          hands={HANDS}
+          here={false}
+          issueKey="CORE-1"
+          maySettle={false}
+          mayWrite={false}
+          near={NO_NEAR_CARDS}
+          note={undefined}
+          parentNode={null}
+          pending={false}
+          position={1}
+          row={row}
+          selected={false}
+          serves={[]}
+          siblings={1}
+          tabStop
+        />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    return [
+      view.container.querySelector("[data-tree-margin]")?.textContent ?? "",
+      view.container.querySelectorAll("[data-tree-narrow-kind]").length,
+    ];
+  } finally {
+    view.unmount();
+  }
 }
 
 function byLine(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Promise<string> {
@@ -94,22 +135,24 @@ test("an option's description stands on its line after its label, and the option
   const node = treeNode({ author: [AGENT], id: IDS.q1, kind: "ask", text: "When do we meet?" });
   const [ask] = sampleAsks([node]);
   if (ask === undefined) throw new Error("the fixture made no ask");
-  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([
-    {
-      ...ask,
-      options: [{ description: "09:00 in my time zone", label: "Morning" }, { label: "Evening" }],
-    },
-  ]);
+  const shaped = {
+    ...ask,
+    options: [{ description: "09:00 in my time zone", label: "Morning" }, { label: "Evening" }],
+  };
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([shaped]);
+  const thread = spyOn(api, "getAsk").mockResolvedValue(askReadOf([shaped], shaped.id) as never);
   try {
     const found = await drawn(
       node,
       (row) => <NoTooltips>{row}</NoTooltips>,
       (container) => {
         const radios = within(container);
-        if (radios.queryAllByRole("radio").length === 0) return "";
         const morning = radios.queryAllByRole("radio", { name: "Morning 09:00 in my time zone" });
+        if (morning.length === 0) return "";
         const evening = radios.queryAllByRole("radio", { name: "Evening" });
-        const line = morning[0]?.querySelector("[data-tree-option-description]")?.textContent;
+        const line = morning[0]
+          ?.closest("label")
+          ?.querySelector("[data-ask-option-description]")?.textContent;
         return `${morning.length},${evening.length},${line ?? ""}`;
       },
       true
@@ -117,6 +160,7 @@ test("an option's description stands on its line after its label, and the option
     expect(found).toBe("1,1, 09:00 in my time zone");
   } finally {
     asks.mockRestore();
+    thread.mockRestore();
   }
 });
 
@@ -138,4 +182,21 @@ test("an agent is named by its session's title, and an agent with no title is ca
     states.mockRestore();
     asks.mockRestore();
   }
+});
+
+test("a post and an answer carry no kind word, in the margin or on a narrow screen; a requirement carries its word in both", () => {
+  const post = treeNode({ id: "c-plain", kind: "comment", text: "A plain thought." });
+  const question = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }), {
+    text: "The order of writing.",
+  });
+  const requirement = treeNode(
+    { id: IDS.r1, kind: "requirement", text: "Rows keep the order they were written in." },
+    post
+  );
+  expect(kindWords([post], rowIdOf("comment", "c-plain"))).toEqual(["", 0]);
+  expect(kindWords([question], answerRowId(rowIdOf("ask", IDS.q1)))).toEqual(["", 0]);
+  expect(kindWords([post, requirement], rowIdOf("requirement", IDS.r1))).toEqual([
+    "requirement",
+    1,
+  ]);
 });

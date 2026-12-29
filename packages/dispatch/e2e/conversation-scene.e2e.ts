@@ -120,7 +120,7 @@ function act(row: Locator, name: "Accept" | "Edit" | "Reject"): Locator {
 }
 
 async function optionBoxes(row: Locator): Promise<readonly { x: number; y: number }[]> {
-  return row.locator("[data-tree-options] li").evaluateAll((items) =>
+  return row.locator("label:has(> [data-ask-option])").evaluateAll((items) =>
     items.map((item) => {
       const box = item.getBoundingClientRect();
       return { x: Math.round(box.left), y: Math.round(box.top) };
@@ -204,21 +204,21 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
 
   const question = rowOf(page, `ask/${firstAsk}`);
 
-  await test.step("3: pressing an option opens the answer in place with it chosen; the options stay where they were, and the field comes under them", async () => {
-    const options = question.locator("[data-tree-options] li");
+  await test.step("3: the answer field stands under the options from the start; pressing an option chooses it and moves nothing, and Enter on it puts the caret in the field", async () => {
+    const options = question.locator("label:has(> [data-ask-option])");
     await expect(options).toHaveCount(2);
-    const before = await optionBoxes(question);
-    await options.filter({ hasText: "Write order" }).click();
     const field = question.locator("[data-ask-answer]");
-    await expect(field).toBeFocused();
-    await expect(question.getByRole("radio", { name: "Write order" })).toHaveAttribute(
-      "aria-checked",
-      "true"
-    );
+    await expect(field, "the answer field stands open at load").toBeVisible();
+    const before = await optionBoxes(question);
+    const fieldBefore = await field.boundingBox();
+    await options.filter({ hasText: "Write order" }).click();
+    const write = question.getByRole("radio", { name: "Write order" });
+    await expect(write).toBeChecked();
+    await expect(write, "the press keeps the focus on the option, as in the Inbox").toBeFocused();
     expect(await optionBoxes(question), "the options did not move").toEqual(before);
+    expect(await field.boundingBox(), "the field did not move").toEqual(fieldBefore);
     const lastOption = await options.last().boundingBox();
-    const fieldBox = await field.boundingBox();
-    expect(fieldBox?.y ?? 0).toBeGreaterThanOrEqual(
+    expect(fieldBefore?.y ?? 0).toBeGreaterThanOrEqual(
       (lastOption?.y ?? 0) + (lastOption?.height ?? 0)
     );
     await question.getByRole("radio", { name: "Clock order" }).click();
@@ -226,6 +226,8 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await question.getByRole("radio", { name: "Write order" }).click();
     await expect(field, "a press on an option does not send the answer").toBeVisible();
     await expect(question.locator("[data-tree-decision]")).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
     await field.fill(WORDS.answer);
     await field.press("Control+Enter");
     const answered = await storedNode(

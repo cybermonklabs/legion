@@ -167,11 +167,11 @@ test("tree-answer-focus: after Answer the focus stays on the answer row, and the
   const id = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?", OPTIONS);
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
-  await question.locator("[data-tree-options] li").filter({ hasText: OPTIONS[0] }).click();
+  await question.locator("label:has(> [data-ask-option])").filter({ hasText: OPTIONS[0] }).click();
+  await expect(question.getByRole("radio", { name: OPTIONS[0] })).toBeChecked();
   const field = question.locator("[data-ask-answer]");
-  await expect(field).toBeFocused();
   await field.fill("The first, for now.");
-  await question.locator("[data-ask-answer-form] button[type=submit]").click();
+  await question.locator("[data-ask-action]").click();
   const answer = rowOf(page, `ask/${id}/answer`);
   await expect(answer).toBeVisible();
   await expect(answer, "the answer row has the focus after Answer").toBeFocused();
@@ -249,21 +249,19 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     const question = rowOf(page, `ask/${id}`);
     const field = question.locator("[data-ask-answer]");
     if (option !== undefined) {
-      const line = question.locator("[data-tree-options] li").filter({ hasText: option });
+      const line = question.locator("label:has(> [data-ask-option])").filter({ hasText: option });
       await expect(line, "the option's description stands on its line").toContainText(
         DESCRIBED.find((each) => each.label === option)?.description ?? ""
       );
-      const label = line.locator("[data-tree-option-label]").locator("..");
+      const label = line.locator("[data-ask-option-label]");
       const width = await label.evaluate((element) => element.getBoundingClientRect().width);
       await line.click();
-      await expect(question.getByRole("radio", { name: option })).toHaveAttribute(
-        "aria-checked",
-        "true"
-      );
+      await expect(question.getByRole("radio", { name: option })).toBeChecked();
       expect(
         await label.evaluate((element) => element.getBoundingClientRect().width),
         `the chosen label keeps its width (${shape})`
       ).toBe(width);
+      await page.keyboard.press("Enter");
     } else {
       await field.click();
     }
@@ -293,7 +291,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
 });
 
 // SLOW(>=2s): one page load, answered with keys only.
-test("tree-keys-option: keys alone open the answer, choose the first of three options and send it, and the views in tree mode carry no margin", async ({
+test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an option, the arrows move the choice, Enter puts the caret in the field and Ctrl+Enter sends; the views in tree mode carry no margin", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -317,23 +315,21 @@ test("tree-keys-option: keys alone open the answer, choose the first of three op
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
   await expect(question).toBeFocused();
-  await page.keyboard.press("Enter");
-  const field = question.locator("[data-ask-answer]");
-  await expect(field).toBeFocused();
   const radio = (name: string) => question.getByRole("radio", { name });
-  await page.keyboard.press("Shift+Tab");
-  await expect(radio(OPTIONS[0]), "Shift+Tab reaches the first option").toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(radio(OPTIONS[1])).toBeFocused();
-  await expect(radio(OPTIONS[1])).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("2");
+  await expect(radio(OPTIONS[1]), "2 chooses the second option").toBeFocused();
+  await expect(radio(OPTIONS[1])).toBeChecked();
   await page.keyboard.press("ArrowUp");
   await expect(radio(OPTIONS[0])).toBeFocused();
-  await expect(radio(OPTIONS[0])).toHaveAttribute("aria-checked", "true");
+  await expect(radio(OPTIONS[0])).toBeChecked();
   await expect(question, "the arrows stay in the question").toHaveAttribute(
     "aria-selected",
     "true"
   );
   await page.keyboard.press("Enter");
+  const field = question.locator("[data-ask-answer]");
+  await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
+  await page.keyboard.press("Control+Enter");
   await expect
     .poll(
       async () =>
