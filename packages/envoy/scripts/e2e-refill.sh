@@ -716,12 +716,18 @@ live_shape() {
   local renewed_from renewed_to filled completed fill_rc=0
   local before="same=${n}:1,chg=${n}:1,hb=1:1" after="new=${n}:2,chg=${n}:2,same=${n}:1,hb=1:2"
   local universe="same=${n},chg=${n},new=${n},hb=1"
+  prof() { say "PROFILE ${shape} $1 $(($(date +%s%N) / 1000000))"; }
+  prof begin
   fresh "$dir"
   "$rig" seed -nats "$nats_url" -create -buckets sessions -ttl "${live_ttl_seconds}s" -sets "" >&2
   "$rig" seed -nats "$nats_url" -create -buckets interests -sets "$universe" >&2
+  prof seeded-empty
   start_listener
+  prof listener-started
   wait_ready
+  prof ready
   line="$(await_line -offset "$listener_start_offset" -match 'session registry cache warm-up' -timeout 10s)"
+  prof warmup-line
   probe_ms=$((${line%% *} / 1000000))
   now_ms=$(($(date +%s%N) / 1000000))
   monitor_ms=$((monitor_ns / 1000000))
@@ -735,25 +741,36 @@ live_shape() {
   fi
   recreate_ms=$((recreate_ms + (2200 - (recreate_ms - probe_ms) % 2000) % 2000))
   say "recreate-live (${shape}): recreating the session bucket in $(((recreate_ms - now_ms) / 1000)) s, $(((recreate_ms - monitor_ms) % tick_ms)) ms after the latest possible self-health tick"
+  say "PROFILE ${shape} plan now=${now_ms} monitor=${monitor_ms} probe=${probe_ms} recreate=${recreate_ms} renew_at=$((recreate_ms + live_renewed_expiry_ms - live_ttl_seconds * 1000)) seed_at=$((recreate_ms - 22000))"
   sleep_until_ms $((recreate_ms + live_renewed_expiry_ms - live_ttl_seconds * 1000))
+  prof renew-begin
   renewed_from="$(date +%s%N)"
   "$rig" seed -nats "$nats_url" -buckets sessions -sets "hb=1:1" >&2
   renewed_to="$(date +%s%N)"
+  prof renew-end
   sleep_until_ms $((recreate_ms - 22000))
+  prof seed-begin
   for ((pad = 0; pad <= pads; pad++)); do
     "$rig" seed -nats "$nats_url" -buckets sessions -sets "same=${n}:1,chg=${n}:1" >&2
   done
+  prof seed-end
   wait_whole sessions $((2 * n + 1)) 15
+  prof whole
   offset="$(log_offset)"
   poll_start live sessions "$universe"
+  prof polls-started
   await_start "${run_dir}/found.await" -offset "$offset" -match 'session registry bucket was recreated under its watcher' \
     -timeout 40s -signal STOP -pid "$nats_pid"
+  prof awaiter-armed
   sleep_until_ms "$recreate_ms"
+  prof recreate-begin
   say "recreate-live (${shape}): recreating the session bucket with ${after}, the listener running"
   "$rig" recreate -nats "$nats_url" -bucket sessions -sets "$after" -fill-log "${run_dir}/fill.json" >&2 &
   fill_pid=$!
   if await_finish; then
+    prof found-recreate
     wait_polls $((renewed_to + live_ttl_seconds * 1000000000)) 1 "${run_dir}/live-sessions.jsonl"
+    prof polls-past-hb-expiry
     kill -CONT "$nats_pid"
   else
     say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
@@ -766,17 +783,21 @@ live_shape() {
     return 0
   fi
   filled=$(date +%s%N)
+  prof filled
   if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
     -after-ns "$((recreate_ms * 1000000))" -timeout 60s)"; then
     completed=${completed%% *}
+    say "PROFILE ${shape} warmup-completed $((completed / 1000000))"
     wait_polls $((completed > filled ? completed + 1000000000 : filled + 1000000000)) "$after_polls" \
       "${run_dir}/live-sessions.jsonl"
   fi
+  prof polls-after-done
   poll_stop
   phase_result="$(judge recreate-live -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/live-sessions.jsonl" -before "$before" -after "$after" \
     -fill-log "${run_dir}/fill.json" -ready-ns "$ready_ns" -monitor-ns "$monitor_ns" -renewed hb \
     -renewed-from-ns "$renewed_from" -renewed-to-ns "$renewed_to" -ttl "${live_ttl_seconds}s" -tick "${tick_seconds}s" -shape "$shape")"
+  prof judged
 }
 
 run_recreate_live() {

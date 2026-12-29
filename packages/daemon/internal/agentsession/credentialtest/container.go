@@ -47,6 +47,8 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 		t.Skip("run with the Bazel credential container target")
 	}
 	const executable = GuestDir + "/credential-scenario"
+	began := time.Now()
+	mark := func(what string) { t.Logf("PROFILE %s at +%dms", what, time.Since(began).Milliseconds()) }
 	dst := []testcontainers.ContainerFile{containerFile(t, guest, executable, 0o755)}
 	for _, file := range files {
 		dst = append(dst, containerFile(t, file.Source, file.GuestPath, file.Mode))
@@ -54,14 +56,26 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 			env = append(env, file.Env+"="+file.GuestPath)
 		}
 	}
+	for _, file := range dst {
+		if info, err := os.Stat(file.HostFilePath); err == nil {
+			t.Logf("PROFILE file %s %d bytes", file.ContainerFilePath, info.Size())
+		}
+	}
 	start, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+	mark("generic-container-begin")
 	ctr, err := testcontainers.GenericContainer(start, testcontainers.GenericContainerRequest{
 		Started: true,
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image: image,
 			Cmd:   []string{"sleep", "infinity"},
 			Files: dst,
+			LifecycleHooks: []testcontainers.ContainerLifecycleHooks{{
+				PreCreates:  []testcontainers.ContainerRequestHook{func(context.Context, testcontainers.ContainerRequest) error { mark("pre-create"); return nil }},
+				PostCreates: []testcontainers.ContainerHook{func(context.Context, testcontainers.Container) error { mark("post-create(before-copy)"); return nil }},
+				PreStarts:   []testcontainers.ContainerHook{func(context.Context, testcontainers.Container) error { mark("pre-start(after-copy)"); return nil }},
+				PostStarts:  []testcontainers.ContainerHook{func(context.Context, testcontainers.Container) error { mark("post-start"); return nil }},
+			}},
 			HostConfigModifier: func(cfg *container.HostConfig) {
 				cfg.NetworkMode = "host"
 				cfg.Resources.NanoCPUs = 2_000_000_000
@@ -69,9 +83,11 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 			},
 		},
 	})
+	t.Cleanup(func() { mark("cleanup-end(container removed)") })
 	if ctr != nil {
 		testcontainers.CleanupContainer(t, ctr, testcontainers.StopTimeout(0))
 	}
+	mark("generic-container-end")
 	if err != nil {
 		t.Fatalf("start credential container %s: %v", image, err)
 	}
@@ -80,6 +96,7 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 		groupadd --gid 21003 "$1"
 		useradd --uid 21003 --gid 21003 --no-create-home --shell /bin/sh "$1"
 	`, "sh", toolUser})
+	mark("useradd-end")
 	if code != 0 {
 		t.Fatalf("create tool user: exit %d\n%s", code, out)
 	}
@@ -88,6 +105,7 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 	args := append([]string{"env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/root", "LEGION_TEST_TOOL_USER=" + toolUser}, env...)
 	args = append(args, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1", "-test.timeout=5m", "-test.paniconexit0")
 	code, out = run(t, ctx, ctr, args, tcexec.WithWorkingDir(GuestDir))
+	mark("guest-end")
 	if _, err := os.Stdout.Write(out); err != nil {
 		t.Fatalf("print the credential scenario output: %v", err)
 	}
