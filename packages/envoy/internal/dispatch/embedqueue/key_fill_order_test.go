@@ -36,7 +36,7 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 	go func() {
 		filled <- filler.FillKeysInBackground(ctx, slog.New(slog.DiscardHandler), clock.Real(), func(float64, int64, time.Duration, int64) time.Duration {
 			var once bool
-			if err := database.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = 'embeddings' and stale > 0)`).Scan(&once); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = 'embeddings' and filled > 0 and next_block = 0 and done_at is null)`).Scan(&once); err != nil {
 				t.Error(err)
 			}
 			if once && !waited {

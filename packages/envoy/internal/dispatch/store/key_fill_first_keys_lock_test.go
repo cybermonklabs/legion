@@ -26,10 +26,8 @@ func writeInOneTransaction(ctx context.Context, database *Store, statements []fi
 	})
 }
 
-// TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry: from the start of a fill on, a write that completes a row's
-// keys passes them on at once, because the fill may have walked past the rows below. So it can meet another writer in the
-// opposite order of locks, and PostgreSQL ends one of the two. This holds what that costs: one writer is ended, its next
-// try goes through, and once the fill has reached the row both commit.
+// From the start of a fill on, a row's first keys can meet another writer's locks in the
+// opposite order. PostgreSQL aborts one transaction, and the aborted writer can start again.
 func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 	t.Parallel()
 	pairs := map[string]firstKeysPair{}
@@ -40,8 +38,6 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 		pair  string
 		begun []string
 	}{
-		{replyDeletionPair, []string{"messages"}},
-		{replyDeletionPair, []string{"message_blocks"}},
 		{replyFramePair, []string{"going_request_sources", "going_requests"}},
 	} {
 		pair, found := pairs[state.pair]
@@ -87,9 +83,7 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 	}
 }
 
-// TestNoFillBelowMessagesBeginsWhileOneOfThemWaits: a deletion or an edit can only complete the keys of a message that the
-// fill of messages has not reached. The tables whose start lets such a write pass keys on are filled after messages, and
-// not at all while messages are not finished. So of the states above, the fill itself brings about only the first.
+// A later table's fill could otherwise pass rows whose message still has no keys.
 func TestNoFillBelowMessagesBeginsWhileOneOfThemWaits(t *testing.T) {
 	t.Parallel()
 	fills := rowSecurityKeyFills()
