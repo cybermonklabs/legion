@@ -22,10 +22,22 @@ type Frame struct {
 	Data     []byte
 }
 
-// HoldsWords reports whether the frame can hold words about an issue or a project, which are not for
-// every later reader of the run. Plan, row and end frames hold numbers, states and fixed reasons.
-func (f Frame) HoldsWords() bool {
-	return f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd
+// Withheld is what is left of the frame for a reader who may not see something that its words name. A
+// plan, row or end frame keeps its numbers and states and loses its reason. Any other frame is words
+// throughout, so nothing of it is left and ok is false.
+func (f Frame) Withheld() (left Frame, ok bool, err error) {
+	if f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd {
+		return Frame{}, false, nil
+	}
+	var held map[string]json.RawMessage
+	if err := json.Unmarshal(f.Data, &held); err != nil {
+		return Frame{}, false, fmt.Errorf("read %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	delete(held, "reason")
+	if f.Data, err = json.Marshal(held); err != nil {
+		return Frame{}, false, fmt.Errorf("encode %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	return f, true, nil
 }
 
 // Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.

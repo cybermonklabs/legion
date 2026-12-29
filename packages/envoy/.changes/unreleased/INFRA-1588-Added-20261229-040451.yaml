@@ -1,5 +1,5 @@
 kind: Added
-body: "While Dispatch makes the approved changes of a command-bar run, the run's event stream tells each change's outcome as a `row` event (done, failed or skipped; the plan read gives the reason), and an Undo tells each change it reversed or kept. The read of a run holds the last reply or question Dispatch gave in it as `reply`, so a page that opens late or lost its stream can show it; the read and the event stream leave out words that name an issue or a project the reader cannot see now, except the question that says Dispatch cannot find a key the person typed."
+body: "While Dispatch makes the approved changes of a command-bar run, the run's event stream tells each change's outcome as a `row` event (done, failed or skipped; the plan read gives the reason), and an Undo tells each change it reversed or kept. The read of a run holds the last reply or question Dispatch gave in it as `reply`, so a page that opens late or lost its stream can show it; the read, the event stream and the answer of an Undo leave out words that name an issue or a project the reader cannot see now, the reason a run ended included, except the question that says Dispatch cannot find a key the person typed."
 time: 2026-12-29T04:04:51Z
 custom:
   Issue: INFRA-1588

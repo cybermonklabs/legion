@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	goingPlanSummaryWords  = "Changes to issues"
 	goingRowRefusedWords   = "Dispatch refused this change."
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
 	goingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
@@ -110,6 +111,7 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 	if err != nil {
 		return err
 	}
+	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
 			plan.Rows[i].Reason = reason
@@ -118,6 +120,19 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 					plan.Rows[i].Reason = goingRowRefusedWords
 				}
 			}
+		}
+		said = append(said, plan.Rows[i].Reason)
+	}
+	hides, err := b.namesHidden(ctx, "", said)
+	if err != nil {
+		return err
+	}
+	if hides[0] {
+		plan.Summary = goingPlanSummaryWords
+	}
+	for i := range plan.Rows {
+		if hides[i+1] {
+			plan.Rows[i].Reason = goingRowRefusedWords
 		}
 	}
 	for _, landing := range landings {
@@ -129,6 +144,29 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		}
 	}
 	return nil
+}
+
+func (b *planBackend) readableUndo(ctx context.Context, lines []goingplan.UndoLine) ([]goingplan.UndoLine, error) {
+	readable := slices.Clone(lines)
+	var fields []*goingplan.UndoField
+	var said []string
+	for i := range readable {
+		readable[i].Fields = slices.Clone(readable[i].Fields)
+		for j := range readable[i].Fields {
+			fields = append(fields, &readable[i].Fields[j])
+			said = append(said, readable[i].Fields[j].Message)
+		}
+	}
+	hides, err := b.namesHidden(ctx, "", said)
+	if err != nil {
+		return nil, err
+	}
+	for at, field := range fields {
+		if hides[at] {
+			field.Message = goingKeptRefusedWords
+		}
+	}
+	return readable, nil
 }
 
 func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[string]string, error) {

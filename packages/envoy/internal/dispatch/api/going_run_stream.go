@@ -416,9 +416,6 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 	}
 	texts := make([]string, len(frames))
 	for at, frame := range frames {
-		if !frame.HoldsWords() {
-			continue
-		}
 		if texts[at], err = goingFrameWords(frame.Data); err != nil {
 			return nil, err
 		}
@@ -429,9 +426,17 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
-		if !hides[at] {
-			readable = append(readable, frame)
+		if hides[at] {
+			left, some, err := frame.Withheld()
+			if err != nil {
+				return nil, err
+			}
+			if !some {
+				continue
+			}
+			frame = left
 		}
+		readable = append(readable, frame)
 	}
 	return readable, nil
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -361,5 +363,174 @@ func TestRefusedUndosOfOneRunTakeTurnsAtItsEvents(t *testing.T) {
 	}
 	if slices.Sort(rows); !slices.Equal(rows, []int{0, 1, 2, 3}) {
 		t.Errorf("the events tell that the changes %v were kept, want all four", rows)
+	}
+}
+
+func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue, private := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.vaultIssue(t)
+	token := w.ferryToken(t)
+	hidden, open := "CALL_FAILED: could not read "+private, "CALL_FAILED: could not read "+issue
+	paths := map[string]string{hidden: w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})}
+	client, lease := e4Lease(t, w.server, strings.TrimPrefix(paths[hidden], commandBarRuns+"/"))
+	end := func(run, lease, reason string) {
+		t.Helper()
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: run, LeaseToken: lease, State: agentwire.StateFailed, Reason: reason}); err != nil {
+			t.Fatalf("end the run with %q: %v", reason, err)
+		}
+	}
+	end(lease.Run, lease.LeaseToken, hidden)
+	paths[open] = w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "e4-plan-store"})
+	if err != nil || claim.Run == nil {
+		t.Fatalf("claim the second run: %+v, %v", claim, err)
+	}
+	end(claim.Run.ID, claim.Run.LeaseToken, open)
+
+	check := func(reader string, handler http.Handler, token, reason string, told bool) {
+		t.Helper()
+		var res *httptest.ResponseRecorder
+		if token == "" {
+			res = dispatchRequest(t, handler, http.MethodGet, paths[reason], nil, "")
+		} else {
+			res = agentRequest(t, handler, http.MethodGet, paths[reason], nil, token)
+		}
+		requireCommandStatus(t, "read the run", res, http.StatusOK)
+		run := decodeBody[goingRunWithPlan](t, res)
+		if run.State != "failed" || (run.StopReason != nil) != told || told && *run.StopReason != reason {
+			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason told: %t", reader, reason, res.Body, told)
+		}
+		want := map[string]any{"state": "failed", "offers": []any{}}
+		if told {
+			want["reason"] = reason
+		}
+		events := replayEvents(t, handler, paths[reason], token, "")
+		var last map[string]any
+		if data, ok := strings.CutPrefix(events[len(events)-1], "end "); !ok || json.Unmarshal([]byte(data), &last) != nil ||
+			!goingplan.SameValue(commandJSON(t, last), commandJSON(t, want)) {
+			t.Errorf("%s replays the end of a run that ended with %q as %q, want %v", reader, reason, events, want)
+		}
+	}
+	for _, reason := range []string{hidden, open} {
+		check("control: alice", w.alice, "", reason, true)
+		check("a token for "+commandWitnessProject+" alone", w.handler, token, reason, reason == open)
+	}
+	w.leaveVault(t, private)
+	for _, reason := range []string{hidden, open} {
+		check("alice, who lost VAULT,", w.alice, "", reason, reason == open)
+	}
+}
+
+func TestASavedUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	w.server.deps.ParentStatusRule = ParentStatusRule{projects: []string{commandWitnessProject}}
+	issue, private := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.vaultIssue(t)
+	requireCommandStatus(t, "close the ferry work", dispatchRequest(t, w.alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]any{"status": "done"}, ""), http.StatusOK)
+	path := w.carryOutAll(t, "reopen the ferry work", agentwire.PlanChange{Tool: "dispatch_issue_update",
+		Arguments: commandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	requireCommandStatus(t, "put the open vault work under the ferry work", dispatchRequest(t, w.alice, http.MethodPatch,
+		"/api/v2/issues/"+private, map[string]any{"parent": issue}, ""), http.StatusOK)
+	send := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		if key != "" {
+			req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	told := func(res *httptest.ResponseRecorder) string {
+		t.Helper()
+		requireCommandStatus(t, "undo the run", res, http.StatusOK)
+		line := undoLineOf(t, decodeBody[goingplan.Undo](t, res), 0)
+		if len(line.Fields) != 1 || line.Fields[0].OK {
+			t.Fatalf("the Undo answers %+v, want one change that was kept", line)
+		}
+		return line.Fields[0].Message
+	}
+	const fixed = "kept; Dispatch refused to reverse it"
+	whole := told(send("before"))
+	if !strings.HasPrefix(whole, fixed+": ") || !strings.Contains(whole, private) {
+		t.Fatalf("control: the Undo says %q, want the refusal that names %s", whole, private)
+	}
+	if again := send("before"); !replayed(again) || told(again) != whole {
+		t.Fatalf("control: the same key answers %s, want the first answer", again.Body)
+	}
+
+	w.leaveVault(t, private)
+	if got := told(send("")); got != fixed {
+		t.Errorf("after alice lost VAULT a repeat Undo says %q, want %q", got, fixed)
+	}
+	if res := send("before"); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the first key answers HTTP %d %s, want 404", res.Code, res.Body)
+	}
+	if got := told(send("after")); got != fixed {
+		t.Errorf("after alice lost VAULT an Undo under a new key says %q, want %q", got, fixed)
+	}
+	if again := send("after"); !replayed(again) || told(again) != fixed {
+		t.Errorf("the new key answers %s again, want its first answer", again.Body)
+	}
+
+	seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", "VAULT")
+	if got := told(send("")); got != whole {
+		t.Errorf("once alice reads VAULT again a repeat Undo says %q, want %q", got, whole)
+	}
+	if again := send("after"); !replayed(again) || told(again) != fixed {
+		t.Errorf("once alice reads VAULT again the new key answers %s, want its first answer", again.Body)
+	}
+}
+
+func TestThePlanInTheReadOfARunHoldsNoWordsThatNameAHiddenIssueOrProject(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	token := w.ferryToken(t)
+	path := w.carryOutAll(t, "rename it", e4Rename(t, issue, "Renamed ferry work"))
+	run := strings.TrimPrefix(path, commandBarRuns+"/")
+	summary, refusal := "Rename "+issue+" as "+private+" asks", "VAULT takes no change today."
+	seedExec(t, w.db, "let the summary name the vault issue", `update going_plans set summary = $2 where run_id = $1::uuid`, run, summary)
+	seedExec(t, w.db, "let the change be refused", `update going_plan_rows set state = 'failed' where run_id = $1::uuid`, run)
+	seedExec(t, w.db, "let the refusal name the vault project", `update going_plan_landings set effect = null,
+		answer = jsonb_set(answer, '{body}', $2::jsonb) where run_id = $1::uuid`, run, string(commandJSON(t, []byte(commandJSON(t, map[string]string{"message": refusal})))))
+	check := func(reader string, res *httptest.ResponseRecorder, wantSummary, wantReason string) {
+		t.Helper()
+		requireCommandStatus(t, "read the plan", res, http.StatusOK)
+		plan := decodeBody[goingplan.Plan](t, res)
+		if plan.Summary != wantSummary || len(plan.Rows) != 1 || plan.Rows[0].Reason != wantReason {
+			t.Errorf("%s reads the plan %s, want the summary %q and the reason %q", reader, res.Body, wantSummary, wantReason)
+		}
+	}
+	check("control: alice", dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, ""), summary, refusal)
+	check("a token for "+commandWitnessProject+" alone", agentRequest(t, w.handler, http.MethodGet, path+"/plan", nil, token),
+		"Changes to issues", "Dispatch refused this change.")
+	w.leaveVault(t, private)
+	check("alice, who lost VAULT,", dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, ""),
+		"Changes to issues", "Dispatch refused this change.")
+}
+
+func TestAKeptPlanReviewIsNotReplayedOnceItsSummaryNamesAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	path, _ := w.propose(t, "rename it", e4Rename(t, issue, "Renamed ferry work"))
+	summary := "Rename " + issue + " as " + private + " asks"
+	seedExec(t, w.db, "let the summary name the vault issue", `update going_plans set summary = $2 where run_id = $1::uuid`,
+		strings.TrimPrefix(path, commandBarRuns+"/"), summary)
+	plan := w.readPlan(t, path)
+	first := w.approveUnderKey(t, path, plan, "approve")
+	requireCommandStatus(t, "approve the plan", first, http.StatusOK)
+	again := w.approveUnderKey(t, path, plan, "approve")
+	requireCommandStatus(t, "approve the plan again", again, http.StatusOK)
+	if got := decodeBody[goingplan.Plan](t, again).Summary; !replayed(again) || got != summary {
+		t.Fatalf("control: the same key answers the summary %q (replayed %t), want %q", got, replayed(again), summary)
+	}
+	w.leaveVault(t, private)
+	if res := w.approveUnderKey(t, path, plan, "approve"); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the same key answers HTTP %d %s, want 404", res.Code, res.Body)
 	}
 }
