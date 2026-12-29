@@ -1543,6 +1543,19 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 		stored.TodoMoveSeq >= o.TodoMove && slices.Equal(stored.Ancestry, ancestry) {
 		return nil
 	}
+	if store.InAdmission(ctx) {
+		current, err := a.lockListedIssue(ctx, tx, stored)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			if owe := a.taskAdmissionOwed; owe != nil {
+				pg.OnCommit(ctx, func() { owe(stored.Key) })
+			}
+			return nil
+		}
+		stored = *current
+	}
 	stored.Title = o.Title
 	stored.Parent = record.ParentOf(o.Parent)
 	stored.Rank = o.Rank
@@ -1558,6 +1571,21 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 		return fmt.Errorf("record observation of %s: %w", stored.Key, err)
 	}
 	return nil
+}
+
+func (a *Admission) lockListedIssue(ctx context.Context, tx pgx.Tx, stored record.Issue) (*record.Issue, error) {
+	stands, err := lockIssueForAdmission(ctx, tx, stored)
+	if err != nil || !stands {
+		return nil, err
+	}
+	current, err := a.store.Issue(ctx, tx, stored.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read the locked issue %s: %w", stored.Key, err)
+	}
+	if current == nil || current.StoppedBy != stored.StoppedBy {
+		return nil, nil
+	}
+	return current, nil
 }
 
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {

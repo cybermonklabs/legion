@@ -39,10 +39,11 @@ func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Cont
 	})
 }
 
-// TransactKept runs write, which writes a person's kept decisions or the approval kept for a root, in one transaction. It
-// takes the exclusive tree lock and then the lock of admission before the first row. A fact and a project-wide pass hold
-// the first of the two, a pass of admission the second alone, and each can lock these rows, and the claims, of several
-// trees in an order that no other write could follow.
+// TransactKept runs write, which writes a person's kept decisions, the approval kept for a root, the first start of a
+// root's architect or a priority that Dispatch shows, in one transaction. It takes the exclusive tree lock and then the
+// lock of admission before the first row. A fact and a project-wide pass hold the first of the two, a pass of admission
+// the second alone, and each can lock these rows, and the claims, of several trees in an order that no other write could
+// follow.
 func TransactKept(ctx context.Context, pool TxPool, what string, write func(context.Context, pgx.Tx) error) error {
 	return TransactScoped(ctx, pool, what, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := LockAdmission(ctx, tx); err != nil {

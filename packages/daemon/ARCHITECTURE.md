@@ -45,8 +45,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to record a changed priority, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- A write of an issue stores its whole row, so a writer that holds an older copy undoes what another writer committed meanwhile.
+  A fact holds the project barrier from before it reads the issue until it commits.
+  A priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
+  An admission pass holds no barrier, so before it writes an issue it locks the row and checks its copy against it, or reads the issue again.
+  It waits for no row that a fact holds, because that fact can wait for the admission lock in turn; the issue is read again once the pass commits.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -59,6 +65,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
   These locks keep such a write apart from both.
+  A claim's task request chooses its locks from a read before its transaction, so a request that read its issue as a child starts no root's architect, even when the issue has become a root meanwhile; the architect's next request does.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.

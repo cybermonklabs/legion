@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A changed priority no longer undoes a decision about the same issue that the daemon stores at the
+  same moment. Before, a person's answer, a tester's pass or a reviewer's approval could be lost
+  when it committed while the daemon recorded a priority from an event or from Dispatch's listing,
+  and the priority could be lost in the reverse order. A listing that shows another change of a
+  queued issue no longer undoes an answer either.
+time: 2026-12-29T23:05:00Z
+custom:
+  Issue: INFRA-8537
