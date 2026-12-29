@@ -214,6 +214,10 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 			t.Fatalf("the search answered without its query's embedding: %q", answer.Degraded)
 		}
 		answer.TookMS, answer.SearchID = 0, ""
+		for at := range answer.Results {
+			// A post's marks are the present's, read after the page.
+			answer.Results[at].DeletedAt, answer.Results[at].DeletedBy = nil, nil
+		}
 		return answer
 	}
 	close(embedder.gate)
