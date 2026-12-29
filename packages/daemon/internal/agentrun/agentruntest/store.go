@@ -109,13 +109,15 @@ func (a *Agent) Shown(conversation string) []string {
 }
 
 // Put writes a message into the conversation, as an Envoy plugin does that gives a message to a
-// running turn.
-func (a *Agent) Put(conversation, text string) {
+// running turn, and gives the ID of its row.
+func (a *Agent) Put(conversation, text string) string {
+	id := uuid.NewString()
 	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
 		"type":       "attachment",
-		"uuid":       uuid.NewString(),
-		"attachment": map[string]any{"type": "queued_command", "prompt": written([]acp.ContentBlock{acp.TextBlock(text)}), "origin": map[string]any{"kind": "human"}},
+		"uuid":       id,
+		"attachment": map[string]any{"type": "queued_command", "prompt": written([]acp.ContentBlock{acp.TextBlock(text)}), "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"}},
 	})
+	return id
 }
 
 func written(blocks []acp.ContentBlock) []any {

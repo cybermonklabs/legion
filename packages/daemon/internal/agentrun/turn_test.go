@@ -205,9 +205,9 @@ func TestPointerNamesItsMessage(t *testing.T) {
 		r.turn("m1", "Do it.").next()
 		r.turn("m2", "The second.").next()
 		pass(time.Second)
-		r.agent.Put(r.opened, "The second.")
+		secondRow := r.agent.Put(r.opened, "The second.")
 		r.turn("m3", "The third.").next()
-		r.agent.Put(r.opened, "The third.")
+		thirdRow := r.agent.Put(r.opened, "The third.")
 		close(finish)
 		pass(time.Second)
 		r.turn("m2", "The second.").next()
@@ -219,7 +219,10 @@ func TestPointerNamesItsMessage(t *testing.T) {
 		if !strings.Contains(second, "`m2`") || strings.Contains(second, "`m3`") || !strings.Contains(third, "`m3`") || strings.Contains(third, "`m2`") {
 			t.Fatalf("two messages wait, and their prompts do not say which one each of them is for, so the agent can act on one of them twice and lose the other:\n%s\n%s", second, third)
 		}
-		for _, prompt := range []string{second, third} {
+		for prompt, row := range map[string]string{second: secondRow, third: thirdRow} {
+			if !strings.Contains(prompt, "One newer message came after it.") || !strings.Contains(prompt, "`"+row+"`") {
+				t.Errorf("the prompt does not say where its message is, with one newer message after the row %s: %q", row, prompt)
+			}
 			if strings.Contains(prompt, "The second.") || strings.Contains(prompt, "The third.") {
 				t.Errorf("the prompt repeats the text of a message: %q", prompt)
 			}

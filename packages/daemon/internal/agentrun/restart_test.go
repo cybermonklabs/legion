@@ -143,7 +143,7 @@ func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := start(t)
-				r.turn("m0", "Earlier work.").next()
+				r.turn("m0", "Do it.").next()
 				if err := r.end(); err != nil {
 					t.Fatal(err)
 				}
@@ -162,8 +162,8 @@ func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
 				}
 				pass(time.Minute)
 				shown := r.agent.Shown(r.opened)
-				if !slices.Contains(shown, "Do it.") {
-					t.Fatalf("the message m1 is lost: the runner says that it started, and the conversation holds only %q", shown)
+				if times := len(slices.DeleteFunc(slices.Clone(shown), func(text string) bool { return text != "Do it." })); times != 2 {
+					t.Fatalf("the message m1 is lost: the runner says that it started, and the conversation holds only %q, want its text once for m0 and once for m1", shown)
 				}
 				if proved := started.Turn == open; proved != tc.sent {
 					t.Fatalf("the turn that was open at the crash counts as the turn of m1: %t, want %t", proved, tc.sent)
