@@ -2,6 +2,9 @@ package access
 
 import "slices"
 
+// Infra9347Plant names a planted fault (INFRA-9347, scratch only).
+var Infra9347Plant = "covers-listed-only"
+
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
 // credential's person sees (Resolve of that person at a browser). The write checks in
 // internal/dispatch/api build a Credential with Listed and with Restricted, since CredentialCovers
@@ -54,6 +57,9 @@ func CredentialCovers(cred Credential, project string, private bool) bool {
 		return true
 	}
 	listed := slices.Contains(cred.Listed, project)
+	if Infra9347Plant == "covers-listed-only" {
+		return listed
+	}
 	if cred.Restricted && len(cred.Listed) > 0 {
 		return listed
 	}
