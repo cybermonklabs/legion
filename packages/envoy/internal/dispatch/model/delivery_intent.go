@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -30,9 +31,10 @@ type DeliveryIntent struct {
 	// older build left whose event the relay found none of. EventOwner and EventSeq are that
 	// event's ordering key: the owner key events.Broker locks, and the event's seq in that owner
 	// (0 for an ownerless message's event, which its id orders).
-	EventID    *int64
-	EventOwner string
-	EventSeq   int64
+	EventID        *int64
+	EventOwner     string
+	EventSeq       int64
+	EventCreatedAt *time.Time
 	// Addressee is who the intent is for: a session id, or a role's token for a role: target.
 	Addressee string
 	// Reason is why the post goes to the addressee (IntentReasonMention, IntentReasonDirect,
@@ -139,6 +141,12 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // (for example, an attempt another sender claimed after a lapse) and left pending without
 // counting a failure.
 type IntentOutcome struct {
+	// Unsent is the no-send fact of an outcome that carries no error: the relay answered it before
+	// it sent anything, to the listener or on Dispatch's own queue for a session the listener does
+	// not know, as ErrRelayUnsent says of an error. A relay that made either call leaves it false,
+	// whatever the call answered.
+	Unsent bool
+
 	Settled bool
 	State   string
 	Retry   bool
@@ -166,8 +174,9 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
 // attempt another sender finished. Nil does nothing, as in production.
 type Fence struct {
-	Hold       func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered func()
+	Hold        func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered  func()
+	OnDelivered func(destination string)
 }
 
 // Lock runs f.Hold in tx, nil where f holds nothing.
@@ -182,6 +191,13 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 func (f Fence) Answered() {
 	if f.OnAnswered != nil {
 		f.OnAnswered()
+	}
+}
+
+// Delivered calls f.OnDelivered, where it is set.
+func (f Fence) Delivered(destination string) {
+	if f.OnDelivered != nil {
+		f.OnDelivered(destination)
 	}
 }
 
@@ -206,9 +222,22 @@ type SendTurn struct {
 	sent     bool
 }
 
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
+// listener or on Dispatch's own queue: the relay made no send.
+var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
+
+// RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that
+// carries the mark already is returned as it is.
+func RelayUnsent(err error) error {
+	if errors.Is(err, ErrRelayUnsent) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRelayUnsent, err)
+}
+
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent: the relay behind it makes no send (ErrRelayUnsent).
+var ErrSendTurnStopped = RelayUnsent(errors.New("an earlier intent on its chain did not send, so this one did not either"))
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.
