@@ -2,7 +2,10 @@ package graphstore
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -251,6 +254,22 @@ func counted(queued store.Queued, appended *int64) {
 	})
 }
 
+var goneBefore sync.Map
+
+func retriedGoneNode(nodes []Node) int {
+	index := slices.IndexFunc(nodes, func(node Node) bool {
+		_, block, _ := strings.Cut(node.ID, "#")
+		return node.Kind == "block" && node.State == StateGone && len(block) == 36
+	})
+	if index < 0 {
+		return -1
+	}
+	if _, again := goneBefore.LoadOrStore(nodes[index].ID, true); !again {
+		return -1
+	}
+	return index
+}
+
 func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct{}) ([]any, error) {
 	kinds := make([]string, len(nodes))
 	ids := make([]string, len(nodes))
@@ -280,6 +299,9 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 		if cause != nil {
 			causes[index] = *cause
 		}
+	}
+	if index := retriedGoneNode(nodes); index >= 0 {
+		states[index] = StateOvertaken
 	}
 	return []any{kinds, ids, visibilities, states, projects, parties, madeAts, madeBys, causes, skips}, nil
 }
