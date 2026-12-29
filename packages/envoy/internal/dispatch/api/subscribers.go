@@ -244,10 +244,10 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
-			entry.Removable = true
-		} else {
-			entry.Via = interest.Topics[0]
+		exact := exactTopics(interest.Topics, bases...)
+		entry.Removable = len(exact) > 0
+		if wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !slices.Contains(exact, topic) }); wider >= 0 {
+			entry.Via = interest.Topics[wider]
 		}
 		if session, ok := registered[id]; ok {
 			entry.describe(session)
@@ -374,10 +374,10 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 	for _, base := range bases {
 		interest, err := s.deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
 		if errors.Is(err, envoy.ErrNotFound) {
-			return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
+			continue
 		}
 		if err != nil {
-			return nil, err
+			return exactTopics(matched, bases...), err
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}

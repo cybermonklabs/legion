@@ -15,6 +15,7 @@ import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import {
   UNFOLLOW_WHILE_REQUESTED,
+  UNFOLLOW_WIDER,
   UNSUBSCRIBE,
   UNSUBSCRIBE_REQUESTED,
   UNSUBSCRIBE_REQUESTED_NOTE,
@@ -261,6 +262,9 @@ export function AskRecipients({
   };
   const stillReachesUnfollowed = (sessionId: string): string => {
     const row = subscriberRows.find((each) => each.session_id === sessionId);
+    if (row?.via !== undefined) {
+      return UNFOLLOW_WIDER;
+    }
     if (row?.unsubscribe_requested === true) {
       return issueReach(sessionId) ?? UNFOLLOW_WHILE_REQUESTED;
     }
@@ -280,7 +284,7 @@ export function AskRecipients({
           {followers.map((follower) => (
             <li
               className={sessionChipClassName}
-              data-details-property={`follower:${follower.session_id}`}
+              data-details-property={subscriberProperty(follower.session_id)}
               key={follower.session_id}
             >
               <span title={tooltips ? follower.session_id : undefined}>
@@ -304,7 +308,11 @@ export function AskRecipients({
       {issueRows.length === 0 ? null : (
         <ul aria-label="Via claim or route" className="mt-2 flex flex-wrap gap-2">
           {issueRows.map((row) => (
-            <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
+            <li
+              className={sessionChipClassName}
+              data-details-property={row.reaches ? subscriberProperty(row.id) : undefined}
+              key={`${row.via}:${row.id}`}
+            >
               {row.reaches ? (
                 <span title={tooltips ? row.id : undefined}>
                   <AgentName sessionId={row.id} storedTitle={undefined} />

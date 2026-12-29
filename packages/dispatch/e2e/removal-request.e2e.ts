@@ -661,16 +661,21 @@ for (const { drawn, place } of [
   });
 }
 
-// SLOW(>=2s): a question's page load, and a dialog read before and after another person's request.
-test("the dialog that unfollows an agent with an open request says that answers can still reach it", async ({
-  browser,
-}) => {
+async function seedFollowedQuestion(): Promise<QuestionSubscription> {
   const seeded = await seedQuestion();
   await createComment(
     seeded.owner.key,
     { ask_id: seeded.askId, body: "The tests are green." },
     { actor: { id: WORKER.session_id, kind: "session" }, as: "agent" }
   );
+  return seeded;
+}
+
+// SLOW(>=2s): a question's page load, and a dialog read before and after another person's request.
+test("the dialog that unfollows an agent with an open request says that answers can still reach it", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
   await withAlice(browser, async (page) => {
     const { list } = await openQuestion(page, seeded);
     const unfollow = workerIn(list).getByRole("button", { exact: true, name: "Unfollow" });
@@ -683,6 +688,39 @@ test("the dialog that unfollows an agent with an open request says that answers 
     await expect(dialog.locator("p")).toHaveText(
       "Unfollow Worker (e2e) from this ask? Its answer and replies can still reach them until the unsubscribe is confirmed. They will be told."
     );
+  });
+});
+
+// SLOW(>=2s): a question's page loads three times, and its dialog is read after each load.
+test("the dialog that unfollows an agent with a wider subscription too says that answers still reach it, before a request, during it and after its report", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
+  const both = [
+    {
+      session_id: WORKER.session_id,
+      topics: [seeded.topic, "notifications.dispatch.issue.CORE.>"],
+    },
+  ];
+  await withAlice(browser, async (page) => {
+    const expectStillReached = async (): Promise<void> => {
+      const { list } = await openQuestion(page, seeded);
+      await workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+      await expect(
+        page.getByRole("dialog", { exact: true, name: "Unfollow" }).locator("p")
+      ).toHaveText(
+        "Unfollow Worker (e2e) from this ask? Its answer and replies still reach them through a subscription that also covers other issues and documents. They will be told."
+      );
+    };
+    await setInterests(both);
+    await expectStillReached();
+
+    await requestElsewhere(seeded.owner, WORKER.session_id);
+    await setInterests(both);
+    await expectStillReached();
+
+    await reportUnsubscribeRequest(WORKER.session_id);
+    await expectStillReached();
   });
 });
 

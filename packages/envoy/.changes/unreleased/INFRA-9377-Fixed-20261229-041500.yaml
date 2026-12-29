@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The dialog that takes an agent off a question now says so when the agent also has a wider
+  subscription, such as one to every issue of the project: "Its answer and replies still reach them
+  through a subscription that also covers other issues and documents." Before, it named the issue's or
+  the document's subscription alone, or said that the answer can reach the agent only until its
+  unsubscribe is confirmed. The subscriber lists of an issue and of a document therefore name the wider
+  topic in `via` also for a session that has the issue's or the document's own topic beside it.
+time: 2026-12-29T04:15:00Z
+custom:
+  Issue: INFRA-9377

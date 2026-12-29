@@ -29,6 +29,9 @@ export const UNSUBSCRIBE_WIDER =
 export const UNFOLLOW_WHILE_REQUESTED =
   "Its answer and replies can still reach them until the unsubscribe is confirmed.";
 
+export const UNFOLLOW_WIDER =
+  "Its answer and replies still reach them through a subscription that also covers other issues and documents.";
+
 export function unsubscribeWiderTooltip(via: string | undefined): string {
   return `Subscribed only via ${via}, which also covers other issues and documents — cannot unsubscribe just this one`;
 }

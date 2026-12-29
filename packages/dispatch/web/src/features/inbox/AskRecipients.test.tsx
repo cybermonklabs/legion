@@ -925,6 +925,48 @@ test.each([
   }
 );
 
+test.each([
+  ["issue", { artifact_id: null, issue_key: "CORE-1" }],
+  ["document", { artifact_id: "artifact-1", issue_key: null }],
+] as const)(
+  "AskRecipients says an unfollowed session still hears the ask on the %s through a wider subscription, whatever else reaches it",
+  async (_noun, owner) => {
+    const wider = { via: "notifications.dispatch.>" };
+    const agents = [
+      subscriber("a1a1a1a1a1a1a1a1", "Wider alone", { ...wider, removable: false }),
+      subscriber("b2b2b2b2b2b2b2b2", "Both", wider),
+      subscriber("c3c3c3c3c3c3c3c3", "Requested", { ...wider, unsubscribe_requested: true }),
+      subscriber("d4d4d4d4d4d4d4d4", "Claiming", { ...wider, unsubscribe_requested: true }),
+    ];
+    const page = await renderRecipients({
+      props: {
+        claimant: "d4d4d4d4d4d4d4d4",
+        followers: agents.map(({ session_id }) => ({ session_id, since: "2026-12-29T04:00:00Z" })),
+        owner,
+      },
+      subscribers: agents,
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      const said: (string | null | undefined)[] = [];
+      for (const unfollow of within(section).getAllByRole("button", { name: "Unfollow" })) {
+        await page.user.click(unfollow);
+        const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+        said.push(dialog.querySelector("p")?.textContent);
+        await page.user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      }
+      expect(said).toEqual(
+        ["a1a1a1a1", "b2b2b2b2", "c3c3c3c3", "d4d4d4d4"].map(
+          (id) =>
+            `Unfollow session:${id}… from this ask? Its answer and replies still reach them through a subscription that also covers other issues and documents. They will be told.`
+        )
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
 test("AskRecipients reads a project document's subscribers for a document-owned ask", async () => {
   const page = await renderRecipients({
     props: { owner: { artifact_id: "artifact-9", issue_key: null } },
