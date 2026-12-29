@@ -70,8 +70,9 @@ export const EVENTS: readonly OrderEvent[] = [
 
 export interface OrderLibrary {
   readonly RoleActor: new (options: RoleActorOptions) => RoleActor;
-  readonly timesOf: (withinMs: number) => EndTimes;
-  readonly hasEnded: (role: Role, isLate: boolean) => boolean;
+  readonly endTimes: (now: number, withinMs: number) => EndTimes;
+  readonly hasEnded: (role: Role, now: number) => boolean;
+  readonly endsWithinMs?: number;
 }
 
 interface Timer {
@@ -107,6 +108,7 @@ export class OrderWorld {
       me: ME,
       read: () => KNOWN,
       random: () => 0,
+      end: () => this.#until,
       clock: {
         now: () => this.#now,
         setTimer: (ms, run) => {
@@ -235,18 +237,18 @@ export class OrderWorld {
 
   #ends(withinMs: number): void {
     if (this.#until !== undefined) return;
-    const { host, receipts, askEvery } = this.#library.timesOf(withinMs);
-    this.#until = { host: this.#now + host, receipts: this.#now + receipts, askEvery };
+    const { endTimes, endsWithinMs = withinMs } = this.#library;
+    this.#until = endTimes(this.#now, endsWithinMs);
     this.judge.endedAt = this.#now;
-    this.#actor.on({ kind: "end", until: this.#until });
+    this.judge.moves += 1;
+    this.#actor.on({ kind: "end" });
   }
 
   #settle(): void {
     for (let act = this.#later.shift(); act !== undefined; act = this.#later.shift()) act();
     if (this.#until === undefined || this.#overAt !== undefined) return;
-    const isPast = this.#now >= this.#until.receipts;
-    const isLate = this.#now >= this.#until.host;
-    if (!isPast && !this.#library.hasEnded(this.#actor.role, isLate)) return;
+    const isLast = this.#now >= this.#until.last;
+    if (!isLast && !this.#library.hasEnded(this.#actor.role, this.#now)) return;
     this.#overAt = this.#now;
     this.#actor.end();
   }
@@ -500,7 +502,7 @@ export class OrderWorld {
 
   #next(): number | undefined {
     const bounds = this.#overAt === undefined ? this.#until : undefined;
-    const due = [this.#timer?.at, bounds?.host, bounds?.receipts].filter(
+    const due = [this.#timer?.at, bounds?.last].filter(
       (at) => at !== undefined && (at > this.#now || at === this.#timer?.at)
     ) as number[];
     return due.length === 0 ? undefined : Math.min(...due);

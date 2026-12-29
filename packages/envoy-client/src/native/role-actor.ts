@@ -46,14 +46,13 @@ export class RoleActor {
 
   on(event: RoleEvent): void {
     if (this.#ended) return;
-    if (event.kind === "time") this.#isStarting = false;
     this.#take(event);
     if (this.#busy) return;
     this.#busy = true;
     for (;;) {
       const act = this.#acts.shift();
       if (act !== undefined) this.#carryOut(act);
-      else if (this.#isDue()) this.#take({ kind: "time" });
+      else if (this.#isDue()) this.#take({ kind: "time", isStarting: this.#isStarting });
       else break;
     }
     this.#busy = false;
@@ -69,8 +68,7 @@ export class RoleActor {
   }
 
   #isDue(): boolean {
-    if (this.#ended || this.#isStarting) return false;
-    return this.#at !== undefined && this.#at <= this.#options.clock.now();
+    return !this.#ended && this.#at !== undefined && this.#at <= this.#options.clock.now();
   }
 
   #take(event: RoleEvent): void {
@@ -90,9 +88,13 @@ export class RoleActor {
   #setTimer(): void {
     this.#cancelTimer?.();
     this.#cancelTimer = undefined;
-    if (this.#at === undefined) return;
     const { clock } = this.#options;
-    this.#cancelTimer = clock.setTimer(this.#at - clock.now(), () => this.on({ kind: "time" }));
+    const at = this.#isStarting ? clock.now() : this.#at;
+    if (at === undefined) return;
+    this.#cancelTimer = clock.setTimer(at - clock.now(), () => {
+      this.#isStarting = false;
+      this.on({ kind: "time" });
+    });
   }
 
   #carryOut(act: RoleAct): void {

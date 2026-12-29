@@ -33,10 +33,10 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const ME = { session: "s1", process: "p1" };
 const least = () => 0;
-const SETTLED: Beside = { isSettled: true, isLate: false, isOwing: false, isAsked: false };
-const OWING: Beside = { isSettled: false, isLate: false, isOwing: true, isAsked: false };
+const CLEAR: Beside = { isClear: true, isOwing: false, lateAt: Number.POSITIVE_INFINITY };
+const OWING: Beside = { ...CLEAR, isClear: false, isOwing: true };
 
-function nextOf(lease: Lease, now: number, beside = SETTLED): Omit<NextCall, "due"> {
+function nextOf(lease: Lease, now: number, beside = CLEAR): Omit<NextCall, "due"> {
   const { due: _, ...next } = nextCall(lease, now, beside);
   return next;
 }
@@ -64,6 +64,7 @@ class Desk {
   readonly mail: string[] = [];
   #epoch = 0n;
   #calls = 0;
+  #inUse: bigint | undefined;
   readonly #sent: SentCall[] = [];
   readonly #silent = new Set<string>();
 
@@ -114,6 +115,11 @@ class Desk {
     this.#sent.push({ number, call });
     this.calls.push(textOf(call));
     if (!this.#silent.has(call.verb)) this.answer();
+  }
+
+  page(): number {
+    this.#calls += 1;
+    return this.#calls;
   }
 
   answer({ number, call } = this.last): this {
@@ -167,7 +173,10 @@ class Desk {
       const holder = notice.kind === "lost" ? ` ${notice.holder ?? "?"}` : "";
       this.told.push(`${notice.kind}${holder}`);
     }
-    if (change.mail !== undefined) this.mail.push(change.mail);
+    const epoch = epochInUse(this.lease);
+    if (epoch !== undefined && epoch !== this.#inUse) this.mail.push("hold");
+    else if (change.mail !== undefined) this.mail.push(change.mail);
+    this.#inUse = epoch ?? (change.mail === undefined ? this.#inUse : undefined);
     return this;
   }
 
@@ -312,7 +321,7 @@ describe("a claim", () => {
     desk.claim({ verb: "claim", mode: "soft" });
     desk.lease = want(desk.lease, desk.now);
     desk.since();
-    expect(desk.beat().since()).toEqual(["read", "claim soft"]);
+    expect(desk.beat().since()).toEqual(["claim soft"]);
     expect(desk.told).toEqual(["lost s2", "held"]);
   });
 
@@ -333,7 +342,7 @@ describe("a claim", () => {
     const lost = () => {
       desk.held = undefined;
       if (epochOf(desk.lease) === undefined) throw new Error("not held");
-      desk.take(claimAgain(desk.lease, desk.now, least));
+      desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
       const { call, at = desk.now } = nextOf(desk.lease, desk.now);
       waits.push(call === undefined ? (at - desk.now) / SECOND : 0);
       desk.wait(at - desk.now);
@@ -355,11 +364,11 @@ describe("a claim", () => {
         const desk = new Desk().start();
         desk.held = undefined;
         if (isBefore) desk.lease = due(desk);
-        desk.take(claimAgain(desk.lease, desk.now, least));
+        desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
         if (!isBefore) desk.lease = due(desk);
         expect(claimsOf(desk.run())).toEqual(["claim soft", "claim soft"]);
         desk.held = undefined;
-        desk.take(claimAgain(desk.lease, desk.now, least));
+        desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
         expect(nextOf(desk.lease, desk.now)).toEqual({ at: desk.now + 5 * SECOND });
       });
     }
@@ -369,10 +378,10 @@ describe("a claim", () => {
     for (const isBefore of [true, false]) {
       const desk = new Desk().start().loseLease();
       if (isBefore) desk.lease = want(desk.lease, desk.now);
-      desk.take(claimAgain(desk.lease, desk.now, least));
+      desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
       if (!isBefore) desk.lease = want(desk.lease, desk.now);
       desk.run().loseLease().since();
-      desk.take(claimAgain(desk.lease, desk.now, least));
+      desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
       expect(desk.run().since()).toEqual(["claim soft"]);
     }
   });
@@ -385,7 +394,7 @@ describe("a claim", () => {
       const desk = new Desk().start();
       for (let i = 0; i < 2; i += 1) {
         desk.held = undefined;
-        desk.take(claimAgain(desk.lease, desk.now, least)).run();
+        desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
       }
       desk.since();
       desk.wait(SECOND).lease = comes(desk.lease, desk.now);
@@ -430,7 +439,7 @@ describe("a claim", () => {
   test("K12: a late claim_again for a role that the host has let go brings no claim", () => {
     const desk = new Desk().start();
     desk.lease = giveUp(desk.lease, desk.now, "release");
-    desk.take(claimAgain(desk.lease, desk.now, least));
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
     expect(desk.wait(MINUTE).since()).toEqual(["claim soft"]);
     expect(epochOf(desk.lease)).toBeUndefined();
   });
@@ -484,7 +493,7 @@ describe("a loss", () => {
     const desk = new Desk().start().silent("claim");
     desk.held = undefined;
     for (let i = 0; i < 3; i += 1) {
-      desk.take(claimAgain(desk.lease, desk.now, least)).run();
+      desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
     }
     expect(desk.since()).toEqual(["claim soft", "claim soft"]);
     expect(epochOf(desk.lease)).toBeUndefined();
@@ -496,12 +505,12 @@ describe("a loss", () => {
 
   test("C4: another claim_again does not put off the claim that waits", () => {
     const desk = new Desk().start();
-    desk.take(claimAgain(desk.lease, desk.now, least)).run();
-    desk.take(claimAgain(desk.lease, desk.now, least));
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
     const due = nextOf(desk.lease, desk.now).at;
     expect(due).toBeGreaterThan(desk.now);
     desk.now += SECOND;
-    desk.take(claimAgain(desk.lease, desk.now, least));
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least));
     expect(nextOf(desk.lease, desk.now).at).toBe(due);
   });
 
@@ -514,7 +523,7 @@ describe("a loss", () => {
 
   test("a claim after claim_again gives a new epoch, and the mail goes on under it", () => {
     const desk = new Desk().start().loseLease();
-    desk.take(claimAgain(desk.lease, desk.now, least)).run();
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
     expect(epochInUse(desk.lease)).toBe(2n);
     expect(desk.mail).toEqual(["hold", "hold"]);
   });
@@ -523,7 +532,7 @@ describe("a loss", () => {
     const desk = new Desk().start().someone(ME.session, "p2");
     desk.otherProcessLives = true;
     desk.since();
-    desk.take(superseded(desk.lease, desk.now, least)).run();
+    desk.take(superseded(desk.lease, desk.page(), desk.now, least)).run();
     expect(desk.since()).toEqual(["read"]);
     expect(desk.told).toEqual(["held", "pending"]);
     expect(desk.mail).toEqual(["hold", "lose", "drop"]);
@@ -538,7 +547,7 @@ describe("a loss", () => {
       if (other === undefined) desk.held = undefined;
       else desk.someone(other);
       desk.since();
-      desk.take(superseded(desk.lease, desk.now, least));
+      desk.take(superseded(desk.lease, desk.page(), desk.now, least));
       expect(desk.told).toEqual(["held"]);
       desk.run().wait(MINUTE);
       expect(desk.since()).toEqual(["read"]);
@@ -548,7 +557,7 @@ describe("a loss", () => {
 
   test("rule 8: after 5 seconds without an answer the host is told once that the role is gone", () => {
     const desk = new Desk().start().someone("s2").silent("read");
-    desk.take(superseded(desk.lease, desk.now, least)).run();
+    desk.take(superseded(desk.lease, desk.page(), desk.now, least)).run();
     expect(concluded(desk.lease, 5 * SECOND - 1, least).tell).toEqual([]);
     desk.now = 5 * SECOND;
     desk.take(concluded(desk.lease, desk.now, least));
@@ -563,7 +572,7 @@ describe("rights", () => {
     const page = new Desk().start();
     page.allowed = false;
     page.since();
-    page.take(notAllowed(page.lease, page.now, least)).run();
+    page.take(notAllowed(page.lease, page.page(), page.now, least)).run();
     expect(page.since()).toEqual(["release 1", "read"]);
     const read = new Desk().start();
     read.allowed = false;
@@ -691,7 +700,7 @@ describe("new rights while a call has no answer", () => {
   test("rule 8: a role that another session has is not claimed under the new rights", () => {
     const desk = new Desk().start().someone("s2");
     desk
-      .take(superseded(desk.lease, desk.now, least))
+      .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run()
       .since();
     expect(changed(desk)).toEqual(["read"]);
@@ -704,11 +713,12 @@ describe("new rights while a call has no answer", () => {
     desk.run().held = undefined;
     desk
       .silent()
-      .take(superseded(desk.lease, desk.now, least))
+      .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run();
     expect(desk.told).toEqual(["held", "lost ?"]);
     desk.claim({ verb: "claim", mode: "soft" });
     expect(desk.since()).toEqual(["claim soft", "claim soft", "read"]);
+    desk.now += MINUTE;
     desk.beat().run();
     expect(desk.since().slice(0, 2)).toEqual(["read", "release 2"]);
     expect([desk.told, desk.held]).toEqual([["held", "lost ?"], undefined]);
@@ -729,7 +739,7 @@ describe("new rights while a call has no answer", () => {
   test("K14: what the host asks for after the loss is still its request under new rights", () => {
     for (const ask of [(lease: Lease) => want(lease, 0), (lease: Lease) => take(lease, 0, 1n)]) {
       const desk = new Desk().start().silent("claim", "read");
-      desk.run().take(superseded(desk.lease, desk.now, least));
+      desk.run().take(superseded(desk.lease, desk.page(), desk.now, least));
       desk.lease = ask(desk.lease);
       desk.run();
       desk.lease = rightsChanged(desk.lease, desk.now);
@@ -744,7 +754,7 @@ describe("new rights while a call has no answer", () => {
   test("rule 8: after superseded the read still comes before any claim", () => {
     const desk = new Desk().start().someone("s2").silent("read");
     desk
-      .take(superseded(desk.lease, desk.now, least))
+      .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run()
       .since();
     expect(changed(desk)).toEqual(["read"]);
@@ -785,7 +795,7 @@ describe("the host's request", () => {
   test("K2: the claims after lost leases do not lengthen the first wait of a pending role", () => {
     const desk = new Desk().start();
     desk.someone(ME.session, "p0").otherProcessLives = true;
-    desk.take(claimAgain(desk.lease, desk.now, least)).run();
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
     expect(desk.told).toEqual(["held", "pending"]);
     expect((nextOf(desk.lease, desk.now).at ?? 0) - desk.now).toBe(5 * SECOND);
   });
@@ -824,7 +834,7 @@ describe("the host's request", () => {
     desk.start().wait(75 * SECOND).otherProcessLives = false;
     desk.wait(MINUTE).since();
     desk.held = undefined;
-    desk.take(claimAgain(desk.lease, desk.now, least)).run();
+    desk.take(claimAgain(desk.lease, desk.page(), desk.now, least)).run();
     expect([desk.told, desk.since()]).toEqual([["pending", "held"], ["claim soft"]]);
   });
 
@@ -849,7 +859,7 @@ describe("the host's request", () => {
     desk.lease = giveUp(connected(desk.lease, desk.now), desk.now, "release");
     desk.someone(ME.session, ME.process).lease = sent(desk.lease, { verb: "read" }, 9, 0, least);
     const found = readAnswered(desk.lease, 9, desk.read(), 0, least);
-    expect(found.mail).toBe("hold");
+    expect(epochInUse(found.lease)).toBeDefined();
     expect(nextOf(found.lease, 0)).toEqual({
       call: { verb: "release", epoch: 2n, mode: "release" },
     });
@@ -870,7 +880,7 @@ describe("the host's request", () => {
     desk.lease = giveUp(desk.lease, desk.now, "release");
     desk
       .run()
-      .take(superseded(desk.lease, desk.now, least))
+      .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run();
     expect(nextOf(desk.lease, desk.now)).toEqual({});
   });
@@ -880,12 +890,12 @@ describe("the host's request", () => {
     const desk = new Desk().start();
     const waits: number[] = [];
     for (let i = 0; i < 7; i += 1) {
-      desk.loseLease().take(claimAgain(desk.lease, desk.now, most));
+      desk.loseLease().take(claimAgain(desk.lease, desk.page(), desk.now, most));
       const { at = desk.now } = nextOf(desk.lease, desk.now);
       waits.push((at - desk.now) / SECOND);
       if (at - desk.now > MINUTE) {
         desk.now += 61 * SECOND;
-        desk.take(claimAgain(desk.lease, desk.now, most));
+        desk.take(claimAgain(desk.lease, desk.page(), desk.now, most));
       }
       desk.now = at;
       desk.run();
@@ -916,11 +926,9 @@ describe("the host's request", () => {
 
   test("A1: a role that is held again after a refusal goes by the host's word", () => {
     const desk = new Desk().start();
-    desk
-      .take(notAllowed(desk.lease, desk.now, least))
-      .run()
-      .start();
-    desk.lease = giveUp(desk.lease, desk.now, "hand_back");
+    desk.take(notAllowed(desk.lease, desk.page(), desk.now, least)).run();
+    desk.lease = rightsChanged(desk.lease, desk.now);
+    desk.start().lease = giveUp(desk.lease, desk.now, "hand_back");
     expect(desk.run().since().at(-1)).toBe("hand_back 2");
   });
 
@@ -937,11 +945,13 @@ describe("the host's request", () => {
     const stale = renewing();
     const { last } = stale;
     stale.beat();
-    stale.loseLease().take(claimAgain(stale.lease, stale.now, least));
+    stale.loseLease().take(claimAgain(stale.lease, stale.page(), stale.now, least));
     expect(granted(stale, last).since()).toEqual([]);
     expect(nextOf(stale.lease, stale.now + MINUTE)).toEqual({});
     const passed = renewing();
-    passed.take(superseded(passed.lease, passed.now, least)).someone(ME.session, ME.process);
+    passed
+      .take(superseded(passed.lease, passed.page(), passed.now, least))
+      .someone(ME.session, ME.process);
     passed.silent().run();
     passed.take(concluded(passed.lease, passed.now + MINUTE, least));
     expect(passed.told).toEqual(["held"]);
@@ -959,7 +969,7 @@ describe("the host's request", () => {
     for (const gone of [claimAgain, superseded]) {
       const desk = new Desk().start();
       desk.lease = giveUp(desk.lease, desk.now, "release");
-      desk.take(gone(desk.lease, desk.now, least)).run();
+      desk.take(gone(desk.lease, desk.page(), desk.now, least)).run();
       expect(desk.since()).toEqual(["claim soft"]);
     }
   });
@@ -967,7 +977,7 @@ describe("the host's request", () => {
   test("A1: a claim that waits does not go once the rights refuse the role", () => {
     const desk = new Desk().someone(ME.session, "p0");
     desk.otherProcessLives = true;
-    desk.start().take(notAllowed(desk.lease, desk.now, least));
+    desk.start().take(notAllowed(desk.lease, desk.page(), desk.now, least));
     desk.allowed = false;
     expect(desk.wait(5 * MINUTE).since()).toEqual(["claim soft", "read"]);
   });
@@ -995,7 +1005,7 @@ describe("the host's request", () => {
     desk.lease = connected(desk.lease, desk.now);
     desk.run();
     desk
-      .take(notAllowed(desk.lease, desk.now, least))
+      .take(notAllowed(desk.lease, desk.page(), desk.now, least))
       .silent()
       .answer();
     desk.lease = giveUp(desk.lease, desk.now, "hand_back");
@@ -1006,7 +1016,7 @@ describe("the host's request", () => {
   test("a hand-back after the refusal counts for the release that goes again, also once the host wants the role", () => {
     const desk = new Desk().start();
     desk
-      .take(notAllowed(desk.lease, desk.now, least))
+      .take(notAllowed(desk.lease, desk.page(), desk.now, least))
       .silent("release")
       .run();
     desk.lease = want(giveUp(desk.lease, desk.now, "hand_back"), desk.now);
@@ -1027,7 +1037,7 @@ describe("the host's request", () => {
   test("a page that refuses a role after its release tells the host nothing", () => {
     const desk = new Desk().start();
     desk.lease = giveUp(desk.lease, desk.now, "release");
-    desk.take(notAllowed(desk.lease, desk.now, least)).run();
+    desk.take(notAllowed(desk.lease, desk.page(), desk.now, least)).run();
     expect([desk.told, desk.calls[1]]).toEqual([["held"], "release 1"]);
   });
 
@@ -1035,7 +1045,7 @@ describe("the host's request", () => {
     const desk = new Desk().start().silent("claim");
     desk.lease = connected(desk.lease, desk.now);
     const { number } = desk.run().last;
-    desk.someone("s2").take(superseded(desk.lease, desk.now, least));
+    desk.someone("s2").take(superseded(desk.lease, desk.page(), desk.now, least));
     desk.lease = want(desk.lease, desk.now);
     desk.run();
     const refused = { result: "refused", reason: "held_by_other" } as const;
@@ -1080,7 +1090,13 @@ describe("the host's request", () => {
 });
 
 describe("rule 15: a claim that went out can win until it is settled", () => {
-  const claim = (call: number, at: number, isSettled = false) => ({ call, at, word: 1, isSettled });
+  const claim = (call: number, at: number, isSettled = false) => ({
+    call,
+    at,
+    word: 1,
+    isOpen: true,
+    isSettled,
+  });
   const MARGIN = 5 * SECOND;
 
   test("by a look that went out the margin later, whatever else has gone out", () => {

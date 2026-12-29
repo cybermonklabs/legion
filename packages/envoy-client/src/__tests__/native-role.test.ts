@@ -4,7 +4,15 @@ import { KNOWN } from "../../test/native/envelope-text";
 import type { CopyReading } from "../native/hand-over";
 import type { RoleWord } from "../native/host";
 import { epochInUse, epochOf } from "../native/lease";
-import { isSettled, newRole, type RoleEvent, type RoleRequest, step } from "../native/role";
+import {
+  type EndTimes,
+  endTimes,
+  isSettled,
+  newRole,
+  type RoleEvent,
+  type RoleRequest,
+  step,
+} from "../native/role";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -40,6 +48,7 @@ class Rig {
   readonly #given = new Map<string, number>();
   #at: number | undefined;
   #seen: string[] = [];
+  #end: EndTimes | undefined;
 
   constructor(read: (mail: RoleMailCopy) => CopyReading = () => KNOWN) {
     this.role = newRole({
@@ -47,10 +56,12 @@ class Rig {
       me: { session: "s1", process: "p1" },
       read,
       random: () => 0,
+      end: () => this.#end,
     });
   }
 
   on(event: RoleEvent): this {
+    if (event.kind === "end") this.#end ??= endTimes(this.now, MINUTE);
     let next: RoleEvent = event;
     for (let i = 0; ; i += 1) {
       if (i > 60) throw new Error("the role goes round without a pause");
@@ -449,7 +460,7 @@ describe("a lost connection", () => {
       .on({ kind: "down" })
       .wait(65 * SECOND);
     rig.on({ kind: "let-go", mode: "release" }).on({ kind: "want" });
-    expect(rig.wait(54 * SECOND).since()).toEqual([]);
+    expect(rig.wait(54 * SECOND).since()).toEqual(["told held"]);
     expect(rig.wait(SECOND).since()).toEqual(["told silent", "line answer"]);
   });
 
@@ -990,6 +1001,7 @@ describe("a role that the host lets go", () => {
       const receipts = rig.since().filter((what) => what.startsWith("receipt"));
       expect(receipts).toEqual(["receipt 8 m1", "receipt 8 m2"]);
       rig.answer("receipt", DONE, 1).answer("receipt", DONE);
+      if (isLetGo) rig.wait(5 * SECOND);
       expect(rig.since()).toEqual(isLetGo ? ["release 8"] : []);
     }
   });
@@ -1019,7 +1031,11 @@ describe("a role that the host lets go", () => {
 
   test("a role that is taken before its release went out is claimed by force", () => {
     const rig = new Rig().holds(1).on({ kind: "let-go", mode: "hand_back" });
-    expect(rig.on({ kind: "take" }).since()).toEqual(["claim hard", "catchup 7 after 0"]);
+    expect(rig.on({ kind: "take" }).since()).toEqual([
+      "told held",
+      "claim hard",
+      "catchup 7 after 0",
+    ]);
   });
 
   test("E3: a lease that is gone needs no release, also while a call is open", () => {
@@ -1055,7 +1071,7 @@ describe("the host's word while a call is open", () => {
     expect(rig.since()).toEqual(["claim soft"]);
     rig.on({ kind: "want" }).answer("claim", refused("s2"));
     expect(rig.since()).toEqual(["told lost", "claim soft"]);
-    expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual(["told lost"]);
+    expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual([]);
   });
 
   test("a claim that the host asked for just before the loss goes too", () => {
@@ -1226,7 +1242,7 @@ describe("E3's seventh run: a release while the session holds an epoch that it d
           const out = rig.since().filter((what) => what !== "holder lease");
           expect(out.sort()).toEqual([`${call} 8 m1`, "receipt 8 m2"].sort());
           rig.answer("receipt", DONE).answer(call, DONE, call === "receipt" ? 1 : 0);
-          expect(rig.since()).toEqual(["release 8"]);
+          expect(new Set(rig.wait(5 * SECOND).since())).toEqual(new Set(["release 8"]));
           expect(rig.answer("release", DONE).wait(MINUTE).since()).not.toContain("release 8");
         });
       }
@@ -1467,8 +1483,9 @@ describe("K5: a claim after a release that has no answer", () => {
       .word("m1", "handled")
       .answer("release", WAITS);
     rig.wait(MINUTE).answer("release", WAITS).since();
-    expect(rig.on({ kind: "want" }).since()).toEqual(["claim soft", "catchup 7 after 0"]);
-    rig.answer("claim", HELD).answer("receipt", DONE).answer("catchup", page([])).since();
+    expect(rig.on({ kind: "want" }).since()).toEqual(["claim soft"]);
+    expect(rig.answer("claim", HELD).since()).toEqual(["told held", "catchup 7 after 0"]);
+    rig.answer("receipt", DONE).answer("catchup", page([])).since();
     expect(rig.wait(10 * MINUTE).since()).toEqual([]);
     expect(epochOf(rig.role.lease)).toBe(7n);
   });
@@ -1588,19 +1605,16 @@ describe("an answer that comes late or out of order", () => {
     expect(seen.filter((what) => what.startsWith("catchup"))).toEqual([]);
   });
 
-  test("A1: a page under rights that are back waits for held", () => {
+  test("A1: under rights that are back the host hears held before the next message", () => {
     const rig = new Rig().holds(1).word("m1", "handled").answer("receipt", DONE);
     rig.on({ kind: "rights" }).answer("catchup", { result: "not_allowed" });
-    rig.on({ kind: "rights" }).since();
-    const sent = rig.timesOf("catchup").length;
-    if (sent > 2) rig.answer("catchup", page([2]));
-    expect(rig.since()).not.toContain("give m2");
-    rig.answer("claim", HELD);
-    if (sent === 2) rig.answer("catchup", page([2]));
-    expect(rig.since().filter((what) => /^(told|give)/.test(what))).toEqual([
-      "told held",
-      "give m2",
-    ]);
+    expect(rig.since()).toContain("told not-allowed");
+    rig
+      .on({ kind: "rights" })
+      .answer("catchup", page([2]))
+      .answer("claim", HELD);
+    const heard = rig.since().filter((what) => /^(told|give)/.test(what));
+    expect(heard).toEqual(["told held", "give m2"]);
   });
 
   test("C4: an old refusal after claim_again for a newer epoch says nothing", () => {
@@ -1665,17 +1679,51 @@ describe("an answer that comes late or out of order", () => {
     expect(rig.since()).toContain("told held");
   });
 
-  test("C4: an old refusal says nothing after a read has named a newer holder", () => {
+  test("C4: after a read has named a newer holder, an old refusal does not name another", () => {
     const rig = new Rig().holds().on({ kind: "down" }).on({ kind: "up" });
-    rig.answer("catchup", { result: "superseded" }).answer("read", byOther("s3", 9n)).since();
+    rig.answer("catchup", { result: "superseded" }).answer("read", byOther("s3", 9n));
+    expect(rig.since()).toContain("told lost");
     rig.answer("claim", lostTo("s2")).wait(SECOND);
     expect(rig.since().filter((what) => what.startsWith("told"))).toEqual([]);
   });
 
-  test("C4: an old refusal says nothing after a newer read has found nobody", () => {
-    const rig = new Rig().start().on({ kind: "let-go", mode: "release" }).wait(5_300);
-    rig.answer("read", NOBODY).on({ kind: "want" }).since();
-    rig.answer("claim", lostTo("s2"), rig.timesOf("claim").length - 1).wait(SECOND / 2);
-    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual([]);
+  const contradicted = (isForced: boolean, read: Answer) => {
+    const rig = new Rig().start().answer("claim", lostTo("s2")).wait(SECOND);
+    rig.on({ kind: isForced ? "take" : "want" }).wait(2 * SECOND);
+    rig.on({ kind: "who", ask: 1 }).wait(3_200);
+    rig.since();
+    rig.answer("read", read).wait(50);
+    rig.answer("claim", lostTo("s2"), rig.timesOf("claim").length - 2).wait(100);
+    return rig;
+  };
+
+  for (const isForced of [false, true]) {
+    test(`C4: where a newer read finds nobody, the ${isForced ? "force" : "wish"} goes on softly`, () => {
+      const rig = contradicted(isForced, { result: "lease", holder: null, holder_epoch: 7n });
+      expect(rig.since()).toEqual(["holder lease", "claim soft"]);
+      expect(rig.answer("claim", { ...HELD, holder_epoch: 9n }).since()).toContain("told held");
+    });
+  }
+
+  test("C4: where a newer read names a holder, the old refusal ends the wish with that name", () => {
+    const rig = contradicted(false, byOther("s3", 8n));
+    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual(["told lost"]);
+    expect(rig.role.lease.said?.notice).toEqual({ kind: "lost", holder: "s3" });
+  });
+
+  test("rule 5: slow claims beside quick looks do not go round", () => {
+    const rig = new Rig().start().answer("claim", lostTo("s2")).on({ kind: "want" });
+    let answered = rig.timesOf("claim").length - 1;
+    for (let second = 0; second < 120; second += 1) {
+      rig.wait(SECOND);
+      if (second % 5 === 0) rig.on({ kind: "who", ask: second });
+      if (rig.timesOf("read").length > 0) rig.answer("read", byOther("s2", 8n));
+      const sent = rig.timesOf("claim");
+      while (answered < sent.length && rig.now - (sent[answered] ?? 0) >= 6 * SECOND) {
+        rig.answer("claim", lostTo("s2"), sent.length - 1 - answered);
+        answered += 1;
+      }
+    }
+    expect(rig.timesOf("claim").length).toBeLessThan(6);
   });
 });

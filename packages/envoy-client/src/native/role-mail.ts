@@ -9,22 +9,12 @@ import {
   newHeartbeat,
 } from "./heartbeat";
 import type { RoleHost, RoleName, SessionNotice } from "./host";
-import { type Definite, isDone } from "./lease";
+import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { END_MS, type EndTimes, isSettled } from "./role";
+import { END_MS, type EndTimes, endTimes, hasEnded } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
 const RELEASED_WITHIN_MS = END_MS + 1_000;
-
-export function sharesOf(withinMs: number): EndTimes {
-  const presence = Math.min(600, withinMs * 0.4);
-  const receipts = Math.min(400, withinMs * 0.2);
-  return {
-    host: withinMs - presence - receipts,
-    receipts: withinMs - presence,
-    askEvery: Math.min(1_000, withinMs / 4),
-  };
-}
 
 export interface RoleWire {
   readonly send: RoleActorOptions["send"];
@@ -57,6 +47,7 @@ export class RoleMail {
   #heartbeat = newHeartbeat();
   readonly #beats = new Map<number, () => void>();
   #cancelBeat: (() => void) | undefined;
+  #end: EndTimes | undefined;
   #closing: Promise<void> | undefined;
   #ended = false;
 
@@ -79,9 +70,11 @@ export class RoleMail {
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
     const { letsGo } = actor.role;
-    return this.#until(() => actor.role.hasLetGo >= letsGo, RELEASED_WITHIN_MS).then((taken) =>
-      taken ? "taken" : "going-on"
-    );
+    const by = this.#clock.now() + RELEASED_WITHIN_MS;
+    return this.#until(
+      () => actor.role.hasLetGo >= letsGo,
+      () => by
+    ).then((taken) => (taken ? "taken" : "going-on"));
   }
 
   holder(role: RoleName): Promise<RoleHolder> {
@@ -138,33 +131,26 @@ export class RoleMail {
   }
 
   close(withinMs = END_MS): Promise<void> {
-    this.#closing ??= this.#close(withinMs);
+    if (this.#ended) return this.#closing ?? Promise.resolve();
+    const end = endTimes(this.#clock.now(), withinMs);
+    if (this.#end === undefined || end.last < this.#end.last) {
+      this.#end = end;
+      for (const actor of this.#actors.values()) actor.on({ kind: "end" });
+      this.#look();
+    }
+    this.#closing ??= this.#close();
     return this.#closing;
   }
 
-  #close(withinMs: number): Promise<void> {
-    if (this.#hasRights && this.#heartbeat.beats > 0) return this.#sayTheEnd(withinMs);
-    this.crash();
-    return Promise.resolve();
-  }
-
-  async #sayTheEnd(withinMs: number): Promise<void> {
-    const { host, receipts, askEvery } = sharesOf(withinMs);
-    const actors = [...this.#actors.values()];
-    const start = this.#clock.now();
-    const until = { host: start + host, receipts: start + receipts, askEvery };
-    for (const actor of actors) actor.on({ kind: "end", until });
-    const settled = () => actors.every(({ role }) => isDone(role.lease) && isSettled(role));
-    const left = (ms: number) => start + ms - this.#clock.now();
-    if (!(await this.#until(settled, left(host)))) {
-      await this.#until(
-        () => actors.every(({ role }) => isDone(role.lease) && role.mail.endings.length === 0),
-        left(receipts)
-      );
+  async #close(): Promise<void> {
+    if (this.#hasRights && this.#heartbeat.beats > 0) {
+      const last = () => this.#end?.last ?? 0;
+      const isOver = ({ role }: RoleActor) => hasEnded(role, this.#clock.now());
+      await this.#until(() => [...this.#actors.values()].every(isOver), last);
+      for (const actor of this.#actors.values()) actor.end();
+      this.#beat({ kind: "end" });
+      await this.#until(() => this.#heartbeat.ending === "done", last);
     }
-    for (const actor of actors) actor.end();
-    this.#beat({ kind: "end" });
-    await this.#until(() => this.#heartbeat.ending === "done", left(withinMs));
     this.crash();
   }
 
@@ -206,6 +192,7 @@ export class RoleMail {
       me: { session, process },
       read: (mail) => readRoleCopy(name, mail),
       random: this.#random,
+      end: () => this.#end,
       clock: this.#clock,
       host,
       send: wire.send,
@@ -246,19 +233,23 @@ export class RoleMail {
     for (const watcher of this.#watchers) watcher();
   }
 
-  #until(is: () => boolean, ms: number): Promise<boolean> {
+  #until(is: () => boolean, by: () => number): Promise<boolean> {
     if (is()) return Promise.resolve(true);
     const { promise, resolve } = Promise.withResolvers<boolean>();
-    const end = (came: boolean) => {
-      this.#watchers.delete(look);
-      cancel();
-      resolve(came);
-    };
+    let cancel = () => {};
     const look = () => {
-      if (is()) end(true);
+      const isIt = is();
+      const ms = by() - this.#clock.now();
+      cancel();
+      if (!isIt && ms > 0) {
+        cancel = this.#clock.setTimer(ms, look);
+        return;
+      }
+      this.#watchers.delete(look);
+      resolve(isIt);
     };
-    const cancel = this.#clock.setTimer(ms, () => end(false));
     this.#watchers.add(look);
+    look();
     return promise;
   }
 

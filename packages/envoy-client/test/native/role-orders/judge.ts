@@ -12,7 +12,7 @@ const LOOKS_MS = 12 * 60_000;
 const YOUNG_MS = 10_000;
 
 export interface Word {
-  readonly kind: "want" | "take" | RoleReleaseMode;
+  kind: "want" | "take" | RoleReleaseMode;
   readonly seen: bigint | undefined;
   readonly at: number;
   mustWin: boolean;
@@ -53,6 +53,7 @@ export class RoleJudge {
   isHeard = false;
   moves = 0;
   lastRead = 0;
+  spoke = 0;
   readonly readMoves = new Map<number, number>();
   look: { readonly at: number; readonly moves: number } | undefined;
   endedAt: number | undefined;
@@ -217,8 +218,8 @@ export class RoleJudge {
     const isRepeat = this.#calls
       .of("release")
       .some((other) => other.id !== flight.id && epochOf(other) === epochOf(flight));
-    const isLost = this.told?.kind === "lost" || this.endedAt !== undefined;
-    if (isOfHold && !this.isRefused && !isLost && !isRepeat) {
+    const isEnding = this.endedAt !== undefined;
+    if (isOfHold && !this.isRefused && this.told?.kind !== "lost" && (!isRepeat || isEnding)) {
       this.fail("a role that the host wants is released");
     }
   }
@@ -245,6 +246,13 @@ export class RoleJudge {
     const isOver = ["superseded", "claim_again"].includes(answer.result) || verb === "release";
     if (isOver && epoch !== undefined) this.over.add(epoch);
     if (verb === "claim") this.claimOwedAt = undefined;
+    const isStaleRefusal = answer.result === "refused" && !isRefusal && flight.id < this.spoke;
+    const isStaleGrant = answer.result === "held" && this.over.has(answer.holder_epoch);
+    const counts = !isStaleRefusal && !isStaleGrant;
+    if (verb === "claim" && isOfWord && word !== undefined) {
+      if (counts) word.isEnded = true;
+      else word.kind = "want";
+    }
     if (verb === "read") {
       const isDefinite = answer.result !== "unavailable";
       this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
@@ -260,11 +268,11 @@ export class RoleJudge {
       this.claimOwedAt = undefined;
       if (word !== undefined) word.isEnded = true;
     }
-    if (verb === "claim" && isOfWord && word !== undefined) word.isEnded = true;
     const holder = holderIn(answer);
     const isOther = holder !== undefined && holder.session !== ME.session;
     const isOld = "holder_epoch" in answer && answer.holder_epoch < (this.believed ?? 0n);
-    if (!isOld && (holder !== undefined || answer.result === "held")) {
+    if (answer.result !== "unavailable") this.spoke = Math.max(this.spoke, flight.id);
+    if (!isOld && !isStaleRefusal && (holder !== undefined || answer.result === "held")) {
       this.isOfOther = holder !== undefined && !isMine(holder);
       if (this.isOfOther && this.isHandled) this.isPassedOn = true;
     }

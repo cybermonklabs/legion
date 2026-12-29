@@ -494,7 +494,7 @@ describe("the end of the program", () => {
     });
     await rig.wait(8_999);
     expect(rig.since()).toEqual([]);
-    await rig.wait(401);
+    await rig.wait(101);
     expect(rig.since()).toEqual(["end"]);
     await rig.wait(250);
     expect(rig.since()).toEqual(["end"]);

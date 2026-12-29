@@ -237,7 +237,7 @@
       ]
     },
     {
-      "name": "a refusal that names a holder ends what is owed after a superseded",
+      "name": "rule 8: a refusal that is older than a superseded does not say who has the role",
       "events": [
         "want",
         "claim served",
@@ -788,13 +788,10 @@
       "events": [
         "want",
         "claim served",
-        "put off",
-        "release",
-        "release told to wait",
         "pages are slow",
         "rights go",
-        "want",
         "claim served",
+        "release served",
         "a page comes",
         "read served"
       ]
@@ -835,6 +832,19 @@
     {
       "name": "A1: rights that come back at once bring no mail before held",
       "events": ["want", "claim served", "put off", "rights go", "rights come", "time"]
+    },
+    {
+      "name": "rule 16: a role that the host wants again is not released at the end, though a release had no answer",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "time",
+        "want",
+        "ends"
+      ]
     }
   ],
   "endings": [

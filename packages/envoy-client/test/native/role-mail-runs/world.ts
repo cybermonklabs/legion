@@ -169,7 +169,7 @@ interface Going {
 }
 
 interface Sent {
-  readonly body: string;
+  readonly body: Verb;
   readonly at: number;
   readonly rights: string;
 }
@@ -252,13 +252,14 @@ interface Present {
   silentAt: number;
   supersededOf: bigint | undefined;
   supersededAt: number;
+  notAllowedAt: number;
   ownAt: number;
   whoAt: number;
   steppedAt: number;
   pushedAt: number;
   readIn: string;
   holdOpen: Sent | undefined;
-  mailOpen: Sent | undefined;
+  mailOpen: { readonly at: number; readonly rights: string; readonly mark: string } | undefined;
   due: Map<string, object>;
   unanswered: Map<string, Call>;
   owed: Map<string, number>;
@@ -315,6 +316,7 @@ function newPresent(now: number): Present {
     silentAt: Number.NEGATIVE_INFINITY,
     supersededOf: undefined,
     supersededAt: Number.NEGATIVE_INFINITY,
+    notAllowedAt: Number.NEGATIVE_INFINITY,
     ownAt: Number.NEGATIVE_INFINITY,
     whoAt: Number.NEGATIVE_INFINITY,
     steppedAt: now,
@@ -1580,7 +1582,7 @@ class World {
           `a ${verb} of ${l} goes out while a ${holdOpen.body} has no answer`
         );
       }
-      if (this.#up && !(isBeside && holdOpen?.body === "claim")) {
+      if (this.#up && (!isBeside || holdOpen?.body === "read")) {
         role.holdOpen = { at: now, rights: this.#underRights(), body: verb };
       }
     }
@@ -1599,18 +1601,23 @@ class World {
   }
 
   #goesBeside(l: Letter, verb: Verb): boolean {
-    const { holdOpen, supersededAt } = this.#roles[l];
+    const { holdOpen, supersededAt, notAllowedAt } = this.#roles[l];
     if (holdOpen === undefined || verb === "claim") return false;
     if (this.#stopping) return true;
-    if (verb !== "read" || this.#now() - supersededAt >= FIRST_WAIT_MS) return false;
-    return holdOpen.body === "claim" || (holdOpen.body === "read" && holdOpen.at < supersededAt);
+    if (verb !== "read") return false;
+    const now = this.#now();
+    if (holdOpen.body === "release") return now - notAllowedAt < FIRST_WAIT_MS;
+    return now - supersededAt < FIRST_WAIT_MS && holdOpen.at < supersededAt;
   }
 
   #leavesItsPlace(l: Letter, verb: Verb): boolean {
     const { holdOpen, owed, unanswered } = this.#roles[l];
-    const key = keyOf("claim", l);
-    if (verb !== "read" || holdOpen?.body !== "claim" || !unanswered.has(key)) return false;
-    return this.#now() - (owed.get(key) ?? this.#now()) >= FIRST_WAIT_MS;
+    if (holdOpen === undefined) return false;
+    const { body } = holdOpen;
+    const leaves = verb === "read" ? body !== "read" : verb === "release" && body === "read";
+    const key = keyOf(body, l);
+    const since = owed.get(key) ?? this.#now();
+    return leaves && unanswered.has(key) && this.#now() - since >= FIRST_WAIT_MS;
   }
 
   #judgeStates(call: Call, env: Env, rights: Rights): void {
@@ -1711,10 +1718,10 @@ class World {
     }
     const { mailOpen, modeAt } = role;
     const isOpen = mailOpen !== undefined && now - mailOpen.at < FIRST_WAIT_MS;
-    if (isOpen && mailOpen.body === mark && modeAt <= mailOpen.at) {
+    if (isOpen && mailOpen.mark === mark && modeAt <= mailOpen.at) {
       this.#fail("one at a time", `a second read of ${l}'s mail goes out while one has no answer`);
     }
-    if (this.#up) role.mailOpen = { at: now, rights: this.#underRights(), body: mark };
+    if (this.#up) role.mailOpen = { at: now, rights: this.#underRights(), mark };
     if (!role.wants && role.twiceAt !== now) {
       this.#fail("the end", `a read of ${l}'s mail goes out after the host has given the role up`);
     }
@@ -1823,7 +1830,10 @@ class World {
 
   #releaseWaits(l: Letter): boolean {
     const isClaiming = this.#hasNoAnswer(l, "claim", LONGEST_WAIT_MS) || this.#mayRest(l, "claim");
-    return isClaiming || this.#hasNoAnswer(l, "read", FIRST_WAIT_MS);
+    const { unanswered, owed } = this.#roles[l];
+    const read = keyOf("read", l);
+    const since = owed.get(read) ?? this.#now();
+    return isClaiming || (unanswered.has(read) && this.#now() - since < FIRST_WAIT_MS);
   }
 
   #hasNoAnswer(l: Letter, verb: Verb, atMost: number): boolean {
@@ -2026,7 +2036,8 @@ class World {
     const last = this.#lastWent.get(key);
     const moved = isTwice ? causes - 1 : causes;
     let used = last?.seen ?? 0;
-    if (last !== undefined && now - last.at < PAUSE_MS) {
+    const least = this.#stopping && key.startsWith("read") ? PAUSE_MS / 4 : PAUSE_MS;
+    if (last !== undefined && now - last.at < least) {
       if (last.used === causes) {
         this.#later(1, () => {
           if (this.#lastBeatAt >= now) return;
@@ -2080,7 +2091,7 @@ class World {
     if (
       verb === "catchup" &&
       role.mailOpen?.rights === under &&
-      role.mailOpen.body === String(epoch)
+      role.mailOpen.mark === String(epoch)
     ) {
       role.mailOpen = undefined;
     }
@@ -2109,6 +2120,7 @@ class World {
         role.askUnclear = false;
       }
       role.mayBar ||= isPresent;
+      if (isPresent) role.notAllowedAt = this.#now();
     }
     if (answer?.result === "refused" && answer.reason === "held_by_other") {
       role.lostAgain ||= role.askSent && role.asked !== undefined;
