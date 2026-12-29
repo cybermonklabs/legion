@@ -758,6 +758,7 @@ type verifiedCloseCheckRead struct {
 	exactCommits map[[3]string]delivery.BranchAnswer
 	deploys      map[string]closeDeployRead
 	checks       []displaymodel.CheckBlock
+	mainRefused  bool
 }
 
 func (s *server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, issueKey string) (closeCheckInputs, []displaymodel.CheckBlock, error) {
@@ -765,16 +766,10 @@ func (s *server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, is
 	if err != nil || artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return inputs, nil, err
 	}
-	var checks []displaymodel.CheckBlock
-	if inputs.approvedVersion != 0 {
-		checks, err = approvedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
-	} else {
-		checks, err = liveCheckBlocks(ctx, pool, s.deps.Docs, artifact.ID, nil)
-	}
+	checks, err := selectedVerificationChecks(ctx, pool, s.deps.Docs, artifact, nil, inputs.approvedVersion)
 	if err != nil || len(checks) == 0 {
 		return inputs, nil, err
 	}
-	addressChecks(checks, artifact)
 	results, err := loadCheckResults(ctx, pool, artifact.ID)
 	if err != nil {
 		return inputs, nil, err
@@ -814,7 +809,7 @@ func (s *server) verifiedCloseReader(ctx context.Context, issueKey string, input
 	return store.WithoutBeforeCommit(ctx), reader, release, nil
 }
 
-func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string, authorize closeAuthority) (*verifiedCloseCheckRead, error) {
+func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string, authorize closeAuthority, request *issueCloseRequest) (*verifiedCloseCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -843,7 +838,37 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	read.checks = checks
 	read.exactCommits = maps.Clone(reader.exactCommits)
 	read.deploys = checkedDeployReads(checks, reader.deploys)
+	read.containing = reader.containingMerges
+	read.branches = maps.Clone(reader.live().observed)
 	read.close.refusal = closeChecksRefusal(issueKey, issueCheckResults{Checks: checks})
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	before, err := s.loadIssue(ctx, tx, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	blockers, err := closeBlockers(ctx, tx, before, checks, request.sees, request.inclusions)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		return nil, err
+	}
+	if len(blockers) > 0 {
+		read.mainRefused = true
+		if err := authorize(ctx); err != nil {
+			return nil, err
+		}
+		reader.live().markRefusedPullsUnread(ctx, issueKey, blockers)
+		held := reader.live().requestOf(ctx)
+		if err := held.flushWholeReads(ctx, pool); err != nil {
+			s.log().Warn("dispatch: store the whole-read requests of a refused close", "issue", issueKey, "error", err)
+		}
+		return read, nil
+	}
 	flushed, err := s.runCloseChecks(ctx, pool, issueKey, read.close, reader, checks)
 	if err != nil {
 		return nil, err
@@ -1013,13 +1038,38 @@ func (s *server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if read == nil {
 		return nil, errStaleCloseChecks
 	}
+	inputs, _, err := s.readCloseCheckInputs(ctx, q, issue.Key, true)
+	if err != nil {
+		return nil, err
+	}
+	if !read.close.inputs.equal(inputs) {
+		return nil, errStaleCloseChecks
+	}
+	if err := read.confirmDeploys(ctx, q); err != nil {
+		return nil, err
+	}
+	if read.mainRefused {
+		if err := s.confirmStoredBranches(ctx, q, issue.Key, read.branches); err != nil {
+			return nil, err
+		}
+	}
+	if err := confirmContainingMerges(ctx, q, read.containing); err != nil {
+		return nil, err
+	}
+	blockers, err := closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+	if err != nil || len(blockers) > 0 {
+		return blockers, err
+	}
+	if read.mainRefused {
+		return nil, errStaleCloseChecks
+	}
 	if _, err := s.confirmCloseCheckRead(ctx, q, issue.Key, read.close); err != nil && !errors.Is(err, read.close.refusal) {
 		return nil, err
 	}
 	if err := read.confirmDeploys(ctx, q); err != nil {
 		return nil, err
 	}
-	return closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+	return nil, nil
 }
 
 func (s *server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead, sees func(string) bool) ([]closeBlock, error) {

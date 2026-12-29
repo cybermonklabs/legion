@@ -171,12 +171,12 @@ func TestACloseWhoseFillFailsTakesTheFailedAnswerAsItsRead(t *testing.T) {
 	})
 }
 
-func closeUnreadLinkedMergeRig(mode string) func(t *testing.T, path closePath) closeRig {
+func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, _ closePath) closeRig {
 		var reads atomic.Int64
 		pull := strings.TrimSuffix(strings.TrimPrefix(closeMergedPull(closeTools, 70, "Tools work", "legion/tools",
 			closeLinkedToolsHead, closeLinkedToolsMerge, "2026-11-20T12:00:00Z"), "["), "]")
-		rig, _ := closeLinkedSharedRig(t, "An older linked failure whose linked merge commit storage lacks", closeOwnPassNewest,
+		rig, _ := closeLinkedSharedRig(t, "A linked result whose merge commit storage lacks", results,
 			closeCompareAnswers(map[[2]string]int{{"main", closeLinkedShared}: http.StatusOK}),
 			gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
 				if r.PathValue("owner")+"/"+r.PathValue("repo") != closeTools || r.PathValue("number") != "70" {
@@ -201,6 +201,14 @@ func closeUnreadLinkedMergeRig(mode string) func(t *testing.T, path closePath) c
 		}
 		before := reads.Load()
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if mode != "stored" {
+				if got := countRows(t, rig.database, `
+					select count(*) from pull_request_heads
+					where repo = $1 and number = 70 and coalesce(merge_commit_sha, '') = ''
+				`, closeTools); got != 1 {
+					t.Errorf("the close on the %s replaced the unread merge of %s#70", path, closeTools)
+				}
+			}
 			if path == closeByDryRun {
 				return
 			}
@@ -212,19 +220,19 @@ func closeUnreadLinkedMergeRig(mode string) func(t *testing.T, path closePath) c
 	}
 }
 
-// A merged row the close refreshed from GitHub but could not store stays missing, even where the
-// deciding code would ignore the linked failure it decides, so the close answers 503 after its
-// windows; every attempt takes the refresh GitHub answered once. That holds both where the store
-// fails and where the stored row holds a newer event that GitHub's older answer cannot replace. A
-// refresh that stores closes.
 func TestACloseWhoseMergeRefreshFailsToStoreKeepsTheMergeMissing(t *testing.T) {
 	t.Parallel()
 	runCloseCases(t, []closeCase{
-		{name: "store_fails", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
-			build: closeUnreadLinkedMergeRig("store_fails")},
-		{name: "rejected", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
-			build: closeUnreadLinkedMergeRig("rejected")},
-		{name: "stored", want: onEveryPath(closeTaken.atOnce()), build: closeUnreadLinkedMergeRig("stored")},
+		{name: "store_fails_unused", want: onEveryPath(closeTaken.atOnce()),
+			build: closeUnreadLinkedMergeRig("store_fails", closeOwnPassNewest)},
+		{name: "rejected_unused", want: onEveryPath(closeTaken.atOnce()),
+			build: closeUnreadLinkedMergeRig("rejected", closeOwnPassNewest)},
+		{name: "store_fails_needed", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
+			build: closeUnreadLinkedMergeRig("store_fails", closeLinkedPassAlone)},
+		{name: "rejected_needed", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
+			build: closeUnreadLinkedMergeRig("rejected", closeLinkedPassAlone)},
+		{name: "stored_unused", want: onEveryPath(closeTaken.atOnce()), build: closeUnreadLinkedMergeRig("stored", closeOwnPassNewest)},
+		{name: "stored_needed", want: onEveryPath(closeTaken.atOnce()), build: closeUnreadLinkedMergeRig("stored", closeLinkedPassAlone)},
 	})
 }
 
@@ -472,64 +480,83 @@ func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T)
 		request := &closeRequest{closeAnswers: &closeAnswers{merges: map[mergeRow]mergeRefresh{
 			mergeRowOf(closeCheckRepo, 1): {outcome: outcome},
 		}}}
-		return closeRemote{refreshed: request.settledMerges()}
+		settled, unstored := request.mergeOutcomes()
+		return closeRemote{refreshed: settled, unstoredMerges: unstored}
 	}
 	ctx := t.Context()
 	for _, row := range []struct {
-		name   string
-		remote closeRemote
-		answer func(f *viewFacts) string
-		want   string
-		misses int
+		name     string
+		remote   closeRemote
+		answer   func(f *viewFacts) string
+		want     string
+		misses   int
+		unstored int
 	}{
 		{"an expired branch answer the request learned nothing of", closeRemote{},
-			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 1},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 1, 0},
 		{"an expired branch answer whose fill failed", closeRemote{failedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}},
-			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 0},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "expired").String() }, delivery.BranchUnknown.String(), 0, 0},
 		{"a fresh branch answer beside a failed lookup", closeRemote{failedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}},
-			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "fresh").String() }, delivery.BranchDoesNotCarry.String(), 0},
+			func(f *viewFacts) string { return f.OnBranch(ctx, closeCheckRepo, branch, "fresh").String() }, delivery.BranchDoesNotCarry.String(), 0, 0},
 		{"a stored ancestry answer beside a failed ask", closeRemote{holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}},
-			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.Holds.String(), 0},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.Holds.String(), 0, 0},
 		{"a lacking ancestry answer the request failed to ask", closeRemote{holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}},
-			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 0},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 0, 0},
 		{"a lacking ancestry answer the request never asked", closeRemote{},
-			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 1},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 1, 0},
+		{"a fixed ancestry answer held by the storage-only decision", closeRemote{storageOnly: true,
+			holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.Holds.String(), 0, 0},
+		{"a stored ancestry answer beside a contrary held answer", closeRemote{storageOnly: true,
+			holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.Holds.String(), 0, 0},
+		{"an observed ancestry row vanished", closeRemote{storageOnly: true,
+			holdRows: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds},
+			holds:    map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "lacking", merge).String() }, delivery.HoldUnknown.String(), 1, 0},
+		{"an observed ancestry row changed", closeRemote{storageOnly: true,
+			holdRows: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold},
+			holds:    map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.Holds}},
+			func(f *viewFacts) string { return f.Holds(ctx, closeCheckRepo, "stored", merge).String() }, delivery.HoldUnknown.String(), 1, 0},
 		{"a merged row with no merge commit the request never refreshed", closeRemote{},
 			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 1},
+			}, "", 1, 0},
 		{"a merged row whose lookup failed", refreshed(mergeLookupFailed),
 			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 0},
+			}, "", 0, 0},
 		{"a merged row whose answer failed to store", refreshed(mergeUnstored),
 			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 1},
+			}, "", 0, 1},
 		{"a merged row whose refresh applied", refreshed(mergeStored),
 			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 0},
+			}, "", 0, 0},
 		{"a whole merged row", closeRemote{},
 			func(f *viewFacts) string {
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 2)
 				return learned.pull.MergeCommitSHA
-			}, merge, 0},
+			}, merge, 0, 0},
 		{"a merged row with no merge commit in the view a write proposes", closeRemote{},
 			func(f *viewFacts) string {
 				f.proposed = true
 				learned, _ := f.MergedPull(ctx, closeCheckRepo, 1)
 				return learned.pull.MergeCommitSHA
-			}, "", 1},
+			}, "", 1, 0},
 	} {
 		f := stored(row.remote)
 		got := row.answer(f)
-		if missed := len(f.misses.branches) + len(f.misses.holds) + len(f.misses.merged) + f.misses.keys.size(); got != row.want || missed != row.misses {
-			t.Errorf("%s: answered %q with %d misses (%+v), want %q with %d", row.name, got, missed, f.misses, row.want, row.misses)
+		missed := len(f.misses.branches) + len(f.misses.holds) + len(f.misses.merged) + f.misses.keys.size()
+		unstored := len(f.unstored.branches) + len(f.unstored.holds) + len(f.unstored.merged) + f.unstored.keys.size()
+		if got != row.want || missed != row.misses || unstored != row.unstored {
+			t.Errorf("%s: answered %q with %d strict misses (%+v) and %d unstored misses (%+v), want %q with %d strict and %d unstored",
+				row.name, got, missed, f.misses, unstored, f.unstored, row.want, row.misses, row.unstored)
 		}
 	}
 }

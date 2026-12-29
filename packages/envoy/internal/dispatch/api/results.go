@@ -659,6 +659,7 @@ type resultsView struct {
 	check         string
 	noComparisons bool
 	closeChecks   bool
+	selected      *closeCheckInputs
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -691,14 +692,20 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
+	if view.selected != nil && (!held || artifact.ID != view.selected.artifact) {
+		return issueCheckResults{}, nil, errStaleCloseChecks
+	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
+	case view.selected != nil:
+		checks, err = selectedVerificationChecks(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees, view.selected.approvedVersion)
+	default:
 		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {

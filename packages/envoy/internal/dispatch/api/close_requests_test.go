@@ -292,7 +292,7 @@ func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsReposit
 	for index, issue := range members {
 		number := 12 + index
 		writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt})
-		closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`))
+		closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary))
 		closeCheckResult(t, handler, issue, checks[index], "pass", fmt.Sprintf("%040d", number))
 		closeCheckResult(t, handler, issue, checks[index], "pass", shared)
 		seedExec(t, database, "the result at the shared commit names the repository in its own spelling", `
@@ -349,7 +349,7 @@ func TestAColdGroupCloseWhoseResultsSpellOneRepositoryTwoWaysCloses(t *testing.T
 			for index, issue := range members {
 				number := 12 + index
 				writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt})
-				closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`))
+				closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary))
 				closeCheckResult(t, handler, issue, checks[index], "pass", fmt.Sprintf("%040d", number))
 				closeCheckResult(t, handler, issue, checks[index], "pass", shared)
 				seedExec(t, database, "the result at the shared commit names the repository in its own spelling", `
@@ -1003,5 +1003,88 @@ func TestACapturedCICloseKeepsItsPolicyAndRecords(t *testing.T) {
 	}
 	if !missing.misses.any() {
 		t.Fatal("a captured CI view without its record reported no miss")
+	}
+}
+
+func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		results closeLinkedResults
+		needed  bool
+	}{
+		{name: "stored_alternative", results: closeOwnPassNewest},
+		{name: "only_linked_pass", results: closeLinkedPassAlone, needed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := closeUnreadLinkedMergeRig("store_fails", row.results)(t, closeByPatch)
+			publishGatedSteps(t, rig.handler, "CLOSE", []string{model.GatedStepCriteria})
+			_, artifact, err := rig.served.readCloseCheckInputs(t.Context(), rig.database.Pool, rig.issue, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			approveVersion(t, rig.handler, artifact.ID, "alice", 1)
+			verifyFixturePullRepository(t, rig.database, closeCheckRepo, 12)
+			writeBranchAnswer(t, rig.database, closeCheckRepo, "main", closeLinkedOwnMerge, true)
+			seedExec(t, rig.database, "the stored default branch of the delivered repository", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing
+			`, closeCheckRepo)
+			for _, statement := range []string{
+				`create sequence close_merge_writes`,
+				`create function count_close_merge_write() returns trigger language plpgsql as $$
+				begin
+					perform nextval('close_merge_writes');
+					return new;
+				end $$`,
+				`create trigger count_close_merge_write before insert or update on pull_request_heads
+					for each row when (new.number = 70) execute function count_close_merge_write()`,
+			} {
+				seedExec(t, rig.database, "count attempts to persist the linked merge", statement)
+			}
+			var confirmations, asked atomic.Int64
+			rig.served.closeConfirming = func(context.Context, string) func() {
+				confirmations.Add(1)
+				before := rig.sent()
+				return func() { asked.Add(int64(rig.sent() - before)) }
+			}
+			status := closeMatrixStatus(t, rig.database, rig.issue)
+			expected := issueLastSeq(t, rig.database, rig.issue)
+			answer := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/close", map[string]any{
+				"request_id": uuid.NewString(), "expected_revision": expected,
+			}, "alice")
+			wantConfirmations := int64(1)
+			if row.needed {
+				closeCheckRefusal(t, answer, closeChanged.status, closeChanged.code, closeChanged.names...)
+				closeCheckStatus(t, rig.database, rig.issue, status, false)
+				wantConfirmations = closeCheckAttempts
+			} else {
+				record := wantClosed(t, answer, closeOutcomeClosed)
+				if record.ExpectedRevision != int64(expected) {
+					t.Errorf("the verified close used revision %d, want %d", record.ExpectedRevision, expected)
+				}
+				closeCheckStatus(t, rig.database, rig.issue, "done", true)
+			}
+			if got := confirmations.Load(); got != wantConfirmations {
+				t.Errorf("the verified close confirmed %d reads, want %d", got, wantConfirmations)
+			}
+			if got := asked.Load(); got != 0 {
+				t.Errorf("the verified close's confirmations asked GitHub %d times, want none", got)
+			}
+			var writes int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select case when is_called then last_value else 0 end
+				from close_merge_writes`).Scan(&writes); err != nil {
+				t.Fatal(err)
+			}
+			if row.needed && writes == 0 || !row.needed && writes != 0 {
+				t.Errorf("the verified close attempted %d linked merge writes with needed=%t, want writes only when needed", writes, row.needed)
+			}
+			if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1
+				and type in ($2, $3)`, rig.issue, delivery.AttributionEventType, delivery.FinalizedEventType); got != 0 {
+				t.Errorf("the verified close appended %d merge attribution or finalization events, want none", got)
+			}
+			rig.check(t, closePath("verified_post"), answer)
+		})
 	}
 }

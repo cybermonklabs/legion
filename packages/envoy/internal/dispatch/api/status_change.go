@@ -149,7 +149,11 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.status == "done" {
 		if !change.dryRun {
-			ctx = withCloseRequest(ctx)
+			fenced := make([]string, 0, len(plan.steps))
+			for _, step := range plan.steps {
+				fenced = append(fenced, step.key)
+			}
+			ctx = withCloseRequest(ctx, fenced...)
 		}
 		err = run.readClosingChecks(ctx, plan.steps)
 	}

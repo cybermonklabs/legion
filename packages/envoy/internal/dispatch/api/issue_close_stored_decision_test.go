@@ -99,12 +99,6 @@ func newUnreadMergeCloseRig(t *testing.T, project, mode string) (verifiedCloseRi
 	return rig, github
 }
 
-// A verified close's read-only read takes the merge of the issue's pull request from GitHub once.
-// The close stores it as evidence that appends no event, so the issue keeps the revision the close
-// expects and closes. Where that store fails, or where the stored row holds a newer event that
-// GitHub's older answer cannot replace, the merge stays missing and the close answers 503 after its
-// windows, having asked GitHub once for the pull request and once for the repository's default
-// branch, and leaving that answer out of the process cache, which a writer's read keeps.
 func TestAVerifiedCloseStoresTheMergeItsReadFetchedWithoutMovingItsRevision(t *testing.T) {
 	t.Parallel()
 	for project, mode := range map[string]string{"VCSG": "stored", "VCSH": "store_fails", "VCSJ": "rejected"} {
@@ -153,11 +147,7 @@ func TestAVerifiedCloseStoresTheMergeItsReadFetchedWithoutMovingItsRevision(t *t
 	}
 }
 
-// A verified close's read-only read discovers that the newer failure's commit heads another
-// issue's pull request, so that failure is not this issue's. The close stores the discovery as
-// evidence that appends no event, closes on the stored row, and asks GitHub once for the commit's
-// pull requests.
-func TestAVerifiedCloseStoresTheDiscoveryItsReadFetched(t *testing.T) {
+func TestAVerifiedCloseLeavesAnIrrelevantDiscoveryUnstored(t *testing.T) {
 	t.Parallel()
 	const elsewhere = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
 	var armed atomic.Bool
@@ -179,19 +169,27 @@ func TestAVerifiedCloseStoresTheDiscoveryItsReadFetched(t *testing.T) {
 	closeUnstoredPredicate(t, rig.database, closeRepo, elsewhere, rig.issue)
 	discovery := "/repos/" + closeRepo + "/commits/" + elsewhere + "/pulls"
 	before := closeRequestGets(rig.github, discovery)
-
-	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	expected := rig.revision(t)
+	otherRevision := readMarkedIssueState(t, rig.database, other).lastSeq
+	record := wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), expected), closeOutcomeClosed)
+	if record.ExpectedRevision != int64(expected) {
+		t.Errorf("the close used revision %d, want the caller's revision %d", record.ExpectedRevision, expected)
+	}
 	if got := closeRequestGets(rig.github, discovery) - before; got != 1 {
 		t.Errorf("the verified close asked GitHub for the pull requests of %s %d times, want once", elsewhere, got)
 	}
-	if got := countRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and head_sha = $2 and issue_key = $3`,
-		closeRepo, elsewhere, other); got != 1 {
-		t.Errorf("the verified close stored %d rows of the discovered pull request credited to %s, want 1", got, other)
+	if got := countRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 91`,
+		closeRepo); got != 0 {
+		t.Errorf("the verified close stored %d rows of the irrelevant discovered pull request, want none", got)
 	}
-	for _, issue := range []string{rig.issue, other} {
-		if got := rig.eventCount(t, issue, delivery.AttributionEventType); got != 0 {
-			t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, issue)
-		}
+	if got := rig.eventCount(t, rig.issue, delivery.AttributionEventType); got != 0 {
+		t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, rig.issue)
+	}
+	if got := rig.eventCount(t, other, delivery.AttributionEventType); got != 0 {
+		t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, other)
+	}
+	if got := readMarkedIssueState(t, rig.database, other).lastSeq; got != otherRevision {
+		t.Errorf("the irrelevant discovery moved %s from revision %d to %d", other, otherRevision, got)
 	}
 	if rig.status(t) != "done" || rig.events(t, "issue.closed") != 1 {
 		t.Fatalf("after the verified close %s is %s, want done once", rig.issue, rig.status(t))

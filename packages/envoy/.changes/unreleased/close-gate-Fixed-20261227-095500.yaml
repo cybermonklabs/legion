@@ -8,11 +8,16 @@ body: |-
   folded_into, fold_reason and expected_sequence; this skips the check read and
   confirmation and records disposition cancelled. For the verified POST /close,
   a managing parent's reason can cancel unfinished work with 200 and disposition
-  cancelled when no child remains open, even when a check fails. The stored decision confirms
-  nothing while a fact it read is missing; it fills missing facts before retrying,
-  and a failed GitHub read keeps the same answer the live read used. Facts the
-  database never holds come from the close's request answers. A refusal is confirmed
-  against what its live read observed, including each check's reason. The confirming
+  cancelled when no child remains open, even when a check fails. A successful
+  mutable GitHub answer absent from storage needs a fill only when storage and
+  established request-only inputs do not pass every check. The same request's
+  fixed-commit ancestry answer can confirm without a stored row, but a stored
+  answer takes precedence. A changed or vanished observed ancestry row makes
+  that attempt stale; a never-fetched pair stays missing. Expired, vanished or
+  changed mutable stored facts still prevent confirmation, and a failed GitHub
+  read keeps its failed answer. Facts the database never holds come from the
+  close's request answers. A refusal is confirmed against what its live read
+  observed, including each check's reason. The confirming
   transaction takes the delivery evidence lock exclusively, so writers that take
   it shared cannot change those inputs between its reads. A status change checks
   authority before any write-time reread or settlement, counts stored ancestry
@@ -26,6 +31,23 @@ body: |-
   attempt. ISSUE_CHECKS_CHANGED is returned when facts keep changing through the
   retry windows. A status change's dry run still reads each issue on its own and
   confirms nothing.
+  The live read uses the captured Verification approval selector, and frozen
+  refusal replay distinguishes each stored pull request's head SHA and state.
+  A result discovers heads whenever any before-merge check of the issue needs
+  its repository. Closed-unmerged-only discoveries add no open-head evidence.
+  A verified close skips evidence writes when storage already passes every check.
+  Needed open or merged evidence records ordinary attribution events outside the
+  protected issues. A move touching a protected issue or dropped alias preserves
+  the stored row's state, credit and attribution completeness, clearing only
+  checked_at for ordinary eventful refresh and accepting no evidence.
+  Needed answers affecting a stored closed row use the ordinary eventful writer
+  before the close commits, while keeping the caller's original expected revision.
+  The verified POST returns main's named blockers before any stored-proof fill.
+  A held answer changing an open blocker's state or credit clears only checked_at
+  while it remains open, keeping the blocker and revision until the timer writes
+  the answer and its events.
+  Recovered process default branches replace failed or unseen request answers
+  without another GitHub read, preserving read-only spelling and freshness.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

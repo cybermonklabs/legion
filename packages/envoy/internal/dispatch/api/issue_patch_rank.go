@@ -29,7 +29,7 @@ type closeLockRetry struct {
 }
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	ctx = withCloseRequest(ctx)
+	ctx = withCloseRequest(ctx, call.key)
 	retry := &closeLockRetry{}
 	if call.close != nil {
 		call.closeRetry = retry

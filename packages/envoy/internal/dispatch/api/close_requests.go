@@ -32,6 +32,8 @@ type closeAnswers struct {
 	branches   map[[3]string]*delivery.BranchComparison
 	wholeReads []delivery.CIWholeRead
 	flushed    int
+	fenced     map[string]bool
+	applied    map[mergeRow]bool
 }
 
 type ciEventsRead struct {
@@ -67,11 +69,16 @@ type mergeRefresh struct {
 	pulls   delivery.CommitPulls
 }
 
-func withCloseRequest(ctx context.Context) context.Context {
-	if _, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
-		return ctx
+func withCloseRequest(ctx context.Context, issues ...string) context.Context {
+	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
+	if !held {
+		answers = &closeAnswers{}
+		ctx = context.WithValue(ctx, closeRequestKey{}, answers)
 	}
-	return context.WithValue(ctx, closeRequestKey{}, &closeAnswers{})
+	for _, issue := range issues {
+		keepAnswer(&answers.fenced, issue, true)
+	}
+	return ctx
 }
 
 func closeRequestOf(ctx context.Context) *closeRequest {
@@ -99,14 +106,17 @@ func (r *closeRequest) pullsAt(repo, sha string) (commitPullsAnswer, bool) {
 	return answer, held
 }
 
-func (r *closeRequest) settledMerges() map[mergeRow]bool {
+func (r *closeRequest) mergeOutcomes() (map[mergeRow]bool, map[mergeRow]bool) {
 	settled := make(map[mergeRow]bool, len(r.merges))
+	var unstored map[mergeRow]bool
 	for row, refresh := range r.merges {
-		if refresh.outcome != mergeUnstored {
+		if refresh.outcome == mergeUnstored {
+			keepAnswer(&unstored, row, true)
+		} else {
 			settled[row] = true
 		}
 	}
-	return settled
+	return settled, unstored
 }
 
 func (r *closeRequest) ciAnswers() int {

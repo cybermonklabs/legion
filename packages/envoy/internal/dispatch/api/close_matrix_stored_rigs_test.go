@@ -101,7 +101,7 @@ func closeStoredOnlyRepositoryRig(parentAnswers bool) func(t *testing.T, path cl
 		p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
 			map[string]bool{closeCheckRepo: true, closeTools: true, parityParentRepo: true}, closeBehind([2]string{"main", ownMerge}), routes...)
 		closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
-			ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`))
+			ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`)+closeParentTrigger())
 		writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
 		writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
 		linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
@@ -109,6 +109,7 @@ func closeStoredOnlyRepositoryRig(parentAnswers bool) func(t *testing.T, path cl
 		p.record(t, "k1", "pass", linkedHead, closeTools)
 		p.record(t, "k2", "pass", ownMerge, "-")
 		p.record(t, "k2", "fail", parentFail, parityParentRepo)
+		p.recordParentTrigger(t, ownHead)
 		rig := p.arm(t, false, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
 		installing.Store(true)
 		before := rig.repositoryReads(parityParentRepo)

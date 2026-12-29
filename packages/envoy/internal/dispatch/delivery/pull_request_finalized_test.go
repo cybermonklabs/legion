@@ -306,14 +306,16 @@ func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t
 	}
 }
 
-// A head evidence write stores the merge GitHub answered and appends nothing to any issue, so the
-// issue keeps its revision; the merge stays owed its finalized event, which the next write that
-// records events appends. A refused read's stored row is no evidence and is not written.
 func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDefaultBranch(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 87)
+	broker := events.NewBroker()
+	open := attributedHeadRow(187, &issue, sourceBranch)
+	if err := UpsertPullRequestHead(ctx, pool, broker, open); err != nil {
+		t.Fatalf("seed the head at the same credit: %v", err)
+	}
 	revision := func() (lastSeq, appended int64) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `
@@ -324,10 +326,10 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 		return lastSeq, appended
 	}
 	beforeSeq, beforeEvents := revision()
-	merged := attributedHeadRow(187, &issue, sourceBranch)
+	merged := open
 	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
 
-	if written, err := StoreHeadEvidence(ctx, pool, CommitPulls{Heads: []PullRequestHead{merged}}); err != nil || written != 1 {
+	if written, err := StoreHeadEvidence(ctx, pool, broker, CommitPulls{Heads: []PullRequestHead{merged}}, []string{issue}); err != nil || written != 1 {
 		t.Fatalf("store the merge as evidence = %d, %v; want 1 row written", written, err)
 	}
 	var commit string
@@ -350,7 +352,7 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 	}
 
 	refused := attributedHeadRow(188, &issue, sourceBranch)
-	if written, err := StoreHeadEvidence(ctx, pool, CommitPulls{Heads: []PullRequestHead{refused}, stamped: true}); err != nil || written != 0 {
+	if written, err := StoreHeadEvidence(ctx, pool, broker, CommitPulls{Heads: []PullRequestHead{refused}, stamped: true}, []string{issue}); err != nil || written != 0 {
 		t.Fatalf("store a refused read as evidence = %d, %v; want nothing written", written, err)
 	}
 	var rows int
@@ -359,10 +361,6 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 	}
 }
 
-// An answer older than the stored row is no stored answer: the guard keeps the newer row, an
-// evidence write leaves nothing behind, not even the branch answer its merge would seed, and the
-// accepted count of a writer's store says that the answer is not stored, where its count of
-// writes does not.
 func TestAHeadEvidenceWriteCountsNoRowWhoseGuardRejectedItsAnswer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -375,7 +373,7 @@ func TestAHeadEvidenceWriteCountsNoRowWhoseGuardRejectedItsAnswer(t *testing.T) 
 	}
 	head.EventAt, head.MergeCommitSHA, head.MergedAt = &older, finalizedMerge, &older
 	stale := CommitPulls{Heads: []PullRequestHead{head}}
-	if written, err := StoreHeadEvidence(ctx, pool, stale); err != nil || written != 0 {
+	if written, err := StoreHeadEvidence(ctx, pool, events.NewBroker(), stale, []string{issue}); err != nil || written != 0 {
 		t.Fatalf("store the older answer as evidence = %d, %v; want no row counted: the guard keeps the newer row", written, err)
 	}
 	var merge string

@@ -414,7 +414,12 @@ func readVerificationChecks(ctx context.Context, q queryer, documents docs.API, 
 	if requireApproval && required && version == 0 {
 		return nil, nil
 	}
+	return selectedVerificationChecks(ctx, q, documents, artifact, trees, version)
+}
+
+func selectedVerificationChecks(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader, version int) ([]displaymodel.CheckBlock, error) {
 	var checks []displaymodel.CheckBlock
+	var err error
 	if version == 0 {
 		checks, err = liveCheckBlocks(ctx, q, documents, artifact.ID, trees)
 	} else {

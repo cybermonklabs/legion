@@ -132,8 +132,13 @@ type closeRemote struct {
 	predicates     map[[2]string]predicateAnswer
 	unstored       map[[2]string]bool
 	refreshed      map[mergeRow]bool
+	unstoredMerges map[mergeRow]bool
 	runs           map[ciHeadKey]ciListing
 	records        map[ciRecordKey]ciRecordAnswer
+	branchRows     map[delivery.CloseBranchQuery]bool
+	observed       map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	holdRows       map[[3]string]delivery.HoldAnswer
+	storageOnly    bool
 }
 
 func (read *closeCheckRead) remote(ctx context.Context) *closeRemote {
@@ -145,10 +150,12 @@ func (read *closeCheckRead) remote(ctx context.Context) *closeRemote {
 			failed[key] = answer
 		}
 	}
+	settled, unstored := request.mergeOutcomes()
 	return &closeRemote{
 		holds: maps.Clone(read.copies.holds), exact: maps.Clone(read.copies.exact), failedBranches: failed,
 		defaults: maps.Clone(read.copies.defaults), predicates: maps.Clone(live.predicates), unstored: maps.Clone(live.unstored),
-		refreshed: request.settledMerges(), runs: maps.Clone(request.runs), records: maps.Clone(request.records),
+		refreshed: settled, unstoredMerges: unstored, runs: maps.Clone(request.runs), records: maps.Clone(request.records),
+		branchRows: maps.Clone(live.branchRows), observed: maps.Clone(live.observed), holdRows: maps.Clone(live.holdRows),
 	}
 }
 
@@ -169,12 +176,25 @@ type containingRead struct {
 	err    error
 }
 
+type closeRequestedHead struct {
+	row        mergeRow
+	sha, state string
+}
+
+func closeRequestedHeadOf(head delivery.AttributedHead) closeRequestedHead {
+	state := "merged"
+	if head.Open {
+		state = "open"
+	}
+	return closeRequestedHead{row: mergeRowOf(head.RowRepo(), head.Number), sha: head.HeadSHA, state: state}
+}
+
 type closeView struct {
 	closeStatement
 	asked           closeKeySet
 	stored          *closeCI
 	proposed        *closeCI
-	requestedStored map[mergeRow]bool
+	requestedStored map[closeRequestedHead]bool
 	containing      map[[2]string]containingRead
 	deploys         map[string]currentDeploysAnswer
 }
@@ -322,7 +342,7 @@ func (s *server) captureCloseView(ctx context.Context, q queryer, key string, re
 	pulls := [4]string{param(pullRepos), param(pullNumbers), param(pullBranches), param(pullRowRepos)}
 	marks := fallbackMarksJSON(param(artifacts), param(blocks), param(askRepos), param(askShas), param(askVersions))
 	current := delivery.CurrentDeploysSQL(param(deployRepos))
-	requested := `(select coalesce(jsonb_agg(jsonb_build_array(lower(stored.repo), stored.number)), '[]'::jsonb)
+	requested := `(select coalesce(jsonb_agg(jsonb_build_array(lower(stored.repo), stored.number, stored.head_sha, stored.state)), '[]'::jsonb)
 		from unnest(` + param(requestedRepos) + `::text[], ` + param(requestedNumbers) + `::integer[]) wanted (repo, number)
 		join public.pull_request_heads stored on lower(stored.repo) = wanted.repo and stored.number = wanted.number)`
 	rows, err := q.Query(ctx, `select facts.*, inputs.*, lane.project_keys, lane.serving, ci.formers, ci.records, ci.maps, ci.map_repos, ci.marks,
@@ -399,10 +419,10 @@ func (s *server) captureCloseView(ctx context.Context, q queryer, key string, re
 			if err := json.Unmarshal(requestedRows, &stored); err != nil {
 				return nil, fmt.Errorf("read the stored pull requests of %s's request-only refusal: %w", key, err)
 			}
-			view.requestedStored = make(map[mergeRow]bool, len(stored))
+			view.requestedStored = make(map[closeRequestedHead]bool, len(stored))
 			for _, raw := range stored {
-				var row mergeRow
-				if err := unmarshalTuple(raw, &row.repo, &row.number); err != nil {
+				var row closeRequestedHead
+				if err := unmarshalTuple(raw, &row.row.repo, &row.row.number, &row.sha, &row.state); err != nil {
 					return nil, err
 				}
 				view.requestedStored[row] = true
@@ -460,6 +480,7 @@ type viewFacts struct {
 	holds      map[[3]string]delivery.CloseHoldFact
 	contained  map[string][]delivery.ContainmentIndex
 	misses     closeMisses
+	unstored   closeMisses
 }
 
 func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *closeRemote,
@@ -520,15 +541,14 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *clos
 		})
 		for _, pair := range pairs {
 			for _, head := range requested.heads[pair] {
-				if v.requestedStored[mergeRowOf(head.RowRepo(), head.Number)] {
+				if v.requestedStored[closeRequestedHeadOf(head)] {
 					continue
 				}
 				active.predicates[pair] = requested.predicates[pair]
-				if !slices.ContainsFunc(f.facts.Heads, func(stored delivery.AttributedHead) bool {
+				f.facts.Heads = slices.DeleteFunc(f.facts.Heads, func(stored delivery.AttributedHead) bool {
 					return stored.Number == head.Number && strings.EqualFold(stored.RowRepo(), head.RowRepo())
-				}) {
-					f.facts.Heads = append(f.facts.Heads, head)
-				}
+				})
+				f.facts.Heads = append(f.facts.Heads, head)
 			}
 		}
 		f.requested = active
@@ -592,8 +612,8 @@ func (f *viewFacts) Predicate(_ context.Context, repo, sha, issue string) predic
 	case read && live.failed:
 		return predicateAnswer{failed: true}
 	case f.remote.unstored[pair]:
-		f.misses.predicates = append(f.misses.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
-		return predicateAnswer{failed: true}
+		f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
+		return predicateAnswer{failed: f.proposed && !f.remote.storageOnly}
 	case read:
 		return predicateAnswer{}
 	}
@@ -615,13 +635,21 @@ func (f *viewFacts) OnBranch(_ context.Context, repo, branch, sha string) delive
 		f.misses.keys.branch(repo, branch, sha)
 		return delivery.BranchUnknown
 	}
+	if before, observed := f.remote.observed[key]; observed && f.remote.branchRows[key] && fact.Answer(f.now) != before {
+		f.misses.branches = append(f.misses.branches, key)
+		return delivery.BranchUnknown
+	}
 	if answer := fact.Answer(f.now); answer != delivery.BranchUnknown {
 		return answer
 	}
 	if failed, held := f.remote.failedBranches[[3]string{key.Repo, branch, sha}]; held {
 		return failed
 	}
-	f.misses.branches = append(f.misses.branches, delivery.CloseBranchQuery{Repo: repo, Branch: branch, Commit: sha})
+	if _, observed := f.remote.observed[key]; observed && !f.remote.branchRows[key] && fact.OnBranch == nil {
+		f.unstored.branches = append(f.unstored.branches, key)
+	} else {
+		f.misses.branches = append(f.misses.branches, key)
+	}
 	return delivery.BranchUnknown
 }
 
@@ -677,10 +705,16 @@ func (f *viewFacts) MergedPull(_ context.Context, repo string, number int) (refr
 		f.misses.keys.merge(repo, number)
 		return refreshedMerge{}, false
 	}
-	pull, found := f.merged[mergeRowOf(repo, number)]
+	row := mergeRowOf(repo, number)
+	pull, found := f.merged[row]
 	lacking := !found || pull.BaseRef == noMergedBranch || pull.MergeCommitSHA == "" || pull.MergedAt == nil
-	if lacking && !f.remote.refreshed[mergeRowOf(repo, number)] {
-		f.misses.merged = append(f.misses.merged, delivery.CloseMergedQuery{Repo: repo, Number: number})
+	if lacking && !f.remote.refreshed[row] {
+		missing := delivery.CloseMergedQuery{Repo: repo, Number: number}
+		if f.remote.unstoredMerges[row] {
+			f.unstored.merged = append(f.unstored.merged, missing)
+		} else {
+			f.misses.merged = append(f.misses.merged, missing)
+		}
 	}
 	return refreshedMerge{pull: pull, found: found}, false
 }
@@ -727,17 +761,21 @@ func (f *viewFacts) Uncontained(_ context.Context, repo string, pulls []delivery
 
 func (f *viewFacts) Holds(_ context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	key := [3]string{strings.ToLower(repo), commit, merge}
-	learned, asked := f.remote.holds[key]
-	if asked && learned != delivery.HoldUnknown {
-		return learned
-	}
 	fact, read := f.holds[key]
 	if !read {
 		f.misses.keys.hold(repo, commit, merge)
 		return delivery.HoldUnknown
 	}
-	if stored, known := fact.Answer(); known || asked {
+	stored, known := fact.Answer()
+	if before, observed := f.remote.holdRows[key]; observed && before != delivery.HoldUnknown && (!known || stored != before) {
+		f.misses.holds = append(f.misses.holds, delivery.CloseHoldQuery{Repo: key[0], Commit: commit, Merge: merge})
+		return delivery.HoldUnknown
+	}
+	if known {
 		return stored
+	}
+	if learned, asked := f.remote.holds[key]; asked {
+		return learned
 	}
 	f.misses.holds = append(f.misses.holds, delivery.CloseHoldQuery{Repo: key[0], Commit: commit, Merge: merge})
 	return delivery.HoldUnknown

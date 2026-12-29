@@ -70,6 +70,7 @@ type PullRequestHead struct {
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
+	evidenceFence            *[]string
 }
 
 type headAttributionCheck struct {
@@ -332,12 +333,14 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// Every write, applied or refused by the event-time guard, ends the holds of its head commit:
+// Every ordinary write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
 // rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
 // The delete takes the rows of one pair before any owner lock this write takes, so two head writes
 // cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
 // one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
+// StoreHeadEvidence leaves holds intact when its guard rejects the answer or a protected credit
+// change is deferred, because that answer is not stored evidence.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -440,17 +443,19 @@ func writePullRequestHead(ctx context.Context, pool *store.Pool, broker *events.
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
-		if err != nil {
-			return headWritten{}, fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+	if keepRejected {
+		if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+			if err != nil {
+				return headWritten{}, fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+			}
+			return headWritten{}, nil
 		}
-		return headWritten{}, nil
 	}
 	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 	if err != nil {
 		return headWritten{}, err
 	}
-	if !written.applied && !keepRejected {
+	if !written.applied && !written.deferred && !keepRejected {
 		return headWritten{repo: written.repo}, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -468,6 +473,7 @@ func writePullRequestHead(ctx context.Context, pool *store.Pool, broker *events.
 type headWritten struct {
 	repo      string
 	applied   bool
+	deferred  bool
 	moved     []model.Event
 	overtaken bool
 }
@@ -479,15 +485,27 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
-	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
-		return headWritten{}, markHeadNotStored(err)
+	if head.evidenceFence == nil {
+		if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
+	if head.evidenceFence != nil {
+		applies, err := headEvidenceApplies(ctx, tx, repo, head)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		if !applies {
+			return headWritten{repo: repo}, nil
+		}
+	}
+	droppedRepo := head.Repo
 	var moved []model.Event
-	if repo != head.Repo {
+	if repo != head.Repo && head.evidenceFence == nil {
 		var writes *string
 		if records {
 			writes = head.IssueKey
@@ -511,6 +529,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	previous := creditBefore{issue: left}
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -520,6 +539,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 		left = before.issue
+		previous = before
 		if !head.AttributionComplete {
 			head.IssueKey, head.AttributionSource = before.issue, before.source
 		}
@@ -544,6 +564,57 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionComplete, head.IssueKey = false, left
 		} else {
 			head.AttributionReason = reason
+		}
+	}
+	if head.evidenceFence != nil {
+		fenced := false
+		affectsFence := func(from, to *string) bool {
+			if sameText(from, to) {
+				return false
+			}
+			for _, issue := range []*string{from, to} {
+				if issue != nil && slices.Contains(*head.evidenceFence, *issue) {
+					return true
+				}
+			}
+			return false
+		}
+		if head.AttributionComplete && head.keep == nil {
+			fenced = affectsFence(left, head.IssueKey)
+		}
+		if droppedRepo != repo {
+			dropped, found, err := headIssueBefore(ctx, tx, droppedRepo, head.Number)
+			if err != nil {
+				return headWritten{}, err
+			}
+			fenced = fenced || found && affectsFence(dropped, left)
+		}
+		if fenced {
+			if !stored {
+				unread := head
+				unread.IssueKey, unread.AttributionSource = previous.issue, previous.source
+				unread.AttributionComplete, unread.CheckedAt = false, nil
+				if _, err := upsertHeadRow(ctx, tx, unread); err != nil {
+					return headWritten{}, err
+				}
+			}
+			if _, err := tx.Exec(ctx, leaveHeadsUnread, []string{repo}, []int64{int64(head.Number)}); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+			return headWritten{repo: repo, deferred: true}, nil
+		}
+		if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		if droppedRepo != repo {
+			var writes *string
+			if records {
+				writes = head.IssueKey
+			}
+			moved, err = rekeyAndDropHead(ctx, tx, broker, droppedRepo, repo, head.Number, writes)
+			if err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
 		}
 	}
 	applied, err := upsertHeadRow(ctx, tx, head)
@@ -615,6 +686,19 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written.moved = append(moved, written.moved...)
 	return written, nil
+}
+
+func headEvidenceApplies(ctx context.Context, tx pgx.Tx, repo string, head PullRequestHead) (bool, error) {
+	var applies bool
+	err := tx.QueryRow(ctx, `
+		with excluded as (select $3::timestamptz as event_at, $4::text as state)
+		select stored.state <> 'closed' and `+upsertHeadGuard+` from pull_request_heads stored cross join excluded
+		where stored.repo = $1 and stored.number = $2 for no key update of stored
+	`, repo, head.Number, head.EventAt, head.State).Scan(&applies)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return applies, err
 }
 
 func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
@@ -743,7 +827,7 @@ func writeHeadAttributionAndLinkRead(
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
 	}
-	if broker != nil && head.State != "open" {
+	if broker != nil && head.evidenceFence == nil && head.State != "open" {
 		finalized, err := finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number})
 		if err != nil {
 			return nil, err
@@ -3137,7 +3221,7 @@ func (a *Attributor) ReadCommitPulls(
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	written, _, err := storeHeads(ctx, pool, broker, pulls, true)
+	written, _, err := storeHeads(ctx, pool, broker, pulls, true, nil)
 	return written, err
 }
 
@@ -3146,31 +3230,32 @@ func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Brok
 // keeps over the answer's answers no error, so a caller that must know whether the answer is
 // stored reads this count.
 func StoreAcceptedCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	_, applied, err := storeHeads(ctx, pool, broker, pulls, true)
+	_, applied, err := storeHeads(ctx, pool, broker, pulls, true, nil)
 	return applied, err
 }
 
-// StoreHeadEvidence writes each head row pulls holds, in order, as StoreCommitPulls does, under
-// the same fence, locks and guards, and appends no event: no attribution move and no
-// pull_request.finalized, so the write leaves every issue at its revision. A verified close stores
-// its evidence so, since it fixed its issue's revision when it was asked. A merge whose
-// protection the write changes stays owed its finalized event, which the next write of the head
-// that records events appends (finalizedWrittenHeads). It answers how many rows its write applied:
-// where the guard keeps a stored row's newer facts over the answer's (upsertHeadGuard), the write
-// of that row stores nothing at all, neither the row nor the branch answer or lifetime it would
-// seed, so a stale answer leaves no fact behind. A refused read (CommitPulls.Refused) holds no new
-// answer, so it writes nothing.
-func StoreHeadEvidence(ctx context.Context, pool *store.Pool, pulls CommitPulls) (int, error) {
+// StoreHeadEvidence stores fetched heads under the ordinary locks and guards. Credit changes
+// outside fencedIssues commit with their ordinary attribution events. A change touching a fenced
+// issue, including credit on a spelling an alias collapse would drop, keeps the existing credit
+// and aliases unread for the ordinary eventful writer and counts as no accepted evidence.
+// Finalized events and document settlement remain owed to that writer. A stored closed row is
+// left unchanged and counts as no accepted evidence. Guard-rejected and refused answers write
+// nothing. The caller supplies every issue whose revision or closing state it protects and calls
+// this outside a checked-close transaction.
+func StoreHeadEvidence(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, fencedIssues []string) (int, error) {
 	if pulls.stamped {
 		return 0, nil
 	}
-	_, applied, err := storeHeads(ctx, pool, nil, pulls, false)
+	_, applied, err := storeHeads(ctx, pool, broker, pulls, false, fencedIssues)
 	return applied, err
 }
 
-func storeHeads(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, keepRejected bool) (written, applied int, err error) {
+func storeHeads(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, keepRejected bool, fencedIssues []string) (written, applied int, err error) {
 	ctx = store.WithoutBeforeCommit(ctx)
 	for _, head := range pulls.Heads {
+		if !keepRejected {
+			head.evidenceFence = &fencedIssues
+		}
 		write, err := writePullRequestHead(ctx, pool, broker, head, keepRejected)
 		if err != nil {
 			return written, applied, err

@@ -336,7 +336,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 		return nil, err
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, false, nil, nil, resultsView{closeChecks: true})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, false, nil, nil, resultsView{closeChecks: true, selected: &read.inputs})
 	if reader != nil {
 		read.storedShared = reader.live().storedShared
 		request := reader.live().requestOf(ctx)
@@ -379,6 +379,31 @@ func (s *server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 	}
 	if read.run.requested, err = closeRequestedOf(ctx, key, reader); err != nil {
 		return nil, err
+	}
+	read.run.live.neededHeads = map[mergeRow]bool{}
+	for _, check := range checks {
+		bases := slices.Clone(check.ComparedWith)
+		for _, subject := range check.PassStands.Subjects {
+			bases = append(bases, subject.Basis)
+		}
+		for _, result := range check.Results {
+			if result.CommitStands != nil && result.CommitStands.Basis != nil {
+				bases = append(bases, *result.CommitStands.Basis)
+			}
+		}
+		for _, answer := range read.run.live.requestOf(ctx).pulls {
+			for _, head := range answer.pulls.Heads {
+				for _, basis := range bases {
+					if repo := cmp.Or(basis.Repo, check.Repo); repo != "" && !strings.EqualFold(repo, head.Repo) {
+						continue
+					}
+					if basis.PullRequest != nil && *basis.PullRequest == head.Number && basis.Commit == head.HeadSHA ||
+						head.MergeCommitSHA != "" && basis.MergeCommit == head.MergeCommitSHA {
+						read.run.live.neededHeads[mergeRowOf(head.Repo, head.Number)] = true
+					}
+				}
+			}
+		}
 	}
 	request := read.run.live.requestOf(ctx)
 	if err := s.prepareCloseRun(ctx, pool, key, read); err != nil {
@@ -478,7 +503,11 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 			var misses, fills closeMisses
 			remote := read.remote(ctx)
 			for _, proposed := range view.decided() {
-				decided, err := s.decideFromStorage(ctx, key, read, view, proposed, remote, nil)
+				var requested *closeRequested
+				if read.refusal != nil && !proposed {
+					requested = &run.requested
+				}
+				decided, err := s.decideFromStorage(ctx, key, read, view, proposed, remote, requested)
 				if err != nil {
 					return err
 				}
@@ -493,9 +522,15 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 			if !misses.any() {
 				return nil
 			}
-			filled, restate, err := s.fillCloseMisses(ctx, key, read, fills)
+			if fills.strict() {
+				fills.predicates = nil
+			}
+			filled, restate, retry, err := s.fillCloseMisses(ctx, key, read, fills)
 			if err != nil {
 				return err
+			}
+			if retry {
+				return errStaleCloseChecks
 			}
 			if restate || misses.keys.size() > 0 {
 				break
@@ -508,16 +543,21 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 	return nil
 }
 
-func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) (filled, restate bool, err error) {
+func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) (filled, restate, retry bool, err error) {
 	if err := read.authorize(ctx); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	live, copies := read.run.live, &read.copies
 	for _, hold := range misses.holds {
 		pair := [3]string{hold.Repo, hold.Commit, hold.Merge}
-		if _, held := copies.holds[pair]; !held {
-			copies.holds[pair] = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
+		answer, held := copies.holds[pair]
+		if !held {
+			answer = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
+			keepAnswer(&copies.holds, pair, answer)
 			filled = true
+		}
+		if delivery.StoreCommitHoldAnswer(ctx, s.deps.Store.Pool, hold.Repo, hold.Commit, hold.Merge, answer, s.resultsNow()) {
+			restate = true
 		}
 	}
 	for _, branch := range misses.branches {
@@ -539,9 +579,8 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 		}
 	}
 	for _, head := range misses.predicates {
-		if live.fillPredicate(ctx, head.Repo, head.Commit) {
-			restate = true
-		}
+		stored, applied := live.fillPredicate(ctx, key, head.Repo, head.Commit)
+		restate, retry = restate || stored, retry || applied
 	}
 	for _, repo := range misses.defaults {
 		if _, held := copies.defaults[strings.ToLower(repo)]; !held {
@@ -559,7 +598,7 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 	if len(misses.ci) > 0 && live.readMissedCI(ctx, key, misses.ci) {
 		filled = true
 	}
-	return filled, restate, nil
+	return filled, restate, retry, nil
 }
 
 type storedDecision struct {
@@ -589,6 +628,9 @@ func (d storedDecision) passes() bool {
 func (s *server) decideFromStorage(ctx context.Context, key string, read *closeCheckRead, view *closeView, proposed bool,
 	remote *closeRemote, requested *closeRequested) (storedDecision, error) {
 	run := read.run
+	remoteCopy := *remote
+	remote = &remoteCopy
+	remote.storageOnly = requested == nil && read.refusal == nil
 	facts := view.factsOf(key, proposed, run.discovers, remote, requested, s.resultsNow())
 	facts.words = run.words
 	reader := newReader(noCommitNamed, facts, map[string]repositoryAnswer{})
@@ -604,7 +646,11 @@ func (s *server) decideFromStorage(ctx context.Context, key string, read *closeC
 	for _, block := range blocks {
 		answers[block.BlockID], reasons[block.BlockID] = block.PassStands.Answer, closeCheckReason(block)
 	}
-	return storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}, nil
+	decided := storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}
+	if !remote.storageOnly || decided.misses.any() || !decided.passes() {
+		decided.misses.add(facts.unstored)
+	}
+	return decided, nil
 }
 
 func (s *server) decideCloseAgain(ctx context.Context, key string, read *closeCheckRead, view *closeView) error {

@@ -248,7 +248,6 @@ func closeMatrixRows() []closeRow {
 		{"R3-3", []closeCase{{want: byPath(closeNotPassing("k1 (no"), closeNotPassing("k1 (no"), closeTaken), build: closeRepositoryMovesRig(false)}}},
 		{"R3-3r", []closeCase{{want: onEveryPath(closeTaken), build: closeRepositoryMovesRig(true)}}},
 		{"R3-4", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeHeldLinkProposedRig}}},
-		{"R3-5a", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeMergePresenceHeldRig}}},
 		{"R3-5b", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeLinkedHeldRig}}},
 		{"RT-3", []closeCase{
 			{name: "after_merge", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeUnreadable("k9 (unknown, read_failed)"), closeTaken), build: closeConsumedRefreshRig(checkWhenAfterMerge, false)},
@@ -337,7 +336,11 @@ func closeMatrixRows() []closeRow {
 			{name: "after_merge", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(checkWhenAfterMerge)},
 			{name: "default_branch", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(checkWhenDefaultBranch)},
 		}},
-		{"G-14", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeUnusedRequestFactRig}}},
+		{"G-14", []closeCase{
+			{name: "store_fails", want: onEveryPath(closeTaken.atOnce()), build: closeUnusedRequestFactRig(true, true)},
+			{name: "stored", want: onEveryPath(closeTaken.atOnce()), build: closeUnusedRequestFactRig(false, true)},
+			{name: "needed_store_fails", want: byPath(closeChanged, closeChanged, closeTaken), build: closeUnusedRequestFactRig(true, false)},
+		}},
 		{"G-15", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeInputsMoveRig}}},
 		{"G-16", []closeCase{
 			closeHeadExclusionCase("stored", onEveryPath(closeTaken.atOnce())),

@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -138,22 +140,144 @@ func TestAStoredLandingSetDoesNotSpendAnAttemptPerLanding(t *testing.T) {
 
 func TestARecoveredDefaultBranchPrecedesAMemoizedFailure(t *testing.T) {
 	t.Parallel()
-	options, counter := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind())
-	_, _, _, served := newRegisteredTestServer(t, options)
-	branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.resultsGitHub(), nil, closeCheckRepo, served.resultsNow())
-	if branch != "main" || read != delivery.RepositoryReadable {
-		t.Fatalf("warm the process cache: %q, %s", branch, read)
+	var failing atomic.Bool
+	failing.Store(true)
+	var failed atomic.Int32
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		closeBehind([2]string{"main", mergeCommit}, [2]string{"main", baseMergeCommit}),
+		gitHubRoute{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+			if failing.Load() {
+				failed.Add(1)
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, `{"message":"bad gateway"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(closeCheckRepo), closeCheckRepo)
+		}})
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A close whose default branch the process recovers in its transaction").Key
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": "Another reader of the repository", "spec": "A spec\n"}, "alice")
+	requireTaken(t, "create the other issue", created, http.StatusCreated)
+	other := decodeBody[model.Issue](t, created).Key
+	closeCheckDocument(t, handler, issue, closeDocumentCheck)
+	closeCheckDocument(t, handler, other, closeDocumentCheck)
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, headCommit, issue, "main", mergeCommit)
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 13, newHeadCommit, other, "main", baseMergeCommit)
+	closeCheckResult(t, handler, issue, "d1", "pass", mergeCommit)
+	var loads atomic.Int32
+	var recovered atomic.Bool
+	served.afterIssueLoad = func(_ context.Context, key string) {
+		if key != issue || loads.Add(1) != 1 {
+			return
+		}
+		failing.Store(false)
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+other+"/results", nil, "alice")
+		branch, access := served.branches.CachedDefaultBranch(closeCheckRepo)
+		recovered.Store(read.Code == http.StatusOK && branch == "main" && access == delivery.RepositoryReadable)
 	}
-	before := len(counter.Requests())
-	facts := &liveFacts{server: served, request: &closeRequest{closeAnswers: &closeAnswers{defaults: map[string]defaultBranchAnswer{
-		strings.ToLower(closeCheckRepo): {read: delivery.RepositoryReadFailed},
-	}}}}
-	branch, read = facts.DefaultBranch(t.Context(), closeCheckRepo)
-	if branch != "main" || read != delivery.RepositoryReadable {
-		t.Errorf("a reread beside the recovered cache = %q, %s; want main, readable", branch, read)
+	failed.Store(0)
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if failed.Load() == 0 || !recovered.Load() || loads.Load() < 2 {
+		t.Fatalf("premise: the close met %d failed repository reads, a process cache that another reader recovered to main inside its transaction (%t) and %d issue loads; want a failed read, the recovery and a second attempt",
+			failed.Load(), recovered.Load(), loads.Load())
 	}
-	if got := len(counter.Requests()) - before; got != 0 {
-		t.Errorf("the reread made %d GitHub requests, want none", got)
+	requireTaken(t, "the close after the process recovered its default branch", answer, http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+// The close's first read finds no repository: GitHub answers 404. Inside its transaction the process
+// reads the repository again and keeps main, which the confirmation compares against what the read
+// saw, so the close reads again and takes main rather than its own unseen answer.
+func TestARecoveredDefaultBranchPrecedesAMemoizedUnseenAnswer(t *testing.T) {
+	t.Parallel()
+	var hidden atomic.Bool
+	hidden.Store(true)
+	var unseen atomic.Int32
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		closeBehind([2]string{"main", mergeCommit}),
+		gitHubRoute{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+			if hidden.Load() {
+				unseen.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(closeCheckRepo), closeCheckRepo)
+		}})
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A close whose default branch the process sees after the close saw none").Key
+	closeCheckDocument(t, handler, issue, closeDocumentCheck)
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, headCommit, issue, "main", mergeCommit)
+	closeCheckResult(t, handler, issue, "d1", "pass", mergeCommit)
+	served.branches = delivery.Branches{}
+	var loads atomic.Int32
+	var recovered atomic.Bool
+	served.afterIssueLoad = func(ctx context.Context, key string) {
+		if key != issue || loads.Add(1) != 1 {
+			return
+		}
+		hidden.Store(false)
+		branch, read := served.branches.DefaultBranchOf(ctx, served.deps.resultsGitHub(), nil, closeCheckRepo,
+			served.resultsNow().Add(delivery.BranchCommitStaleAfter))
+		recovered.Store(branch == "main" && read == delivery.RepositoryReadable)
+	}
+	unseen.Store(0)
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if unseen.Load() == 0 || !recovered.Load() || loads.Load() < 2 {
+		t.Fatalf("premise: the close met %d unseen repository reads, a process cache recovered to main inside its transaction (%t) and %d issue loads; want an unseen read, the recovery and a second attempt",
+			unseen.Load(), recovered.Load(), loads.Load())
+	}
+	requireTaken(t, "the close after the process saw its default branch", answer, http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+// A verified close's read-only read fails to read the repository: GitHub answers 502, and the
+// request keeps that failure. Before the close reads again, the process reads main while GitHub
+// fails again for everyone else, so the second attempt takes main from the process without asking
+// GitHub for the same repository and closes.
+func TestAVerifiedCloseTakesTheDefaultBranchTheProcessRecoveredOverItsFailedRead(t *testing.T) {
+	t.Parallel()
+	var failing atomic.Bool
+	var failed atomic.Int32
+	rig := newDocumentCloseRig(t, "VCRB", gitHubRoute{pattern: "GET /repos/" + closeRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			failed.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"message":"bad gateway"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(closeRepo), closeRepo)
+	}})
+	rig.record(t, "d1", "pass", mergeCommit)
+	rig.passStands(t, "d1", model.PassStandsYes)
+	rig.served.branches = delivery.Branches{}
+	failing.Store(true)
+	metadata := "/repos/" + closeRepo
+	var failedFirst atomic.Int32
+	var recovered atomic.Bool
+	var asked atomic.Int64
+	confirmations := countVerifiedCloseConfirmations(rig, func() {
+		failedFirst.Store(failed.Load())
+		seedExec(t, rig.database, "the project stops gating its Verification, so the close reads again",
+			`update projects set gated_steps = '{}' where key = $1`, rig.project)
+		failing.Store(false)
+		branch, read := rig.served.branches.DefaultBranchOf(t.Context(), rig.served.deps.resultsGitHub(), nil, closeRepo, rig.served.resultsNow())
+		failing.Store(true)
+		recovered.Store(branch == "main" && read == delivery.RepositoryReadable)
+		asked.Store(int64(closeRequestGets(rig.github, metadata)))
+	})
+	answer := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+	if failedFirst.Load() == 0 || !recovered.Load() || confirmations.Load() < 2 {
+		t.Fatalf("premise: the first read met %d failed repository reads, the process recovered main (%t) and the close confirmed %d reads; want a failed read, the recovery and a second read",
+			failedFirst.Load(), recovered.Load(), confirmations.Load())
+	}
+	if got := int64(closeRequestGets(rig.github, metadata)) - asked.Load(); got != 0 {
+		t.Errorf("after the process recovered the default branch the verified close asked GitHub for %s %d times, want none", metadata, got)
+	}
+	wantClosed(t, answer, closeOutcomeClosed)
+	if rig.status(t) != "done" || rig.events(t, "issue.closed") != 1 {
+		t.Fatalf("after the verified close %s is %s, want done once", rig.issue, rig.status(t))
 	}
 }
 

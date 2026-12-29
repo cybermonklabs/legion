@@ -323,32 +323,48 @@ The three share one module, which pins their dependency versions, and one image;
   A close persists the whole-read requests of its live read and of each pre-run, including a pre-run that fails, in short transactions outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Only pending requests are deduplicated: a later attempt asks again after a flush, because another writer may have cleared the stored request.
   Dry-run, read-only and at-cut reads add no refresh writes.
-  Except for an authorized PATCH fold or verified cancellation, a PATCH close, a status change that is not a dry run and the verified `POST /close` decide their checks twice with the same deciding code: over the live read, and over a captured view of the stored facts that decision reads, together with the basis the same write proposes.
+
+- Except for an authorized PATCH fold or verified cancellation, a PATCH close, a status change that is not a dry run and the verified `POST /close` decide their checks twice with the same deciding code: over the live read, and over a captured view of the stored facts that decision reads, together with the basis the same write proposes.
   One database statement captures the stored and proposed facts, the walked landings' branch memberships, each repository's candidate merges and the stored rows saying one holds another, the Verification document with the approval that selects which version's checks every close reads, its version, results, retractions and supersessions, the current deploys of each repository a check reads, and the stored CI each view reads: the CI record of each of its heads, CI maps, former heads, fallback supersession marks and the serving mode.
   The live read and the captured view decide containment with one rule over those rows.
   A child's containing merges are read after that statement in the same transaction, and their values join the view.
   Each committing checked close takes the delivery-evidence advisory lock exclusively before its owner locks and its confirming reads, so evidence writers, which take it shared first, cannot change workflow attempts, finalization or containing merges between those reads.
   The confirming transaction remains READ COMMITTED; it calls the workflow store's one containing-merge reader rather than copying that reader into the snapshot SQL.
-  The decision over a captured view holds no server, database reader or request: it reads the view and a value of the close attempt's request-only answers, and a fact the view lacks is a miss.
+
+- The decision over a captured view holds no server, database reader or request: it reads the view and a value of the close attempt's request-only answers, and a fact the view lacks is a miss.
   One close request takes each answer from GitHub once per comparison generation, keyed by what it asks: a commit's pull requests, a merged pull request's refresh, commit ancestry, a branch comparison, repository default branches and the check runs listed at a head.
   A verified close samples each exact supersession branch again before the transaction.
   The request-only answers a captured decision may read are fixed-commit ancestry and exact branch answers, failed lookups, the attempt's default branches, raw check-run listings and listener records, settled merge-refresh outcomes and the attempt's discovery outcomes.
   A stored answer, and a default branch the process cache recovered, decide before a failed GitHub answer cached by the request, with no second GitHub call.
-  A missing stored fact prevents confirmation, even when the deciding code would otherwise ignore its uncertainty or another alternative passes; a successful answer whose store failed stays missing.
-  Authorized fills reuse the fetched head and its attribution guard; a verified close stores that evidence without an attribution or finalized event, preserving the revision its request names.
-  Check repository scope is applied before discovery, so an out-of-scope result adds no deciding dependency.
+  The same request's answer for the same repository and fixed commit pair can answer confirmation on this or a later attempt without a stored ancestry row; a stored answer takes precedence, and an observed row that vanishes or changes makes that attempt stale.
+  A successful mutable GitHub answer absent from storage needs a fill only when storage and the established request-only inputs do not pass every check; otherwise the close stores no head or attribution event for that answer.
+  A mutable stored fact that expired, vanished or changed during confirmation remains a miss even when another alternative passes, and a failed GitHub lookup retains its failed answer.
+  Authorized fills reuse the fetched head and its attribution guard, outside every close transaction and lock.
+  Open and merged evidence records ordinary attribution changes outside the protected issues, but leaves finalization and settlement to the ordinary writer.
+  A change touching a protected issue, including credit on a spelling an alias collapse would drop, leaves each stored open or merged row's state, credit and attribution completeness intact and clears only `checked_at` for ordinary eventful refresh; no evidence from that change is accepted.
+  A needed answer affecting a stored closed row instead uses the ordinary eventful writer before the close commits, because scheduled open-head recovery cannot recover that row.
+  The verified POST retains the caller's original expected revision; events that move it require a reread and a new request.
+  Group discovery remains eventful and retains its external-change and revision rechecks.
+  A result adds no discovery dependency only when it is outside the scope of every `before_merge` check of the issue.
   Before the transaction, a storage-only run finds missing facts in at most ten captures and fills them through the live sources, following a landing exactly where `delivery.LandingHolds` says it holds the merge; the view a write proposes refreshes no merged row.
   A failed fill supplies the same failed answer the live read used, so it is not retried as a missing fact.
-  Except for an authorized PATCH fold or verified cancellation, confirmation permits a close only when every stored check answers yes, no fact it read is missing, and its answers agree with the live read.
+
+- Except for an authorized PATCH fold or verified cancellation, confirmation permits a close only when every stored check answers yes, no fact it read is missing, and its answers agree with the live read.
+  The verified POST first computes blockers from stored pull requests and live check answers, preserving the refusal and reasoned-cancellation order before stored proof or any fill.
+  When a refusal uses a stored open pull request whose held answer changes its state or credit, the close clears only `checked_at`, conditional on the row still being open, and releases rather than completes its claim.
+  That mark creates no event or revision and preserves the open-pull blocker for the current and subsequent requests until the ordinary timer applies the answer with its events.
   For the verified `POST /close`, a managing parent's reason can cancel unfinished work with 200 and disposition `cancelled` when no child remains open, even when a check fails.
   An authorized PATCH fold by the current parent's proven architect cancels the child into another readable issue with `folded_into`, `fold_reason` and `expected_sequence`; it skips the check read and confirmation and records disposition `cancelled`.
-  A refusal is confirmed against the decision over the live read's own branch observations and request-only answers, frozen when the live read ends and before any fill, comparing each answer and its reason; a stable request-only refusal can therefore stand when the stored decision passes.
+  A refusal is confirmed against the decision over the live read's own branch observations and request-only answers, frozen when the live read ends and before any fill, comparing each answer and its reason.
+  Both preparation and confirmation use that frozen refusal view; a request-only head is replaced by storage only when repository, pull-request number, head SHA and state match.
+  A stable request-only refusal can therefore stand when the stored decision passes.
   A missing or changed fact makes the close fill and read again; a write or expiry that recreates that condition after each attempt's fill ends in 503 `ISSUE_CHECKS_CHANGED` when that round's windows run out.
   Each PATCH write has three stale windows; a status change has separate refusal and settlement rounds with four windows per issue, followed by each write's three-window round.
   A group keeps each issue's stale counts across its returns to confirmation and confirms unread members before its first commit.
   Until that commit, a read that stores a fact other members use, a branch row or ancestry hold included, sends them back to confirmation.
   A group checks the caller's authority before a write-time reread or settlement, including rereads of its other members.
-  A check result, retraction or document version that changed before confirmation also makes the close read again, after the check of the basis the write proposes.
+
+- A check result, retraction or document version that changed before confirmation also makes the close read again, after the check of the basis the write proposes.
   409 `ISSUE_CHECKS_NOT_PASSING` comes from a refusal the confirmation upholds; 409 `ISSUE_CLOSE_BASIS_CHANGED` comes from the basis the write proposes when it changes the compared heads, the repository the issue resolves to, or the decision with no missing facts.
   A writer's default branch is checked against the process cache under one case-folded repository name; a read-only caller takes a process entry only under the spelling its last successful write used, and a failed read under another spelling keeps the entry's branch under its own spelling; no confirming transaction asks GitHub.
   Heads, merges and branch membership known only to the request can refuse a close but cannot permit one; commit ancestry learned by the request can answer the stored decision.

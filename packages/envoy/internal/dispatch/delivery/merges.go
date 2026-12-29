@@ -366,12 +366,12 @@ func (a HoldAnswer) String() string {
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // the lowercased one an issue's repository is stored under. It also returns whether it stored the
-// answer.
+// answer and the answer the original database lookup held, or HoldUnknown when it held none.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, bool) {
-	answer, stored, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
-	return answer, stored
+) (answer HoldAnswer, stored bool, before HoldAnswer) {
+	answer, stored, before, _ = c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
+	return answer, stored, before
 }
 
 // StoredCommitHold reads storage's answer of whether commit's history holds merge in repoFull,
@@ -391,13 +391,23 @@ func StoredCommitHold(ctx context.Context, q store.Queryer, repoFull, commit, me
 	}
 }
 
+// StoreCommitHoldAnswer stores an already-read ancestry answer without making a GitHub request.
+// HoldUnknown stores nothing. A conflicting immutable answer already in storage is kept.
+func StoreCommitHoldAnswer(ctx context.Context, pool *store.Pool, repo, commit, merge string, answer HoldAnswer, now time.Time) bool {
+	if answer == HoldUnknown {
+		return false
+	}
+	return storeCommitHolds(ctx, pool, repo, commit, merge, answer == Holds, now)
+}
+
 func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, bool, error) {
-	if answer, err := StoredCommitHold(ctx, pool, repoFull, commit, merge); err != nil {
+) (HoldAnswer, bool, HoldAnswer, error) {
+	before, err := StoredCommitHold(ctx, pool, repoFull, commit, merge)
+	if err != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
-	} else if answer != HoldUnknown {
-		return answer, false, nil
+	} else if before != HoldUnknown {
+		return before, false, before, nil
 	}
 	var holds bool
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
@@ -408,12 +418,12 @@ func (c *Branches) commitHolds(
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 		}
-		return HoldUnknown, false, err
+		return HoldUnknown, false, before, err
 	}
 	if readOnly {
-		return holdAnswerOf(holds), false, nil
+		return holdAnswerOf(holds), false, before, nil
 	}
-	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now), nil
+	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now), before, nil
 }
 
 func pairFailure(err error) bool {

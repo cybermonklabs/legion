@@ -442,7 +442,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		}
 		compared := c.comparedWith(ctx, check)
 		for _, result := range check.Results {
-			if outside, _ := c.outsideScope(ctx, check, result); outside {
+			if c.outsideEveryScope(ctx, checks, check, result) {
 				continue
 			}
 			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
@@ -510,6 +510,20 @@ func (c *comparisonReader) outsideScope(ctx context.Context, check displaymodel.
 		}
 	}
 	return !strings.EqualFold(scope, repo), true
+}
+
+func (c *comparisonReader) outsideEveryScope(
+	ctx context.Context, checks []displaymodel.CheckBlock, own displaymodel.CheckBlock, result displaymodel.CheckResult,
+) bool {
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge || check.IssueKey != own.IssueKey {
+			continue
+		}
+		if outside, _ := c.outsideScope(ctx, check, result); !outside {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *comparisonReader) commitStands(

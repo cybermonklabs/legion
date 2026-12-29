@@ -456,7 +456,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				settleCtx = ctx
 			}
 			s.settleIssueBeforeClose(settleCtx, key)
-			read, err := s.readVerifiedCloseChecks(ctx, key, authorize)
+			read, err := s.readVerifiedCloseChecks(ctx, key, authorize, call.close)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
