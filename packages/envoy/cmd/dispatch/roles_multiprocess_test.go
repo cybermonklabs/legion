@@ -1792,8 +1792,6 @@ func (r *workerTakeoverRig) endFillOf(tag string) {
 	})
 }
 
-// requireVectorsWrittenOnce fails unless the killed worker wrote the search vectors up to the place it
-// left and its successor each one after it, none of them twice.
 func (r *workerTakeoverRig) requireVectorsWrittenOnce(place string) {
 	r.t.Helper()
 	at := strings.Fields(place)[1]
