@@ -433,23 +433,24 @@ func startedListener(t *testing.T, r *pacedRig, canonical PullRequest, lookups *
 
 // A scan writes each record of a topic before the topic record, and writes the topic record only
 // when each of those writes succeeded. Discovery, which Dispatch runs once the topic record owes
-// it, appends the topic's sessions to each record of the topic and raises its lease, so it then
-// finds each record already holding them, and cannot hide from the scan that a session joined or
-// returned. A session that joins is read once; a session that returns after its topic record
-// expired is read once again, also when the first write of its record failed and the next scan
-// retried it.
+// it, changes neither the sessions nor the lease of a record that exists, so it cannot hide from
+// a scan that a session joined or returned, also when the session joined between the scan of the
+// record and the scan of its topic, which read the interest cache apart. A session that joins is
+// read once; a session that returns after its topic record expired is read once again, also when
+// the first write of its record failed and the next scan retried it.
 func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	topic := canonical
 	topic.TopicOnly = true
 	for _, tc := range []struct {
-		name             string
-		returns, refused bool
+		name                      string
+		returns, refused, between bool
 	}{
-		{"a session joins and discovery runs right after the topic record is written", false, false},
-		{"a session returns and discovery runs right after the topic record is written", true, false},
-		{"a session returns and the first write of its record fails", true, true},
+		{"a session joins and discovery runs right after the topic record is written", false, false, false},
+		{"a session returns and discovery runs right after the topic record is written", true, false, false},
+		{"a session returns and the first write of its record fails", true, true, false},
+		{"a session joins between the scan of the record and the scan of its topic, and discovery runs right after the topic record is written", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -465,7 +466,11 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 				}
 				sessions, came = []string{"s1"}, "returned"
 			}
-			listener.Subscribers = topicSubscribers{subject: topic, sessions: sessions}
+			live := &topicSubscribers{subject: topic, sessions: sessions}
+			if tc.between {
+				live.sessions = []string{"s1"}
+			}
+			listener.Subscribers = live
 			r.runUntil(r.at()+ScanInterval, nil)
 			if tc.refused {
 				hooked.refuse[Key(canonical)] = 1
@@ -474,6 +479,9 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 				}
 			} else {
 				hooked.wrote = func(key string) {
+					if tc.between && key == Key(canonical) {
+						live.sessions = []string{"s1", "s2"}
+					}
 					if key != Key(topic) {
 						return
 					}
@@ -502,9 +510,11 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 // A record that owed a read at the start's first listing is covered by that read, and is not read
 // again for the start, also when the read settles before the refresh writes the record or before
 // the first scan that sees its session: the read was made after the listener started. A topic
-// record whose discovery was pending at that listing is covered by that discovery in the same
-// way. The refresh renews the lease of each subscribed record it lists, so a covered record whose
-// lease lapsed while the listener was down is read at the start, before the first scan.
+// record whose discovery was pending at that listing is not covered, since that discovery's
+// catalog can predate the start: the first scan sends the topic to discovery again, one lookup
+// more than the start needs when the catalog did not change. The refresh renews the lease of each
+// subscribed record it lists, so a covered record whose lease lapsed while the listener was down
+// is read at the start, before the first scan.
 func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
@@ -573,9 +583,13 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 				r.runUntil(r.at()+ScanInterval, nil)
 			}
 			r.runUntil(r.at()+2*time.Minute, nil)
-			if reads := queriesNaming(r, canonical); reads != 1 || lookups != 1 {
-				t.Errorf("a start and its next two scans read %s/%s#%s %d times and resolved its topic %d times, want 1 and 1",
-					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups)
+			wantLookups := 1
+			if tc.pending {
+				wantLookups = 2
+			}
+			if reads := queriesNaming(r, canonical); reads != 1 || lookups != wantLookups {
+				t.Errorf("a start and its next two scans read %s/%s#%s %d times and resolved its topic %d times, want 1 and %d",
+					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, wantLookups)
 			}
 		})
 	}
@@ -610,5 +624,105 @@ func TestANATSReconnectOwesNoRead(t *testing.T) {
 	if reads, seq := queriesNaming(r, canonical), r.record(canonical).OwedSeq; reads != 1 || seq != owed || lookups != 1 {
 		t.Errorf("a NATS reconnect left %s/%s#%s read %d times and resolved its topic %d times in all, and moved its owed sequence from %d to %d, want 1, 1 and no move",
 			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, owed, seq)
+	}
+}
+
+// A discovery that took its catalog while the listener was down can miss a repository that became
+// available behind the topic since. A start does not count such a discovery, pending at its first
+// listing, as covering the topic: its first scan sends the topic to discovery again, so the
+// repository is found and read, also when the old discovery is still running at that scan.
+func TestAStartFindsARepositoryAnOlderDiscoveryMissed(t *testing.T) {
+	t.Parallel()
+	topic := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	known := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
+	added := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
+	for _, tc := range []struct {
+		name    string
+		running bool
+	}{
+		{"the old discovery finishes before the first scan", false},
+		{"the old discovery is still running at the first scan", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPacedRig(t)
+			lease := ms(r.now.Add(3 * ScanInterval))
+			holdRecords(t, r.bucket,
+				Record{PullRequest: known, Base: "main", OwedSeq: 1, Observed: []string{"s1"}, InterestUntil: lease},
+				Record{PullRequest: topic, Owed: true, OwedSeq: 1, Observed: []string{"s1"}, InterestUntil: lease})
+			listener, _, _ := newTestListener(nil)
+			listener.Bucket, listener.Now = r.bucket, func() time.Time { return r.now }
+			listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+			catalog, lookups := []PullRequest{known}, 0
+			r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+				lookups++
+				old := catalog
+				if lookups == 1 {
+					// The old discovery holds its catalog. acme/site_io becomes available to the App,
+					// and the listener starts.
+					catalog = []PullRequest{known, added}
+					if err := listener.RefreshSubscribed(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if tc.running {
+						if err := listener.Scan(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return old, nil
+			})
+			r.runUntil(ScanInterval, nil)
+			if lookups == 0 {
+				t.Fatal("control: the old discovery did not run, so the listener did not start during it")
+			}
+			for range 6 {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				r.runUntil(r.at()+ScanInterval, nil)
+			}
+			if k, a := queriesNaming(r, known), queriesNaming(r, added); k != 1 || a != 1 || lookups != 2 {
+				t.Errorf("a start during an old discovery read acme/site.io#1 %d times and acme/site_io#1 %d times, and resolved their topic %d times, want 1, 1 and 2", k, a, lookups)
+			}
+		})
+	}
+}
+
+// A start whose bucket holds no topic record, and whose first scan runs only after the lease of
+// the record the start read has lapsed (for example after a NATS cut), reads the record a second
+// time with no change of session: a missing topic record and a lapsed lease are what a session
+// that returned shows. This is a named limit of the change, and the test pins its count at 2 so
+// that a change in it is seen.
+func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	topic := canonical
+	topic.TopicOnly = true
+	r := newPacedRig(t)
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		return []PullRequest{canonical}, nil
+	})
+	holdRecords(t, r.bucket, Record{PullRequest: canonical, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = r.bucket, func() time.Time { return r.now }
+	listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.runUntil(4*ScanInterval, nil)
+	if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
+		t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
+	}
+	for range 4 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.runUntil(r.at()+ScanInterval, nil)
+	}
+	if reads := queriesNaming(r, canonical); reads != 2 {
+		t.Errorf("a first scan delayed past the lease after a start with no topic record left %s/%s#%s read %d times in all, want 2: the start read and the delayed scan's read",
+			canonical.Owner, canonical.Repo, canonical.Number, reads)
 	}
 }

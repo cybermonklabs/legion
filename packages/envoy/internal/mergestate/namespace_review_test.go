@@ -121,10 +121,15 @@ func TestReviewTopicResolutionKeepsCanonicalStorage(t *testing.T) {
 }
 
 func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
+	// A successful old resolution makes the canonical record with the old generation's sessions;
+	// discovery leaves it as it is when the new generation resolves, and the next scan finds s2 new
+	// to it and owes it a second read. A failed old resolution makes nothing, and the new generation
+	// makes the record with both sessions: one read.
 	for _, tc := range []struct {
-		name string
-		fail bool
-	}{{"success", false}, {"failure", true}} {
+		name  string
+		fail  bool
+		reads int
+	}{{"success", false, 2}, {"failure", true, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 			canonical := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
@@ -161,6 +166,9 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			if !resolved.Resolved {
 				t.Fatal("the current generation did not resolve")
 			}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
 			canon, _ := readRecord(t, bucket, canonical)
 			if canon.InterestUntil < newer.InterestUntil {
 				t.Fatal("the new interest lease was lost")
@@ -170,10 +178,7 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 				sawNewSession = sawNewSession || session == "s2"
 			}
 			if !sawNewSession {
-				t.Fatal("resolution lost the observed new session")
-			}
-			if err := listener.Scan(); err != nil {
-				t.Fatal(err)
+				t.Fatal("the scan after resolution lost the observed new session")
 			}
 			if _, _, err := bucket.Get(Key(subject)); err != nil {
 				t.Fatalf("resolved discovery marker was not retained: %v", err)
@@ -183,14 +188,14 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			}
 			now = now.Add(QuerySpacing)
 			reader.Pass(context.Background())
-			if len(github.seen) != 1 {
-				t.Fatalf("got %d reads, want the resolution read alone: the first scan of the record discovery made holds its sessions", len(github.seen))
+			if len(github.seen) != tc.reads {
+				t.Fatalf("got %d reads, want %d", len(github.seen), tc.reads)
 			}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
 			reader.Pass(context.Background())
-			if len(github.seen) != 1 {
+			if len(github.seen) != tc.reads {
 				t.Fatal("a steady scan invented a fresh session")
 			}
 		})
