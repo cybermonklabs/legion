@@ -40,46 +40,76 @@ func markBlockRange(t *testing.T, s *Store, artifact, block, value, prefix strin
 
 func TestShortenedBlockHistoryChecksVersionBytes(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	s := openTestStore(t)
-	prefix := "# Préface 🦊\r\n\r\n"
-	value := strings.Repeat("日本語, café 🦊\r\n", 400)
-	artifact := blockRangeDocument(t, s, prefix+value+"\nend")
-	markBlockRange(t, s, artifact, "long", value, prefix)
-	if _, err := s.Pool.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
-		values ($1, 'removed', 1, null)`, artifact); err != nil {
+	for _, form := range []string{"whole", "changes"} {
+		t.Run("a version stored "+form, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := openTestStore(t)
+			prefix := "# Préface 🦊\r\n\r\n"
+			value := strings.Repeat("日本語, café 🦊\r\n", 400)
+			artifact := blockRangeDocument(t, s, prefix+value+"\nend")
+			if form == "changes" {
+				storeFirstVersionAsChanges(t, s, artifact, prefix, value)
+			}
+			markBlockRange(t, s, artifact, "long", value, prefix)
+			if _, err := s.Pool.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+				values ($1, 'removed', 1, null)`, artifact); err != nil {
+				t.Fatal(err)
+			}
+			var present bool
+			var got, hash, opening string
+			if err := s.Pool.QueryRow(ctx, `select present, text, text_sha256, opening from document_block_history
+				where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&present, &got, &hash, &opening); err != nil {
+				t.Fatal(err)
+			}
+			if !present || got != value || hash != fmt.Sprintf("%x", sha256.Sum256([]byte(value))) || opening != string([]rune(value)[:300]) {
+				t.Errorf("shortened block: present=%v, bytes=%d, hash=%q, opening=%q; want the original bytes and metadata", present, len(got), hash, opening)
+			}
+			var removed *string
+			if err := s.Pool.QueryRow(ctx, `select present, text from document_block_history
+				where artifact_id = $1 and block_id = 'removed'`, artifact).Scan(&present, &removed); err != nil || present || removed != nil {
+				t.Errorf("removed block: present=%v, text=%v, err=%v", present, removed, err)
+			}
+			for _, query := range []string{"select text from document_block_texts", "select t.text from document_block_texts t", "select text from document_block_text_store"} {
+				if _, err := s.Pool.Exec(ctx, query); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+					t.Errorf("%s: %v, want undefined_column", query, err)
+				}
+			}
+			// The last version holds the bytes that version 1 is read from, in either form.
+			if _, err := s.Pool.Exec(ctx, `update artifact_versions v set markdown = 'damaged' where v.artifact_id = $1
+				and v.number = (select max(number) from artifact_versions where artifact_id = $1)`, artifact); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Pool.QueryRow(ctx, `select text from document_block_history where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&got); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
+				t.Errorf("read damaged version: %v, want data_corrupted", err)
+			}
+			if err := s.Pool.QueryRow(ctx, `select text_sha256, opening from document_block_history where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&hash, &opening); err != nil {
+				t.Errorf("metadata rebuilt the damaged version: %v", err)
+			}
+			if err := s.Pool.QueryRow(ctx, `select document_block_history_text($1, 999, 1, 1, 'wrong')`, artifact).Scan(&got); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
+				t.Errorf("read a missing version: %v, want data_corrupted", err)
+			}
+		})
+	}
+}
+
+// storeFirstVersionAsChanges adds a version 2 that lacks prefix, and keeps version 1 as that prefix
+// and a copy of version 2's bytes, so a range of version 1 is no range of any stored text.
+func storeFirstVersionAsChanges(t *testing.T, s *Store, artifact, prefix, value string) {
+	t.Helper()
+	next := value + "\nend"
+	if _, err := s.Pool.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, $2, '[]')`, artifact, next); err != nil {
 		t.Fatal(err)
 	}
-	var present bool
-	var got, hash, opening string
-	if err := s.Pool.QueryRow(ctx, `select present, text, text_sha256, opening from document_block_history
-		where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&present, &got, &hash, &opening); err != nil {
-		t.Fatal(err)
-	}
-	if !present || got != value || hash != fmt.Sprintf("%x", sha256.Sum256([]byte(value))) || opening != string([]rune(value)[:300]) {
-		t.Errorf("shortened block: present=%v, bytes=%d, hash=%q, opening=%q; want the original bytes and metadata", present, len(got), hash, opening)
-	}
-	var removed *string
-	if err := s.Pool.QueryRow(ctx, `select present, text from document_block_history
-		where artifact_id = $1 and block_id = 'removed'`, artifact).Scan(&present, &removed); err != nil || present || removed != nil {
-		t.Errorf("removed block: present=%v, text=%v, err=%v", present, removed, err)
-	}
-	for _, query := range []string{"select text from document_block_texts", "select t.text from document_block_texts t", "select text from document_block_text_store"} {
-		if _, err := s.Pool.Exec(ctx, query); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-			t.Errorf("%s: %v, want undefined_column", query, err)
-		}
-	}
-	if _, err := s.Pool.Exec(ctx, `update artifact_versions set markdown = 'damaged' where artifact_id = $1`, artifact); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Pool.QueryRow(ctx, `select text from document_block_history where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&got); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
-		t.Errorf("read damaged version: %v, want data_corrupted", err)
-	}
-	if err := s.Pool.QueryRow(ctx, `select text_sha256, opening from document_block_history where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&hash, &opening); err != nil {
-		t.Errorf("metadata rebuilt the damaged version: %v", err)
-	}
-	if err := s.Pool.QueryRow(ctx, `select document_block_history_text($1, 999, 1, 1, 'wrong')`, artifact).Scan(&got); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
-		t.Errorf("read a missing version: %v, want data_corrupted", err)
+	tag, err := s.Pool.Exec(t.Context(), `with form as (
+			insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
+			select v.id, 2, 2, jsonb_build_array($2::text, jsonb_build_array(0, $3::int)),
+			       sha256(convert_to(v.markdown, 'UTF8')), octet_length(v.markdown)
+			from artifact_versions v where v.artifact_id = $1 and v.number = 1 returning version_id)
+		update artifact_versions v set markdown = null from form f where v.id = f.version_id`, artifact, prefix, len(next))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store version 1 as changes: %d rows, %v", tag.RowsAffected(), err)
 	}
 }
 

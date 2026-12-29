@@ -3,36 +3,70 @@ package refs
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const (
-	BlockTextCompactionVersionBytes        = 1 << 20
-	BlockTextCompactionStatementTime       = 750 * time.Millisecond
-	blockTextCompactionRows                = 2048
-	BlockTextCompactionAdvisoryKey   int64 = 728803
-)
+// The nightly export copies artifact_versions and document_block_texts up to its time limit of
+// 7 h 50 min apart, and a shortened text whose version the export lacks makes the foreign key refuse
+// the load of the table.
+const blockTextCompactionVersionAge = 12 * time.Hour
 
+const blockTextCompactionAdvisoryKey int64 = 728803
+
+const blockTextCompactionIdle = 200 * time.Millisecond
+
+type blockTextCompactionLimits struct {
+	rows, versions               int
+	versionBytes                 int64
+	rebuild, update, transaction time.Duration
+}
+
+// A save waits only for the update's row locks, so update and blockTextCompactionIdle together stay
+// under a second. The rebuild before it holds no lock that a read or a save waits for.
+var blockTextCompactionDefaults = blockTextCompactionLimits{
+	rows: 512, versions: 512, versionBytes: 1 << 20,
+	rebuild: 750 * time.Millisecond, update: 750 * time.Millisecond, transaction: 900 * time.Millisecond,
+}
+
+// BlockTextCompactionCursor is the last row a pass has judged. Its zero value starts a pass.
 type BlockTextCompactionCursor struct {
 	Artifact string
 	Block    string
 	Version  int
+	// The versions of Artifact that ran out of time. A version's rows lie apart in the table's key
+	// order, so without them each of its blocks would run out of time again.
+	slow []int
 }
 
+// DocumentVersion names one version of a document.
+type DocumentVersion struct {
+	Artifact string
+	Number   int
+}
+
+// BlockTextCompactionBatch is what one batch did. Skipped is the version whose texts stay whole
+// because its rebuild or their update ran out of time.
 type BlockTextCompactionBatch struct {
 	Next         BlockTextCompactionCursor
 	Scanned      int
 	Shortened    int64
+	Skipped      *DocumentVersion
 	VersionBytes int64
 	WALBytes     int64
 	Done         bool
 	Paused       bool
 	Busy         bool
+
+	versions []DocumentVersion
 }
 
 type blockTextCompactionPool interface {
@@ -40,128 +74,228 @@ type blockTextCompactionPool interface {
 	duty.Writer
 }
 
+// CompactBlockTextsBatch shortens the next past texts after the cursor in one transaction. A batch
+// takes its first version whatever its size, so a large version cannot stop a pass.
 func CompactBlockTextsBatch(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
-	result := BlockTextCompactionBatch{Next: after}
-	var walStart string
-	if err := pool.QueryRow(ctx, `select pg_current_wal_insert_lsn()::text`).Scan(&walStart); err != nil {
-		return result, fmt.Errorf("read WAL before block text compaction: %w", err)
-	}
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
-	if err != nil {
-		return result, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, `set local statement_timeout = '750ms'; set local lock_timeout = '50ms';
-		set local transaction_timeout = '900ms'; set local idle_in_transaction_session_timeout = '100ms'`); err != nil {
-		return result, err
-	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, BlockTextCompactionAdvisoryKey).Scan(&held); err != nil {
-		return result, err
-	}
-	if !held {
-		result.Busy = true
-		return result, nil
-	}
-	if err := tx.QueryRow(ctx, `select paused from document_block_text_compaction where singleton`).Scan(&result.Paused); err != nil {
-		return result, fmt.Errorf("read block text compaction pause: %w", err)
-	}
-	if result.Paused {
-		return result, nil
-	}
-	rows, err := tx.Query(ctx, `with scanned as materialized (
-		select b.artifact_id, b.block_id, b.version, b.kept_text, b.shortened_version
-		from document_block_texts b
-		where ($1 = '' or (b.artifact_id, b.block_id, b.version) > (nullif($1, '')::uuid, $2, $3))
-		order by b.artifact_id, b.block_id, b.version limit $4
-	)
-	select b.artifact_id::text, b.block_id, b.version,
-		case when b.shortened_version is null and octet_length(b.kept_text) >= 4096
-			and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')
-			and exists (select from document_block_texts later where later.artifact_id = b.artifact_id
-				and later.block_id = b.block_id and later.version > b.version)
-		then (select `+versions.DocumentSizeOf("v")+` from artifact_versions v
-			where v.artifact_id = b.artifact_id and v.number = b.version) end
-	from scanned b order by b.artifact_id, b.block_id, b.version`, after.Artifact, after.Block, after.Version, blockTextCompactionRows)
-	if err != nil {
-		return result, fmt.Errorf("scan block texts for compaction: %w", err)
-	}
-	type candidate struct {
-		key   BlockTextCompactionCursor
-		bytes *int64
-	}
-	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
-		var c candidate
-		err := row.Scan(&c.key.Artifact, &c.key.Block, &c.key.Version, &c.bytes)
-		return c, err
-	})
-	if err != nil {
-		return result, err
-	}
-	type versionKey struct {
-		artifact string
-		version  int
-	}
-	versionIndexes := map[versionKey]int{}
-	var artifacts []string
-	var numbers []int
-	var blocks []string
-	var blockArtifacts []string
-	var blockVersions []int
-	for _, c := range candidates {
-		if c.bytes != nil {
-			key := versionKey{c.key.Artifact, c.key.Version}
-			if _, seen := versionIndexes[key]; !seen {
-				if result.VersionBytes+*c.bytes > BlockTextCompactionVersionBytes {
-					break
-				}
-				versionIndexes[key] = len(artifacts)
-				artifacts = append(artifacts, key.artifact)
-				numbers = append(numbers, key.version)
-				result.VersionBytes += *c.bytes
-			}
-			blocks = append(blocks, c.key.Block)
-			blockArtifacts = append(blockArtifacts, c.key.Artifact)
-			blockVersions = append(blockVersions, c.key.Version)
-		}
-		result.Next = c.key
-		result.Scanned++
-	}
-	result.Done = len(candidates) < blockTextCompactionRows && result.Scanned == len(candidates)
-	if len(blocks) > 0 {
-		tag, err := tx.Exec(ctx, compactBlockTexts, artifacts, numbers, blockArtifacts, blocks, blockVersions)
-		if err != nil {
-			return BlockTextCompactionBatch{Next: after}, fmt.Errorf("shorten past block texts: %w", err)
-		}
-		result.Shortened = tag.RowsAffected()
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return BlockTextCompactionBatch{Next: after}, fmt.Errorf("commit block text compaction: %w", err)
-	}
-	if err := pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, walStart).Scan(&result.WALBytes); err != nil {
-		return result, fmt.Errorf("read WAL after block text compaction: %w", err)
-	}
-	return result, nil
+	return compactBlockTextsWithin(ctx, pool, after, blockTextCompactionDefaults)
 }
 
-// Version text is immutable. The target row's kept_text stays in the UPDATE's own expressions so
-// PostgreSQL rechecks its current bytes after waiting for a concurrent save, including its range.
-const compactBlockTexts = `with markdown as materialized (
+func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor, limits blockTextCompactionLimits) (BlockTextCompactionBatch, error) {
+	var walStart string
+	if err := pool.QueryRow(ctx, `select pg_current_wal_insert_lsn()::text`).Scan(&walStart); err != nil {
+		return BlockTextCompactionBatch{Next: after}, fmt.Errorf("read WAL before block text compaction: %w", err)
+	}
+	batch, err := tryCompactBlockTexts(ctx, pool, after, limits)
+	for err != nil && ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, transactionTimeout) {
+		switch {
+		case len(batch.versions) == 1:
+			skipped := batch.versions[0]
+			batch.Skipped, batch.Shortened, err = &skipped, 0, nil
+			if batch.Next.Artifact == skipped.Artifact {
+				batch.Next.slow = append(slices.Clone(batch.Next.slow), skipped.Number)
+			}
+			continue
+		case len(batch.versions) > 1:
+			limits.versions = 1
+		case limits.rows > 1:
+			limits.rows = 1
+		default:
+			return BlockTextCompactionBatch{Next: after}, err
+		}
+		batch, err = tryCompactBlockTexts(ctx, pool, after, limits)
+	}
+	if err != nil {
+		return BlockTextCompactionBatch{Next: after}, err
+	}
+	if err := pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, walStart).Scan(&batch.WALBytes); err != nil {
+		return batch, fmt.Errorf("read WAL after block text compaction: %w", err)
+	}
+	return batch, nil
+}
+
+// PostgreSQL's transaction_timeout, which also closes the connection. pgerrcode has no name for it.
+const transactionTimeout = "25P04"
+
+func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor, limits blockTextCompactionLimits) (BlockTextCompactionBatch, error) {
+	batch := BlockTextCompactionBatch{Next: after}
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	if err != nil {
+		return batch, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true),
+		set_config('idle_in_transaction_session_timeout', $3, true)`,
+		milliseconds(limits.rebuild), milliseconds(limits.transaction), milliseconds(blockTextCompactionIdle)); err != nil {
+		return batch, fmt.Errorf("bound block text compaction: %w", err)
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, blockTextCompactionAdvisoryKey).Scan(&held); err != nil {
+		return batch, fmt.Errorf("try for block text compaction's key: %w", err)
+	}
+	if !held {
+		batch.Busy = true
+		return batch, nil
+	}
+	if err := tx.QueryRow(ctx, `select paused from document_block_text_compaction where singleton`).Scan(&batch.Paused); err != nil {
+		return batch, fmt.Errorf("read block text compaction's pause: %w", err)
+	}
+	if batch.Paused {
+		return batch, nil
+	}
+	chosen, err := batch.plan(ctx, tx, limits)
+	if err != nil {
+		return batch, err
+	}
+	ranges, err := batch.findRanges(ctx, tx, chosen)
+	if err != nil {
+		return batch, err
+	}
+	if len(ranges.blocks) > 0 {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limits.update)); err != nil {
+			return batch, fmt.Errorf("bound the update of block texts: %w", err)
+		}
+		tag, err := tx.Exec(ctx, shortenBlockTexts, ranges.artifacts, ranges.blocks, ranges.versions,
+			ranges.places, ranges.lengths, ranges.sums, ranges.texts, blockTextCompactionVersionAge)
+		if err != nil {
+			return batch, fmt.Errorf("shorten past block texts: %w", err)
+		}
+		batch.Shortened = tag.RowsAffected()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return batch, fmt.Errorf("commit block text compaction: %w", err)
+	}
+	return batch, nil
+}
+
+func milliseconds(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
+
+type blockTextKeys struct {
+	artifacts, blocks []string
+	versions          []int
+}
+
+func (k *blockTextKeys) add(artifact, block string, version int) {
+	k.artifacts, k.blocks, k.versions = append(k.artifacts, artifact), append(k.blocks, block), append(k.versions, version)
+}
+
+type blockTextRanges struct {
+	blockTextKeys
+	places, lengths []int
+	sums, texts     []string
+}
+
+func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limits blockTextCompactionLimits) (blockTextKeys, error) {
+	var chosen blockTextKeys
+	after := batch.Next
+	rows, err := tx.Query(ctx, scanCompactionBlockTexts, after.Artifact, after.Block, after.Version, limits.rows,
+		blockTextCompactionVersionAge, after.slow)
+	if err != nil {
+		return chosen, fmt.Errorf("scan block texts for compaction: %w", err)
+	}
+	type scannedRow struct {
+		artifact, block string
+		version         int
+		versionBytes    *int64
+	}
+	scanned, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scannedRow, error) {
+		var r scannedRow
+		err := row.Scan(&r.artifact, &r.block, &r.version, &r.versionBytes)
+		return r, err
+	})
+	if err != nil {
+		return chosen, fmt.Errorf("scan block texts for compaction: %w", err)
+	}
+	for _, r := range scanned {
+		if r.versionBytes != nil {
+			version := DocumentVersion{r.artifact, r.version}
+			if !slices.Contains(batch.versions, version) {
+				if len(batch.versions) > 0 && (len(batch.versions) == limits.versions ||
+					batch.VersionBytes+*r.versionBytes > limits.versionBytes) {
+					return chosen, nil
+				}
+				batch.versions = append(batch.versions, version)
+				batch.VersionBytes += *r.versionBytes
+			}
+			chosen.add(r.artifact, r.block, r.version)
+		}
+		next := BlockTextCompactionCursor{Artifact: r.artifact, Block: r.block, Version: r.version}
+		if r.artifact == batch.Next.Artifact {
+			next.slow = batch.Next.slow
+		}
+		batch.Next = next
+		batch.Scanned++
+	}
+	batch.Done = len(scanned) < limits.rows
+	return chosen, nil
+}
+
+func (batch *BlockTextCompactionBatch) findRanges(ctx context.Context, tx pgx.Tx, chosen blockTextKeys) (blockTextRanges, error) {
+	var ranges blockTextRanges
+	if len(batch.versions) == 0 {
+		return ranges, nil
+	}
+	artifacts, numbers := make([]string, len(batch.versions)), make([]int, len(batch.versions))
+	for i, version := range batch.versions {
+		artifacts[i], numbers[i] = version.Artifact, version.Number
+	}
+	rows, err := tx.Query(ctx, findBlockTextRanges, artifacts, numbers, chosen.artifacts, chosen.blocks, chosen.versions)
+	if err != nil {
+		return ranges, fmt.Errorf("find block texts in their versions: %w", err)
+	}
+	var artifact, block, sum, text string
+	var version, place, length int
+	if _, err := pgx.ForEachRow(rows, []any{&artifact, &block, &version, &place, &length, &sum, &text}, func() error {
+		if place > 0 {
+			ranges.add(artifact, block, version)
+			ranges.places, ranges.lengths, ranges.sums = append(ranges.places, place), append(ranges.lengths, length), append(ranges.sums, sum)
+			ranges.texts = append(ranges.texts, text)
+		}
+		return nil
+	}); err != nil {
+		return ranges, fmt.Errorf("find block texts in their versions: %w", err)
+	}
+	return ranges, nil
+}
+
+var scanCompactionBlockTexts = `with scanned as materialized (
+	select b.artifact_id, b.block_id, b.version, b.kept_text
+	from document_block_texts b
+	where $1 = '' or (b.artifact_id, b.block_id, b.version) > (nullif($1, '')::uuid, $2, $3)
+	order by b.artifact_id, b.block_id, b.version limit $4
+)
+select b.artifact_id::text, b.block_id, b.version,
+	case when octet_length(b.kept_text) >= 4096
+		and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')
+		and exists (select from document_block_texts later where later.artifact_id = b.artifact_id
+			and later.block_id = b.block_id and later.version > b.version)
+		and not (b.artifact_id::text = $1 and b.version = any(coalesce($6::int[], '{}')))
+	then (select ` + versions.DocumentSizeOf("v") + ` from artifact_versions v
+		where v.artifact_id = b.artifact_id and v.number = b.version
+		and v.created_at <= statement_timestamp() - $5::interval) end
+from scanned b order by b.artifact_id, b.block_id, b.version`
+
+const findBlockTextRanges = `with markdown as materialized (
 	select v.artifact, v.number, convert_to(artifact_version_text(v.artifact, v.number), 'UTF8') as bytes
 	from unnest($1::uuid[], $2::int[]) v(artifact, number)
+), texts as materialized (
+	select b.artifact_id, b.block_id, b.version, b.kept_text, convert_to(b.kept_text, 'UTF8') as bytes
+	from unnest($3::uuid[], $4::text[], $5::int[]) chosen(artifact, block, version)
+	join document_block_texts b on b.artifact_id = chosen.artifact and b.block_id = chosen.block and b.version = chosen.version
+	where b.kept_text is not null
 )
-update document_block_texts b set
-	shortened_offset = position(convert_to(b.kept_text, 'UTF8') in m.bytes),
-	shortened_length = octet_length(b.kept_text),
-	shortened_sha256 = encode(sha256(convert_to(b.kept_text, 'UTF8')), 'hex'),
+select t.artifact_id::text, t.block_id, t.version, coalesce(position(t.bytes in m.bytes), 0),
+	octet_length(t.bytes), encode(sha256(t.bytes), 'hex'), t.kept_text
+from texts t join markdown m on m.artifact = t.artifact_id and m.number = t.version`
+
+// After a wait for a save, PostgreSQL judges the update's conditions on the row as the save left it,
+// but keeps the values of r. Equality with the text used to find the range prevents a stale mark.
+const shortenBlockTexts = `update document_block_texts b set
+	shortened_offset = r.place, shortened_length = r.length, shortened_sha256 = r.sum,
 	shortened_opening = left(b.kept_text, 300), shortened_version = b.version, kept_text = null
-from markdown m, unnest($3::uuid[], $4::text[], $5::int[]) chosen(artifact, block, version)
-where b.artifact_id = chosen.artifact and b.block_id = chosen.block and b.version = chosen.version
-	and m.artifact = b.artifact_id and m.number = b.version
-	and b.shortened_offset is null and b.shortened_length is null and b.shortened_sha256 is null
-	and b.shortened_opening is null and b.shortened_version is null
-	and octet_length(b.kept_text) >= 4096
-	and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')
+from unnest($1::uuid[], $2::text[], $3::int[], $4::int[], $5::int[], $6::text[], $7::text[]) r(artifact, block, version, place, length, sum, text)
+where b.artifact_id = r.artifact and b.block_id = r.block and b.version = r.version
+	and b.kept_text = r.text
 	and exists (select from document_block_texts later where later.artifact_id = b.artifact_id
 		and later.block_id = b.block_id and later.version > b.version)
-	and position(convert_to(b.kept_text, 'UTF8') in m.bytes) > 0`
+	and exists (select from artifact_versions v where v.artifact_id = b.artifact_id and v.number = b.version
+		and v.created_at <= statement_timestamp() - $8::interval)`

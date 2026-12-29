@@ -49,8 +49,8 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 			}
 			whole := markdown.String()
 			for version := 1; version <= 2; version++ {
-				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
-					values ($1, $2, $3, '[]')`, artifact, version, whole); err != nil {
+				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+					values ($1, $2, $3, '[]', now() - interval '13 hours')`, artifact, version, whole); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -101,8 +101,8 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 					t.Fatal(err)
 				}
 				shortened += batch.Shortened
-				if batch.VersionBytes > BlockTextCompactionVersionBytes {
-					t.Errorf("batch rebuilt %d bytes, limit %d", batch.VersionBytes, BlockTextCompactionVersionBytes)
+				if batch.VersionBytes > blockTextCompactionDefaults.versionBytes {
+					t.Errorf("batch rebuilt %d bytes, limit %d", batch.VersionBytes, blockTextCompactionDefaults.versionBytes)
 				}
 				cursor = batch.Next
 				if batch.Done {
