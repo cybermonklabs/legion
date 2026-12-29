@@ -167,6 +167,8 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
+const baseCommit = "ba5e".repeat(10);
+
 function repositoryId(repository: string): number {
   const id = repositoryIds[repository];
   if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
@@ -186,6 +188,7 @@ async function publishPullRequest(
     nats,
     repository,
     {
+      base_sha: baseCommit,
       ...payload,
       pull_repository_id: String(repositoryId(repository)),
       pull_request_id: String(pullRequestId(repository, payload.number ?? "")),
