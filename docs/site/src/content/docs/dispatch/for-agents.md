@@ -591,7 +591,8 @@ answering that block, and `dispatch read` of the reply prints `Re: block <id>:` 
 text before its body, or `Re: block <id> (removed)` once an edit removed it.
 
 An issue's conversation tree puts each ask and comment under the item it answers. To write one
-there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`. The
+there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
+command writes on the issue the reference names, so it needs no `--issue`. The
 issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment or
 a message of the issue puts it under that item. A comment under an ask or a comment is the reply to
 it, and a comment under a message is sent as that message's reply, so you need not know which kind
