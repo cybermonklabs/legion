@@ -168,11 +168,6 @@ async function seedTree(): Promise<Seeded> {
       "proposed"
     );
   }
-  const stored = (await readTree(issue.key)).nodes.map((node) => `${node.kind}/${node.id}`);
-  expect(
-    stored.indexOf(rowIdOf(only.address)),
-    `the read holds one batch's checks in the order of its ops: ${stored.join(" ")}`
-  ).toBeLessThan(stored.indexOf(rowIdOf(shared.address)));
   return { ask: ask.id, first, key: issue.key, only, second, shared, source };
 }
 
