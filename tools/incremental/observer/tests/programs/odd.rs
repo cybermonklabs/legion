@@ -331,6 +331,35 @@ unsafe fn hears(from: &str) {
     }
 }
 
+/// Asks for names below its directory all the time, in five threads, and sets a handler in the middle of that. Without
+/// `restarts` the recorder traces it from then on. Each name is asked for once.
+unsafe fn moves(restarts: bool) {
+    unsafe fn look(name: &str) {
+        unsafe { access(c(name).as_ptr(), F_OK) };
+    }
+    unsafe {
+        look("before");
+        let others: Vec<_> = (0..4)
+            .map(|at| std::thread::spawn(move || (0..500).for_each(|n| look(&format!("across-{at}-{n}")))))
+            .collect();
+        usleep(300);
+        handle(SIGALRM, restarts);
+        setitimer_real(200);
+        (0..500).for_each(|n| look(&format!("across-4-{n}")));
+        others.into_iter().for_each(|other| other.join().unwrap());
+        setitimer_real(0);
+        look("after");
+        must(chdir(c"below".as_ptr()) as _, "chdir");
+        look("in-another-directory");
+        let child = fork();
+        if child == 0 {
+            look("child");
+            _exit(0);
+        }
+        waitpid(child, std::ptr::null_mut(), 0);
+    }
+}
+
 /// Waits with a handler for something, and says what the wait gives. A signal ends such a wait for good also when nobody
 /// watches, or it comes and has to end nothing.
 unsafe fn waits(what: &str, path: &str) {
@@ -1020,6 +1049,7 @@ pub fn main() {
         },
         "loses" => unsafe { loses(s(1), s(2)) },
         "waits-for" => unsafe { waits(s(1), s(2)) },
+        "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
         // Ends while all its threads ask, so that their last calls are lost.
