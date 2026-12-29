@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
@@ -147,11 +148,13 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 		lock = " for share"
 	}
 	var grant goingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select kind, login, generation, expires_at, token_id::text
+			from going_run_grants
+			where run_id = $1::uuid
+		`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token)
+	}); err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.kind {
@@ -253,18 +256,20 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	var owner, name string
-	var scopes []string
+	var scopes, projects []string
 	var revokedAt *time.Time
 	var expired bool
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
-		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
+			from current_token
+		`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -280,7 +285,7 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	person := model.Actor{
 		Kind:       "user",
 		ID:         grant.login,
-		Credential: &model.Credential{Scopes: scopes, TokenID: *grant.token, TokenName: name},
+		Credential: &model.Credential{Scopes: scopes, Projects: projects, TokenID: *grant.token, TokenName: name},
 		Proven:     true,
 	}
 	return goingBarCaller(person, true, run), nil
