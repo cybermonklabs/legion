@@ -20,8 +20,12 @@ workspace_sources(name = "tree")
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude version_size_test.go
+# gazelle:exclude versions_repack_check_test.go
+# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -159,12 +163,14 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery/githubfacts",
         "//packages/envoy/internal/dispatch/deliveryaudit",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -516,8 +522,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    # The parts that read little run this one's binary. bazel/test-inventory.sh has each of them set
-    # this one's env, so it holds one variable, which the merge bot parts set and never read.
     dict(
         cases = ["TestOpenAPIDocumentLive"],
         rule = dict(
@@ -785,6 +789,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
@@ -813,6 +818,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -832,8 +838,10 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -874,6 +882,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
@@ -1059,8 +1068,6 @@ with_tools_test(
         "//packages/dispatch:web_dist",
         "@issue_create_cli//:bin/dispatch",
         "@issue_create_cli//:dist/dispatch.js",
-        # The released CLI reads its version from the package.json beside its dist/, and sends
-        # dispatch/0.0.0-dev without it.
         "@issue_create_cli//:package.json",
     ],
     deadline = 180,
@@ -1437,6 +1444,7 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1535,7 +1543,10 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 # keep

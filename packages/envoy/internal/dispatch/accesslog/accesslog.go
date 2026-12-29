@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -123,6 +124,23 @@ const (
 	AdvancesFormOne     = "one"
 	advancesFormKeyword = "keyword"
 	advancesFormSeveral = "several"
+)
+
+// The pages of a continued issue list that its line names as continuation (continuationPage), so
+// a reader of the log tells a continued list's first pages and later pages apart, which query_keys
+// cannot: it names continuation=false as it names continuation=true.
+const (
+	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
+	// page_token and continuation=true: a first page that asks to keep its list.
+	ContinuationFirst = "first"
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
+	// page_token: a later page of a kept list.
+	ContinuationLater = "later"
+)
+
+const (
+	issueListRoute        = "/api/v2/issues"
+	projectIssueListRoute = "/api/v2/projects/{key}/issues"
 )
 
 type callerKey struct{}
@@ -1512,6 +1530,8 @@ const (
 
 	fieldAborted = "aborted"
 
+	fieldContinuation = "continuation"
+
 	fieldRequestStartedAt = "request_started_at"
 
 	fieldMemberOf = "member_of"
@@ -1619,7 +1639,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
-	if keys := queryKeys(rec.route, r); keys != "" {
+	var query url.Values
+	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
+		query = r.URL.Query()
+	}
+	if keys := queryKeys(query); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -1670,6 +1694,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !rec.closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
+	if page := continuationPage(rec.route, query); page != "" {
+		attrs = append(attrs, slog.String(fieldContinuation, page))
+	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
@@ -1706,20 +1733,19 @@ func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool)
 	return attrs
 }
 
-var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+var issueListRoutes = []string{"/api/v1/issues", issueListRoute, projectIssueListRoute}
 
 var issueListQueryKeys = []string{
 	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
-	"closed_to", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent",
-	"pinned", "priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread",
-	"updated_from", "updated_since", "updated_to",
+	"closed_to", "continuation", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order",
+	"own", "page_token", "parent", "pinned", "priority", "project", "q", "ref", "roots", "route_status", "session",
+	"sort", "status", "unread", "updated_from", "updated_since", "updated_to",
 }
 
-func queryKeys(route string, r *http.Request) string {
-	if r.URL.RawQuery == "" || r.Method != http.MethodGet || !slices.Contains(issueListRoutes, route) {
+func queryKeys(query url.Values) string {
+	if len(query) == 0 {
 		return ""
 	}
-	query := r.URL.Query()
 	var used []string
 	for _, key := range issueListQueryKeys {
 		if query.Has(key) {
@@ -1727,6 +1753,19 @@ func queryKeys(route string, r *http.Request) string {
 		}
 	}
 	return strings.Join(used, ",")
+}
+
+func continuationPage(route string, query url.Values) string {
+	if route != issueListRoute && route != projectIssueListRoute {
+		return ""
+	}
+	switch {
+	case query.Has("page_token"):
+		return ContinuationLater
+	case slices.Contains(query["continuation"], "true"):
+		return ContinuationFirst
+	}
+	return ""
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {

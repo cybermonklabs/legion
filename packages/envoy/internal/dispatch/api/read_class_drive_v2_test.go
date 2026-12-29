@@ -19,7 +19,7 @@ func init() {
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
-		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
+		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
@@ -69,12 +69,6 @@ func init() {
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
-	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
-	for _, route := range []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"} {
-		drive := readRowDrives[route]
-		drive.statement = statementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)
-		readRowDrives[route] = drive
-	}
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -82,6 +76,7 @@ func init() {
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/room-faults", "/artifacts/_test/room-faults", "/_test/artifacts/room-faults")
 	copyRead("/_test/artifacts/schema-rechecks", "/artifacts/_test/schema-rechecks", "/_test/artifacts/schema-rechecks")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
@@ -90,6 +85,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/artifacts/{id}/socket-pauses/{point}", "/artifacts/{id}/_test/socket-pauses/{point}", "/_test/artifacts/$spec/socket-pauses/before-token?wait=100ms")
 	copyRead("/_test/artifacts/{id}/write-pauses/{point}", "/artifacts/{id}/_test/write-pauses/{point}", "/_test/artifacts/$spec/write-pauses/after-read?wait=100ms")
+	copyRead("/_test/artifacts/{id}/compaction-pauses/{point}", "/artifacts/{id}/_test/compaction-pauses/{point}", "/_test/artifacts/$spec/compaction-pauses/after-fold?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
@@ -117,6 +113,18 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
+	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
+	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
+	plainPage := statementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	for pattern, target := range map[string]string{
+		"/issues":                "/issues?project=$project&limit=1",
+		"/projects/{key}/issues": "/projects/$project/issues?limit=1",
+	} {
+		drive := readRowDrives["GET /api/v2"+pattern]
+		drive.plain = &rowDrive{target: "/api/v2" + target, statement: plainPage}
+		readRowDrives["GET /api/v2"+pattern] = drive
+	}
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{

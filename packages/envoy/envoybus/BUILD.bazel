@@ -23,16 +23,13 @@ go_test(
     name = "envoybus_test",
     size = "small",
     srcs = [
-        "api_test.go",
         "export_test.go",
         "private_projects_test.go",
         "prompt_reconnect_test.go",
         "recorder_test.go",
         "requests_test.go",
+        "rooms_deadline_test.go",
         "rooms_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        ":go_files",  # keep
     ],
     embed = [":envoybus"],
     deps = [

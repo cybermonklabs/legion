@@ -62,6 +62,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -80,6 +81,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -99,6 +101,7 @@ go_library(
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
@@ -121,6 +124,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -192,6 +196,7 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "continued_walk",
         "contracts",
         "cut_bounds",
         "dispatch_cli",
@@ -227,10 +232,6 @@ _TEST_MEMBERSHIP = {
     ]
 }
 
-# The "contracts" cases read fixtures or sources of //packages/contracts, or run Bun. They run in
-# api_contracts_test, which has that data and those tools, so the 47 api_test shards rerun only
-# when code they use changes. The OpenAPI documents stay with the shards: every change to them
-# changes this package too.
 _API_CONTRACTS_DATA = [
     "//packages/contracts:files_fixtures_dispatch_api_all",
     "//packages/contracts:files_fixtures_dispatch_results_any",
@@ -362,6 +363,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
@@ -409,6 +411,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -434,6 +437,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
@@ -620,8 +624,6 @@ go_test_part(
     ],
 )
 
-# These cases count the shared buffer blocks a listing reads against main's text, so they run
-# alone on their PostgreSQL server: beside the other cases of a shard a listing reads more.
 # keep
 go_test_part(
     name = "api_listing_blocks_test",
@@ -740,11 +742,11 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = ["//packages/envoy-client:dispatch_cli_bundle"],
+    data = ["//packages/dispatch-client:dispatch_cli_bundle"],
     deadline = 60,
     env = dict(
         _API_ENV,
-        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
     ),
     shared = True,
     tags = _API_PART_TAGS,
@@ -797,8 +799,6 @@ go_test_part(
 )
 
 # keep
-# The tests that start the listener have a part of their own, so a change of cmd/listener reruns it
-# and not the api_test shards.
 go_test_part(
     name = "api_listener_sends_test",
     size = "small",
@@ -901,7 +901,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_filters"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = _API_ENV,
     shared_inner = True,
@@ -959,6 +959,11 @@ go_test_part(
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"],
         ),
         (
+            "api_continued_walk_postgres17_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["continued_walk"],
+        ),
+        (
             "api_builtin_snapshot_grants_test",
             "postgres17",
             _TEST_MEMBERSHIP["snapshot_grants"],
@@ -985,7 +990,7 @@ go_test_part(
         ),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(
         _API_ENV,
@@ -1006,7 +1011,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_gathering"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1025,7 +1030,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_gathering_in_one_project"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1044,7 +1049,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_totals"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1063,7 +1068,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_reads"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1082,7 +1087,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_statements"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1120,7 +1125,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_key_sets"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -1140,7 +1145,7 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["alone"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = _API_ENV,
     shared = True,
@@ -1160,7 +1165,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_stream"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(
         _API_ENV,
