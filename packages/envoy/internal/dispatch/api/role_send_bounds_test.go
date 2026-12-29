@@ -32,7 +32,8 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 			{"the first try crosses its first day", 23 * time.Hour, 2 * time.Hour, false, false, true, 0},
 			{"the first try crosses its third day", 71 * time.Hour, 2 * time.Hour, false, false, false, 72},
 			{"only for a running session", 23 * time.Hour, 2 * time.Hour, true, false, false, 24},
-			{"an earlier try remains on record", 23 * time.Hour, 2 * time.Hour, false, true, false, 24},
+			{"an earlier try for a running session", 23 * time.Hour, 2 * time.Hour, true, true, false, 24},
+			{"an earlier try remains on record", 71 * time.Hour, 2 * time.Hour, false, true, false, 72},
 		} {
 			if row.connectedOnly && kind != listenerwire.DispatchPostMessage {
 				continue
@@ -86,6 +87,9 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 					want := "not sent: the relay could not send it within " + strconv.Itoa(row.hours) + " hours of its write"
 					if row.tried {
 						want = "delivery may already have been delivered; the relay could not settle it within 24 hours of its write"
+						if !row.connectedOnly {
+							want = "delivery may already have been delivered; the relay could not settle it within 72 hours of its first try"
+						}
 					}
 					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || deref(stored.LastError) != want {
 						t.Fatalf("past its bound the relay answered %+v (%v), storing %+v, want it ended with %q", outcome, err, stored, want)
@@ -101,7 +105,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 					if !errors.Is(err, model.ErrFencePassed) || outcome != (model.IntentOutcome{}) {
 						t.Errorf("before its send's bound the relay answered %+v (%v), want the hold's fence error", outcome, err)
 					}
-				} else if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Error == "" || outcome.Settled {
+				} else if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Error == "" || outcome.Settled {
 					t.Errorf("after only the post's bound the relay answered %+v (%v), want this post alone to wait", outcome, err)
 				}
 				if stored.State != model.IntentPending || stored.LastError != nil {
@@ -310,7 +314,7 @@ func TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane(t *testing.T) {
 				t.Fatalf("record the earlier try: %v", err)
 			}
 			before := intentOfPost(t, rig.database, post.ID)
-			rig.server.deps.Clock = clocktest.New(before.CreatedAt.Add(24*time.Hour - time.Nanosecond))
+			rig.server.deps.Clock = clocktest.New(before.CreatedAt.Add(72*time.Hour - time.Nanosecond))
 			hold := time.Now().Add(time.Hour)
 			rig.sender.during = func(request rolesend.Request) {
 				if request.Deadline == nil || time.Now().Before(request.Deadline()) {
@@ -322,7 +326,7 @@ func TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane(t *testing.T) {
 			outcome, err := rig.server.relayIntent(t.Context(), before, nil, model.Fence{
 				Deadline: func() time.Time { return hold }, OnAnswered: func() { answered++ },
 			})
-			if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" {
+			if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" {
 				t.Errorf("after the process window passed the relay answered %+v (%v), want only this lane to wait", outcome, err)
 			}
 			stored := intentOfPost(t, rig.database, post.ID)
@@ -387,7 +391,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
 				}
 				if row.hours == 0 {
-					if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
+					if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
 						stored.State != model.IntentPending || stored.LastError != nil {
 						t.Errorf("the never-tried post answered %+v (%v), storing %+v, want its 72-hour window restored", outcome, err, stored)
 					}
