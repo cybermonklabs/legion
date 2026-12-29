@@ -18,7 +18,7 @@ var (
 	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict, "An approval request's question and options are Dispatch's own, so they are not edited or rewritten.")
 	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest, "The ask's kind is not question: only the server opens an approval request, and the action kind was removed.")
 	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict, "An approval request is answered with one of its options; it is not declined.")
-	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict, "The ask is not open, and only an open ask is edited, rewritten or handed to another person.")
+	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict, "The ask's state or recipient does not permit this operation: for example it is not open for editing, rewriting or hand-on, it was resolved before a workflow wait was declared, or the declared revision neither waits on a person nor has a matching answer from a person.")
 	AskResolved         = both("ASK_RESOLVED", http.StatusConflict, "The ask is already resolved.")
 	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest, "An answer to an ask names no expected_edited_at, the version of the question it answers.")
 	AskStateInvalid     = both("ASK_STATE_INVALID", http.StatusInternalServerError, "A server fault: the ask's stored state is one this build does not know.")
@@ -44,7 +44,7 @@ var (
 )
 
 var (
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or a hand-on's asked_of is empty; or a session move's input is invalid, for example its sandbox_uid, session_id, person or generation.")
+	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The input of an ask, session move, workflow wait or task wait is invalid: for example an ask's question is empty, an option label is empty or repeated, a hand-on's asked_of is empty, a move's sandbox_uid, session_id, person or generation is invalid, or a wait's id, ask revision, declaration, acknowledgement, reason or deadline is invalid, including a task-wait deadline more than 24 hours ahead.")
 
 	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest, "The document's ask content breaks the rules for ask blocks.")
 	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest, "An ask list's state is not all, open or answered.")

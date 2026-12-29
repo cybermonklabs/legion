@@ -79,7 +79,7 @@ var (
 	// answer names one, and a session's take or answer of a direct one, with a key or without.
 	// Nothing is written, no key keeps the refusal and the connection closes, so the caller sends the
 	// request again until a process of that build answers it.
-	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable, "A repeat of a keyed write names a post a later build wrote, which this server does not read. Nothing is written; send it again under the same key.")
+	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable, "The request needs a post a later build wrote that this server does not read: for example a keyed write's recovery point or stored answer names it, or a session replies to or updates delivery of a direct post, with or without a key. Nothing is written, the refusal is not kept under a key, and the connection closes. Send the request again, retaining its key if it has one, until a server that reads the post answers.")
 )
 
 var (

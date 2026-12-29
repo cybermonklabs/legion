@@ -32,10 +32,10 @@ var (
 	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict, "The issue's revision is not the expected_revision the close names. Read the issue again and close it at its current revision under a new request_id.")
 	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and counts the rest.")
 	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict, "The issue has an attributed pull request that is still open, so the issue stays open.")
-	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict, "The issue has no verified delivery: a required task or planned step has not delivered its merge into the repository's default branch, its merge or inclusion is not confirmed, or it has neither a qualifying merge nor a Verification check that can deliver document-only work.")
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict, "The issue's delivery requirements are not met: for example a required task or planned step has not delivered, a merge's identity, inclusion or protected finalization is missing, mismatched or unconfirmed, or no pull request has delivered and an attributed merged pull request went to another branch, has no merge commit, awaits a joining pull request or has no recorded default branch. Verification checks do not replace that pending delivery. With neither a qualifying merge nor pending merged delivery, document-only work needs at least one Verification check.")
 	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has a standing failure, so the issue stays open.")
 	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has no standing pass, so the issue stays open.")
-	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict, "A recorded defect still needs tasks: at least one task must name it, and every task naming it must be delivered or cancelled with a recorded reason, so the issue stays open.")
+	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict, "A defect still needs tasks, for example a recorded task defect or an unretracted failing check result recorded after the issue's verified close. At least one task must name each defect, and every task naming it must be delivered or cancelled with a recorded reason, so the issue stays open.")
 	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict, "The issue has an ask that is still open, neither answered nor resolved, so the issue stays open.")
 	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict, "The request_id already names a close with a different actor, expected revision or reason. Nothing changed; send a new request_id.")
 )
@@ -89,7 +89,7 @@ var (
 )
 
 var (
-	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict, "The issue changed after the read the write was made over.")
+	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict, "The issue's state does not match the write's basis: for example it changed after the caller's read, no longer qualifies for admission, or a workflow wait conflicts with a reused id, another wait for the ask revision, a deadline that is not due, a different answer event or disposition, or a declaration that is no longer current.")
 	IssueClaimed = both("ISSUE_CLAIMED", http.StatusConflict, "Another holder holds the issue's claim; the answer carries the claim.")
 	IssueClosed  = both("ISSUE_CLOSED", http.StatusConflict, "The issue is closed, so the write does not apply to it.")
 )
@@ -119,7 +119,7 @@ var (
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict, "The issue's parent, or the issues the write must lock, changed at every attempt to lock them, so nothing was applied. Read the issue and retry.")
 	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict, "The write would leave a done parent above an open issue: for example it closes an issue with open issues below it, or creates or moves an open issue under a done parent; the answer lists the issues.")
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest, "The status change's options are invalid: for example it names no status, sets include_children and unlink_children together, previews a close's basis without dry_run or with a status other than done, or, on /api/v2, sends status-change options beside other fields.")
-	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest, "A marked status write names no status, no expected_sequence, or a write_id that is not a UUID.")
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest, "The issue write lacks required status-write input: for example a marked status write names no status or expected_sequence, its write_id is not a UUID, or a PATCH sets check_admission without expected_sequence.")
 	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden, "The issue's management rule does not let this writer write its status or parent; the error says why.")
 )
 
@@ -160,7 +160,7 @@ var (
 
 	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP", "The parent would put an issue more links below its root than the cap allows.")
 
-	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE", "The blocked_by or parent link would make an issue wait on itself, or the dependency graph is deeper than the walk that looks for such a loop.")
+	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE", "The dependency graph would make an issue wait on itself, for example through blocked_by, parent links or plan dependencies, or the chain is deeper than the walk that checks for such a loop.")
 )
 
 var (

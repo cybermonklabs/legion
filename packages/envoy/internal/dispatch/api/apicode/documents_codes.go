@@ -70,7 +70,7 @@ var (
 var (
 	DurationInput = both("DURATION_INPUT", http.StatusBadRequest, "The hold-persistence test hook's duration is not a positive Go duration, such as 300ms.")
 
-	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict, "A page built before a document could be deleted and restored writes to a document deleted since, so nothing is written. Reload the page.")
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict, "The page predates a capability its write needs: for example it writes to a document deleted since from a build before deletion and restoration, or requests an agent's unsubscription from a page that would report the request as completed. Nothing is written. Reload the page and send the write again.")
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, "The edit lost to a change another writer made at the same time; the answer says what was lost.")
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests, "The document's queue of conditional edits is full; retry.")
 )

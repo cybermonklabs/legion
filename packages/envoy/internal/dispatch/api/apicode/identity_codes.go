@@ -8,7 +8,7 @@ import (
 
 var (
 	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id.")
-	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The credential acts for a session of its own, and the request's actor or session names another.")
+	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
 )
 
 var (
@@ -23,7 +23,7 @@ var (
 
 var (
 	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized, "The DPoP proof is signed by another key than the one the access token is bound to.")
-	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized, "The secrets broker names no session for the access token, or did not attest the pod's token to the session's current owner and Sandbox.")
+	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized, "The secrets broker does not attest the required session authority: for example it names no session for the access token, did not attest the pod's token to the session's current owner and Sandbox, or a recheck no longer attests the same authority.")
 
 	BrokerTokenNotActive = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized, "The secrets broker does not hold the access token as live.")
 
@@ -67,7 +67,7 @@ var (
 )
 
 var (
-	SessionScope = both("SESSION_SCOPE", http.StatusForbidden, "The credential acts for a session of its own, and the write is addressed to another session's own rows.")
+	SessionScope = both("SESSION_SCOPE", http.StatusForbidden, "The request is not acting as the session whose own rows it addresses: for example a credential acts for another session, a read's named session differs from its addressed session, or a person's cookie calls a route that only the session itself reads or writes.")
 )
 
 var (

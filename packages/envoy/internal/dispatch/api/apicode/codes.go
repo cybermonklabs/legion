@@ -215,7 +215,7 @@ var (
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The mark or state the write would change moved after the caller read it; the answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
@@ -245,7 +245,7 @@ var (
 	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, "The Idempotency-Key, or a Legion outage write's item and effect, was already used for a request with different content, so this request was not run; a changed request needs a new key or a new effect.")
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict, "The first request under this Idempotency-Key is still running, ended while this one's body arrived, or was taken over by another attempt. This one was not run: ask again under the same key.")
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict, "The first request under this Idempotency-Key wrote its change, but Dispatch lost its answer, so it does not run the request again and has no answer to replay.")
-	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest, "The Idempotency-Key was sent more than once, or is not 1 to its limit of letters, digits, '.', '_', ':' or '-', bare or in double quotes.")
+	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest, "The request key is missing where required or malformed: for example Idempotency-Key was sent more than once, or its value or a key in the path is not 1 to its limit of letters, digits, '.', '_', ':' or '-'. A header value may be bare or in double quotes.")
 	// IDAmbiguous is no answer for an ID in a request body, because its producer holds the complete ID.
 	IDAmbiguous = both(contracts.IDAmbiguous, http.StatusConflict, "An id prefix the request names matches several items and none exactly. The answer lists the candidates, and more of the id picks one.")
 	//carry:part identity_codes.go
