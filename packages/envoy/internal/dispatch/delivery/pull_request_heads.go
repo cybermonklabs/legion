@@ -918,7 +918,7 @@ func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
 	return "not (" + storedMerged + " and not " + excludedMerged + ")"
 }
 
-const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`
+const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at > stored.event_at)`
 
 var upsertHeadRules, upsertHeadGuard, upsertHeadFacts = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "excluded.read_via is not null",
 	"$17::boolean", "stored.head_before_sha", upsertHeadEnvelopeIdentityDue, headComparisons{headColumn: "head_sha", stateColumn: "state", merged: "'merged'"})
