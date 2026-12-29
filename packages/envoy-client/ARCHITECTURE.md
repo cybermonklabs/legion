@@ -116,6 +116,12 @@ Each part knows only the ones after it.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
 `native-lease-orders.test.ts` plays every short order of events against the lease and a small role service.
 It does not ask how long the waits are, but for the first one of a pending role, nor that the mailbox is read again after the same epoch is granted once more.
+`native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
+It judges a run by what the host is called with, what goes out and what is left in the mailbox.
+It also plays the host's words for one role in every order, as the block `words` of that file says.
+`LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
+The Bazel target does not pass that variable on, since the full set takes longer than a small test may.
+The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.
 
@@ -180,13 +186,16 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
+  One that is open for two minutes is a line in the log also after its hold.
 
 - After a lost connection, a change of rights or a new hold, no message is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
   A gap stays, since it speaks of the mailbox and names no message.
+  It too waits for that read, since another session can have the role by then and saves it itself.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
+  A promise that `give` returns can have failed already and says so only later, so the next item waits for a timer of 0 ms.
 
 - The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
   So whatever the host is given after its "not now" was started with that answer known.
@@ -194,7 +203,8 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - A release that goes again, and one for an epoch that a late claim brings, has the mode of the host's last word on the role.
   Else a role that the host handed back would be free for every session at once, or one that it released would be kept for this session.
-  A role that the rights refuse goes by `release` whatever the host said, since a hand-back would keep it for a session that may not have it.
+  A role that the rights refuse goes by `release` whatever the host had said until then, since a hand-back would keep it for a session that may not have it.
+  A hand-back that the host says after the refusal counts.
 
 - A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
   Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
@@ -225,6 +235,8 @@ What stands behind it, the connection with its rights, is not written here yet.
   While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
   A wait that the service names holds back the regular heartbeat too, up to those 30 seconds.
   The read service relies on that when it judges after an absence of its own which sessions are gone.
+
+- The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
 
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
   A token that comes from a file states none.

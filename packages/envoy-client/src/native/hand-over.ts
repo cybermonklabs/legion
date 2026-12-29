@@ -48,6 +48,7 @@ export interface HandOver {
   readonly reading: boolean;
   readonly next: bigint | undefined;
   readonly owed: boolean;
+  readonly isStale: boolean;
   readonly asked: boolean;
 }
 
@@ -71,6 +72,7 @@ export function newHandOver(): HandOver {
     reading: false,
     next: undefined,
     owed: false,
+    isStale: false,
     asked: false,
   };
 }
@@ -88,6 +90,7 @@ export function cut(state: HandOver): HandOver {
     reading: false,
     next: undefined,
     owed: true,
+    isStale: true,
     asked: false,
   };
 }
@@ -185,6 +188,7 @@ export function takePage(
       reading: false,
       next: end,
       owed: false,
+      isStale: false,
     },
     refusals,
     newer,
@@ -223,7 +227,7 @@ export function giveNext(
   readonly give?: { readonly call: number; readonly item: RoleItem };
   readonly at?: number;
 } {
-  if (!state.held) return { state };
+  if (!state.held || state.isStale) return { state };
   let { row } = state;
   if (state.paused) {
     const first = row.findIndex(({ place }) => place.kind === "put-off" || place.kind === "gone");
