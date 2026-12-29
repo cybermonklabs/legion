@@ -507,9 +507,9 @@
 //
 // With DISPATCH_MIGRATE_STEP off, a worker builds its deferred index migrations itself, and one that
 // waits for a meaning graph build keeps two shared connections until that build ends, which can take
-// hours. A worker whose shared pool then could have none left for other callers
+// hours. A worker whose shared pool is below the size from which on every other caller is still served
 // (store.DeferredMigrationSharedPool) logs one WARN line at its start,
-// msg="dispatch: the shared pool is too small for a deferred index migration beside the meaning graph builds",
+// msg="dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds",
 // with shared_pool, needed and remedy.
 //
 // # Default statement timeout
