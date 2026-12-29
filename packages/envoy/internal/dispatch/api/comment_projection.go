@@ -133,7 +133,6 @@ func (s *server) commentEventPayload(ctx context.Context, q queryer, comment *mo
 		sees := projectSeen(ctx)
 		if slices.ContainsFunc(*projects, func(project string) bool { return !sees(project) }) {
 			block := *comment.ReplyBlock
-			block.QuoteWithheld = block.QuoteWithheld || block.Quote != nil
 			block.Text, block.Quote, block.Occurrence = "", nil, nil
 			comment.ReplyBlock = &block
 		}
