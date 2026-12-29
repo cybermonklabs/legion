@@ -407,6 +407,7 @@ describe("the dispatch command surface", () => {
       "agent",
       "start-task",
       "declare-wait",
+      "report",
     ]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)

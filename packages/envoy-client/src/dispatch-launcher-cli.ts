@@ -18,7 +18,6 @@ import { parseResendArgv, RESEND_COMMAND, resendHelp, resendSavedRequest } from 
 import {
   isAllowedReportPath,
   newIdempotencyKey,
-  readSavedRequest,
   type SavedReportFields,
   type SavedWaitFields,
   saveRequest,
@@ -26,6 +25,7 @@ import {
 import type { EnvoyConfig } from "./envoy-config";
 import type { LauncherAgentIdentity } from "./launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
+import { REPORT_COMMAND, DECLARE_WAIT_COMMAND } from "./dispatch-launcher-commands";
 
 export { RESEND_COMMAND };
 
@@ -360,8 +360,7 @@ export async function startTask(
   }
 }
 
-export const REPORT_COMMAND = "report";
-export const DECLARE_WAIT_COMMAND = "declare-wait";
+export { REPORT_COMMAND, DECLARE_WAIT_COMMAND } from "./dispatch-launcher-commands";
 
 export interface LauncherCliIo {
   stdout(text: string): void;
@@ -425,31 +424,14 @@ export async function runResendCommand(
     io.stderr("dispatch resend: missing file path\n");
     return USAGE;
   }
-  let saved;
-  try {
-    saved = readSavedRequest(parsed.filePath);
-  } catch (error) {
-    io.stderr(
-      `dispatch resend: cannot read saved request: ${error instanceof Error ? error.message : String(error)}\n`
-    );
-    return REFUSED;
-  }
-
-  if (saved.session === undefined || saved.session === "") {
-    io.stderr("dispatch resend: saved report has no session\n");
-    return REFUSED;
-  }
-
-  const resolved = await resolveWorkerCredential(env, saved.session, "resend");
-  if ("reason" in resolved) {
-    io.stderr(`dispatch resend: ${resolved.reason}\n`);
-    return REFUSED;
-  }
 
   const result = await resendSavedRequest(parsed.filePath, {
-    credential: resolved.config.credential,
-    dispatchUrl: resolved.config.url,
     fetchImpl: io.fetchImpl,
+    resolveCredential: async (session: string) => {
+      const resolved = await resolveWorkerCredential(env, session, "resend");
+      if ("reason" in resolved) return { reason: resolved.reason };
+      return { credential: resolved.config.credential, dispatchUrl: resolved.config.url };
+    },
   });
 
   if (result.refusalReason !== undefined) {
@@ -671,7 +653,7 @@ export async function runDeclareWaitCommand(
         io.stdout(
           `${JSON.stringify({ key, state: "answered", status: result.status }, null, 2)}\n`
         );
-        return result.status === 404 || result.status === 409 ? REFUSED : OK;
+        return result.status >= 200 && result.status < 300 ? OK : REFUSED;
       case "saved":
         io.stdout(`${JSON.stringify({ key, state: "saved" })}\n`);
         return OK;

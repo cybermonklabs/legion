@@ -2069,7 +2069,12 @@ describe("report saves report to store before sending", () => {
     const output1 = JSON.parse(stdout1.join("").trim());
     const key = output1.key;
     expect(key).toBeTruthy();
-    expect(firstSentBody).toBe(reportBody);
+    const completedBody = JSON.stringify({
+      ...JSON.parse(reportBody),
+      launch: IDENTITY.launch,
+      binding_id: IDENTITY.binding_id,
+    });
+    expect(firstSentBody).toBe(completedBody);
 
     const filePath = join(dir, `${key}.json`);
     const answerFile = join(dir, `${key}.answer.json`);
@@ -3439,7 +3444,7 @@ describe("spawned dispatch command integration", () => {
     expect(saved.key).toBeDefined();
     expect(typeof saved.key).toBe("string");
     expect(saved.key.length).toBeGreaterThan(0);
-    expect(saved.body).toBe(JSON.stringify(bodyPayload));
+    expect(saved.body).toBe(JSON.stringify({ ...bodyPayload, launch: crossIssueIdentity.launch, binding_id: crossIssueIdentity.binding_id }));
     expect(saved.path).toBe(`/api/v2/issues/INFRA-888/runs/${IDENTITY.attempt}/reports`);
     expect(saved.issue).toBe("INFRA-888");
     expect(saved.method).toBe("PUT");
@@ -4867,9 +4872,46 @@ describe("resend resolves credential from saved report session, not env", () => 
     expect(fetchCalled).toBe(false);
     expect(stderr.join("")).toContain("session");
   });
+
+  test("nonstring session in saved report refuses without credential exchange", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const saved = {
+      v: 1,
+      key,
+      kind: "report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: 12345,
+      saved_at: new Date().toISOString(),
+    };
+    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify(saved)}\n`);
+
+    let fetchCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(fetchCalled).toBe(false);
+    expect(stderr.join("")).toContain("session");
+  });
 });
 
-describe("declare-wait 404/409 exits REFUSED", () => {
+describe("declare-wait answered status exits REFUSED for non-2xx, OK for 2xx", () => {
   test("declare-wait answered with 404 exits REFUSED", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
@@ -4947,6 +4989,51 @@ describe("declare-wait 404/409 exits REFUSED", () => {
       [
         "--body",
         JSON.stringify({ waiting_on: "deploy", wake_at: "2026-12-29T18:00:00Z", own_job: false }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(0);
+  });
+
+  test("declare-wait answered with 403 exits REFUSED", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "declare-wait") {
+        return { id: "", state: "answered", status: 403, body: '{"code":"FORBIDDEN"}' };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "auth", wake_at: "2026-12-29T20:00:00Z", own_job: false }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stdout.join("")).toContain("403");
+  });
+
+  test("declare-wait answered with 201 exits OK", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "declare-wait") {
+        return { id: "", state: "answered", status: 201, body: '{"created":true}' };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "task", wake_at: "2026-12-29T22:00:00Z", own_job: false }),
       ],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io

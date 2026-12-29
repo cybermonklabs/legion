@@ -23,7 +23,7 @@ import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { RESEND_COMMAND, resendHelp } from "./dispatch-resend";
-import { REPORT_COMMAND } from "./dispatch-launcher-cli";
+import { REPORT_COMMAND } from "./dispatch-launcher-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
@@ -60,13 +60,13 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     name: "start-task",
     sentence: "Ask the launcher to authorize the current task",
     help: () =>
-      "dispatch start-task\n\nAsk the launcher to authorize the current task.\nReturns the issue and task on success.\nRequires ENVOY_LAUNCHER_SOCKET.",
+      "dispatch start-task\n\nAsk the launcher to authorize the current task.\nReturns the task text on success.\nRequires ENVOY_LAUNCHER_SOCKET.",
   },
   {
     name: "declare-wait",
-    sentence: "Declare a saved wait to the launcher",
+    sentence: "Save a wait to the durable store, then declare it",
     help: () =>
-      "dispatch declare-wait <key>\n\nDeclare a saved wait to the launcher by its key.\nThe launcher passes it to the daemon, which declares it in Dispatch.\nRequires ENVOY_LAUNCHER_SOCKET.",
+      "dispatch declare-wait --body <json>\ndispatch declare-wait --waiting-on <text> --wake-at <iso> --own-job | --no-own-job\n\nSave a wait to the durable store, then declare it to the launcher.\nThe wait is saved atomically before declaring.\nRequires ENVOY_LAUNCHER_SOCKET.",
   },
   {
     name: REPORT_COMMAND,

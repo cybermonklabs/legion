@@ -28,10 +28,15 @@ export interface ResendResult {
   readonly receiptFetched: boolean;
 }
 
+export type ResendCredentialResult =
+  | { readonly credential: RequestCredential; readonly dispatchUrl: string }
+  | { readonly reason: string };
+
 interface ResendOptions {
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
-  readonly credential: RequestCredential;
-  readonly dispatchUrl: string;
+  readonly credential?: RequestCredential;
+  readonly dispatchUrl?: string;
+  readonly resolveCredential?: (session: string) => Promise<ResendCredentialResult>;
 }
 
 const LOCK_EX = 2;
@@ -85,23 +90,24 @@ function extractCode(bodyText: string): string | undefined {
 
 async function fetchReceipt(
   saved: SavedRequest,
-  options: ResendOptions,
+  credential: RequestCredential,
+  dispatchUrl: string,
+  fetchFn: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>,
   secrets: Set<string>
 ): Promise<SavedAnswer> {
   if (saved.path === undefined) throw new Error("fetchReceipt: saved.path is undefined");
-  const url = `${options.dispatchUrl}${reportReceiptPath(saved.path)}`;
-  const fetchFn = options.fetchImpl ?? fetch;
+  const url = `${dispatchUrl}${reportReceiptPath(saved.path)}`;
 
-  let headers = await options.credential.headers("GET", url);
-  let currentSecret = options.credential.secret();
+  let headers = await credential.headers("GET", url);
+  let currentSecret = credential.secret();
   if (currentSecret !== "") secrets.add(currentSecret);
 
   let response = await fetchFn(url, { method: "GET", headers });
 
   if (response.status === 401) {
-    options.credential.stale?.(undefined, headers);
-    headers = await options.credential.headers("GET", url);
-    currentSecret = options.credential.secret();
+    credential.stale?.(undefined, headers);
+    headers = await credential.headers("GET", url);
+    currentSecret = credential.secret();
     if (currentSecret !== "") secrets.add(currentSecret);
     response = await fetchFn(url, { method: "GET", headers });
   }
@@ -228,6 +234,7 @@ export async function resendSavedRequest(
     return text;
   }
 
+  let credential: RequestCredential | undefined;
   try {
     const afterLock = readSavedAnswer(savedDir, saved.key);
     if (afterLock !== undefined) {
@@ -239,11 +246,50 @@ export async function resendSavedRequest(
         receiptFetched: false,
       };
     }
-    const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
+
+    if (typeof saved.session !== "string" || saved.session === "") {
+      return {
+        sent: false,
+        answer: undefined,
+        alreadyAnswered: false,
+        refusalReason: "resend refused: saved report has no session",
+        receiptFetched: false,
+      };
+    }
+
+    let dispatchUrl: string;
+    if (options.resolveCredential !== undefined) {
+      const resolved = await options.resolveCredential(saved.session);
+      if ("reason" in resolved) {
+        return {
+          sent: false,
+          answer: undefined,
+          alreadyAnswered: false,
+          refusalReason: resolved.reason,
+          receiptFetched: false,
+        };
+      }
+      credential = resolved.credential;
+      dispatchUrl = resolved.dispatchUrl;
+    } else if (options.credential !== undefined && options.dispatchUrl !== undefined) {
+      credential = options.credential;
+      dispatchUrl = options.dispatchUrl;
+    } else {
+      return {
+        sent: false,
+        answer: undefined,
+        alreadyAnswered: false,
+        refusalReason: "resend refused: no credential provided",
+        receiptFetched: false,
+      };
+    }
+
+    const activeCredential = credential!;
+    const url = `${dispatchUrl}${reportSubmitPath(saved.path)}`;
     const fetchFn = options.fetchImpl ?? fetch;
 
-    let authHeaders = await options.credential.headers(saved.method, url);
-    let putSecret = options.credential.secret();
+    let authHeaders = await activeCredential.headers(saved.method, url);
+    let putSecret = activeCredential.secret();
     if (putSecret !== "") secrets.add(putSecret);
 
     let response = await fetchFn(url, {
@@ -257,9 +303,9 @@ export async function resendSavedRequest(
     });
 
     if (response.status === 401) {
-      options.credential.stale?.(undefined, authHeaders);
-      authHeaders = await options.credential.headers(saved.method, url);
-      putSecret = options.credential.secret();
+      activeCredential.stale?.(undefined, authHeaders);
+      authHeaders = await activeCredential.headers(saved.method, url);
+      putSecret = activeCredential.secret();
       if (putSecret !== "") secrets.add(putSecret);
       response = await fetchFn(url, {
         method: saved.method,
@@ -278,7 +324,7 @@ export async function resendSavedRequest(
     const now = new Date().toISOString();
 
     if (isKeyCommitted(response.status, code)) {
-      const receipt = await fetchReceipt(saved, options, secrets);
+      const receipt = await fetchReceipt(saved, activeCredential, dispatchUrl, fetchFn, secrets);
       const receiptCode = extractCode(receipt.body);
       if (isFinalAnswer(receipt.status, receiptCode)) {
         saveAnswer(savedDir, saved.key, receipt);
@@ -300,7 +346,7 @@ export async function resendSavedRequest(
     }
 
     if (isAnswerNotKept(response.status, replayed, parsedBody)) {
-      const receipt = await fetchReceipt(saved, options, secrets);
+      const receipt = await fetchReceipt(saved, activeCredential, dispatchUrl, fetchFn, secrets);
       const receiptCode = extractCode(receipt.body);
       if (isFinalAnswer(receipt.status, receiptCode)) {
         saveAnswer(savedDir, saved.key, receipt);
@@ -332,7 +378,7 @@ export async function resendSavedRequest(
       receiptFetched: false,
     };
   } catch (error) {
-    const catchSecret = options.credential.secret();
+    const catchSecret = credential?.secret() ?? "";
     if (catchSecret !== "") secrets.add(catchSecret);
     const msg = error instanceof Error ? error.message : String(error);
     throw new Error(redact(msg));
