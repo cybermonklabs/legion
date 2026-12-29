@@ -1382,7 +1382,9 @@ describe("a person's shell command runs at most once", () => {
       await settlement(host, retry);
       expect(ran()).toBe("run\n");
       expect([copy, retry].map((inbox) => host.settled(inbox))).toEqual([["done"], ["done"]]);
-      expect(host.shown("echo run >> runs")).toEqual([]);
+      expect(host.shown("echo run >> runs").map(({ content }) => content)).toEqual([
+        expect.stringContaining("A person ran this shell command"),
+      ]);
 
       const words = "Where is the log of that run?";
       const editedAt = new Date(Date.now() + 1_000).toISOString();
