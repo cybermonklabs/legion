@@ -1557,9 +1557,9 @@ describe("a batch's own containers", () => {
         `python3() {
   local status=0
   command python3 "$@" || status=$?
-  if [ "$1" = "$docker_call_program" ]; then
-    [ -s "$3/result" ] || exit 2
-    printf '%s %s\\n' "$(<"$3/result")" "$2" >>"$S/probe-result"
+  if [ "$1" = -S ] && [ "$2" = "$docker_call_program" ]; then
+    [ -s "$4/result" ] || exit 2
+    printf '%s %s\\n' "$(<"$4/result")" "$3" >>"$S/probe-result"
   fi
   return "$status"
 }\n` +

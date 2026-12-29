@@ -106,7 +106,8 @@ docker_call() {
       *) trap "docker_call_signal $sig" "$sig" ;;
     esac
   done
-  python3 "$docker_call_program" "$seconds" "$control" "$deadline_message" "$@" <&"$input" {input}<&- &
+  # -S: the runner needs only the standard library, so each call skips site and a caller's sitecustomize.
+  python3 -S "$docker_call_program" "$seconds" "$control" "$deadline_message" "$@" <&"$input" {input}<&- &
   pid=$!
   exec {input}<&-
   # An interrupted wait returns before the runner has stopped the client. The redirection hides
@@ -135,8 +136,7 @@ docker_call() {
   # The restored handler may exit the caller. Defer it until the control files are gone.
   local cleanup=$control
   control=
-  rm -f -- "$cleanup/result" "$cleanup/result.tmp" "$cleanup/signal" "$cleanup/ignored"
-  rmdir -- "$cleanup"
+  rm -f -d -- "$cleanup/result" "$cleanup/result.tmp" "$cleanup/signal" "$cleanup/ignored" "$cleanup"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
     if [ -n "$saved" ]; then

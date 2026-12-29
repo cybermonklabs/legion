@@ -182,7 +182,7 @@ render() {
   env -i PATH="$PATH" HOME="$work" LEGION_E2E_DOCKER_GUARD="$LEGION_E2E_DOCKER_GUARD" \
     ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
     DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 \
-    python3 "$docker_call_program" 30 - "dispatch-compose-credential: docker compose config exceeded 30 s" \
+    python3 -S "$docker_call_program" 30 - "dispatch-compose-credential: docker compose config exceeded 30 s" \
     docker compose --env-file /dev/null -f "$compose_file" -f "$work/limits.compose.yml" config --format json
 }
 render_holds() {

@@ -1520,8 +1520,8 @@ test("a signal after control cleanup reaches the restored caller trap", () => {
   const ran = run(
     scene("exit 0"),
     `trap 'printf "caller trap\\n" >>"$LOG"' TERM
-rmdir() {
-  command rmdir "$@" || return
+rm() {
+  command rm "$@" || return
   printf 'control removed\\n' >>"$LOG"
   kill -s TERM "$BASHPID"
 }
