@@ -13,6 +13,7 @@ import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "delivery">) {
   const initial = await input.ledger.readDays();
@@ -51,7 +52,7 @@ function dailyCommand(command: "review" | "report", args: string[], configPath?:
   const config = loadConfig(configPath);
   const now = new Date();
   const window = dailyWindow(now, config.review_at);
-  const ledger = openLedger(config.ledger);
+  const ledger = openLedger(requireCurrentLedger(config));
   const session =
     process.env.OMP_SESSION_ID ??
     process.env.ENVOY_SESSION_ID ??

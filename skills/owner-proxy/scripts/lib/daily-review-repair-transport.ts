@@ -11,6 +11,7 @@ import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
+import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
 
 const timeoutMs = 30_000;
 
@@ -110,7 +111,7 @@ async function withOwnerCredential(
   if (!bearer || !input.session || !input.body || !input.key)
     throw new Error("Missing released owner repair input");
   const config = loadConfig(input.configPath);
-  const ledger = openLedger(config.ledger);
+  const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
   const attempt = records.find(
     (row) =>
@@ -170,7 +171,11 @@ async function withOwnerCredential(
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(await withOwnerCredential(JSON.parse(await Bun.stdin.text()))));
+    const input: Parameters<typeof withOwnerCredential>[0] = JSON.parse(await Bun.stdin.text());
+    const response = await withLedgerLocationLock(input.configPath, false, () =>
+      withOwnerCredential(input)
+    );
+    console.log(JSON.stringify(response));
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Owner repair command failed");
     process.exitCode = 1;

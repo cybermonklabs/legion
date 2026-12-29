@@ -80,7 +80,7 @@ review_at: 00:00Z
       throw new Error(`${command} exited ${output.code}: ${output.stdout}${output.stderr}`);
     return JSON.parse(output.stdout);
   };
-  return { ledger, invoke, statePath };
+  return { config, directory, ledger, invoke, statePath };
 }
 
 test("the daily CLI publishes a review and report once, and writes no review on an empty day", async () => {
@@ -165,3 +165,55 @@ test("the daily CLI publishes a review and report once, and writes no review on 
   expect(emptyOut.markdown).toBeUndefined();
   expect(emptyOut.comments[0].body).toContain("No daily review was written.");
 }, 20_000);
+
+test.each(["review", "report"])("%s rejects the ledger staged for a switch", async (command) => {
+  const f = await fixture();
+  const active = join(f.directory, "active.md");
+  await writeFile(active, "");
+  await writeFile(`${f.config}.ledger-location`, JSON.stringify(active));
+  if (command === "report") {
+    await f.ledger.append(
+      newEntry({
+        type: "daily_review",
+        kind: "proxy",
+        day: new Date().toISOString().slice(0, 10),
+        state: "empty",
+        session: "local-review-parent",
+        actor: "agent:local-review-parent",
+      })
+    );
+  }
+  const before = await f.ledger.readDays();
+  await expect(f.invoke(command)).rejects.toThrow(/switch-ledger/);
+  expect(await f.ledger.readDays()).toEqual(before);
+  expect(JSON.parse(await readFile(f.statePath, "utf-8"))).toEqual({ asks: [], comments: [] });
+});
+
+test("the credentialed correction subprocess rejects the staged ledger", async () => {
+  const f = await fixture();
+  const active = join(f.directory, "active.md");
+  await writeFile(active, "");
+  await writeFile(`${f.config}.ledger-location`, JSON.stringify(active));
+  const child = new URL(
+    "../../../skills/owner-proxy/scripts/lib/daily-review-repair-transport.ts",
+    import.meta.url
+  ).pathname;
+  const result = await captureCommand([process.execPath, child], {
+    timeoutMs: 10_000,
+    env: {
+      PATH: process.env.PATH,
+      OWNER_PROXY_ACT_CREDENTIAL: "fixture-credential",
+      DISPATCH_URL: "http://127.0.0.1:1",
+    },
+    stdin: JSON.stringify({
+      configPath: f.config,
+      session: "fixture-review-worker",
+      source: "dispatch",
+      path: "/api/v1/asks/fixture/answer",
+      key: "fixture-repair",
+      body: { selected: ["A"] },
+    }),
+  });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toMatch(/switch-ledger/);
+});
