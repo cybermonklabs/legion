@@ -1074,6 +1074,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // scan that read the lookups more than once - per event, per owner, or once again - fails it. The
 // second issue's events ask a kind the first's ask too (a reply to a message on it), so a read per
 // owner runs that kind's statement twice.
+// Unmark these events so the batch must read recipients rather than committed rows.
 func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1153,6 +1154,9 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		}},
 	})
 	seeded = appendEvents(t, database, broker, seeded...)
+	for _, event := range seeded {
+		unmark(t, database, event.ID)
+	}
 	for at, reply := range replies {
 		seedIntents(t, database, seeded[at], reply)
 	}
@@ -1237,6 +1241,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 // that asked it, and costs the batch a run of each half of the refused statement's ids, and of each
 // refused half's halves down to that id alone (loadRecipients): at most 2*ceil(log2(n)) more
 // statements for n ids, where a run of each id alone would cost n.
+// Unmark the edits so the batch must read the broken credit.
 func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t *testing.T) {
 	t.Parallel()
 	const n = 64
@@ -1245,6 +1250,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	edits := make([]model.Event, n)
+	var broken string
 	for index := range n {
 		issueKey := fmt.Sprintf("T-%d", index+1)
 		if index > 0 {
@@ -1258,7 +1264,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		author := model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)}
 		document := seedDocument(t, database, new(issueKey), "spec", author, []model.Actor{author})
 		if index == n/3 {
-			breakDocumentCredits(t, database, document)
+			broken = document
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
@@ -1266,6 +1272,10 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)
+	for _, edit := range edits {
+		unmark(t, database, edit.ID)
+	}
+	breakDocumentCredits(t, database, broken)
 
 	tracer := &statementTracer{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
@@ -1595,19 +1605,23 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	seedIssue(t, database, "T-1", nil)
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
 	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
-		from generate_series(1, 50) as n;
-		insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
-		select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
-		       1, now() + interval '1 hour'
-		from generate_series(1, $1) as n;
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
-		       '{"session_id":"gone","pending":true}', true
-		from generate_series(1, $1) as n;
-	`, pgx.QueryExecModeSimpleProtocol, backlog); err != nil {
+	seeding := testwait.Context(t)
+	if err := storetest.WithoutStatementTimeout(seeding, database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(seeding, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
+			from generate_series(1, 50) as n;
+			insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
+			select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
+			       1, now() + interval '1 hour'
+			from generate_series(1, $1) as n;
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
+			       '{"session_id":"gone","pending":true}', true
+			from generate_series(1, $1) as n;
+		`, pgx.QueryExecModeSimpleProtocol, backlog)
+		return err
+	}); err != nil {
 		t.Fatalf("seed the backed-off events and the pending commands: %v", err)
 	}
 	fresh := func() []int64 {
