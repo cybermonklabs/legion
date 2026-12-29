@@ -641,6 +641,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/access",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/finished",
       shows: (page) => {
         const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
