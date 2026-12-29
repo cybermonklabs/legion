@@ -279,11 +279,18 @@ func (rig taskWorkflowRig) hidePull(t *testing.T, pull workflowstore.PullReferen
 	t.Cleanup(func() { rig.served.workflowPullVisibility = nil })
 }
 
+// tasksWithoutAPull are the kinds of task whose launch takes the number that the daemon types.
+var tasksWithoutAPull = map[string]map[string]any{
+	"an implementer":               {"id": "work", "role": "implementer", "merges": true},
+	"an implementer in a worktree": {"id": "work", "role": "implementer", "merges": true, "workspace": "worktree"},
+	"a review of no input":         {"id": "work", "role": "reviewer"},
+}
+
 func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *testing.T) {
 	const unknown = 999999
-	for _, workspace := range []string{"issue", "worktree"} {
-		t.Run(workspace, func(t *testing.T) {
-			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true, "workspace": workspace})
+	for name, task := range tasksWithoutAPull {
+		t.Run(name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, task)
 			f.hidePull(t, workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}, false)
 			attempt := f.take(t, "work", f.team)
 			worker := f.worker(t, "session-refused-launch")
@@ -335,14 +342,18 @@ func TestWorkflowPullVisibilityARepeatedLaunchIsRefusedOnceSomethingIsHidden(t *
 
 func TestWorkflowPullVisibilityAnUnknownPullLaunchesWhileNothingIsPrivate(t *testing.T) {
 	const unknown = 999999
-	f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
-	attempt := f.take(t, "work", f.team)
-	worker := f.worker(t, "session-unknown-launch")
-	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "launch on a number that Dispatch does not know", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
-		"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
-		"repository": settlementRepo, "pull_request": unknown, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}), http.StatusOK))
-	if place := confirmed.Placement; place == nil || place.PullRequest != unknown || confirmed.HiddenFromProject {
-		t.Fatalf("the confirmation = %+v, want the launch on the number that the daemon sent", confirmed)
+	for name, task := range tasksWithoutAPull {
+		t.Run(name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, task)
+			attempt := f.take(t, "work", f.team)
+			worker := f.worker(t, "session-unknown-launch")
+			confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "launch on a number that Dispatch does not know", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
+				"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+				"repository": settlementRepo, "pull_request": unknown, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}), http.StatusOK))
+			if place := confirmed.Placement; place == nil || place.PullRequest != unknown || confirmed.HiddenFromProject {
+				t.Fatalf("the confirmation = %+v, want the launch on the number that the daemon sent", confirmed)
+			}
+		})
 	}
 }
 
