@@ -67,8 +67,7 @@ export async function startJudge(
 ): Promise<RunningJudge> {
   const work = readWork(input);
   if (work.kind === "approvals" || work.kind === "questions") {
-    const { issue } = dispatchAskTarget(work.item);
-    if (work.project !== issue.split("-")[0])
+    if (work.project !== dispatchAskTarget(work.item).project)
       throw new Error("The work project does not match the ask reference");
   }
   const ledger = openLedger(config.ledger);
