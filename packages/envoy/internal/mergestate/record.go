@@ -160,7 +160,7 @@ func (r Record) dueAt(now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	at := max(ms(now), r.NextReadAt)
-	if r.Claim != nil {
+	if r.Claim != nil && false {
 		at = max(at, r.Claim.Until)
 	}
 	if !r.Owed {
