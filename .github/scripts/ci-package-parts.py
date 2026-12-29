@@ -31,10 +31,14 @@ def plan(packages):
 
     dispatch = PROGRAMS + '/dispatch' in packages
     if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
         return ['layout', 'other']
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
-    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or
+    infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
+    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and (infra_subpackage or plugins)
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         return []
     parts = []
@@ -42,7 +46,7 @@ def plan(packages):
         parts.extend(['layout', 'web'])
     if SCRIPTS in packages:
         parts.append('scripts')
-    if any(package.startswith(INFRA + '/') for package in packages):
+    if infra_subpackage:
         parts.append('infra')
     if touches(HOLD) and any(inside(package, INFRA) and not inside(package, HOLD) for package in packages):
         parts.append('writer')
@@ -50,10 +54,10 @@ def plan(packages):
         parts.append('client')
     if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
         parts.append('tools')
-        if plugins:
-            parts.append('plugins')
+    if plugins and ('tools' in parts or mixed_listener):
+        parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
-    if server or ('tools' in parts and touches(PROGRAMS)):
+    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
     if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
         parts.append('api')
@@ -77,10 +81,11 @@ def assign(label, parts):
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
             return name
-    if 'tools' in parts and not inside(package, ENVOY):
+    if not inside(package, ENVOY):
         if 'plugins' in parts and inside(package, 'packages'):
             return 'plugins'
-        return 'tools'
+        if 'tools' in parts:
+            return 'tools'
     return 'other'
 
 
