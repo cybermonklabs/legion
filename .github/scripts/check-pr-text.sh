@@ -15,6 +15,7 @@
 # Run with GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN and PRIVATE_NAME_TERMS.
 # The edit cases are in check-private-names-terms.test.sh.
 set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
@@ -288,9 +289,9 @@ else
   # its history, and the fetch by id would never run. The clone runs no automatic maintenance
   # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
   # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
-  # removal can fail and replace the run's exit code. A shallow clone
-  # can produce matching counts from an incomplete history. Check that the commit history is
-  # complete and has a merge base with the target before counting and reading its messages.
+  # removal can fail and replace the run's exit code. A shallow clone can produce matching
+  # counts from an incomplete history. Before reading messages, reject local history overrides and
+  # roots of the head or target that the default branch does not contain.
   if [ "$base_ref" = "$default_branch" ]; then
     echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
       "commits, so git reads them instead"
@@ -309,7 +310,9 @@ else
     ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
     git_unknown "#$number's head $head"
   fi
-  range=("refs/heads/$base_ref..$head")
+  target_ref="refs/heads/$base_ref"
+  default_ref=$target_ref
+  range=("$target_ref..$head")
   if [ "$base_ref" != "$default_branch" ]; then
     default_ref="refs/remotes/origin/$default_branch"
     if ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
@@ -318,13 +321,35 @@ else
     fi
     range+=("^$default_ref")
   fi
+  if [ -e "$clone/info/grafts" ] || [ -L "$clone/info/grafts" ]; then
+    commits_unknown "the Git clone contains info/grafts"
+  fi
+  if ! replacement=$(git -C "$clone" for-each-ref --count=1 --format='%(refname)' refs/replace/ \
+    2> "$work/git-error"); then
+    git_unknown "the clone's replacement refs"
+  fi
+  if [ -n "$replacement" ]; then
+    commits_unknown "the Git clone contains refs/replace entries"
+  fi
   if ! shallow=$(git -C "$clone" rev-parse --is-shallow-repository 2> "$work/git-error") ||
     [ "$shallow" != false ]; then
     commits_unknown "the Git history is shallow or its depth could not be verified"
   fi
-  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$head" "refs/heads/$base_ref" \
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$head" "$target_ref" \
     > /dev/null 2> "$work/git-error"; then
     commits_unknown "Git could not find a merge base for the event head and the target branch"
+  fi
+  if [ "$default_ref" != "$target_ref" ] &&
+    ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$default_ref" "$target_ref" \
+      > /dev/null 2> "$work/git-error"; then
+    commits_unknown "Git could not find a merge base for the default branch and the target branch"
+  fi
+  if ! extra_roots=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --max-parents=0 \
+    "$head" "$target_ref" "^$default_ref" -- 2> "$work/git-error"); then
+    git_unknown "the roots of the commit history"
+  fi
+  if [ -n "$extra_roots" ]; then
+    commits_unknown "the Git history includes roots outside the default branch"
   fi
   if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
     --no-mailmap --format='%H%n%B' "${range[@]}" -- > "$work/git-commits" 2> "$work/git-error" ||

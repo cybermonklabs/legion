@@ -400,6 +400,88 @@ check "an unrelated event head refuses the scan" "$(is "$status" 2)"
 check "names the missing merge base" "$(contains "$out" '^::error::UNKNOWN: .*merge base')"
 check "an unrelated history produces no receipt" "$(is "$(receipts "$out")" 0)"
 
+echo "case: the event head merges a history with a second root"
+clean_pr
+pr_start
+related_base=$(pr_git rev-parse HEAD)
+pr_git branch -f prototype "$related_base"
+second_root=$(printf 'fix: start a second history\n' | pr_git commit-tree 'HEAD^{tree}')
+pr_git merge -q --no-ff --allow-unrelated-histories "$second_root" -m "Merge imported history"
+check "the head has two roots while main has one" \
+  "$(is "$(pr_git rev-list --max-parents=0 --count HEAD):$(pr_git rev-list --max-parents=0 --count main)" 2:1)"
+pr_push prototype
+run_pr_text
+check "a new root at the event head refuses the scan" "$(is "$status" 2)"
+check "names the extra root" "$(contains "$out" '^::error::UNKNOWN: .*root')"
+check "the extra root produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+pr_git branch -f prototype HEAD
+pr_git checkout -q -B pr "$related_base"
+pr_git_commit "fix: edit the notes after the import"
+check "only the target has the second root" \
+  "$(is "$(pr_git rev-list --max-parents=0 --count HEAD):$(pr_git rev-list --max-parents=0 --count prototype)" 1:2)"
+pr_push prototype
+run_pr_text
+check "a new root already in the target also refuses the scan" "$(is "$status" 2)"
+check "names the extra root in the history being excluded" "$(contains "$out" '^::error::UNKNOWN: .*root')"
+check "the extra root in the target produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+echo "case: the default branch is force-pushed to an unrelated history"
+clean_pr
+pr_git branch -f prototype "$related_base"
+pr_git checkout -q -B pr prototype
+pr_git_commit "fix: update the notes"
+pr_git branch -f main "$second_root"
+pr_push prototype
+run_pr_text
+check "a disconnected default branch refuses the scan" "$(is "$status" 2)"
+check "names the missing default and target merge base" \
+  "$(contains "$out" '^::error::UNKNOWN: .*merge base.*default branch.*target branch')"
+check "a disconnected default branch produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+echo "case: the scanner's clone contains a graft or a packed replacement ref"
+clean_pr
+pr_git branch -f main prototype
+pr_start
+pr_git_commit "fix: refer to $planted"
+pr_git_commit "fix: update the notes"
+pr_push prototype
+run_pr_text
+check "the unchanged history reports the planted message" \
+  "$(is "$status:$(receipts "$out"):$(contains "$out" '::commits:1:.*PRIVATE_NAME_TERMS')" 1:1:true)"
+
+mkdir -p "$work/override-git"
+{
+  printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$(command -v git)"
+  cat <<'GIT'
+printf '%s\n' "${GIT_NO_REPLACE_OBJECTS:-off}" >> "$PR_TEXT_TEST_DIR/replace-env"
+if [[ $1 != -C || $3 != fetch || ${@: -1} != refs/heads/main:refs/remotes/origin/main ]]; then
+  exec "$REAL_GIT" "$@"
+fi
+"$REAL_GIT" "$@" || exit $?
+tip=$("$REAL_GIT" -C "$2" rev-parse refs/pull/7/head) || exit $?
+base=$("$REAL_GIT" -C "$2" rev-parse refs/heads/prototype) || exit $?
+case "$HISTORY_OVERRIDE" in
+  graft)
+    mkdir -p "$2/info" && printf '%s %s\n' "$tip" "$base" > "$2/info/grafts" ;;
+  replace)
+    "$REAL_GIT" -C "$2" replace --graft "$tip" "$base" && "$REAL_GIT" -C "$2" pack-refs --all ;;
+esac
+GIT
+} > "$work/override-git/git"
+chmod +x "$work/override-git/git"
+
+GIT_NO_REPLACE_OBJECTS=0 HISTORY_OVERRIDE=graft PATH="$work/override-git:$PATH" run_pr_text
+check "a graft refuses the scan" "$(is "$status" 2)"
+check "mentions the graft file" "$(contains "$out" '^::error::UNKNOWN: .*info/grafts')"
+check "a graft produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+GIT_NO_REPLACE_OBJECTS=0 HISTORY_OVERRIDE=replace PATH="$work/override-git:$PATH" run_pr_text
+check "a packed replacement ref refuses the scan" "$(is "$status" 2)"
+check "mentions the replacement refs" "$(contains "$out" '^::error::UNKNOWN: .*refs/replace')"
+check "a replacement ref produces no receipt" "$(is "$(receipts "$out")" 0)"
+check "scanner Git calls before refusal disable replacement objects" "$(is "$(sort -u "$work/replace-env")" 1)"
+
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
 items 101 "Looks good." 102 "$(printf 'Two lines.\nThe second is clean too.')" > "$work/comments.1"
