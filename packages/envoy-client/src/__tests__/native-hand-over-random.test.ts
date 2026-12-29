@@ -7,11 +7,9 @@ import {
   drop,
   ended,
   giveNext,
-  HOST_CALLS_MAX,
   hold,
   lose,
   newHandOver,
-  PUT_OFF_MS,
   pushed,
   readWanted,
   startRead,
@@ -19,6 +17,7 @@ import {
   takePage,
 } from "../native/hand-over";
 import type { RoleWord } from "../native/host";
+import { HOST_CALLS_MAX, PUT_OFF_MS } from "../native/row";
 
 const RUNS = 1_500;
 const NEVER = "never" as const;

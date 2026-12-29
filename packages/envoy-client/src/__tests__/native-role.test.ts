@@ -1528,7 +1528,7 @@ describe("the end of the program", () => {
   test("E1: nothing new starts, the receipts go, and the role is not released", () => {
     const rig = new Rig().holds(...Array.from({ length: 17 }, (_, i) => i + 1));
     rig.on({ kind: "push", epoch: 7n }).on({ kind: "end" }).word("m1", "handled");
-    expect(rig.role.mail.row.length).toBe(15);
+    expect(rig.role.mail.entries.length).toBe(15);
     rig.answer("receipt", DONE).on({ kind: "beat" }).wait(MINUTE);
     expect(rig.since()).toEqual(["receipt 7 m1"]);
   });

@@ -9,7 +9,6 @@ import {
   giveNext,
   type HandOver,
   hold,
-  hostSince,
   lose,
   newHandOver,
   pushed,
@@ -19,6 +18,7 @@ import {
   takePage,
 } from "../native/hand-over";
 import type { RoleWord } from "../native/host";
+import { hostSince } from "../native/row";
 
 const PAGE = 100;
 const SECOND = 1_000;
