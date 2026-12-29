@@ -2617,7 +2617,7 @@ func documentTree(t *testing.T, document *crdt.Doc) *pmdoc.Node {
 	return tree
 }
 
-// TestARefusedCloseSettlementLeavesItsRoom: a close of FENCEA's issue by FENCEA's daemon at
+// TestARefusedCloseSettlementLeavesOrReloadsItsRoom: a close of FENCEA's issue by FENCEA's daemon at
 // FENCEA/2 first settles the issue's documents in a transaction of its own
 // (settleIssueBeforeClose). The issue's document has a live room with a browser connected
 // (connectBrowserPeer), whose typed paragraph the room has stored and no settlement has versioned.
@@ -2630,7 +2630,7 @@ func documentTree(t *testing.T, document *crdt.Doc) *pmdoc.Node {
 // written an id into the room (applyStamp's suppressed update), which nothing stored holds, so the
 // room fails and reloads the stored document. In both a close at FENCEA/3 settles the document with
 // what was typed and leaves no block without an id.
-func TestARefusedCloseSettlementLeavesItsRoom(t *testing.T) {
+func TestARefusedCloseSettlementLeavesOrReloadsItsRoom(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -2696,7 +2696,7 @@ func TestARefusedCloseSettlementLeavesItsRoom(t *testing.T) {
 }
 
 // TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom: as in
-// TestARefusedCloseSettlementLeavesItsRoom, a close by FENCEA's daemon at FENCEA/2 settles its
+// TestARefusedCloseSettlementLeavesOrReloadsItsRoom, a close by FENCEA's daemon at FENCEA/2 settles its
 // issue's document, held once the settlement has queued its version, and a raise to 3 refuses that
 // settlement at its step. Here the document is the issue's spec, with two ask blocks no settlement
 // has read (the settle delay is an hour, so only the close settles it): close-decision, whose ask
@@ -2704,7 +2704,7 @@ func TestARefusedCloseSettlementLeavesItsRoom(t *testing.T) {
 // (an option without a label) as it typed a paragraph without a block id. Before its commit the
 // settlement writes two repairs into the room: the paragraph's stamp, and later-decision marked
 // invalid. A refused settlement that wrote into its room fails that room, which reloads the stored
-// document (docs' settlement.abandon): the close answers 409 STALE_EPOCH, the issue
+// document (docs' Service.commitSettlement): the close answers 409 STALE_EPOCH, the issue
 // stays open, a room failed, and the store holds nothing of the settlement, neither its stamp, its
 // reconciled block, its version nor its ask, and nothing of the close; the reloaded room reads as
 // the stored document, as it did before the close. A close at FENCEA/3 settles the spec with the

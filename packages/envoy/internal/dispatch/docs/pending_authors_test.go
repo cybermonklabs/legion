@@ -858,8 +858,9 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 
 // A settlement writes the block ids it gives into its room before its commit. Where a step refuses
 // that commit, nothing stored holds them, and a write that waits for the document's lock behind the
-// settlement reads the room next. The room must have failed by then: that write is refused, not
-// stored with the ids, and the document's next version reads as its stored updates replay. Where the
+// settlement reads the room next. The room must have failed by then: that write answers while the
+// refused settlement is still held right after its commit (holdFailedSettlement), and it is refused,
+// not stored with the ids. The document's next version reads as its stored updates replay. Where the
 // commit lands, the queued version is stored and reads as they replay.
 func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.T) {
 	t.Parallel()
@@ -888,7 +889,8 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 				return tree
 			})
 			waitForLandedAppends(t, service, artifactID)
-			evicting, reload := holdFailedEviction(t, service, artifactID)
+			roomFailed := watchRoomFailed(t, service, artifactID)
+			failing, releaseSettlement := holdFailedSettlement(t, service, artifactID)
 			saved, head := savedVersion(t, database, artifactID), storedHead(t, database, artifactID)
 
 			hold, atStep, release := holdFirst(t, artifactID)
@@ -916,33 +918,37 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 			}()
 			waitForLockWait(t, ctx, database, "%owner_lock%", named)
 			release()
-			err = testwait.Receive(t, "the version queued behind the settlement", named)
-			outcome := testwait.Receive(t, "the settlement to end", settled)
 
-			if !row.refused {
-				if failure := service.roomFailure(artifactID); err != nil || outcome.err != nil || failure != nil {
-					t.Fatalf("the settlement ended with %v, the version with %v and the room failed with %v, want both stored and no failure", outcome.err, err, failure)
-				}
-				if stored := storedHead(t, database, artifactID); stored == head {
-					t.Fatal("the settlement gave no block an id, so nothing here is tested")
-				}
-			} else {
-				if !errors.As(outcome.err, new(*store.BeforeCommitError)) {
-					t.Fatalf("the settlement ended with %v, want the step's refusal", outcome.err)
-				}
-				if !errors.Is(err, errRoomFailed) {
+			if row.refused {
+				testwait.Receive(t, "the refused settlement to drop the versions its commit had in flight", failing)
+				if err := testwait.Receive(t, "the version queued behind the refused settlement", named); !errors.Is(err, ErrServiceUnavailable) {
 					t.Fatalf("the version queued behind the refused settlement answered %v, want the failed room's refusal", err)
+				}
+				if !roomFailed() {
+					t.Fatal("the room is not failed once its refused settlement dropped the versions that hold the ids")
 				}
 				if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number != saved || stored != head {
 					t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
 				}
-				testwait.Receive(t, "the failed room to start its eviction", evicting)
-				reload()
+				releaseSettlement()
+				if outcome := testwait.Receive(t, "the refused settlement to end", settled); !errors.As(outcome.err, new(*store.BeforeCommitError)) {
+					t.Fatalf("the settlement ended with %v, want the step's refusal", outcome.err)
+				}
 				testwait.Until(t, "the failed room to reload", func() (error, bool) {
 					err := service.warmLiveDocument(ctx, artifactID)
 					return err, err == nil
 				})
 				settleCurrentGeneration(t, service, artifactID)
+			} else {
+				if err := testwait.Receive(t, "the version queued behind the settlement", named); err != nil {
+					t.Fatalf("the version queued behind the settlement answered %v, want it stored", err)
+				}
+				if outcome := testwait.Receive(t, "the settlement to end", settled); outcome.err != nil || roomFailed() {
+					t.Fatalf("the settlement ended with %v, room failed %v, want it stored and no failure", outcome.err, roomFailed())
+				}
+				if storedHead(t, database, artifactID) == head {
+					t.Fatal("the settlement gave no block an id, so nothing here is tested")
+				}
 			}
 			markdown, through := latestVersionOf(t, database, artifactID)
 			if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number == saved || through != stored {
@@ -952,6 +958,67 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 				t.Fatalf("the version of update %d reads\n%s\nwant what the document's updates replay to\n%s", through, markdown, replay)
 			}
 		})
+	}
+}
+
+// A settlement that writes nothing of its own into its room still stores, with its version, the
+// browser edits that the room holds unstored (Ledger.flushThrough). Where a step refuses its commit,
+// the room holds no more than those edits, so it does not fail: each edit is stored once by its own
+// append, and the room goes on writing.
+func TestARefusedSettlementThatOnlyFlushedAnEditLeavesItsRoom(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.hooks = newTestHooks()
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+		t.Fatalf("hold the room's appends: %v", err)
+	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
+	testwait.Until(t, "Bob's edit to be handed to the room's persistence and held there", func() (int, bool) {
+		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
+	})
+	saved, head := savedVersion(t, service.store, artifactID), storedHead(t, service.store, artifactID)
+
+	var inTransaction int64
+	step := func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, artifactID).Scan(&inTransaction); err != nil {
+			return err
+		}
+		return errors.New("a step refused the transaction")
+	}
+	state := service.lockState(artifactID)
+	generation := state.roomGeneration
+	service.unlockState(artifactID, state)
+	outcome := service.settleRoomWithin(store.WithFenceStep(ctx, step), artifactID, generation, false)
+	if !errors.As(outcome.err, new(*store.BeforeCommitError)) {
+		t.Fatalf("the settlement ended with %v, want the step's refusal", outcome.err)
+	}
+	if inTransaction != head+1 {
+		t.Fatalf("the refused settlement reached its commit at update %d, want %d: Bob's edit and no repair", inTransaction, head+1)
+	}
+	if number, stored := savedVersion(t, service.store, artifactID), storedHead(t, service.store, artifactID); number != saved || stored != head {
+		t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
+	}
+
+	service.hooks.releaseFlushHold(artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	counters, err := service.RoomCounters(artifactID)
+	if err != nil {
+		t.Fatalf("read the room's counters: %v", err)
+	}
+	if counters.RoomFailures != 0 {
+		t.Fatalf("%d rooms failed around the refused settlement, want none", counters.RoomFailures)
+	}
+	requireRoomStillWrites(t, service, artifactID, 2)
+	if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Bob's paragraph.") != 1 {
+		t.Fatalf("the stored document = %q, want Bob's paragraph once", stored)
 	}
 }
 
