@@ -590,14 +590,13 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 	})
 }
 
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
-// related-item check and the answerer hold every item to the projects their caller may read now
-// (access.Resolve over the request's credential), before any candidate limit, count or rank.
-// VAULT is private and alice's, and each of its items matches every search below. bob, a full
-// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
-// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
-// which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search and past-time search hold every
+// item to the projects their caller may read now (access.Resolve over the request's credential),
+// before any candidate limit, count or rank. VAULT is private and alice's, and each of its items
+// matches every search below. bob, a full member, reads no VAULT item in any route form, no hit
+// names VAULT, and every count he reads is the count he reads where VAULT was never written; alice
+// reads VAULT's items, which is what shows each read can see them. alice's personal token, whose
+// list names no project, reads as bob does.
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
@@ -653,46 +652,59 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		target.target = withAsOf(t, target.target, held.cut)
 		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
-	t.Run("reads", func(t *testing.T) {
-		for _, read := range reads {
-			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
-				never := absent.search(t, read.absentTarget, "bob")
-				for _, reader := range []string{"bob", "token"} {
-					got := held.search(t, read.target, reader)
-					for _, hit := range got.hits {
-						if slices.Contains(vault, hit) {
-							t.Errorf("%s reads VAULT's %s", reader, hit)
-						}
-					}
-					if namesVault(got.named) {
-						t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
-					}
-					if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
-						t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
-							reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
-					}
-					if !slices.Equal(got.ranks, never.ranks) {
-						t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
+	for _, read := range reads {
+		t.Run("reads/"+read.name, func(t *testing.T) {
+			t.Parallel()
+			never := absent.search(t, read.absentTarget, "bob")
+			for _, reader := range []string{"bob", "token"} {
+				got := held.search(t, read.target, reader)
+				for _, hit := range got.hits {
+					if slices.Contains(vault, hit) {
+						t.Errorf("%s reads VAULT's %s", reader, hit)
 					}
 				}
-				if read.excludesVault {
-					return
+				if namesVault(got.named) {
+					t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
 				}
-				alice := held.search(t, read.target, "alice")
-				if alice.total <= never.total {
-					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
+				if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
+					t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
+						reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
 				}
-				if read.everyVaultItem {
-					for _, item := range vault {
-						if !slices.Contains(alice.hits, item) {
-							t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
-						}
+				if !slices.Equal(got.ranks, never.ranks) {
+					t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
+				}
+			}
+			if read.excludesVault {
+				return
+			}
+			alice := held.search(t, read.target, "alice")
+			if alice.total <= never.total {
+				t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
+			}
+			if read.everyVaultItem {
+				for _, item := range vault {
+					if !slices.Contains(alice.hits, item) {
+						t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
 					}
 				}
-			})
-		}
-	})
+			}
+		})
+	}
+}
+
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadInItsChecksAndWrites: the meaning
+// statement no route sends, a keyword search over issues written after the seed, search coverage,
+// the related-item check, the answerer and the checks of a new ask and a new ask block hold every
+// item to the projects their caller may read now, on the fixture of
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead. It seeds a fixture of its own, since its
+// subtests write to it and the reads there compare their counts with a fixture nobody writes.
+// If this test fails because it is brittle, delete it.
+func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadInItsChecksAndWrites(t *testing.T) {
+	t.Parallel()
+	held := seedProjectAccess(t, true)
+	absent := seedProjectAccess(t, false)
+	vault := held.items["VAULT"]
+	requireVaultWalkCrowd(t, held.database)
 
 	t.Run("the filtered branch no route sends", func(t *testing.T) {
 		ctx := context.Background()
