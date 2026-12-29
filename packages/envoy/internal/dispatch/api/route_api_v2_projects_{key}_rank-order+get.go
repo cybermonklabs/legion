@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,7 +62,7 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 	// The policy on issues does not hold the keys that the owner reads, so the project is held to the grants of the
 	// snapshot that they are read in: the gate read an earlier one.
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
-	if err == nil && !viewerReads(viewer, key) {
+	if err == nil && !access.SeesEveryRow(viewer) && !viewerReads(viewer, key) {
 		err = errProjectNotFound()
 	}
 	if err != nil {

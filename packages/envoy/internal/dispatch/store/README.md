@@ -431,6 +431,7 @@ In a migration that makes a `security definer` function, revoke `EXECUTE` from `
 Make a trigger function `security definer` where it works something out for every project, as `delivery_rank_queue_inputs` does: with the writer's rights it passes over the projects that the writer does not see, and no error says so.
 
 Read a delivery-rank revision with `IssueRankRevisionOf` or `ProjectRankRevisionOf` (`rank_revisions.go`): the two tables hold no project, so no policy can judge their rows, and these answer a request only for what its viewer sees, and null otherwise.
+A list that is read only at a past time takes the stored number, `StoredIssueRankRevision`, because the shadow of the table answers there.
 Record in an event the stored number, `StoredIssueRankRevision` or `StoredProjectRankRevision`, because a null there makes the whole payload null.
 While a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
 
