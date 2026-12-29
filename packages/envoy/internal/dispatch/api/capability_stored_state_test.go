@@ -214,9 +214,10 @@ func askStateJudge(t *testing.T, rig capabilityRig, class credentialClass) func(
 }
 
 func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
-	rig := newCapabilityRig(t, testServerOptions{})
-	class := rig.class(t, "browser")
+	matrix := newCapabilityMatrixRig(t, registeredCapabilityMatrixFamily(t, "asks"), "browser")
+	rig, class := matrix.capabilityRig, matrix.class
 	judge := askStateJudge(t, rig, class)
 	for _, row := range []struct {
 		name, question, body string
