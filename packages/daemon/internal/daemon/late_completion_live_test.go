@@ -569,8 +569,10 @@ func (r *lateCompletionLive) implementerCompletes() {
 	call.release()
 	result := call.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
-	line := r.settledAnswer("the implementer's completion", mark, implementer)
-	if r.twoTreeInputs == nil {
+	var line loggedRecord
+	if r.twoTreeInputs != nil {
+		line = r.settledAnswer("the implementer's completion", mark, implementer)
+	} else {
 		r.noOperatorDeliveryReached(implementer)
 		line = r.oneAnsweredInTheTurn("the implementer's completion", mark, implementer)
 	}
