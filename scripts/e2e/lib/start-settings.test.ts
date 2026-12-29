@@ -2929,9 +2929,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // daemon_go_io.
   // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
   // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
-  // single-node-acceptance.sh's relay-control branch runs teardown and exits, but the scan reads on
-  // past the exit. teardown's stop_tree and kill_frozen call each other. Neither binds $root, so the
-  // library is the one the scan reads elsewhere.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.
   checkoutTest(
