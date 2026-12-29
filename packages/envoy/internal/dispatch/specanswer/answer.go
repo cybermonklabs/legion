@@ -33,21 +33,21 @@ type Answer struct {
 	Revision     int64         `json:"revision"`
 	Digest       string        `json:"digest"`
 	Definition   string        `json:"definition"`
-	Requirements []Requirement `json:"requirements"`
-	Checks       []Check       `json:"checks"`
+	Requirements []Requirement `json:"requirements" nullable:"false"`
+	Checks       []Check       `json:"checks" nullable:"false"`
 }
 
 // Requirement is one requirement node of the answer, settled or proposed. Decisions are the
 // addresses of the nodes whose shaped names it now, in address order.
 type Requirement struct {
 	Address   string            `json:"address"`
-	State     string            `json:"state"`
+	State     string            `json:"state" enum:"proposed,settled"`
 	Text      string            `json:"text"`
 	Rank      string            `json:"rank"`
-	Values    []specquery.Value `json:"values"`
+	Values    []specquery.Value `json:"values" nullable:"false"`
 	Parent    Parent            `json:"parent"`
-	Decisions []string          `json:"decisions"`
-	Checks    []Check           `json:"checks"`
+	Decisions []string          `json:"decisions" nullable:"false"`
+	Checks    []Check           `json:"checks" nullable:"false"`
 }
 
 // Parent is the node a requirement stands under: its address and kind, its author as the store
@@ -65,10 +65,10 @@ type Parent struct {
 // recorded against a check node: a result names a block of a document today.
 type Check struct {
 	Address string            `json:"address"`
-	State   string            `json:"state"`
+	State   string            `json:"state" enum:"proposed,settled"`
 	Text    string            `json:"text"`
-	Values  []specquery.Value `json:"values"`
-	Serves  []string          `json:"serves"`
+	Values  []specquery.Value `json:"values" nullable:"false"`
+	Serves  []string          `json:"serves" nullable:"false"`
 	Result  json.RawMessage   `json:"result"`
 }
 

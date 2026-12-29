@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "result": {},
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "settled"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/components/schemas/SpecValue"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "address",
+    "state",
+    "text",
+    "values",
+    "serves",
+    "result"
+  ],
+  "type": "object"
+}

@@ -127,6 +127,7 @@ go_library(
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/specanswer",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specquery",
         "//packages/envoy/internal/dispatch/specresults",

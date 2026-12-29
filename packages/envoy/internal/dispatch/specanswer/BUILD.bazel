@@ -20,6 +20,7 @@ go_test(
         "answer_test.go",
         "main_test.go",
     ],
+    services = ["postgres_dispatch"],
     deps = [
         ":specanswer",
         "//packages/envoy/internal/dispatch/graphstore",
