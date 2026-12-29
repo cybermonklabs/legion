@@ -16,7 +16,6 @@ type familyCase struct {
 
 func familyCases() []familyCase {
 	durable := DurableKey("listener-m a")
-	daemon := "daemon/p"
 	return []familyCase{
 		{"a session's own current", SessionFamily, "ses-A", Record{Current: "session~A", Start: 3}, true},
 		{"a current that is the session's fixed name", SessionFamily, "ses-A", Record{Current: "s-ses-A", Start: 3}, false},
@@ -30,8 +29,6 @@ func familyCases() []familyCase {
 		{"Dispatch's own current", DispatchFamily, "delivery-events", Record{Current: "delivery-events~A", Start: 3}, true},
 		{"Dispatch's current of its other durable", DispatchFamily, "delivery-events", Record{Current: "delivery-jobs~A", Start: 3}, false},
 		{"Dispatch's old name that is its fixed name", DispatchFamily, "delivery-events", Record{Start: 3, Op: &Op{Kind: OpReplace, Old: "delivery-events", Candidate: "delivery-events~B", ReservedAt: testEpoch}}, true},
-		{"a daemon's own current", daemon, "legion-go-p-wake", Record{Current: "legion-go-p-wake~A", Start: 3}, true},
-		{"a daemon's current of a session", daemon, "legion-go-p-wake", Record{Current: "session~A", Start: 3}, false},
 	}
 }
 
@@ -81,7 +78,6 @@ func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 		{SessionFamily, "ses-A", "s-ses-A"},
 		{SessionFamily, durable, "listener-m a"},
 		{DispatchFamily, "delivery-events", "delivery-events"},
-		{"daemon/p", "legion-go-p-wake", "legion-go-p-wake"},
 	} {
 		naming, err := FamilyNaming(c.family, c.logical)
 		switch {
@@ -114,9 +110,6 @@ func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 		{DispatchFamily, "delivery-events", "delivery-events", "delivery-events~A",
 			map[string]string{LogicalMetadataKey: "delivery-events"},
 			map[string]string{LogicalMetadataKey: "delivery-jobs"}},
-		{"daemon/p", "legion-go-p-wake", "legion-go-p-wake", "legion-go-p-wake~A",
-			map[string]string{LogicalMetadataKey: "legion-go-p-wake"},
-			map[string]string{LogicalMetadataKey: "legion-go-q-wake"}},
 	}
 	var controlDiffers []string
 	for _, f := range families {

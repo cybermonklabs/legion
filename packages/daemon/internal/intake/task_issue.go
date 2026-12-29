@@ -58,20 +58,9 @@ type TaskIssueLifecycle struct {
 	Parked        bool
 	Resumed       bool
 	Reopened      bool
-	// OwnTodo is the daemon's own status move to todo. The event alone names no person: it resumes
-	// a stop only where the apply transaction's own-write attribution settles it as a write a person
-	// asked for (DispatchIssue.PersonAskedOwnStatus).
-	OwnTodo bool
-	// ParentParked is the managing parent's park of its child (R35), which is Parked too, but its
-	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
-	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
-	ParentParked bool
-	// Actor names who made the move (record.StopActorOf): the actor a stop keeps, and the session
-	// whose own stop a session's todo may clear.
-	Actor string
-	// SessionResume is a session's move of the issue to todo. It clears only the stop that session
-	// made on that issue itself (record.ResumeOwnStop), never a person's, the controller's or
-	// another's (R35).
+	OwnTodo       bool
+	ParentParked  bool
+	Actor         string
 	SessionResume bool
 }
 
@@ -467,7 +456,6 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	actor := dispatch.Actor(event.Actor)
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
-		// Dispatch lets only a person or the project's controller remove the label.
 		change.Actor = record.StopActorOf(actor.Kind, actor.ID, personOf(actor) == "")
 		return change, issue, nil
 	}
@@ -477,11 +465,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	controller := payload.StatusRole == "controller"
 	personOrController := personOf(actor) != "" || controller
 	change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
-	// Dispatch names the managing parent only on the park of the child's active work that it verified
-	// for that parent's proven session (DispatchIssue.ManagingParentPark), a move to backlog.
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
-	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
-	// (R36). The actor it keeps decides who may clear the stop.
 	change.Parked = taskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
@@ -1116,7 +1100,6 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 	if state.FirstSeq > first {
 		return true, nil
 	}
-	// A subject filter skips stored messages. Only missing stream sequences require a roster read.
 	if state.NumDeleted == 0 {
 		return false, nil
 	}
@@ -1157,43 +1140,21 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 }
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
-	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(*durableNames); ok {
-		c.mu.Lock()
-		lanes := slices.Clone(c.lanes)
-		c.mu.Unlock()
-		for _, lane := range lanes {
-			if !lane.dispatch {
-				continue
+	conn := c.js.Conn()
+	states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(states)
+	c.checkTaskDispatchPosition(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case state, open := <-states:
+			if !open || state == nats.CLOSED {
+				return
 			}
-			js, err := names.on(ctx, lane.consumer.CachedInfo().Name)
-			if err != nil {
-				c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
-				continue
-			}
-			connections[js.Conn()] = true
+			c.checkTaskDispatchPosition(ctx)
 		}
 	}
-	var watchers sync.WaitGroup
-	for conn := range connections {
-		states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-		watchers.Go(func() {
-			defer conn.RemoveStatusListener(states)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case state, open := <-states:
-					if !open || state == nats.CLOSED {
-						return
-					}
-					c.checkTaskDispatchPosition(ctx)
-				}
-			}
-		})
-	}
-	c.checkTaskDispatchPosition(ctx)
-	watchers.Wait()
 }
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {

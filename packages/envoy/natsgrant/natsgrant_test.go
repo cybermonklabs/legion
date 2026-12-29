@@ -84,7 +84,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 		"Dispatch(m)":            reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount)
 	require.NoError(t, err)
 	require.Contains(t, grants, "Host(m)")
 	for name, grant := range grants {
@@ -994,14 +994,11 @@ func TestNamesSystemSubject(t *testing.T) {
 
 var tableProjects = []string{"PRIV"}
 
-const (
-	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
-	tableGeneration    = "0123456789abcdefghijkl"
-)
+const tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
 
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount)
 	require.NoError(t, err)
 	return grants
 }
