@@ -701,13 +701,11 @@ the restored copy before B serves: that would skip the upgrade while B is live.
 Runs outside Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
-declared web build before running Playwright. They then run two current server
-executables with different web distributions on a copy of the prebuilt cluster
-(`:layout_postgres_template`), which took this run's migrations with build A's
-web build: each server finds every migration applied, and A finds its assets
-already stored when it publishes. Outside Bazel the web pair starts from a fresh
-database unless `DISPATCH_E2E_PG_TEMPLATE` names such an archive. The web
-comparison does not use the earlier-binary archive. Both the direct walk and the
+declared web build before running Playwright.
+They run two current server executables with different web distributions on a copy of `:two_builds_postgres_template`, a cluster seeded with `dispatch_e2e` and the `vector` extension.
+Both builds publish their assets at startup, as they do when the harness creates a fresh database outside Bazel.
+Outside Bazel, `DISPATCH_E2E_PG_TEMPLATE` can name the same archive.
+Both the direct walk and the
 open tab kept across a rollout check the search bar's answer with the stand-in
 model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
 chunks for the inherited priority tooltip or the Delivery list, the walk hovers

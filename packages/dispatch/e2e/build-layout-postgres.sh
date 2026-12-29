@@ -2,10 +2,20 @@
 set -euo pipefail
 export TZ=UTC
 
-pgbin=${1%/*}
-dispatch=$(realpath "$2")
-web_dist=$(realpath "$3")
-output=$4
+usage() {
+  echo 'usage: build-layout-postgres.sh layout POSTGRES OUTPUT DISPATCH WEB_DIST | two-builds POSTGRES OUTPUT' >&2
+  exit 2
+}
+
+case "${1:-}" in
+  layout) [[ $# == 5 ]] || usage ;;
+  two-builds) [[ $# == 3 ]] || usage ;;
+  *) usage ;;
+esac
+
+mode=$1
+pgbin=${2%/*}
+output=$3
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/layout-pg.XXXXXX")
 data="$scratch/pgdata"
 cleanup() {
@@ -26,10 +36,14 @@ fi
 psql=("$pgbin/psql" -X -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
-env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
-  DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
-  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
-  HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
-"${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
+if [[ $mode == layout ]]; then
+  dispatch=$(realpath "$4")
+  web_dist=$(realpath "$5")
+  env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
+    DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
+    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
+    HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
+  "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
+fi
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 tar -C "$data" --exclude=./postmaster.opts -cf "$output" .
