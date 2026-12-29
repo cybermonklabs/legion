@@ -14,6 +14,7 @@ import {
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
+import { underAsk, underMessage } from "./dispatch-api-under";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
@@ -452,7 +453,9 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
-  "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn.";
+const COMMENT_UNDER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -496,17 +499,30 @@ function commentProblem(value: unknown): string | undefined {
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly under?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
-    [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
+    [
+      input.turn === undefined ||
+        typeof input.reply_to_ask === "string" ||
+        (typeof input.under === "string" && underAsk(input.under)),
+      COMMENT_TURN_RULE,
+    ],
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
+    [
+      typeof input.under !== "string" ||
+        underMessage(input.under) === undefined ||
+        !Array.isArray(input.mentions) ||
+        input.mentions.length === 0,
+      COMMENT_UNDER_MESSAGE_RULE,
+    ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,

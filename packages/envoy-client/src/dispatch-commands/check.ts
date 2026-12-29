@@ -640,11 +640,13 @@ export async function resolveOwnerArguments(
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(
-      tool === "dispatch_comment" &&
-        typeof replyTo === "string" &&
-        normalizeUUID(replyTo) === undefined
-        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
-        : ownerRequiredProblem
+      (tool === "dispatch_ask" || tool === "dispatch_comment") && typeof args.under === "string"
+        ? `under ${JSON.stringify(args.under)} names no issue, so ${ownerRequiredProblem}`
+        : tool === "dispatch_comment" &&
+            typeof replyTo === "string" &&
+            normalizeUUID(replyTo) === undefined
+          ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
+          : ownerRequiredProblem
     );
     return { args, ref, owner: null, ownerMissing: true };
   }

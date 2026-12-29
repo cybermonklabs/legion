@@ -596,9 +596,14 @@ command writes on the issue the reference names, so it needs no `--issue`. The
 issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment or
 a message of the issue puts it under that item. A comment under an ask or a comment is the reply to
 it, and a comment under a message is sent as that message's reply, so you need not know which kind
-of item you answer. The result, and the `ask.opened` or `comment.created` event, name the item in
-`under`. A reference that names no item of the issue you can read is refused with
-`400 UNDER_INPUT`, and the words are the same whatever the cause.
+of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
+`in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`
+event name the item in `under`. A reply to a message takes no mentions, and its body links notify
+people alone, as any message's do. A reference that names no item of the issue you can read is
+refused with `400 UNDER_INPUT`, and the words are the same whatever the cause; a message reference
+goes to the message route, which refuses a deleted message, or one of another issue, in its own
+words. Against a Dispatch server older than `under`, the command reports that the item was written
+at the top of the issue instead.
 
 ## The HTTP API
 

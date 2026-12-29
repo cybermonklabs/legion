@@ -238,11 +238,13 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 type commentRecovery struct {
 	CommentID    string `json:"comment_id"`
 	JoinedThread string `json:"joined_thread,omitempty"`
+	Under        string `json:"under,omitempty"`
 }
 
 type replayedComment struct {
 	model.Comment
 	JoinedThread string `json:"joined_thread,omitempty"`
+	Under        string `json:"under,omitempty"`
 }
 
 func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
@@ -261,7 +263,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread})
+	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread, Under: point.Under})
 }
 
 func (s *server) normalizeCommentThreadTarget(
@@ -755,7 +757,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread})
+		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -139,9 +139,9 @@ func underTarget(address string, kinds []string) (kind, id, issue string, ok boo
 	target, targeted := refs.TargetOf(ref)
 	switch target.Kind {
 	case graphstore.KindIssue:
-		return target.Kind, target.ID, target.ID, targeted
+		return target.Kind, target.ID, target.ID, targeted && address == "dispatch://"+target.ID
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		return target.Kind, target.ID, ref.IssueKey, targeted && ref.Document == ""
+		return target.Kind, target.ID, ref.IssueKey, targeted && address == "dispatch://"+ref.IssueKey+"/"+target.Kind+"/"+target.ID
 	}
 	return "", "", "", false
 }

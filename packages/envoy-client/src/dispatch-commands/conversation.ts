@@ -8,7 +8,6 @@ import {
   type Message,
   type MessageDelivery,
   type MessageDeliveryMode,
-  underMessage,
   type WithWriteRecipients,
   writeUnder,
 } from "@legion/contracts";
@@ -40,6 +39,7 @@ import {
   refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
+import { refuseUnplacedComment } from "./older-server";
 import {
   itemReplyTo,
   messageArgumentId,
@@ -580,11 +580,6 @@ async function ownedComment(
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const mentions = optionalStringArray(args, "mentions");
   const under = optionalString(args, "under");
-  if (under !== undefined && underMessage(under) !== undefined && (mentions ?? []).length > 0) {
-    throw new ToolInputError(input.tool, [
-      `under ${under} names a message, and a reply to a message takes no mentions, so they would be dropped: answer it without them, and reach another party with a comment on the issue`,
-    ]);
-  }
   const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
@@ -611,6 +606,7 @@ async function ownedComment(
       return issueMessageResult(context, issue(), written.message, written.inReplyTo);
     }
     comment = written.comment;
+    refuseUnplacedComment(comment, under);
   } else {
     comment =
       resolved?.owner.kind === "project"
