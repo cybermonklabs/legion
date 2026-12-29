@@ -118,7 +118,7 @@ func (f *answersFixture) recipient(eventType, id, kind, addressee, reason string
 func (f *answersFixture) intent(postKind, id, target, addressee, reason, delivery, state string, createdAt time.Time, settledAt *time.Time) {
 	key := id + ":" + delivery
 	if postKind == "comment" {
-		key = model.CommentMentionIdempotencyKey(id, target, delivery)
+		key = model.CommentMentionIdempotencyKey(id, target, delivery, 1)
 	}
 	f.exec(`
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id,
