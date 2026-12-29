@@ -944,12 +944,25 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 }
 
 // forgetSettledHandbacks forgets the copies this lane handed back that a committed watch settled.
-// Every lane forgets all of them once a row is recorded while the broker holds nothing for any
-// reader.
+// On the copy lane, a copy still listed as handed back starts the next quiet tail, so the lane
+// forgets only the copies a measured row of the epoch it read names: a row of another span, a held
+// jump that came due or a proof elsewhere, leaves the copy to start the tail once the stream passes
+// it. The other lanes forget every one once a row is recorded while the broker holds nothing for
+// any reader, as before.
 func (c *CIIntake) forgetSettledHandbacks(finding ciGapFinding, consumer bus.CIConsumerState) {
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
+	if c.stream != cievidence.CopiesStream {
+		if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+			c.open.forgetLostHandbacks()
+		}
+		return
 	}
+	var spans [][2]uint64
+	for _, gap := range finding.gaps {
+		if gap.epoch == finding.position.epoch && gap.measured() && gap.firstSeq <= gap.lastSeq {
+			spans = append(spans, [2]uint64{gap.firstSeq, gap.lastSeq})
+		}
+	}
+	c.open.forgetHandbacksNamed(spans)
 }
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
@@ -1008,9 +1021,12 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		reading.quiet, reading.lostFrom, reading.lostFromPublished = c.open.quietButHandedBack()
 	}
 	// A replacement keeps the durable's name, so the batch is this consumer's delivery only if
-	// the read before its fetch named the same consumer.
-	if from == c.seen {
+	// the read before its fetch named the same consumer. A filter that changed between the two
+	// reads leaves the batch that consumer's, but judged as a narrowed one: its jumps prove
+	// nothing, and are held and recorded as such.
+	if from.of == c.seen.of {
 		reading.deliveries = ciDeliveriesOf(messages)
+		reading.filterCovers = reading.filterCovers && from.covers
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1
