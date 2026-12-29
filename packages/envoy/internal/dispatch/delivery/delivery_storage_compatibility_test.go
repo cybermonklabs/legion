@@ -68,18 +68,9 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	exec(`insert into merge_bot_outcome_claims(repo,claimed_at) values($1,$2)`, repo, t0)
 	exec(`insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal)
 		values($1,$2,$3,'00000000-0000-4000-8000-000000000010',1)`, repo, t0, t1)
-	exec(`insert into merge_bot_tree_claims(repo,claimed_at) values($1,$2)`, repo, t0)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	checkCopied := func() {
-		t.Helper()
-		var left int64
-		if err := pool.QueryRow(ctx, `select delivery_fill_deploys(500)`).Scan(&left); err != nil || left != 0 {
-			t.Fatalf("%d attributions are left to copy (%v), want none", left, err)
-		}
-	}
-	checkCopied()
 	checkDeploy := func(number int, id int64, sha string, at time.Time) {
 		t.Helper()
 		var equal bool
@@ -136,7 +127,6 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	exec(`insert into pull_request_deploys(repo,number,merge_sha,deploy_id,attributed_at) values($1,8,'earlier-insert',9801,$2)`, repo, t0)
 	exec(`insert into delivery_pull_requests(repo,number,title,url,author) values($1,8,'arrived later','https://github.com/acme/rolling/pull/8','author')`, repo)
 	checkDeploy(8, 9801, "earlier-insert", t0)
-	checkCopied()
 	var title string
 	if err := pool.QueryRow(ctx, `select title from delivery_pull_requests where repo=$1 and number=7`, repo).Scan(&title); err != nil || title != "kept title" {
 		t.Fatalf("unrelated title = %q, %v; want kept title", title, err)
@@ -148,7 +138,6 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 		{"judgement", "merge_bot_judgements", "judgement,null::timestamptz,null::timestamptz,null::uuid,null::bigint"},
 		{"outcome", "merge_bot_outcome_claims", "null::bigint,claimed_at,null::timestamptz,null::uuid,null::bigint"},
 		{"staging", "merge_bot_staging_claims", "null::bigint,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal::bigint"},
-		{"tree", "merge_bot_tree_claims", "null::bigint,claimed_at,null::timestamptz,null::uuid,null::bigint"},
 	} {
 		t.Run(marker.kind, func(t *testing.T) {
 			check := func(present bool, judgement any, claimed, cursor any, id any, ordinal any) {

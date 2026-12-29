@@ -155,7 +155,7 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	if r != nil && startsAgain(r.Context()) {
+	if r != nil && (startsAgain(r.Context()) || leftToTheSecondRun(r.Context(), err)) {
 		return
 	}
 	err = s.uploadRefusal(err)

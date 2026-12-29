@@ -70,8 +70,8 @@ var linksInOneProject = map[string]string{
 // linkedCountWorld holds a target for each arm of the counts that reads a table of its own.
 type linkedCountWorld struct {
 	storedCountWorld
-	issues, events int
-	cases          []linkedCountCase
+	issues int
+	cases  []linkedCountCase
 }
 
 func (w *linkedCountWorld) issue(project string, parent *string) string {
@@ -172,25 +172,6 @@ func (w *linkedCountWorld) documentBlockLink(project, toKind, toID string, named
 		values ($1::uuid, 'b1', $2, $3, $4, 'mentions', 1, $5, $6)`, artifact, node, toKind, toID, nodeKind, address)
 }
 
-// undeliveredMessage is the message that the system posts on an issue of OPEN once no session took one of its events for its
-// role. The event tells of a child in HUSH, so the message is hidden with either project.
-func (w *linkedCountWorld) undeliveredMessage() string {
-	w.t.Helper()
-	w.events++
-	issue, child, id := storedCountOpen+"-1", storedCountHidden+"-1", uuid.NewString()
-	var event int64
-	if err := w.database.Pool.QueryRow(w.t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
-		values ($1, $2, 'child.status', '{"kind":"user","id":"carol@example.com"}', jsonb_build_object('child_key', $3::text, 'from', 'todo', 'to', 'done'), true)
-		returning id`, issue, 9000+w.events, child).Scan(&event); err != nil {
-		w.t.Fatalf("tell %s of its child %s: %v", issue, child, err)
-	}
-	w.exec("note the undelivered event", `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		values ($1, 'controller', $2, 'child.status', 1, 'copy_gone', now())`, event, issue)
-	w.exec("post the undelivered message", `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		values ($1::uuid, $2, '{"kind":"system","id":"dispatch-outbox"}', 'Dispatch did not deliver 1 event', 'controller', array[$3::bigint])`, id, issue, event)
-	return id
-}
-
 // conversationMessage is a message of a session's conversation, which belongs to the project of its writer. It answers
 // the message answers, and its block where one is named, and then it takes the projects of that message too.
 func (w *linkedCountWorld) conversationMessage(project string, answers, block *string) string {
@@ -259,10 +240,6 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 		hidden := w.targetOf(targetKind, storedCountHidden)
 		w.reference(graphstore.KindComment, w.item(ItemComment, storedCountOpen), targetKind, hidden)
 
-		undelivered, undeliveredBlock := w.targetOf(targetKind, storedCountOpen), w.targetOf(targetKind, storedCountOpen)
-		w.reference(graphstore.KindMessage, w.undeliveredMessage(), targetKind, undelivered)
-		w.blockLink(ItemMessage, w.undeliveredMessage(), targetKind, undeliveredBlock)
-
 		reserved, comment := w.targetOf(targetKind, storedCountOpen), w.item(ItemComment, storedCountOpen)
 		w.reserve(graphstore.KindComment, comment)
 		w.reference(graphstore.KindComment, comment, targetKind, reserved)
@@ -271,8 +248,6 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 
 		w.cases = append(w.cases,
 			linkedCountCase{arm: "a reference into HUSH", targetKind: targetKind, target: hidden, hidden: 1, targetHidden: true},
-			linkedCountCase{arm: "the reference of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undelivered, hidden: 1},
-			linkedCountCase{arm: "the block of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undeliveredBlock, hidden: 1},
 			linkedCountCase{arm: "the reference of a reserved comment", targetKind: targetKind, target: reserved, reserved: 1},
 			linkedCountCase{arm: "the link of a reserved block", targetKind: targetKind, target: reservedBlock, reserved: 1})
 	}

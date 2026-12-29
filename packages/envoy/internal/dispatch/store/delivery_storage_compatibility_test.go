@@ -9,8 +9,6 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
@@ -182,20 +180,11 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 		if !reflect.DeepEqual(retained, want) {
 			t.Fatalf("retained prefixes = %v; want %v", retained, want)
 		}
-		var keys int
-		if err := database.Pool.QueryRow(ctx, `select cardinality(merge_bot_member_keys(members)) from merge_bot_stagings where repo=$1 and id=$2`, repo, stagingID).Scan(&keys); err != nil || keys != len(want) {
-			t.Fatalf("the batch has %d keys, %v; want one for each of its %d prefixes", keys, err, len(want))
-		}
 		var wrongMetadata int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes
 			where repo=$1 and staging=$2 and (prefix_length not between 1 and 3
 				or is_whole is distinct from (prefix_length=3))`, repo, stagingID).Scan(&wrongMetadata); err != nil || wrongMetadata != 0 {
 			t.Fatalf("incorrect prefix metadata = %d, %v; want none", wrongMetadata, err)
-		}
-		for _, prefix := range retained {
-			if found := stagingsBeginningWith(t, database.Pool, repo, prefix); !reflect.DeepEqual(found, []string{stagingID}) {
-				t.Fatalf("prefix %s finds %v; want %s", prefix, found, stagingID)
-			}
 		}
 	}
 	checkPrefixes()
@@ -217,137 +206,9 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unbuilt retained prefixes = %d, %v; want none", count, err)
 	}
-	const singlePrefix = `[[10, "inserted"]]`
-	if found := stagingsBeginningWith(t, database.Pool, repo, singlePrefix); len(found) != 0 {
-		t.Fatalf("the prefix of an unbuilt batch finds %v; want none", found)
-	}
 	exec(`update merge_bot_stagings set sha='new-build',commits='["new-build"]' where repo=$1 and id=$2`, repo, unbuiltID)
 	var retainedKey string
-	if err := database.Pool.QueryRow(ctx, `select prefix_key from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&retainedKey); err != nil || retainedKey != singlePrefix {
-		t.Fatalf("new build prefix = %q, %v; want %s", retainedKey, err, singlePrefix)
-	}
-	if found := stagingsBeginningWith(t, database.Pool, repo, singlePrefix); !reflect.DeepEqual(found, []string{unbuiltID}) {
-		t.Fatalf("the prefix of the new build finds %v; want %s", found, unbuiltID)
-	}
-}
-
-type stagingQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-// stagingsBeginningWith finds the batches that begin with the pull requests of prefix, a prefix_key of
-// merge_bot_staging_prefixes.
-func stagingsBeginningWith(t *testing.T, q stagingQuerier, repo, prefix string) []string {
-	t.Helper()
-	statement, err := StagingLookupForTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stagingsFound(t, q, statement, repo, prefix)
-}
-
-func stagingsFound(t *testing.T, q stagingQuerier, statement, repo, prefix string) []string {
-	t.Helper()
-	rows, err := q.Query(t.Context(), "select id::text from ("+statement+") found order by id", repo, membersOfPrefix(t, q, prefix))
-	if err != nil {
-		t.Fatal(err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return found
-}
-
-func membersOfPrefix(t *testing.T, q stagingQuerier, prefix string) string {
-	t.Helper()
-	var members string
-	if err := q.QueryRow(t.Context(), `select jsonb_agg(jsonb_build_object('number', pair->0, 'head', pair->1) order by ord)::text
-		from jsonb_array_elements($1::jsonb) with ordinality as pairs(pair, ord)`, prefix).Scan(&members); err != nil {
-		t.Fatal(err)
-	}
-	return members
-}
-
-func TestALookupTellsBatchesOfOneHashApart(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	const repo, first, second = "acme/widgets", "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
-	for _, statement := range []string{
-		`create or replace function public.merge_bot_member_keys(members jsonb) returns text[]
-			language sql immutable parallel safe as $$
-				select array_agg(case when (members->0->>'number')::int < 10 then 'one hash' else md5(members::text || ord) end order by ord)
-				from jsonb_array_elements(members) with ordinality as entries(member, ord) $$`,
-		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha,verdict,ended_at)
-			values('` + repo + `','` + first + `','` + first + `','base','[{"number":1,"head":"one"},{"number":2,"head":"two"}]','[]','built','not_ready',now()),
-			('` + repo + `','` + second + `','` + second + `','base','[{"number":1,"head":"one"},{"number":2,"head":"another two"}]','[]','built','not_ready',now())`,
-		// Postgres reads a table of a few batches whole, so the lookup needs more of them to use its index.
-		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha,verdict,ended_at)
-			select '` + repo + `', gen_random_uuid(), gen_random_uuid(), 'base',
-				(select jsonb_agg(jsonb_build_object('number', 10 * batch + n, 'head', md5(batch || '/' || n))) from generate_series(1, 1 + batch % 8) n),
-				'[]', 'built', 'not_ready', now()
-			from generate_series(1, 112) batch`,
-		`reindex index merge_bot_stagings_member_prefixes`,
-		`analyze merge_bot_stagings`,
-	} {
-		if _, err := tx.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	lookup, err := StagingLookupForTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	byHash, _, compares := strings.Cut(lookup, "and jsonb_path_query_array")
-	if !compares {
-		t.Fatalf("the lookup compares no members:\n%s", lookup)
-	}
-	const ofFirst, ofSecond, ofNone = `[[1, "one"], [2, "two"]]`, `[[1, "one"], [2, "another two"]]`, `[[3, "one"], [2, "two"]]`
-	if found := stagingsFound(t, tx, byHash, repo, ofFirst); !reflect.DeepEqual(found, []string{first, second}) {
-		t.Fatalf("by the hash alone the lookup finds %v; want both batches, or they do not share it", found)
-	}
-	for prefix, want := range map[string][]string{ofFirst: {first}, ofSecond: {second}, ofNone: {}} {
-		if found := stagingsFound(t, tx, lookup, repo, prefix); !reflect.DeepEqual(found, want) {
-			t.Errorf("prefix %s finds %v; want %v", prefix, found, want)
-		}
-	}
-	rows, err := tx.Query(t.Context(), "explain "+lookup, repo, membersOfPrefix(t, tx, ofFirst))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || !strings.Contains(strings.Join(plan, "\n"), "merge_bot_stagings_member_prefixes") {
-		t.Errorf("the lookup does not search its index, %v:\n%s", err, strings.Join(plan, "\n"))
-	}
-}
-
-func TestABatchsKeyDependsOnTheMembersUpToItAlone(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	var beginsAlike, swapped bool
-	var differing int
-	if err := database.Pool.QueryRow(t.Context(), `
-		with members as (
-			select n, jsonb_build_object('number', 20000 + n, 'head', md5(n::text)) as member from generate_series(1, 64) n
-		), begins as (
-			select n, (select jsonb_agg(member order by m.n) from members m where m.n <= last.n) as part from generate_series(1, 64) last(n)
-		), whole as (
-			select merge_bot_member_keys(part) as keys from begins where n = 64
-		)
-		select (select keys[1:8] from whole) = (select merge_bot_member_keys(part) from begins where n = 8),
-			(select count(*) from begins, whole where keys[n] is distinct from (merge_bot_member_keys(part))[n]),
-			(select keys[2] from whole) = (merge_bot_member_keys((select jsonb_agg(member order by n desc) from members where n <= 2)))[2]
-	`).Scan(&beginsAlike, &differing, &swapped); err != nil {
-		t.Fatal(err)
-	}
-	if !beginsAlike || differing != 0 || swapped {
-		t.Errorf("a batch of 8 has the first 8 keys of the 64 that begins with it: %t; %d of 64 keys depend on a later member; two members in the other order share a key: %t",
-			beginsAlike, differing, swapped)
+	if err := database.Pool.QueryRow(ctx, `select prefix_key from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&retainedKey); err != nil || retainedKey != `[[10, "inserted"]]` {
+		t.Fatalf("new build prefix = %q, %v; want one of its one member", retainedKey, err)
 	}
 }

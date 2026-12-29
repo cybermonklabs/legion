@@ -355,3 +355,19 @@ func TestTheShadowReportHoldsNoQueueReadOfAHiddenPullRequest(t *testing.T) {
 		t.Errorf("the member's run of the second read has the members %v, want 2", run.Members)
 	}
 }
+
+func TestAQueueBranchNamesItsPullRequestInEachFormThatGitHubGives(t *testing.T) {
+	t.Parallel()
+	for branch, want := range map[string]int{
+		"gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":             14413,
+		"refs/heads/gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":  14413,
+		"refs/heads/gh-readonly-queue/release/2/pr-7-2e5cc830ca047193073b0fc0d6cacd3f490c4c23": 7,
+		"refs/heads/main": 0,
+		"refs/heads/work/gh-readonly-queue/main/pr-7-a": 0,
+		"": 0,
+	} {
+		if got := mergeBotBranchNumber(branch); got != want {
+			t.Errorf("the branch %q names pull request %d, want %d", branch, got, want)
+		}
+	}
+}

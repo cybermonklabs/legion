@@ -22,7 +22,6 @@ func init() {
 	leaveToIssueListStage(RowSecurityClasses)
 	configureRepositoryItems(RowSecurityClasses)
 	configureRepositoryRows(RowSecurityClasses)
-	joinedGains = joinedSourceGains(RowSecurityClasses)
 	repositoryRowRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	configureRepositoryEvents(RowSecurityClasses)
 	repositoryEventRegistry = cloneRowSecurityClasses(RowSecurityClasses)
@@ -30,9 +29,6 @@ func init() {
 }
 
 func configureRepositoryItems(classes RowSecurityList) {
-	checks := classes["merge_bot_tree_checks"]
-	checks.Targets = from{headPullRequestsOf, treeCheckMembersOf, pullRequestOf("number")}
-	classes["merge_bot_tree_checks"] = checks
 	for name, table := range classes {
 		if !table.TargetOnly {
 			continue
@@ -50,7 +46,8 @@ func configureRepositoryItems(classes RowSecurityList) {
 		table := classes[name]
 		table.Source, table.TargetOnly, table.Unkeyed, table.EachTarget = true, true, true, true
 		table.Activated, table.LeavesUnfilled = true, true
-		table.Surface, table.Targets = "relationships", targets
+		table.Surface = "relationships"
+		table.giveTargets(name, targets)
 		classes[name] = table
 	}
 	for _, name := range append(slices.Clone(pullRequestClaimRoots), "pull_request_items") {

@@ -309,7 +309,8 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+		request := httptest.NewRequestWithContext(withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice")),
+			http.MethodPost, "/api/v1/messages", nil)
 		served.writeRefreshed(response, request, http.StatusCreated, stored, map[string]any{"id": "m1"})
 		var answer writeRecipientFields
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {

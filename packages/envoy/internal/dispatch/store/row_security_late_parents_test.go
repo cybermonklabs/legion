@@ -119,7 +119,7 @@ var judgedEdges = []judgedEdge{
 		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
-		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +
+		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk, a constraint, a requirement and a check " +
 			"get a new uuid with their node, a link to a person or a role follows the node that its own writer states, " +
 			"a session gives the same target without a node, a migration writes each supertag before its attributes, and nothing links to a page",
 	},

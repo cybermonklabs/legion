@@ -31,7 +31,7 @@ The log line lists the tables left out, and the leased job tries them again late
 The items of the stored pull requests are made before the first table that takes keys from them, and `events` comes after `deploys`, because the first keys of an item or a deploy would otherwise stamp every event that names it in one transaction.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
-The fills whose names end in `_source_rule` run before `graph_tuples`, and those that end in `_joined_retained`, `_undelivered_copies` and `_joined_sources` after all of these, and wait while any table is left out, because a source that is widened before a row has copied its restriction loses that restriction for good.
+The fills whose names end in `_source_rule` run before `graph_tuples`, and `write_suggestions_nodes` after all of these. It waits while any table is left out, because it takes keys from the nodes of the graph.
 The fill `events_source_rule` walks `events` once more, for the source rule of the events that copy a row about a GitHub repository, because an earlier release can have ended the walk that gives the events their other keys.
 Between those two walks the first keys of an item or a deploy pass over the events that name it.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.

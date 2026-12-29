@@ -862,7 +862,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 			sees = append(sees, privateTestProject)
 		}
 		ctx := withHeldViewer(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, changed, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusConflict, original)
+		got, changed, _, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusConflict, original)
 		if err != nil {
 			t.Fatal(err)
 		}

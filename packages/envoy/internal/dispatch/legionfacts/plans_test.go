@@ -427,6 +427,17 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	t.Logf("FILE-7 is the filed or the filer's issue of %d filings (%v); the generic plan reads %v", len(keys), keys, scans)
 }
 
+func seedPlanPullRequests(t *testing.T, pool *store.Pool, insert string) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `alter table delivery_pull_requests disable trigger user;`+insert+`;
+			alter table delivery_pull_requests enable trigger user`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the pull requests: %v", err)
+	}
+}
+
 func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -434,14 +445,15 @@ func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FC', 'FC', 'alice');
 		insert into issues (key, project_key, number, title, status, rank, created_by)
-		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}');
+		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}')
+	`); err != nil {
+		t.Fatalf("seed the merged issue: %v", err)
+	}
+	seedPlanPullRequests(t, pool, `
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
 		select 'acme/' || repo, n, 'A pull request', 'https://example.test/' || repo || '/' || n, 'alice', now(),
 		       case when repo = 'b' and n = 7 then 'FC-1' end
-		from unnest(array['a', 'b', 'c', 'd']) as repo, generate_series(1, 5000) as n;
-	`); err != nil {
-		t.Fatalf("seed the pull requests: %v", err)
-	}
+		from unnest(array['a', 'b', 'c', 'd']) as repo, generate_series(1, 5000) as n`)
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_pull_requests; analyze issues`); err != nil {
 		t.Fatalf("seed the pull requests: %v", err)
 	}
@@ -502,16 +514,15 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 	`, now); err != nil {
 		t.Fatalf("seed the facts: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
-		update issues set title = 'A merged issue', status = 'done' where key = 'FC-1';
+	if _, err := pool.Exec(ctx, `update issues set title = 'A merged issue', status = 'done' where key = 'FC-1'`); err != nil {
+		t.Fatalf("merge FC-1: %v", err)
+	}
+	seedPlanPullRequests(t, pool, `
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
 		select 'acme/' || lower(project_key), split_part(issue_key, '-', 2)::int, 'A pull request',
 		       'https://example.test/' || issue_key, 'alice', merged_at,
 		       case when issue_key = 'FC-1' then issue_key end
-		from issue_facts where merged_at is not null;
-	`); err != nil {
-		t.Fatalf("seed the pull requests: %v", err)
-	}
+		from issue_facts where merged_at is not null`)
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts; analyze delivery_pull_requests`); err != nil {
 		t.Fatalf("seed the pull requests: %v", err)
 	}

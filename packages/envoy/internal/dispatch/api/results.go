@@ -439,6 +439,11 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			if request.input.CarriedFrom != nil {
+				if err := s.fillCarriedPasses(ctx, request.check.checkBlockRef, *request.input.CarriedFrom); err != nil {
+					return recordedCheckResult{}, err
+				}
+			}
 			return s.recordResultUnderOwnerLocks(
 				ctx, request.issueKey, request.callerProject, request.check.checkBlockRef, resolution,
 				request.input, request.actor)
@@ -586,10 +591,21 @@ func (s *server) recordResultUnderOwnerLocks(
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
+		if input.CarriedFrom != nil && lacksResultKeys(err) {
+			err = refusedWithoutKeys(check, *input.CarriedFrom, input.Commit)
+		}
 		return recordedCheckResult{}, err
 	}
 	if input.CarriedFrom != nil {
-		if err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection); err != nil {
+		if err := refuseHideableWithoutKeys(ctx, tx, check, *input.CarriedFrom, input.Commit); err != nil {
+			return recordedCheckResult{}, err
+		}
+		err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection)
+		if unread := (*goingUnfilledSources)(nil); errors.As(err, &unread) {
+			// Something can be hidden since prepareResultCarry judged the words. The next attempt judges them again.
+			return recordedCheckResult{}, errStaleResolution
+		}
+		if err != nil {
 			return recordedCheckResult{}, err
 		}
 	}

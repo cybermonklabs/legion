@@ -200,10 +200,13 @@ func testStoredRepositoryRows(
 	}
 	copies := newStoredRowCopies(t, seeded)
 	relations := repositoryRowRelations(t)
-	places := slices.Concat(relations, storedrowstest.EventPlaces())
+	besides := slices.DeleteFunc(storedrowstest.Relations(), func(name string) bool { return RowSecurityClasses[name].Class != RowSecurityBeside })
+	places := slices.Concat(relations, besides, storedrowstest.EventPlaces())
 
 	copies.run(t, "each relation holds a row of each of its kinds", func(t *testing.T, database *Store) {
-		held := slices.DeleteFunc(storedrowstest.Relations(), func(name string) bool { return slices.Contains(storedrowstest.BatchRelations, name) })
+		held := slices.DeleteFunc(storedrowstest.Relations(), func(name string) bool {
+			return slices.Contains(storedrowstest.BatchRelations, name) || slices.Contains(besides, name)
+		})
 		if !slices.Equal(held, relations) {
 			t.Fatalf("the world holds rows of %v, and these relations take the source rule: %v", held, relations)
 		}

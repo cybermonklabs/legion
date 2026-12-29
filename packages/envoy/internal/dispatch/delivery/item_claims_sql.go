@@ -55,10 +55,14 @@ alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
+-- A pull request may name a key or cite an address that is too long for an index entry, so the searches compare hashes.
+create function public.item_search_hashes(p_entries text[]) returns bigint[]
+language sql immutable strict parallel safe as $$ select array(select hashtextextended(entry, 0) from unnest(p_entries) entry) $$;
+revoke all on function public.item_search_hashes(text[]) from public, dispatch_app, dispatch_row_limited;
 -- The insert of an issue or a link waits for these searches, so no pending list may grow before them.
-create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (unfound_issue_keys)
+create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (public.item_search_hashes(unfound_issue_keys))
     with (fastupdate = off) where unfound_issue_keys <> '{}';
-create index pull_request_items_cited_addresses on public.pull_request_items using gin (cited_addresses)
+create index pull_request_items_cited_addresses on public.pull_request_items using gin (public.item_search_hashes(cited_addresses))
     with (fastupdate = off) where cited_addresses <> '{}';
 
 create table public.pull_request_item_heads (
@@ -146,6 +150,31 @@ begin
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
+-- A transaction that settles several pull requests takes these locks for all of them first. One by one, it would take a link
+-- of the first before an issue of the second, and a new issue with a link takes its own two the other way round.
+create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[]) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_unstored text[];
+    v_uncited text[];
+begin
+    with claimed as materialized (
+        select item.repo, item.number, c.unfound_issue_keys, c.cited_addresses
+        from (select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number::integer as number
+            from unnest(p_repos, p_numbers) given(repo, number)) item
+        cross join lateral public.pull_request_item_claims(item.repo, item.number) c
+    )
+    select array(select key from claimed cross join lateral unnest(claimed.unfound_issue_keys) key
+            where not exists (select from public.pull_request_items i
+                where i.repo = claimed.repo and i.number = claimed.number and key = any(i.unfound_issue_keys))),
+        array(select url from claimed cross join lateral unnest(claimed.cited_addresses) url
+            where not exists (select from public.pull_request_items i
+                where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
+    into v_unstored, v_uncited;
+    ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
+    ` + store.SharedValueLocksSQL("issue_external_links", "v_uncited") + `
+end $$;
+
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -208,6 +237,7 @@ revoke all on function
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
+    public.lock_unfound_item_sources(text[], bigint[]),
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),
@@ -245,6 +275,7 @@ drop function if exists public.pull_request_items_admission(text[], integer[]);
 drop function if exists public.pull_request_item_current_claims(text, integer);
 drop function if exists public.pull_request_repository_named_unseen(text, text[]);
 drop function if exists public.refresh_pull_request_item_claims(text, integer);
+drop function if exists public.lock_unfound_item_sources(text[], bigint[]);
 drop function if exists public.settled_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);
@@ -252,6 +283,7 @@ drop function if exists public.pull_request_item_pick(text, text[], text[], text
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
+drop function if exists public.item_search_hashes(text[]);
 `
 }
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -10,7 +11,8 @@ type tableIndex struct{ table, name, on, why string }
 // smallTableIndexFiles names, for each relation that holds less than 16 MB in production, the one migration that builds
 // its indexes. A plain build holds up the writers of one relation for a moment, while a concurrent one waits for every
 // older transaction of the database. issue_external_links is small too, but its builds run a regular expression over
-// every row, which takes seconds, so they are concurrent (RepositoryLinkIndexMigrations).
+// every row, which takes seconds, so they are concurrent (RepositoryLinkIndexMigrations). An index whose own name is here is
+// built by that file instead, since the file of its relation has run on servers that lack the index.
 var smallTableIndexFiles = map[string]string{
 	"branch_commits":            "20261227134601_branch_commits_sha",
 	"commit_holds":              "20261227134602_commit_holds_commits",
@@ -23,6 +25,9 @@ var smallTableIndexFiles = map[string]string{
 	"merge_bot_staging_pushes":  "20261227134614_merge_bot_staging_pushes_run",
 	"merge_bot_stagings":        "20261225193812_merge_bot_stagings_indexes",
 	"merge_window_merge_groups": "20261227134618_merge_window_merge_groups_pull_request",
+
+	"merge_window_merge_groups_base": "20261227143651_merge_window_merge_groups_indexes",
+	"merge_window_merge_groups_open": "20261227143651_merge_window_merge_groups_indexes",
 }
 
 func smallTableIndexes() []tableIndex {
@@ -38,8 +43,8 @@ func smallTableIndexes() []tableIndex {
 				"-- keeps out of a request's search.",
 		},
 		{
-			"merge_bot_stagings", "merge_bot_stagings_member_prefixes",
-			"using gin (public.merge_bot_member_keys(members))\n    where sha is not null", "A built batch is found by its first members.",
+			"merge_window_merge_groups", "merge_window_merge_groups_open", "(repo, head_sha)\n    where destroyed_at is null",
+			"The merge window reads the groups of a repository that still wait, and the ended ones stay in the table.",
 		},
 	}
 	for _, index := range repositoryRowIndexes {
@@ -66,7 +71,7 @@ func SmallTableIndexMigrations() []RowSecurityMigration {
 	files := map[string]*RowSecurityMigration{}
 	reasons := map[string]string{}
 	for _, index := range smallTableIndexes() {
-		name := smallTableIndexFiles[index.table]
+		name := cmp.Or(smallTableIndexFiles[index.name], smallTableIndexFiles[index.table])
 		file := files[name]
 		if file == nil {
 			file = &RowSecurityMigration{Name: name, Up: smallTableIndexHeader, Down: "set local lock_timeout = '500ms';\n"}

@@ -40,7 +40,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
-  A mark that an earlier build wrote keeps its agent's id, and such a record keeps it until the comment, its state or a reply to it is written again.
+  A mark that an earlier build wrote keeps its agent's id.
+  Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
+  An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
@@ -191,6 +193,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Stored quotes, events, deliveries, plan landings and keyed answers retain the source protection copied with their words.
   So does the message that asks an author what a reader must know before Dispatch rewrites their question: it repeats the question, and its text alone names it (`rewrittenAsk` in `internal/dispatch/store/row_security_classes.go`).
   A carried check result takes the protection of every earlier pass of the same check at the commit it was carried from, by an edge of `check_results` to itself (`carriedPass` in `internal/dispatch/store/row_security_classes.go`).
+  A pass that an earlier build wrote gets its keys first (`fillCarriedPasses`). Where that fails, the carry is stored without keys as long as nothing can be hidden from anybody, and the key fill gives it those of its pass; after that it is refused, because every full member reads a row without keys.
+  A carry through a pull request whose words Dispatch has not read keeps `*` for good: a result has no link to its pull request, so no later fill could find the projects that the words name.
   A trigger that derives rows from a saved row runs as its owner, so what it writes follows from that row and not from what its writer sees (the store's README, "A trigger function that touches a table with row security runs as its owner").
 
 - A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
@@ -375,7 +379,12 @@ The three share one module, which pins their dependency versions, and one image;
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`), and the creation of an issue claims the pull requests that hold its key there.
   Only a creation has to look, because no statement changes an issue's key, project or number.
   It also keeps each address that its words cite (`cited_addresses`), by which a new or removed link finds it.
+  Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
   The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.
+  The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`).
+  A save waits for it for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
   The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.
   Retained claims add protection but never choose attribution.
@@ -433,6 +442,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Whether a check's pass stands is judged on deploys, CI and pull requests that its reader may not read, because a member could otherwise not close an issue of their own.
   The owner reads those facts only in a repository that is open to the reader: for a full member one that is not closed to them, for a limited member one that a project they see holds.
   No field of a row that the reader may not read leaves the judgement, and any other repository counts only the rows that they may read.
+  Any App can write into a CI run, so the output of a run is left out of a CI result for a reader where it names a pull request that they may not know or an issue that is hidden from them (`withholdCIOutput`).
+  A title without a number passes.
 
 - Recording a result, posting a deploy and setting an architecture or spec source ask GitHub about a commit, a linked pull request or a branch that the caller chose, so the caller is judged before each question (`askGitHub`, `internal/dispatch/api/github_item_question.go`).
   The rule of the stored rows decides which repositories are closed: by the proxy's rule the caller's own link would open one.

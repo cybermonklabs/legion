@@ -23,14 +23,26 @@ const (
 	plainTarget    = "array[target_project]"
 )
 
-// plainControls are the forms with a fault in their short way, by what each lacks.
+// plainControls are the forms with a fault, by what each lacks.
 var plainControls = map[string]string{
 	"unguarded": "the question on second projects",
 	"own_alone": "the project of the item that a row names",
+	"swapped":   "the right search for an address and for an id",
+}
+
+// twoSearches is a statement that a stamp has once for an artifact's address and once for its id (eachSearch).
+var twoSearches = regexp.MustCompile(`(?s)  if strpos\(t\.(\w+), '/'\) > 0 then\n(.*?)  else\n.*?  end if;\n`)
+
+// withOneSearch is stamp with one condition for an artifact's address and its id.
+func withOneSearch(stamp string) string {
+	return twoSearches.ReplaceAllStringFunc(stamp, func(found string) string {
+		parts := twoSearches.FindStringSubmatch(found)
+		return strings.ReplaceAll(parts[2], "(p.ref_key = t."+parts[1]+")", "((p.ref_key = t."+parts[1]+" or p.id::text = t."+parts[1]+"))")
+	})
 }
 
 // plainStampForms are the function of a stamp with its full way alone, as it is, with a mark on each row that takes the
-// full way, and with the faults of plainControls.
+// full way, with one search for an artifact's address and its id, and with the faults of plainControls.
 func plainStampForms(t *testing.T, name string) map[string]string {
 	t.Helper()
 	stamp, err := RowSecurityClasses.stampSQL(name)
@@ -51,21 +63,40 @@ func plainStampForms(t *testing.T, name string) map[string]string {
 	if oneProject == short {
 		t.Fatalf("the short way of the stamp of %s gives no target", name)
 	}
+	if !twoSearches.MatchString(short) || !twoSearches.MatchString(stamp[end:]) {
+		t.Fatalf("a way of the stamp of %s does not search for an artifact's address and its id apart", name)
+	}
 	return map[string]string{
-		"full":      stamp[:start] + stamp[end:],
-		"as_built":  stamp,
-		"marked":    stamp[:end] + "new.owner := '" + plainStampMark + "';\nreturn new;\n" + stamp[end:],
-		"unguarded": stamp[:start] + unasked + stamp[end:],
-		"own_alone": stamp[:start] + oneProject + stamp[end:],
+		"full":       stamp[:start] + stamp[end:],
+		"as_built":   stamp,
+		"marked":     stamp[:end] + "new.owner := '" + plainStampMark + "';\nreturn new;\n" + stamp[end:],
+		"one_search": withOneSearch(stamp),
+		"unguarded":  stamp[:start] + unasked + stamp[end:],
+		"own_alone":  stamp[:start] + oneProject + stamp[end:],
+		"swapped":    strings.ReplaceAll(stamp, ", '/') > 0 then", ", '/') = 0 then"),
 	}
 }
 
 // plainEnd is one row that a link can name, and the project that the item, its node and its workflow node give a stamp
 // that reads them. It is empty for a row that the short way may not use. beside is the node for a stamp that reads the item
-// too, and the item's project where that stamp needs no node.
+// too, and the item's project where that stamp needs no node. nothing marks a name that no artifact has.
 type plainEnd struct {
 	name, kind, id               string
 	item, node, beside, workflow string
+	nothing                      bool
+}
+
+// linked is whether the comparison writes a link between two ends. The names that no artifact has all read alike, so each
+// meets only the ends whose item and node hold one project.
+func (e plainEnd) linked(to plainEnd) bool {
+	plain := func(end plainEnd) bool { return end.item != "" && end.item == end.node }
+	switch {
+	case e.nothing:
+		return plain(to) || to.kind == ""
+	case to.nothing:
+		return plain(e)
+	}
+	return true
 }
 
 // plainKeys are the stored keys of an item and of its node. A nil one is not filled.
@@ -189,6 +220,19 @@ func seedPlainEnds(t *testing.T, database *Store) []plainEnd {
 	artifact(bareDocument, id(9), "keyless", plainKeys{}, plainKeys{withoutNode: true})
 	ends = append(ends, plainEnd{name: "3. a document that does not exist", kind: "artifact", id: id(10)})
 	ends = append(ends, plainEnd{name: "3. an issue that does not exist", kind: "issue", id: "NONE-1"})
+	artifact("a renamed document", id(24), "renamed", plain("PLAIN"), plain("PLAIN"))
+	node("artifact", "OTHER-1/before", plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, state: "gone"})
+	for name, named := range map[string]string{
+		"3. a former address":                  "OTHER-1/before",
+		"3. a former address without its node": "OTHER-1/earlier",
+		"3. an empty name":                     "",
+		"3. a slash that is no address":        "/",
+		"3. an address with more behind it":    "OTHER-1/other/more",
+		"3. an id with a slash behind it":      id(1) + "/plain",
+		"3. a slug alone":                      "plain",
+	} {
+		ends = append(ends, plainEnd{name: name, kind: "artifact", id: named, nothing: true})
+	}
 	// Neither has a row behind its node that could give it a key.
 	own := plainKeys{owner: "person:writer", parties: []string{"person:writer"}, seconds: none, ownerRequired: false}
 	node("person", "writer", own)
@@ -331,6 +375,48 @@ func TestTheShortWayOfAStampGivesTheKeysOfItsFullWay(t *testing.T) {
 	}
 }
 
+// TestEveryAddressOfAnArtifactHasASlash holds the ground of eachSearch: a stamp takes a name without a slash for an id, so
+// it would never find an artifact whose address has none.
+func TestEveryAddressOfAnArtifactHasASlash(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "PLAIN"})
+	plant(t, database, "issues", map[string]any{"key": "PLAIN-1", "project_key": "PLAIN", "number": 1})
+	plant(t, database, "agent_sessions", map[string]any{"id": "plain-session", "project_key": "PLAIN", "target_project_keys": []string{}})
+	for _, form := range []struct {
+		name, prepare string
+		want          int
+	}{
+		{"as built", "select", 0},
+		{"control: no trigger", "alter table artifacts disable trigger artifacts_ref_key", 3},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			tx, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			if _, err := tx.Exec(ctx, form.prepare); err != nil {
+				t.Fatal(err)
+			}
+			for _, write := range []string{
+				`insert into artifacts (issue_key, project_key, session_id, slug, ref_key, name, kind, created_by)
+					select issue_key, project_key, session_id, slug, 'stored-' || slug, 'a file', 'file', ` + plainWho + `
+					from (values ('PLAIN-1', 'PLAIN', null, 'issue'), (null, 'PLAIN', null, 'project'), (null, null, 'plain-session', 'session')) owned(issue_key, project_key, session_id, slug)`,
+				`update artifacts set ref_key = 'changed-' || slug`,
+			} {
+				if _, err := tx.Exec(ctx, write); err != nil {
+					t.Fatal(err)
+				}
+				var stored, bare int
+				if err := tx.QueryRow(ctx, `select count(*), count(*) filter (where strpos(ref_key, '/') = 0 or ref_key is null) from artifacts`).Scan(&stored, &bare); err != nil {
+					t.Fatal(err)
+				}
+				if stored != 3 || bare != form.want {
+					t.Errorf("after %.6s: %d of %d addresses have no slash, want %d of 3", write, bare, stored, form.want)
+				}
+			}
+		})
+	}
+}
+
 // plainLink is one row between two ends.
 type plainLink struct{ from, to plainEnd }
 
@@ -408,6 +494,9 @@ func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd
 			if built := held["as_built"][row]; full != built {
 				t.Errorf("%s: the stamp gives %s, and its full way alone %s", what, built, full)
 			}
+			if one := held["one_search"][row]; full != one {
+				t.Errorf("%s: one search for an address and an id gives %s, and two give %s", what, one, full)
+			}
 			tookShort := !strings.Contains(held["marked"][row], plainStampMark)
 			if want := wantShort(link); tookShort != want {
 				t.Errorf("%s: takes the short way: %t, want %t", what, tookShort, want)
@@ -435,7 +524,9 @@ func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd
 			continue
 		}
 		for _, to := range targets {
-			links = append(links, plainLink{from, to})
+			if from.linked(to) {
+				links = append(links, plainLink{from, to})
+			}
 		}
 	}
 	write(table.insert, links...)

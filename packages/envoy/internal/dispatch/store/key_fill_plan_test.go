@@ -57,9 +57,6 @@ func TestNoKeyFillPlansToReadATableWhole(t *testing.T) {
 	}
 	statements := map[string]string{}
 	for _, fill := range rowSecurityKeyFills() {
-		if fill.run != nil {
-			continue
-		}
 		over, statement := fill.over, fill.statement
 		if over == "" {
 			over = fill.table

@@ -84,9 +84,6 @@ func (l RowSecurityList) copiedSourcesReadyFrom(name string, read *stampSourceCa
 	if name == "going_request_sources" || name == "going_events" || name == "going_request_posts" {
 		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name, read) + ")"
 	}
-	if known := liveRowSecuritySourcesKnown(name, l[name], "t"); known != "" {
-		ready = known + " and (" + ready + ")"
-	}
 	return ready
 }
 

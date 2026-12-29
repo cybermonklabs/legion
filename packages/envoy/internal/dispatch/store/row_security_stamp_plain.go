@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -21,9 +20,6 @@ type plainStampSource struct {
 	// its second projects under a wider one.
 	gives string
 }
-
-// artifactByID is a join that takes an artifact by its id as well as by its address, with the column that holds either.
-var artifactByID = regexp.MustCompile(`^\(\(p\.ref_key = t\.(\w+) or p\.id::text = t\.\w+\)\)$`)
 
 // anyOf is whether one of conditions holds, and is true where one of them always does.
 func anyOf(conditions []string) string {
@@ -101,12 +97,12 @@ func (c *stampSourceCache) plainStampSQL() (string, error) {
 		sources[at].locked = sources[at].locked || l.sourceLock(source.stampSource, false).held()
 	}
 	for _, artifact := range sources {
-		column := artifactByID.FindStringSubmatch(artifact.join)
-		if artifact.table != "artifacts" || column == nil {
+		column := artifactNamedBy(artifact.join)
+		if column == "" {
 			continue
 		}
 		for index := range sources {
-			if sources[index].table == "graph_nodes" && slices.Contains(conjuncts(sources[index].join), "(p.id = t."+column[1]+")") {
+			if sources[index].table == "graph_nodes" && slices.Contains(conjuncts(sources[index].join), "(p.id = t."+column+")") {
 				sources[index].absent = anyOf(artifact.whens)
 			}
 		}
@@ -242,10 +238,14 @@ func (l RowSecurityList) plainSourceSQL(name string, source plainStampSource) (s
 		for index, column := range order {
 			order[index] = "p." + column
 		}
-		fmt.Fprintf(&sql, "  perform 1 from public.%s p where %s order by %s for key share;\n", source.table, source.join, strings.Join(order, ", "))
+		sql.WriteString(l.eachSearch(name, source.join, func(join string) string {
+			return fmt.Sprintf("  perform 1 from public.%s p where %s order by %s for key share;\n", source.table, join, strings.Join(order, ", "))
+		}))
 	}
-	fmt.Fprintf(&sql, "  select p.%s, %s into source_project, source_plain from public.%s p where %s;\n",
-		above.KeyColumn(), strings.Join(plain, " and "), source.table, source.join)
+	sql.WriteString(l.eachSearch(name, source.join, func(join string) string {
+		return fmt.Sprintf("  select p.%s, %s into source_project, source_plain from public.%s p where %s;\n",
+			above.KeyColumn(), strings.Join(plain, " and "), source.table, join)
+	}))
 	if source.locked {
 		sql.WriteString(l.withoutKeysSQL(name))
 	}

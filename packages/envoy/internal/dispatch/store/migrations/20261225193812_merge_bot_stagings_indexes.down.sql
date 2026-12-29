@@ -15,6 +15,5 @@ create index merge_bot_stagings_cooldown on public.merge_bot_stagings
 create index merge_bot_stagings_unit_cooldown on public.merge_bot_stagings
     (repo, (jsonb_path_query_array(members, '$[*].number')), (jsonb_path_query_array(members, '$[*].head')), ended_at desc, id desc)
     include (verdict, cooldown_count) where ended_at is not null and unit_count = 1;
-drop index public.merge_bot_stagings_member_prefixes;
 drop index public.merge_bot_stagings_pull_requests;
 drop index public.merge_bot_stagings_sha;

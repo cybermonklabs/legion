@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -286,6 +292,105 @@ func TestReconcileDoesNotCompleteObservedInputsAtAnOvertakenHead(t *testing.T) {
 	}
 	if head != firstSourceHead(number+1) || !unread || !absentInputs {
 		t.Errorf("overtaken read left head=%s unread=%t absentInputs=%t, want newer head and no completion", head, unread, absentInputs)
+	}
+}
+
+// TestAPassThatLostItsLeaseStoresNoWordsThatItRead lets another process take the lease over between a read of GitHub and the write
+// of what it answered. The other process leaves the head unread, as a new link does, and only the next read may end that.
+func TestAPassThatLostItsLeaseStoresNoWordsThatItRead(t *testing.T) {
+	t.Parallel()
+	const number = 787
+	for _, tc := range []struct {
+		name   string
+		fenced bool
+	}{
+		{"with the fence of its lease", true},
+		{"control: without a fence", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+			rig.link(t, rig.own, firstSourceURL(number))
+			if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+				Repo: gadgetsRepo, Number: number, HeadSHA: firstSourceHead(number), HeadRef: "work", BaseRef: "main",
+				Title: "Work", URL: firstSourceURL(number), State: "open", EventAt: &firstSourceMerged,
+				IssueKey: &rig.own, AttributionSource: "external_link", AttributionComplete: true, CheckedAt: &firstSourceMerged,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := rig.ctx
+			if tc.fenced {
+				fence, err := duty.AdvanceGeneration(ctx, rig.pool, deliveryReconcileLease)
+				if err != nil {
+					t.Fatalf("take the generation of the lease: %v", err)
+				}
+				fenced, end := duty.WithFence(ctx, fence)
+				defer end()
+				ctx = fenced
+			}
+			fake := newFakeGitHub(t)
+			serveFirstSourcePullWith(t, fake, number, &pull, func(http.ResponseWriter) bool {
+				if _, err := duty.AdvanceGeneration(rig.ctx, rig.pool, deliveryReconcileLease); err != nil {
+					t.Errorf("take the lease over: %v", err)
+				}
+				if _, err := rig.pool.Exec(rig.ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = $2`, gadgetsRepo, number); err != nil {
+					t.Errorf("leave the head unread: %v", err)
+				}
+				return false
+			})
+			r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+			err := r.readObservedItemClaims(ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
+			if tc.fenced && !errors.Is(err, duty.ErrFenced) || !tc.fenced && err != nil {
+				t.Fatalf("the late write answered %v, want it refused by the fence: %t", err, tc.fenced)
+			}
+			var unread, absentInputs bool
+			if err := rig.pool.QueryRow(rig.ctx, `
+				select h.checked_at is null, i.own_inputs is null
+				from pull_request_heads h join pull_request_items i on i.repo = lower(h.repo) and i.number = h.number
+				where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
+				t.Fatal(err)
+			}
+			if unread != tc.fenced || absentInputs != tc.fenced {
+				t.Errorf("after the late write the head is unread: %t, and its words are not stored: %t; want both %t", unread, absentInputs, tc.fenced)
+			}
+		})
+	}
+}
+
+// TestARefusedReadLeavesTheKeyOfItsRequestUnmarked refreshes a head within a keyed request, whose key is marked by the step that
+// each of its transactions takes at its commit. What GitHub refuses is stored before the request's own write, so a key marked by
+// it would answer a repeat for a write that nobody made.
+func TestARefusedReadLeavesTheKeyOfItsRequestUnmarked(t *testing.T) {
+	t.Parallel()
+	const number = 788
+	rig := newItemProtectionRig(t)
+	rig.link(t, rig.own, firstSourceURL(number))
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/pulls/788", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	marks := 0
+	keyed := store.WithBeforeCommit(rig.ctx, func(context.Context, pgx.Tx) error {
+		marks++
+		return nil
+	})
+	if err := NewAttributor().RefreshPullRequestHead(keyed, rig.pool, fake.newTestClient(), nil, nil, gadgetsRepo, number, time.Now()); err != nil {
+		t.Fatalf("refresh the head that GitHub refuses: %v", err)
+	}
+	var refused bool
+	if err := rig.pool.QueryRow(rig.ctx, `select item_claims_gone_since is not null from pull_request_items where repo = $1 and number = $2`,
+		gadgetsRepo, number).Scan(&refused); err != nil {
+		t.Fatal(err)
+	}
+	if !refused || marks != 0 {
+		t.Errorf("the refusal is stored: %t, and marked the key %d times; want it stored and the key unmarked", refused, marks)
+	}
+	if err := pgx.BeginFunc(keyed, rig.pool, func(tx pgx.Tx) error {
+		return refuseItemWords(keyed, tx, gadgetsRepo, number, time.Now())
+	}); err != nil || marks != 1 {
+		t.Errorf("control: the same write in a transaction of the request marked the key %d times, %v; want once", marks, err)
 	}
 }
 

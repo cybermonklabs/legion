@@ -1096,7 +1096,12 @@ func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 
 	var asked atomic.Int64
 	_, key := githubtest.Key(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('sami@d.example', 'full')`); err != nil {
+		t.Fatalf("seed the signed-in person: %v", err)
+	}
 	handler, _ = newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Store = database
 		options.AgentTokens = sharedAgentTokens(t, "agent-token")
 		options.App = &auth.AppConfig{ClientID: "Iv1.people", PEM: key}
 		options.GitHubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {

@@ -2040,16 +2040,15 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is an issue message written by a Dispatch system actor under an id chosen by its
-// writer. Reusing ID writes no second message. UndeliveredRole and UndeliveredEventIDs identify
-// every stored note whose source protection the message copies, including events counted but not
-// linked in Body. Both source fields are empty for a message that copies no undelivered notes.
+// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
+// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
+// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
+// its markdown. Dispatch's outbox posts the message that names the events a role did not take
+// with it.
 type SystemMessage struct {
-	ID                  string
-	IssueKey            string
-	Body                string
-	UndeliveredRole     string
-	UndeliveredEventIDs []int64
+	ID       string
+	IssueKey string
+	Body     string
 }
 
 // The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).

@@ -38,6 +38,12 @@ Use a server that offers it, or run the check and record a fresh result.
 
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
   Results from tests that declare the check also do not carry to another commit.
+  While a project is private or a person restricted, a pass also does not carry through a pull request that GitHub does not let Dispatch read.
+  The same holds for a pass that was itself carried before Dispatch had read its pull request.
+  In each case, run the check at the new commit and record a new result.
+
+- `CHECK_CONTENDED`: While a project is private or a person restricted, Dispatch must first read the whole pull request from GitHub.
+  Nothing was recorded. Send the same carry again after the time in `Retry-After`.
 
 - `RESULT_INPUT`: Dispatch refuses a malformed carry, for example one with the same source and destination commit.
 

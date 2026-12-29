@@ -599,7 +599,7 @@ func (s *server) replayGoingRunState(w http.ResponseWriter, r *http.Request, hel
 		_ = json.Unmarshal(held.response, &previous)
 		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
 			s.writeGoingRun(w, r, id, caller)
-		}, s.visibleReplayRecipients(r.Context(), previous.Recipients))(w, r)
+		}, previous.Recipients)(w, r)
 	}
 	return true
 }
@@ -633,43 +633,6 @@ func (s *server) legacyKeyedContent(held heldRequestKey) bool {
 func answersOwnMarks(r *http.Request, held heldRequestKey) bool {
 	route, mounted := mountedRoute(r.Context())
 	return mounted && route.Resource == "marks" && !ownAgentMarkRoute(r) && held.method == r.Method && held.path == r.URL.Path
-}
-
-func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
-	if stored == nil || len(stored.EventIDs) == 0 {
-		return stored
-	}
-	if viewer, err := s.requestViewer(ctx); err == nil && access.SeesEveryRow(viewer) {
-		return stored
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)
-	if err != nil {
-		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	}
-	projected := *stored
-	projected.EventIDs = ids
-	projected.Known = stored.Known && len(ids) == len(stored.EventIDs)
-	return &projected
-}
-
-func (s *server) refreshKeyedRecipients(ctx context.Context, body []byte) []byte {
-	start, end, found := topLevelMember(body, "write_recipients")
-	if !found {
-		return body
-	}
-	var stored *model.WriteRecipients
-	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
-		return body
-	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, s.visibleReplayRecipients(ctx, stored)))
-	if err != nil {
-		return body
-	}
-	return append(append(append([]byte(nil), body[:start]...), fresh...), body[end:]...)
 }
 
 func (s *server) keyedAnswerReadable(r *http.Request, held heldRequestKey) (bool, error) {

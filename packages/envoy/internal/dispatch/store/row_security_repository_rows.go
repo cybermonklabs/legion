@@ -23,7 +23,7 @@ func numbersAt(list string, paths ...string) string {
 }
 
 func queueBranchPullRequest(branch string) string {
-	return "substring(" + branch + " from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')"
+	return "substring(" + branch + " from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')"
 }
 
 func queueBranchNumbers(branch string) string {
@@ -84,6 +84,74 @@ func stagingOf(on string) RowSecurityParent {
 	return secondProjectOf(lateRowOf("merge_bot_stagings", "p.repo = t.repo and "+on))
 }
 
+// ciRows are the relations whose rows GitHub sends for a commit, often before Dispatch knows whose commit it is.
+var ciRows = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs"}
+
+// runOfDefaultBranch is whether run, a row of ci_workflow_runs, is one of the default branch. A run is compared by the name
+// of its branch alone, which a pull request from the same branch of a fork has too.
+func runOfDefaultBranch(run string) string {
+	return run + ".on_default_branch and not starts_with(" + run + ".event, 'pull_request')"
+}
+
+// ownRunOfDefaultBranch is whether CI row t of name belongs to a run of the default branch, by what it stores beside its
+// commit. A commit status names no run.
+func ownRunOfDefaultBranch(name string) string {
+	const stored = "exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and "
+	switch name {
+	case "ci_workflow_runs":
+		// A stamp looks before its own row is stored.
+		return "((" + runOfDefaultBranch("t") + ") is true)"
+	case "ci_workflow_jobs":
+		return stored + "run_row.run_id = t.run_id and " + runOfDefaultBranch("run_row") + ")"
+	case "ci_check_runs", "ci_check_suites":
+		return stored + "run_row.check_suite_id = t.check_suite_id and " + runOfDefaultBranch("run_row") + ")"
+	}
+	return "false"
+}
+
+// joinsOfCommit gives a CI row the pull requests that its commit joins as the head of none of them, by a merge group or a
+// staging. The commit lands on the default branch as it is, and a run of that branch is no row of them.
+func joinsOfCommit(name string) from {
+	var joins from
+	for _, join := range []struct{ table, on string }{
+		{"merge_window_merge_groups", "p.repo = lower(t.repo) and p.head_sha = t.head_sha"},
+		{"merge_bot_stagings", "p.sha = t.head_sha and lower(p.repo) = lower(t.repo)"},
+	} {
+		if own := ownRunOfDefaultBranch(name); own != "false" {
+			join.on = "not " + own + " and " + join.on
+		}
+		joins = append(joins, secondProjectOf(lateRowOf(join.table, join.on)))
+	}
+	return joins
+}
+
+// onDefaultBranch is whether Dispatch knows that commit, SQL over row t, is on the default branch of the row's repository. A
+// commit is also recorded on the branch that its pull request was merged into, and that can be any.
+func onDefaultBranch(commit string) string {
+	return `(exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = ` + commit + `
+	and ` + runOfDefaultBranch("run_row") + `)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and (known.base_sha = nullif(` + commit + `, '') or exists (
+	select from public.branch_commits held where held.repo = known.repo and held.branch = known.default_branch and held.sha = ` + commit + ` and held.on_branch))))`
+}
+
+// groupInFront gives a merge group the pull requests of the group that it stands on, whose row holds those of every group
+// before it. A group that has reached the default branch gives none, or each later one would take its pull requests too.
+func groupInFront() RowSecurityParent {
+	edge := secondProjectOf(lateRowOf("merge_window_merge_groups", "not "+onDefaultBranch("t.base_sha")+" and p.repo = t.repo and p.head_sha = t.base_sha"))
+	edge.Awaited = "not " + onDefaultBranch("t.base_sha")
+	return edge
+}
+
+// commitUnknown is whether no merge group, no staging and no default branch says whose the commit of CI row t is. Its pull
+// request can then be one that Dispatch has not stored, so the head that would name it is awaited.
+func commitUnknown(name string) string {
+	named := []string{ownRunOfDefaultBranch(name), onDefaultBranch("t.head_sha")}
+	for _, edge := range joinsOfCommit(name) {
+		named = append(named, "exists (select from public."+edge.Table+" p where "+edge.On+")")
+	}
+	return "not (" + strings.Join(named, " or ") + ")"
+}
+
 // configureRepositoryRows gives each relation of a repository's rows the source rule, and the pull requests that its
 // rows are about as targets.
 func configureRepositoryRows(classes RowSecurityList) {
@@ -112,6 +180,9 @@ func configureRepositoryRows(classes RowSecurityList) {
 		classes[name] = table
 	}
 	inStaging := stagingOf("p.id = t.staging")
+	// A read of the queue stores a group before the event that names its branch.
+	groupHead := headTargetOf("t.head_sha", "")
+	groupHead.Awaited = queueBranchPullRequest("t.head_ref") + " is null"
 	runTargets := from{inStaging, listedTargetOf(runPullRequests, runsOfPullRequest), runHeadTarget()}
 	for name, targets := range map[string]from{
 		"branch_commits":     {headTargetOf("t.sha", "")},
@@ -119,7 +190,6 @@ func configureRepositoryRows(classes RowSecurityList) {
 		"ci_check_maps":      {headTargetOf("t.commit_sha", "")},
 		"commit_holds":       {headTargetOf("t.commit_sha", ""), headTargetOf("t.merge_sha", "")},
 		"commit_pull_reads":  {headTargetOf("t.sha", "")},
-		"deploys":            {headTargetOf("t.commit_sha", "")},
 		"merge_bot_merges":   {inStaging, listedTargetOf(mergePullRequests, arrayLists(mergePullRequests))},
 		"merge_bot_run_causes": {stagingOf("p.sha = t.group_sha"),
 			listedTargetOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
@@ -128,19 +198,30 @@ func configureRepositoryRows(classes RowSecurityList) {
 		"merge_bot_staging_cancels": runTargets,
 		"merge_bot_staging_pushes":  runTargets,
 		"merge_bot_stagings":        {listedTargetOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetOf("t.sha", "")},
-		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), headTargetOf("t.head_sha", "")},
+		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), groupHead, groupInFront()},
 	} {
 		table := classes[name]
-		table.Targets = targets
+		table.giveTargets(name, targets)
 		classes[name] = table
 	}
 	for name, more := range map[string]from{
 		"delivery_runs":                  {headTargetOf("t.head_sha", "t.pr_number is null")},
+		"deploys":                        {headTargetOf("t.commit_sha", "")},
 		"merge_window_stack_lending":     {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
 		"pull_request_attribution_moves": {itemOf(pullRequestOf("number"))},
 	} {
 		table := classes[name]
 		table.Targets = slices.Concat(table.Targets, more)
+		classes[name] = table
+	}
+	for _, name := range ciRows {
+		table := classes[name]
+		for index, edge := range table.Targets {
+			if edge.Table == "pull_request_item_heads" {
+				table.Targets[index].Awaited = commitUnknown(name)
+			}
+		}
+		table.Targets = append(table.Targets, joinsOfCommit(name)...)
 		classes[name] = table
 	}
 	for name, table := range classes {
@@ -173,19 +254,28 @@ func configureRepositoryRows(classes RowSecurityList) {
 		name string
 		key  []string
 	}{
-		{"ci_workflow_runs", []string{"run_id", "run_attempt"}},
-		{"merge_window_merge_groups", []string{"repo", "head_sha"}},
+		{"merge_window_merge_groups", []string{"received_at", "repo", "head_sha"}},
 		{"merge_bot_stagings", []string{"repo", "id"}},
+		{"ci_workflow_runs", []string{"run_id", "run_attempt"}},
+		{"branch_commits", []string{"repo", "branch", "sha"}},
 	} {
 		table := classes[taken.name]
 		table.KeyOrder, table.LockOrder = taken.key, 2510+10*index
 		classes[taken.name] = table
 	}
+	groups := classes["merge_window_merge_groups"]
+	groups.KeyOrderReason = "a group is stored after the one that it stands on, so a group in front is taken before those that take its keys"
+	classes["merge_window_merge_groups"] = groups
 	// The pull requests of these rows are read through a run or a group that can be stored after them, and that no edge names.
+	// A merge group no longer takes those of the group in front once the commit of that one is known on the default branch. A
+	// run of that branch passes nothing on, since its transaction already holds CI rows, which come after the groups. Nor does
+	// a repository's tip: whoever stores one records its commit in branch_commits. A move of the tip would take the groups on
+	// the new one before those on the old one, which a batch of CI rows takes first.
 	const ofRun = "p.run = t.run_id and lower(p.repo) = lower(t.repo) and "
 	for name, changes := range map[string]from{
 		"ci_workflow_runs":          rowsOfNamedRun(ofRun + "t.head_sha <> ''"),
 		"delivery_runs":             rowsOfNamedRun(ofRun + "coalesce(t.pr_number::text, t.head_sha) <> ''"),
+		"branch_commits":            {rowOf("merge_window_merge_groups", "p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch")},
 		"merge_window_merge_groups": {rowOf("merge_bot_run_causes", "p.repo = t.repo and p.group_sha = t.head_sha and t.head_ref <> ''")},
 	} {
 		table := classes[name]
@@ -219,6 +309,7 @@ var repositoryRowIndexes = []struct{ table, name, on string }{
 	{"merge_bot_staging_pushes", "merge_bot_staging_pushes_run", "(run)"},
 	{"merge_bot_stagings", "merge_bot_stagings_pull_requests", indexedLists(stagingPullRequests)},
 	{"merge_bot_stagings", "merge_bot_stagings_sha", "(sha)"},
+	{"merge_window_merge_groups", "merge_window_merge_groups_base", "(base_sha)"},
 	{"merge_window_merge_groups", "merge_window_merge_groups_pull_request", "((" + strings.ReplaceAll(queueBranchPullRequest("t.head_ref"), "t.", "") + "))"},
 }
 

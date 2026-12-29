@@ -86,7 +86,7 @@ func (f itemConsumerFixture) deliver(t *testing.T, pr delivery.DeliveryPullReque
 	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, pr); err != nil {
 		t.Fatal(err)
 	}
-	if pr.Number == 7104 {
+	if pr.Number == itemConsumerUnread {
 		return
 	}
 	body, commit := "", "Complete commit without an issue key"
@@ -266,6 +266,52 @@ func (f itemConsumerFixture) makePrivateDuringARead(t *testing.T) {
 	}
 }
 
+const itemConsumerUnread = 7104
+
+// wordsRead leaves out the pull request whose words are unread, of which nothing is copied while somebody is limited.
+func wordsRead(numbers []int) []int {
+	return slices.DeleteFunc(slices.Clone(numbers), func(number int) bool { return number == itemConsumerUnread })
+}
+
+// admitEveryone makes the limited member of the fixture a full one, so that nothing is hidden from anybody.
+func (f itemConsumerFixture) admitEveryone(t *testing.T) {
+	t.Helper()
+	seedMember(t, f.database, f.deps, accessRestricted, "full", "")
+}
+
+const linkedUnread = 7106
+
+// linkUnreadPullRequest files a visible issue that links a pull request whose words Dispatch has not read, so they can
+// name any project. Its head is formerC, and formerA and formerB were its heads before.
+func (f itemConsumerFixture) linkUnreadPullRequest(t *testing.T) string {
+	t.Helper()
+	issue := createdIssue(t, "file the work of an unread pull request", f.send(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "ITEMOPEN", "title": "Work of an unread pull request", "force": true}, accessOwner)).Key
+	address := fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, linkedUnread)
+	seedExec(t, f.database, "store a pull request with unread words", `insert into pull_request_heads
+		(repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source,attribution_complete,title,url,event_at,checked_at)
+		values($1,$2,$3,'work','main','open',$4,'external_link',true,'Unread work',$5,$6,$6)`,
+		itemConsumerRepo, linkedUnread, formerC, issue, address, f.at)
+	for _, former := range []string{formerA, formerB} {
+		seedExec(t, f.database, "store a former head", `insert into pull_request_former_heads(repo,number,head_sha,event_at) values($1,$2,$3,$4)`,
+			itemConsumerRepo, linkedUnread, former, f.at)
+	}
+	seedExec(t, f.database, "link it from the visible issue", `insert into issue_external_links(issue_key,url,kind) values($1,$2,'url')`, issue, address)
+	f.settleClaims(t)
+	return issue
+}
+
+// refuseWords stores GitHub's answer that it does not give the words of the linked pull request, as the reconcile does.
+func (f itemConsumerFixture) refuseWords(t *testing.T) {
+	t.Helper()
+	refused, err := f.database.Pool.Exec(t.Context(), `update pull_request_items set item_claims_gone_since = now()
+		where repo = $1 and number = $2`, itemConsumerRepo, linkedUnread)
+	if err != nil || refused.RowsAffected() != 1 {
+		t.Fatalf("store that GitHub gives no words of #%d: %d rows, %v; want its one item", linkedUnread, refused.RowsAffected(), err)
+	}
+	seedExec(t, f.database, "settle the refused item", `select refresh_pull_request_item_claims($1, $2)`, itemConsumerRepo, linkedUnread)
+}
+
 func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
@@ -274,7 +320,7 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 	t.Run("no private projects", func(t *testing.T) {
 		f.checkIssueReaders(t, accessFull, itemConsumerNumbers, itemConsumerNumbers)
 		f.checkMergeBot(t, accessFull, bothGroups)
-		f.checkGoingWriter(t, accessFull, itemConsumerNumbers)
+		f.checkGoingWriter(t, accessFull, wordsRead(itemConsumerNumbers))
 	})
 	f.makePrivateDuringARead(t)
 	for _, phase := range []string{"before fill", "after fill"} {
@@ -308,7 +354,7 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 				t.Run(reader.login, func(t *testing.T) {
 					f.checkIssueReaders(t, reader.login, reader.credited, reader.admitted)
 					f.checkMergeBot(t, reader.login, reader.grouped)
-					f.checkGoingWriter(t, reader.login, reader.admitted)
+					f.checkGoingWriter(t, reader.login, wordsRead(reader.admitted))
 				})
 			}
 		})
@@ -318,6 +364,7 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 func TestGoingPullRequestEnrichmentRetainsUnreadAndKnownCopyProtection(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
+	f.admitEveryone(t)
 	served := directServer(f.deps)
 	caller := model.BrowserActor(accessFull)
 	ctx := store.WithSystemWork(t.Context())
@@ -366,18 +413,8 @@ func TestGoingPullRequestEnrichmentRetainsUnreadAndKnownCopyProtection(t *testin
 func TestACopyOfUnreadWordsIsForAReaderOfEveryProject(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
-	const number = 7106
-	issue := createdIssue(t, "file the work of an unread pull request", f.send(t, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "ITEMOPEN", "title": "Work of an unread pull request", "force": true}, accessOwner)).Key
-	address := fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number)
-	seedExec(t, f.database, "store a pull request with unread words", `insert into pull_request_heads
-		(repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source,attribution_complete,title,url,event_at,checked_at)
-		values($1,$2,$3,'work','main','open',$4,'external_link',true,'Unread work',$5,$6,$6)`,
-		itemConsumerRepo, number, formerB, issue, address, f.at)
-	seedExec(t, f.database, "store its former head", `insert into pull_request_former_heads(repo,number,head_sha,event_at) values($1,$2,$3,$4)`,
-		itemConsumerRepo, number, formerA, f.at)
-	seedExec(t, f.database, "link it from the visible issue", `insert into issue_external_links(issue_key,url,kind) values($1,$2,'url')`, issue, address)
-	f.settleClaims(t)
+	f.admitEveryone(t)
+	issue := f.linkUnreadPullRequest(t)
 
 	served := directServer(f.deps)
 	caller, system := model.BrowserActor(accessFull), store.WithSystemWork(t.Context())
@@ -392,7 +429,7 @@ func TestACopyOfUnreadWordsIsForAReaderOfEveryProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := texts[hit.Key()].Fields
-	if !strings.Contains(words, fmt.Sprintf("#%d", number)) {
+	if !strings.Contains(words, fmt.Sprintf("#%d", linkedUnread)) {
 		t.Fatalf("the run copied %q, want the pull request in it", words)
 	}
 	if _, err := appendGoingEvent(system, f.database.Pool, question.ID, going.Text(words)); err != nil {
@@ -441,6 +478,55 @@ func TestACopyOfUnreadWordsIsForAReaderOfEveryProject(t *testing.T) {
 	wantStatus(t, "show the member the private project", f.send(t, http.MethodPut,
 		"/api/v2/projects/ITEMHIDE/access/persons/"+accessFull, nil, accessOwner), http.StatusOK)
 	requireCopies("with every project in sight again", true)
+}
+
+// TestAShortAnswerLeavesOutAPullRequestWithUnreadWords: with nothing hidden from anybody the command bar's copy of an
+// issue names the linked pull request and keeps the key of what a reader of every project alone reads. Once anything is
+// hidden from somebody the question is still answered, without the pull request and without that key. Control: let
+// goingItemBodies ignore leavesUnread, and each later state names the pull request.
+func TestAShortAnswerLeavesOutAPullRequestWithUnreadWords(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	f := newItemConsumerFixture(t)
+	f.admitEveryone(t)
+	issue := f.linkUnreadPullRequest(t)
+	served, caller := directServer(f.deps), model.BrowserActor(accessOwner)
+	served.deps.Store = storetest.Request(t, f.database)
+	hit := going.Hit{Kind: "issue", ID: issue, Href: "/issues/" + issue}
+	for _, state := range []struct {
+		name  string
+		enter func()
+		pulls string
+		keeps []string
+	}{
+		{"nothing is hidden", func() {}, fmt.Sprintf("pull requests: #%d (open)", linkedUnread), []string{store.EveryProjectTarget, "ITEMOPEN"}},
+		{"a person is limited", func() { seedMember(t, f.database, f.deps, accessRestricted, "restricted", "") }, "pull requests: none", []string{"ITEMOPEN"}},
+		{"a project is private", func() {
+			f.admitEveryone(t)
+			f.makePrivate(t, "ITEMHIDE")
+		}, "pull requests: none", []string{"ITEMOPEN"}},
+		{"GitHub does not give the words", func() { f.refuseWords(t) }, "pull requests: none", []string{"ITEMOPEN"}},
+	} {
+		state.enter()
+		question, err := served.recordGoingRequest(store.WithSystemWork(t.Context()), caller, "ITEMOPEN", "Which pull request does this work have?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts, err := served.goingBodies(question.ID, caller)(served.requestContext(t.Context()), []going.Hit{hit})
+		if err != nil {
+			t.Errorf("while %s, the question fails: %v", state.name, err)
+			continue
+		}
+		if fields := texts[hit.Key()].Fields; !strings.HasSuffix(fields, state.pulls) {
+			t.Errorf("while %s, the copy reads %q, want it to end with %q", state.name, fields, state.pulls)
+		}
+		var kept []string
+		if err := f.database.Pool.QueryRow(t.Context(), `select copied_project_keys from going_requests where id = $1::uuid`, question.ID).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Sort(kept); !slices.Equal(kept, state.keeps) {
+			t.Errorf("while %s, the copy keeps the projects %q, want %q", state.name, kept, state.keeps)
+		}
+	}
 }
 
 func TestDeliveryLiveReadersOmitAdditionalHiddenPullRequestClaims(t *testing.T) {

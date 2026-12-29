@@ -2412,6 +2412,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Otherwise Dispatch returns 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. " +
       "If the current check revision has no standing pass at the earlier commit, Dispatch returns 409 CARRY_SOURCE_HAS_NO_PASS. " +
       "For live checks, Dispatch returns 409 CHECK_CANNOT_BE_CARRIED. " +
+      "While a project is private or a person restricted, it returns the same for a pull request that GitHub does not let Dispatch read. " +
       "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. Dispatch does not compare the commits. " +
       "\n\nTo retract, pass only --retract and --reason. " +
       "The recorder session, the session holding the recording issue's claim, or a caller with a person credential can retract. " +

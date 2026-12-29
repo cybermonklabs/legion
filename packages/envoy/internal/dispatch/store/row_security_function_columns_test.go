@@ -128,6 +128,9 @@ func analyseTrigger(function, table, definition string, transitions []string) (a
 		case statement.mode >= parsedFirstAssignment:
 			target, value, found := strings.Cut(statement.sql, ":=")
 			if !found {
+				target, value, found = strings.Cut(statement.sql, "=")
+			}
+			if !found {
 				return analysedTrigger{}, fmt.Errorf("%s assigns in another form: %s", function, statement.sql)
 			}
 			add("select " + target)
@@ -211,8 +214,7 @@ func TestEveryTriggerFunctionNamesWhatTheMigrationsBeforeItMade(t *testing.T) {
 				t.Errorf("%s: %s", function, reason)
 			}
 			for _, control := range []struct{ change, function string }{
-				{`alter table messages rename column undelivered_role to gone`, "messages_row_security_stamp"},
-				{`alter table outbox_role_undelivered_notes rename column target_project_keys to gone`, "outbox_role_undelivered_notes_row_security_stamp"},
+				{`alter table messages rename column in_reply_to to gone`, "messages_row_security_stamp"},
 				{`alter table pull_request_items rename column words_unread to gone`, "pull_request_reviews_row_security_stamp"},
 				{`alter table deploys rename column commit_sha to gone`, "deploys_row_security_propagate"},
 				{`alter table key_fills rename column started_at to gone`, "pull_request_items_row_security_propagate"},

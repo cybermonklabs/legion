@@ -1,4 +1,5 @@
--- 20261225163006_open_role.up.sql - the role of a request while nothing can be hidden from anybody.
+-- 20261225163006_open_role.up.sql - the role of a request while nothing can be hidden from anybody, for a build of step 2
+-- (dispatch_role_for_build).
 --
 -- dispatch_open has the rights of dispatch_app, given to it by name, and on each table with row security that requests
 -- use a policy that admits it to every row. It must not be a member of dispatch_app: the policies of a role reach its
@@ -9,8 +10,7 @@
 -- server that works as dispatch_open never meets a table or a function that only dispatch_app may use. The default
 -- rights serve a new table, also one that a server makes between two runs.
 --
--- It is the first file of its release: a login that may not make the role or end its membership stops here, before a
--- table is closed.
+-- It comes before each file that closes a table: a login that may not make the role or end its membership stops here.
 do $$
 declare
   held record;
@@ -58,6 +58,18 @@ $$;
 alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_open;
 alter default privileges in schema public grant usage, select, update on sequences to dispatch_open;
 
+-- Whether the rule of a policy, as pg_policy stores it, is the constant false. pg_get_expr would answer that too, but it opens
+-- the policy's table, so the end of each run would wait for a table that somebody holds. PostgreSQL stores the default of
+-- known in the same form as a rule, except for the location, which some versions keep.
+create function public.dispatch_rule_is_false(rule pg_node_tree, known boolean default false) returns boolean
+language sql stable parallel safe
+set search_path = pg_catalog, pg_temp
+as $$
+  select '(' || regexp_replace(rule::text, ':location -?\d+', '') || ')' = regexp_replace(p.proargdefaults::text, ':location -?\d+', '')
+    from pg_proc p where p.oid = 'public.dispatch_rule_is_false(pg_node_tree, boolean)'::regprocedure
+$$;
+revoke all on function public.dispatch_rule_is_false(pg_node_tree, boolean) from public;
+
 -- It compares the rights that each role was given itself. has_table_privilege would also count what a role inherits, and
 -- would find nothing to give to a member. The policy of dispatch_open shows every row, so it stands only where a policy
 -- for dispatch_app has a rule other than false. Where dispatch_app has policies and each is false, dispatch_open gets no
@@ -73,7 +85,7 @@ begin
     with served as materialized (
       select p.polrelid as id from pg_policy p
        where p.polpermissive and 'dispatch_app'::regrole = any(p.polroles)
-         and 'false' <> any(array[pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)])
+         and false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])
     ), closed as materialized (
       select c.oid as id from pg_class c
        where c.relrowsecurity and c.oid not in (select id from served)

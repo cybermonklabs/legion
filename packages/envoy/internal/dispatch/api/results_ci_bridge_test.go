@@ -252,8 +252,15 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	holdRole(t, handler, issue.Key, "tester", "ses-tester")
+	posts := 0
+	// Each result goes under a key of its own, as `dispatch result` sends it.
 	post := func() *httptest.ResponseRecorder {
-		return recordResult(t, handler, issue.Key, resultBody(block, "pass", headCommit, map[string]any{"role": "tester"}))
+		t.Helper()
+		posts++
+		return keyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			resultBody(block, "pass", headCommit, map[string]any{"role": "tester", "actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
+			fmt.Sprintf("absent-job-%d", posts))
 	}
 	requireRefusedWithoutWriting := func(when string) {
 		t.Helper()

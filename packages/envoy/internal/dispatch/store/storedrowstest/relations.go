@@ -104,22 +104,22 @@ var relations = map[string]relation{
 	"ci_check_map_heads": ofCommits([]Kind{NoPullRequest}, "commit_sha", `insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
 		select s.repo, m.id, s.commit, 1 from s join ci_check_maps m on m.repo = s.repo and m.commit_sha = s.commit`),
 	"ci_check_maps": ofCommits(commitKinds, "commit_sha", `insert into ci_check_maps (repo, commit_sha, blob_sha, apps) select repo, commit, commit, '[]' from s`),
-	"ci_check_runs": ofCommits(commitKinds, "head_sha", `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
+	"ci_check_runs": ofCommits(ciKinds, "head_sha", `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
 			status, conclusion, html_url, started_at, completed_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select n, 1, repo, commit, 'unit', 1, 'github-actions', n, 'completed', 'success', 'https://github.com/' || repo || '/runs/' || n, at, at, `+received+` from s`),
-	"ci_check_suites": ofCommits(commitKinds, "head_sha", `insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
+	"ci_check_suites": ofCommits(ciKinds, "head_sha", `insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
 			lists_pull_request, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select n, 1, repo, commit, 1, 'github-actions', 'completed', 'success', pull, at, `+received+` from s`),
-	"ci_commit_statuses": ofCommits(commitKinds, "head_sha", `insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
+	"ci_commit_statuses": ofCommits(ciKinds, "head_sha", `insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
 			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select repo, 1, commit, 'status', n, 'success', at, `+received+` from s`),
 	"ci_merged_head_runs": {Place{kinds: pullRequestKinds, number: "pull_request"}, `insert into ci_merged_head_runs (repo, head_sha, check_key, name, check_run_id, status,
 			conclusion, url, app_id, observed_at, pull_request, source)
 		select repo, commit, 'unit', 'unit', n, 'completed', 'success', 'https://github.com/' || repo || '/runs/' || n, '1', at::text, n, 'read' from s`},
-	"ci_workflow_jobs": ofCommits(commitKinds, "head_sha", `insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status, conclusion,
+	"ci_workflow_jobs": ofCommits(ciKinds, "head_sha", `insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status, conclusion,
 			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select n, repo, commit, n, 1, 'completed', 'success', `+received+` from s`),
-	"ci_workflow_runs": ofCommits(commitKinds, "head_sha", `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
+	"ci_workflow_runs": ofCommits(ciKinds, "head_sha", `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
 			updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select n, 1, n, repo, commit, '.github/workflows/ci.yml', 'pull_request', 'completed', 'success', at, `+received+` from s`),
 	"commit_holds": ofCommits(commitKinds, "commit_sha", `insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
@@ -178,9 +178,10 @@ var relations = map[string]relation{
 	},
 	"merge_window_label_writes": ofPullRequests(`insert into merge_window_label_writes (repo, number, head, action, written_at, outcome) select repo, n, commit, 'add', at, 'written' from s`),
 	"merge_window_merge_groups": {
-		Place{kinds: slices.DeleteFunc(slices.Clone(listKinds), func(kind Kind) bool { return kind == ListsBothHoldsHidden }), number: fmt.Sprintf(numberOfBuilt, "head_sha")},
+		Place{kinds: groupKinds, number: fmt.Sprintf(numberOfBuilt, "head_sha")},
 		`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, received_at)
-			select repo, built, coalesce('gh-readonly-queue/main/pr-' || listed[1] || '-' || repeat('b', 40), ''), repeat('b', 40), at from s`,
+			select repo, built, coalesce('refs/heads/gh-readonly-queue/main/pr-' || listed[1] || '-' || repeat('b', 40), ''), known.base_sha, at
+			from s join merge_window_repositories known on known.repo = s.repo`,
 	},
 	"merge_window_repositories": ofCommits([]Kind{NoPullRequest}, "base_sha", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		select repo, 'main', commit, '{}', at from s`),
@@ -214,12 +215,13 @@ var (
 	storedPullRequests = []string{"pull_request_heads", "delivery_pull_requests", "pull_request_former_heads"}
 
 	// storedAfterClaims are the other relations. Those of a group are stored at once, after the groups before it, from whose
-	// rows and from the claims of the pull requests they take their keys.
+	// rows and from the claims of the pull requests they take their keys. The first say which commits are on a default branch.
 	storedAfterClaims = func() [][]string {
+		branches := []string{"branch_commits", "merge_window_repositories"}
 		first := []string{"ci_check_maps", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups"}
 		second := []string{"merge_bot_stagings"}
-		earlier := slices.Concat(storedPullRequests, first, second)
-		return [][]string{first, second, slices.DeleteFunc(Relations(), func(name string) bool { return slices.Contains(earlier, name) })}
+		earlier := slices.Concat(storedPullRequests, branches, first, second)
+		return [][]string{branches, first, second, slices.DeleteFunc(Relations(), func(name string) bool { return slices.Contains(earlier, name) })}
 	}()
 )
 

@@ -417,6 +417,12 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 		{
 			"the queue's group",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
+			`merge_bot_run_causes`,
+		},
+		{
+			"the queue's group by the name of its branch alone",
+			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
 			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'gh-readonly-queue/main/pr-11-base', 'base')`,
 			`merge_bot_run_causes`,
 		},
@@ -446,6 +452,57 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	}
 }
 
+// storeDeployOfRun stores a deploy of a commit that is no pull request's head, so only its run names the pull request that
+// it is about, and an event that takes its keys from the deploy.
+func storeDeployOfRun(t *testing.T, database *Store) {
+	t.Helper()
+	storePullRequest(t, database, "acme/default", 11, "VISA-1", false)
+	storePullRequest(t, database, "acme/default", 12, "HIDE-1", false)
+	changeRow(t, database, `insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
+		values ('acme/default', 100, 'deploy', 12, repeat('d', 40), now(), now(), 'https://github.com/acme/default/actions/runs/100')`)
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by)
+		select repo, 'delivery', head_sha, now(), 'delivery_run', run_id, url, '{}' from delivery_runs where run_id = 100`)
+	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
+		select 'VISA', 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', id, 'repo', repo, 'run_id', run_id, 'url', url), false
+		from deploys where run_id = 100`)
+}
+
+// TestADeployAndItsEventFollowTheirRun moves the run to another pull request and back.
+func TestADeployAndItsEventFollowTheirRun(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storeDeployOfRun(t, database)
+	const held = `select string_agg(concat_ws(' ', place, targets, required, unread), ', ' order by place) from (
+		select 'run', target_project_keys, source_rule_required, words_unread from delivery_runs where run_id = 100
+		union all select 'deploy', target_project_keys, source_rule_required, words_unread from deploys where run_id = 100
+		union all select 'event', target_project_keys, source_rule_required, words_unread from events where type = 'deploy.written'
+	) stored(place, targets, required, unread)`
+	contentWant(t, database, held, "deploy {HIDE} f f, event {HIDE} f f, run {HIDE} f f")
+	changeRow(t, database, `update delivery_runs set pr_number = 11 where run_id = 100`)
+	contentWant(t, database, held, "deploy {VISA} f f, event {VISA} f f, run {VISA} f f")
+	changeRow(t, database, `update delivery_runs set pr_number = 12 where run_id = 100`)
+	contentWant(t, database, held, "deploy {HIDE} f f, event {HIDE} f f, run {HIDE} f f")
+}
+
+// TestADeployIsReadByWhoReadsItsRun reads what storeDeployOfRun stores as a reader who may not see HIDE.
+func TestADeployIsReadByWhoReadsItsRun(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storeDeployOfRun(t, database)
+	const run = `select 'run' from delivery_runs where run_id = 100
+		union all select 'deploy' from deploys where run_id = 100
+		union all select 'event' from events where type = 'deploy.written' order by 1`
+	for _, outsider := range []repositoryReader{openOutsider, limitedOutsider} {
+		requireRepositoryRows(t, database, outsider, "a run for a pull request of HIDE", "", run)
+	}
+	requireRepositoryRows(t, database, openMember, "a run for a pull request of HIDE", "", run, "deploy", "event", "run")
+	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, run, "deploy", "event", "run")
+	changeRow(t, database, `update delivery_runs set pr_number = 11 where run_id = 100`)
+	requireRepositoryRows(t, database, openOutsider, "once the run names a pull request of VISA", "", run, "deploy", "event", "run")
+	changeRow(t, database, `update delivery_runs set pr_number = 12 where run_id = 100`)
+	requireRepositoryRows(t, database, openOutsider, "once the run names the pull request of HIDE again", "", run)
+}
+
 func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -464,7 +521,8 @@ func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
 	for _, table := range tables {
 		rows[table]["repo"] = repo
 		plant(t, database, table, rows[table])
-		changeRow(t, database, "update public."+table+" set repo = repo")
+		// An update stamps a row without keys only as the fill of its table.
+		contentExec(t, database, keyFillTableSetting(table)+"; update public."+table+" set repo = repo")
 	}
 	for _, record := range []struct{ name, stored string }{
 		{"its head", `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ('acme/free', 12, '` + first + `', 'work', 'open')`},
@@ -834,7 +892,7 @@ const longRepositoryHistory = `set local session_replication_role = replica;
 		select 'acme/free', gen_random_uuid(), gen_random_uuid(), 'b', jsonb_build_array(jsonb_build_object('number', n)), '[]', to_hex(n), now()
 		from generate_series(1000, 1999) n;
 	insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-		select 'acme/free', to_hex(n), 'gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n`
+		select 'acme/free', to_hex(n), 'refs/heads/gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n`
 
 func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	t.Parallel()

@@ -32,6 +32,8 @@ var statementOrders = map[string][]string{
 	"events":                      {"id"},
 	"going_runs":                  {"id"},
 	"graph_nodes":                 {"kind, id", "id"},
+	"merge_bot_stagings":          {"repo, id"},
+	"merge_window_merge_groups":   {"received_at, repo, head_sha"},
 	"messages":                    {"created_at, id"},
 	"pull_request_heads":          {`repo collate "c", number`, `repo collate "c"`},
 	"pull_request_link_reads":     {"number"},

@@ -135,7 +135,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 		values ('acme/gadgets', 3401, 'first', %s, 'main', 'open', %s, 'none', now())`
 	const delivered = `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 		values ('acme/gadgets', 3401, 'HIDE-7: work', 'https://github.com/acme/gadgets/pull/3401', 'octocat', now())`
-	const byKey = "i.unfound_issue_keys && v_keys"
+	const byKey = "public.item_search_hashes(i.unfound_issue_keys) && public.item_search_hashes(v_keys)"
 	hidden := `insert into projects (key, name, default_assignee, owner, visibility) values ('HIDE', 'Hidden', 'alice', 'alice', '%s')`
 
 	for _, tc := range []struct {

@@ -291,9 +291,6 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 			expression += " and array_position(" + target + ", null) is null and not ('' = any(" + target + "))"
 		}
 	}
-	if known := liveRowSecuritySourcesKnown(name, table, ""); known != "" {
-		expression = "(" + expression + ") and " + known
-	}
 	if table.SourceRuleFor != "" {
 		expression = "(" + expression + ") and not (" + classes.lacksSourceRule(name, bareColumn) + ")"
 	}

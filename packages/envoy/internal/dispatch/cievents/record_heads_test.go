@@ -130,3 +130,70 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 		t.Errorf("a read of no head sent %d statements, want none", none)
 	}
 }
+
+// storesDuringARead runs store once, before the statement that reads the suites.
+type storesDuringARead struct {
+	store  func()
+	stored bool
+}
+
+func (s *storesDuringARead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !s.stored && strings.Contains(data.SQL, headSuites) {
+		s.stored = true
+		s.store()
+	}
+	return ctx
+}
+
+func (*storesDuringARead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Each of two heads has a completed suite of two jobs. The failed one is stored after a read has the runs and before it has the
+// suites.
+func TestAFailedJobStoredDuringAReadLeavesNoHeadWholeWithoutIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool := database.Pool
+	activatedLongAgo(t, pool)
+	seq := &sequence{}
+	var refs []HeadRef
+	for suite := int64(8101); suite <= 8102; suite++ {
+		sha := headSHA(int(suite))
+		applyEach(t, pool, newTestAttempt(suite+1000, 1, suite, sha, stamp(10)).delivery(t, seq.take()),
+			runDelivery(t, suite*10, suite, sha, "build", stamp(20), stamp(30), seq.take()),
+			newTestSuite(suite, sha, 2, stamp(40)).delivery(t, seq.take()))
+		refs = append(refs, HeadRef{testRepo, sha})
+	}
+	read := func(reader StoreReader) []Head {
+		t.Helper()
+		heads, err := reader.ReadHeads(t.Context(), refs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return heads
+	}
+	between := &storesDuringARead{store: func() {
+		for i, ref := range refs {
+			suite := int64(8101 + i)
+			failed := testRun{id: suite*10 + 1, suite: suite, sha: ref.SHA, repo: testRepo}
+			applyEach(t, pool, delivery(t, recorded(t, "completed", failed, func(_, checkRun map[string]any) {
+				checkRun["name"], checkRun["status"], checkRun["conclusion"] = "test", "completed", "failure"
+				checkRun["started_at"], checkRun["completed_at"] = githubTime(stamp(20)), githubTime(stamp(35))
+			}), seq.take()))
+		}
+	}}
+
+	before := read(StoreReader{Queryer: pool})
+	during := read(StoreReader{Queryer: storetest.TracedStore(t, database, between).Pool})
+	after := read(StoreReader{Queryer: pool})
+	if !between.stored {
+		t.Fatal("the read sent no statement for the suites, so nothing was stored during it")
+	}
+	for i := range refs {
+		if before[i].Whole() || len(before[i].Runs) != 1 || !after[i].Whole() || len(after[i].Runs) != 2 {
+			t.Fatalf("head %d: before %+v, after %+v; want one job of two, then a whole suite", i, before[i], after[i])
+		}
+		if !reflect.DeepEqual(during[i], before[i]) {
+			t.Errorf("head %d: read during the write\n%+v\nwant what stood before it\n%+v", i, during[i], before[i])
+		}
+	}
+}

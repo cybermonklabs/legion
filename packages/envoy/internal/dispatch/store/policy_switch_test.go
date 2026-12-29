@@ -231,6 +231,21 @@ func TestNothingIsHiddenWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T)
 	changeRow(t, database, `update row_security_switch set seen_at = `+begun+` - interval '1 microsecond'`, newerNamed)
 	requireHiding(t, request, "while the transaction began a microsecond later", "")
 
+	untracked, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = untracked.Rollback(context.Background()) }()
+	for _, statement := range []string{`set local track_activities = off`, `select 1`} {
+		if _, err := untracked.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireHiding(t, request, "while a transaction is open whose start PostgreSQL does not keep", fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID()))
+	if err := untracked.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
 	var asRequest []string
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		var seen time.Time

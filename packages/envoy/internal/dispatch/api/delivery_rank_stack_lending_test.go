@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,6 +27,16 @@ func TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads(t *testing.T) {
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind
 	`, stranger)
+	seedExec(t, rig.database, "the public project's repository", `update projects set default_repo = 'acme/widgets' where key = $1`, brokerTestProject)
+	for number, issue := range map[int]string{1: b1, 2: b2, 3: h, 6: b1} {
+		writeHead(t, rig.database, "acme/widgets", number, fmt.Sprintf("head-%d", number), "open", issue)
+	}
+	if err := rig.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	// The private project names the repository too, so a row about a pull request with unread words shows to its readers alone.
+	seedExec(t, rig.database, "pull requests whose every word was read", `update pull_request_items set item_claims_unread = false,
+		item_words_unread = false, own_claims_unread = false, own_words_unread = false, own_words_owed_head = null`)
 	passAt := time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)
 	seedExec(t, rig.database, "the merge window's stored stack lending", `
 		insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at) values

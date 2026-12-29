@@ -406,7 +406,12 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 
 func newCarryProtectionRig(t *testing.T) (*privateProjectRig, string, string, string, string) {
 	t.Helper()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	return newCarryProtectionRigOn(t, testServerOptions{})
+}
+
+func newCarryProtectionRigOn(t *testing.T, options testServerOptions) (*privateProjectRig, string, string, string, string) {
+	t.Helper()
+	rig := newPrivateProjectRig(t, options)
 	checkIssue := rig.issue(t, brokerTestProject, "Owns the shared check", nil)
 	sourceIssue := rig.issue(t, privateTestProject, "Records the source pass", map[string]any{"parent": checkIssue})
 	targetIssue := rig.issue(t, brokerTestProject, "Records the carried pass", map[string]any{"parent": checkIssue})

@@ -509,6 +509,31 @@ func TestAPruneTakesTheOldestChangesInBatchesOfTheirOwn(t *testing.T) {
 	}
 }
 
+func TestAPruneLeavesNoGapBehindAHeldChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logIssueFacts(t, ctx, pool, 90, 80, 70, 60, 50, 23)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if held, err := holder.Exec(ctx, `select from delivery_changes where ref = '70' for update`); err != nil || held.RowsAffected() != 1 {
+		t.Fatalf("hold the change of 70 hours: %d rows, %v", held.RowsAffected(), err)
+	}
+	if pruned, err := pruneChangesUntil(ctx, pool, 2, time.Now().Add(time.Hour)); err != nil || pruned != 2 {
+		t.Fatalf("the prune took %d changes, %v; want the 2 before the held one", pruned, err)
+	}
+	requireIssueFacts(t, ctx, pool, "with a change held", 70, 60, 50, 23)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PruneChanges(ctx, pool); err != nil {
+		t.Fatalf("prune again: %v", err)
+	}
+	requireIssueFacts(t, ctx, pool, "with the change let go", 23)
+}
+
 func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

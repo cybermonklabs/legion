@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -96,7 +97,7 @@ func deferObservedItemRead(ctx context.Context, pool *store.Pool, pull PullReque
 }
 
 func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, now time.Time) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return err
 	}
@@ -235,7 +236,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		Branch: payload.Head.Ref, Title: payload.Title, EventAt: payload.UpdatedAt,
 		URL: payload.HTMLURL, Inputs: inputs,
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}

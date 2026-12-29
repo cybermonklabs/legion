@@ -25,14 +25,12 @@ type keyFill struct {
 	over      string
 	statement string
 	progress  string
-	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
 	places    string
 	// unsourced is the condition over row t that its key_fills row counts in unsourced. Empty counts nothing.
 	unsourced string
 	around    aroundBatch
-	// last says that the fill waits while any table is left out. A stamp drops a restriction whose source is gone, so a
-	// source that is widened before every row that names it holds its copies loses that restriction for good.
+	// last says that the fill waits while any table is left out, because it takes keys from the rows of another.
 	last bool
 }
 
@@ -40,15 +38,20 @@ var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key neede
 
 func rowSecurityKeyFills() []keyFill {
 	fills := RowSecurityClasses.keyFills()
-	retain, repair := joinedRowSecurityKeyFills(fills)
-	last := slices.Concat(retain, liveRowSecurityKeyFills(fills), repair)
-	for index := range last {
-		last[index].last = true
-	}
 	// The rows that wait for the walk of their source rule stay without it until then, and the graph's tuples take days.
 	tuples := len(fills) - 1
-	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:], last)
+	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:],
+		[]keyFill{{table: "write_suggestions", progress: "write_suggestions_nodes", statement: suggestionsOfNodes, last: true}})
 }
+
+// suggestionsOfNodes stamps each suggestion of a graph node again. The first stamps of the table were installed before a node
+// had keys, so a suggestion from then holds complete keys without those of its node, and the fill of its table passes over it.
+const suggestionsOfNodes = `with changed as (
+	update public.write_suggestions t set suggested_id = t.suggested_id
+	where t.ctid >= $1::tid and t.ctid < $2::tid and exists (select from public.graph_nodes p
+		where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id)
+	returning 1
+) select count(*) from changed`
 
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
@@ -69,12 +72,12 @@ func (l RowSecurityList) keyFills() []keyFill {
 			return l.changeStamps(source, name) && slices.Contains(l.takesKeysFrom(source), name)
 		}
 		for _, parent := range table.edges() {
-			if parent.Copy && !later(parent.Table) && !undeliveredSource(name, parent) {
+			if parent.Copy && !later(parent.Table) {
 				add(parent.Table)
 			}
 		}
 		for _, parent := range table.edges() {
-			if !later(parent.Table) && !undeliveredSource(name, parent) {
+			if !later(parent.Table) {
 				add(parent.Table)
 			}
 		}
@@ -103,13 +106,6 @@ func (l RowSecurityList) keyFills() []keyFill {
 	}
 	add(filledLast)
 	return fills
-}
-
-// undeliveredSource is whether edge gives a row of name keys through an undelivered event alone. A message, such an event
-// and its note copy from each other in a circle, so no order fills each source first, and liveRowSecurityKeyFills fill
-// what these edges give after all of them.
-func undeliveredSource(name string, edge RowSecurityParent) bool {
-	return slices.Contains(liveRowSecurityChanges[name].addedTargets, edge)
 }
 
 const filledLast = "graph_tuples"
@@ -351,7 +347,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var follow followerStatements
 	var followed bool
-	if fill.statement == "" && fill.run == nil && fill.places == "" {
+	if fill.statement == "" && fill.places == "" {
 		var err error
 		if follow, followed, err = classes.followers(fill.table); err != nil {
 			return err
@@ -415,9 +411,6 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-			if fill.run != nil {
-				return fill.run(ctx, tx, first, past)
-			}
 			if fill.places != "" {
 				var candidates []string
 				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&candidates)

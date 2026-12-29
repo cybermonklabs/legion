@@ -619,6 +619,9 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
+	CarryBeforePullRequestRead       = Condition{"carry through a pull request that Dispatch has not read from GitHub yet"}
+	CarryOfPassWithoutKeys           = Condition{"carry of a pass for which Dispatch has not stored yet who may read it"}
+	CarryOfUnreadablePullRequest     = Condition{"carry through a pull request that Dispatch could not read from GitHub"}
 	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}

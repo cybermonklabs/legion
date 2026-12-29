@@ -29,14 +29,7 @@ func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.
 	if err != nil {
 		return delivery.DeliverySettings{}, err
 	}
-	if access.SeesEveryRow(viewer) {
-		return settings, nil
-	}
-	every, err := seesEveryProject(ctx, s.deps.Store.Pool, viewer)
-	if err != nil {
-		return delivery.DeliverySettings{}, err
-	}
-	if every {
+	if access.SeesEveryRow(viewer) || viewer.EveryProject {
 		return settings, nil
 	}
 	freshness := delivery.DeliveryFreshnessView{LastEventAt: settings.LastEventAt, LastError: settings.LastError}

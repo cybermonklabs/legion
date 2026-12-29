@@ -13,9 +13,7 @@
 // (store.Conn), and the store imports no part of it.
 //
 // A shadow keeps the protection of the row it stands for as that row has it now, and who wrote it, NULLs included: a
-// past-time answer shows a reader no more than the present one. The sources of an undelivered message that were verified
-// later are read from the present message row, because a repair attaches them without a dated event; a source that is not
-// resolved is not the same as no source.
+// past-time answer shows a reader no more than the present one.
 //
 // # Omission failures
 //

@@ -38,10 +38,14 @@ alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
+-- A pull request may name a key or cite an address that is too long for an index entry, so the searches compare hashes.
+create function public.item_search_hashes(p_entries text[]) returns bigint[]
+language sql immutable strict parallel safe as $$ select array(select hashtextextended(entry, 0) from unnest(p_entries) entry) $$;
+revoke all on function public.item_search_hashes(text[]) from public, dispatch_app, dispatch_row_limited;
 -- The insert of an issue or a link waits for these searches, so no pending list may grow before them.
-create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (unfound_issue_keys)
+create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (public.item_search_hashes(unfound_issue_keys))
     with (fastupdate = off) where unfound_issue_keys <> '{}';
-create index pull_request_items_cited_addresses on public.pull_request_items using gin (cited_addresses)
+create index pull_request_items_cited_addresses on public.pull_request_items using gin (public.item_search_hashes(cited_addresses))
     with (fastupdate = off) where cited_addresses <> '{}';
 
 create table public.pull_request_item_heads (
@@ -588,6 +592,31 @@ begin
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
+-- A transaction that settles several pull requests takes these locks for all of them first. One by one, it would take a link
+-- of the first before an issue of the second, and a new issue with a link takes its own two the other way round.
+create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[]) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_unstored text[];
+    v_uncited text[];
+begin
+    with claimed as materialized (
+        select item.repo, item.number, c.unfound_issue_keys, c.cited_addresses
+        from (select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number::integer as number
+            from unnest(p_repos, p_numbers) given(repo, number)) item
+        cross join lateral public.pull_request_item_claims(item.repo, item.number) c
+    )
+    select array(select key from claimed cross join lateral unnest(claimed.unfound_issue_keys) key
+            where not exists (select from public.pull_request_items i
+                where i.repo = claimed.repo and i.number = claimed.number and key = any(i.unfound_issue_keys))),
+        array(select url from claimed cross join lateral unnest(claimed.cited_addresses) url
+            where not exists (select from public.pull_request_items i
+                where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
+    into v_unstored, v_uncited;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issues ' || nullif(value, '')) as key from unnest(v_unstored) value order by key) named;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issue_external_links ' || nullif(value, '')) as key from unnest(v_uncited) value order by key) named;
+end $$;
+
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -885,7 +914,7 @@ begin
     ), affected (repo, number) as (
         select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
-        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and i.cited_addresses && v_urls
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -945,7 +974,7 @@ begin
         -- No row names an issue before it exists. Only words do, and a pull request without an item is judged by them at each read.
         select array_agg(i.key) into v_keys from new_rows i;
         select jsonb_agg(jsonb_build_object('repo', i.repo, 'number', i.number)) into v_writes
-        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and i.unfound_issue_keys && v_keys;
+        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and public.item_search_hashes(i.unfound_issue_keys) && public.item_search_hashes(v_keys);
         perform public.maintain_pull_request_item_claims(v_writes);
         return null;
     end if;
@@ -971,37 +1000,21 @@ begin
 end $$;
 
 
-create or replace function public.pull_request_items_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-    if not exists (select from public.pull_request_items held where held.repo = new.repo and held.number = new.number) then
-        perform pg_advisory_xact_lock(1397052244, hashtext('pull_request_items ' || nullif(new.repo || '#' || new.number, '')));
-    end if;
-    return new;
-end $$;
-revoke all on function public.pull_request_items_value_lock() from public, dispatch_app, dispatch_row_limited;
-create or replace function public.pull_request_item_heads_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-    if not exists (select from public.pull_request_item_heads held where held.repo = new.repo and held.number = new.number and held.head_sha = new.head_sha and held.head_ref = new.head_ref and held.read_via = new.read_via) then
-        perform pg_advisory_xact_lock(1397052244, hashtext('pull_request_item_heads ' || nullif(new.head_sha, '')));
-    end if;
-    return new;
-end $$;
-revoke all on function public.pull_request_item_heads_value_lock() from public, dispatch_app, dispatch_row_limited;
 create or replace function public.issues_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set lock_timeout = '2000ms' as $$
 begin
     if not exists (select from public.issues held where held.key = new.key) then
+        perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
         perform pg_advisory_xact_lock(1397052244, hashtext('issues ' || nullif(new.key, '')));
     end if;
     return new;
 end $$;
 revoke all on function public.issues_value_lock() from public, dispatch_app, dispatch_row_limited;
 create or replace function public.issue_external_links_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set lock_timeout = '2000ms' as $$
 begin
     if not exists (select from public.issue_external_links held where held.url = new.url) then
+        perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
         perform pg_advisory_xact_lock(1397052244, hashtext('issue_external_links ' || nullif(lower(new.url), '')));
     end if;
     return new;
@@ -1014,6 +1027,7 @@ revoke all on function
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
+    public.lock_unfound_item_sources(text[], bigint[]),
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),

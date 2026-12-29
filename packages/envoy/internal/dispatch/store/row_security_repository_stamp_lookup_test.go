@@ -286,7 +286,7 @@ func oddRows(t *testing.T, database *Store, child string) []string {
 	var odd []string
 	for _, values := range []struct{ word, document string }{
 		{"", `null`}, {"x", `"x"`}, {"007", `8`}, {"99999999999999999999", `[]`}, {"-8", `{}`}, {"8.5", `[8, "x", null, [8], {}]`},
-		{"gh-readonly-queue/main/pr-99999999999999999999-x", `[{"number": "x", "lower": {"number": 8}, "entries": 8}, {"number": 1e30, "lower": null, "entries": "x"}, {"number": [8], "entries": [8, null]}]`},
+		{"refs/heads/gh-readonly-queue/main/pr-99999999999999999999-x", `[{"number": "x", "lower": {"number": 8}, "entries": 8}, {"number": 1e30, "lower": null, "entries": "x"}, {"number": [8], "entries": [8, null]}]`},
 		{"8", `{"id": "x", "group": "x", "number": "x", "repo": 8, "lending": "x", "commit": null}`}, {"8", `{"id": {}, "group": [], "number": 1e30, "repo": null, "lending": [8, {"lower": "x"}]}`},
 	} {
 		record := map[string]any{}

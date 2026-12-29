@@ -104,6 +104,9 @@ type CheckResult struct {
 	CIAbsent           bool  `json:"-"`
 	CISuperseded       int16 `json:"-"`
 	CISupersedingRunID int64 `json:"-"`
+
+	// ObservedWithoutOutput is Observed of a CI result without what the App of the CI run wrote into the run.
+	ObservedWithoutOutput string `json:"-"`
 }
 
 // CheckBlock is one `check` block of a Verification document as a result read shows it: where it

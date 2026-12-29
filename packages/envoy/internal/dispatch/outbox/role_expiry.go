@@ -39,9 +39,8 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	repairFull, repairFailed := o.repairUndeliveredMarks(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull || repairFull, readFailed || keepFailed || postFailed || repairFailed || pruneFailed
+	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
 }
 
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {

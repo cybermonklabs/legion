@@ -253,7 +253,7 @@ begin
     ), affected (repo, number) as (
         select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
-        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and i.cited_addresses && v_urls
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -313,7 +313,7 @@ begin
         -- No row names an issue before it exists. Only words do, and a pull request without an item is judged by them at each read.
         select array_agg(i.key) into v_keys from new_rows i;
         select jsonb_agg(jsonb_build_object('repo', i.repo, 'number', i.number)) into v_writes
-        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and i.unfound_issue_keys && v_keys;
+        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and public.item_search_hashes(i.unfound_issue_keys) && public.item_search_hashes(v_keys);
         perform public.maintain_pull_request_item_claims(v_writes);
         return null;
     end if;
@@ -368,10 +368,8 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
-	b.WriteString(store.ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", "repo", "number"))
-	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
-	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", "key"))
-	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", "url"))
+	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", store.SaveLockWait, "key"))
+	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", store.SaveLockWait, "url"))
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")
@@ -386,12 +384,8 @@ func itemClaimMarksTriggerDownSQL() string {
 		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
 		"drop trigger if exists issue_external_links_value_lock on public.issue_external_links;\n" +
 		"drop trigger if exists issues_value_lock on public.issues;\n" +
-		"drop trigger if exists pull_request_item_heads_value_lock on public.pull_request_item_heads;\n" +
-		"drop trigger if exists pull_request_items_value_lock on public.pull_request_items;\n" +
 		"drop function if exists public.issue_external_links_value_lock();\n" +
-		"drop function if exists public.issues_value_lock();\n" +
-		"drop function if exists public.pull_request_item_heads_value_lock();\n" +
-		"drop function if exists public.pull_request_items_value_lock();\n")
+		"drop function if exists public.issues_value_lock();\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

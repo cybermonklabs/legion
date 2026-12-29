@@ -76,7 +76,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states, 
 	} else {
 		arms = append(arms, graphSourceLockArm(lockFirst, len(claims) > 0))
 	}
-	after := graphSourcesLocked
+	after := SourcesLocked
 	if len(nodes) > 0 {
 		args, err := nodeParams(nodes)
 		if err != nil {
@@ -126,7 +126,9 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states, 
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
 
-const graphSourcesLocked = `(select count(*) from graph_sources_locked) >= 0`
+// SourcesLocked is the condition under which a statement with WriteArms's arms takes a row of its own that a holder of one
+// of their sources can want. The arms stand before the part that has the condition.
+const SourcesLocked = `(select count(*) from graph_sources_locked) >= 0`
 
 const graphSourceLocksOmitted = `graph_sources_locked as (select 1)`
 
@@ -175,7 +177,7 @@ func nodeArm(first int, states bool) string {
 	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + source + `,
 	       project_key, string_to_array(parties, ' ')
 	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
-	where ` + graphSourcesLocked + `
+	where ` + SourcesLocked + `
 	order by kind, id
 	on conflict (kind, id) do nothing
 	returning kind, id, visibility, state, project_key, parties, made_at, made_by, source_event

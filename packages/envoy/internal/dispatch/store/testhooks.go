@@ -31,21 +31,6 @@ func RetiredIndexRebuildsForTest() []string {
 	return statements
 }
 
-// StagingLookupForTest is the lookup of a batch by its first members, as the file of merge_bot_member_keys gives it.
-func StagingLookupForTest() (string, error) {
-	file, err := migrationFiles.ReadFile("migrations/20261225193811_merge_bot_member_keys.up.sql")
-	if err != nil {
-		return "", err
-	}
-	var statement strings.Builder
-	for line := range strings.Lines(string(file)) {
-		if text, given := strings.CutPrefix(line, "--   "); given {
-			statement.WriteString(text)
-		}
-	}
-	return statement.String(), nil
-}
-
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
 // KeyedTablesForTest lists the tables of RowSecurityClasses whose rows store protection keys. A partition's rows are

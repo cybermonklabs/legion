@@ -406,6 +406,32 @@ func (c *stampSourceCache) sourceQuery(source cachedStampSource, order []string)
 	return columns, ordering, expressions, strings.Join(names, ", ") + variables, nil
 }
 
+// artifactByEither is the join of a row that names an artifact by its address or by its id.
+var artifactByEither = regexp.MustCompile(`^\(\(p\.ref_key = t\.(\w+) or p\.id::text = t\.(\w+)\)\)$`)
+
+// artifactNamedBy is the column of the written row that holds an artifact's address or its id, and empty for a join that
+// does not take both.
+func artifactNamedBy(join string) string {
+	columns := artifactByEither.FindStringSubmatch(join)
+	if columns == nil || columns[1] != columns[2] {
+		return ""
+	}
+	return columns[1]
+}
+
+// eachSearch is the statement that write gives for join in the stamp of name. Where join takes an artifact by its address
+// or by its id, one condition for both reads the table through a bitmap, and an index alone answers either. So the row's
+// value says which of two statements runs: the address always has a slash (the trigger artifacts_ref_key), and the text of
+// an id never has one.
+func (l RowSecurityList) eachSearch(name, join string, write func(join string) string) string {
+	column := artifactNamedBy(join)
+	if column == "" || l[name].OneArtifactSearch {
+		return write(join)
+	}
+	value := "t." + column
+	return "  if strpos(" + value + ", '/') > 0 then\n" + write("(p.ref_key = "+value+")") + "  else\n" + write("(p.id::text = "+value+")") + "  end if;\n"
+}
+
 func stampSourceUnlockedSQL(columns, table, join, ordering, expressions, variables string) string {
 	order := ""
 	if ordering != "" {
@@ -420,7 +446,9 @@ func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, loc
 		return "", err
 	}
 	var sql strings.Builder
-	fmt.Fprintf(&sql, "if %s then\n  if %s then\n    perform 1 from public.%s p where %s order by %s for key share;\n  end if;\n  %s\nend if;\n", source.When, when, source.Table, source.Join, nativeKeyOrder, unlockedRead)
+	fmt.Fprintf(&sql, "if %s then\n  if %s then\n%s  end if;\n%send if;\n", source.When, when, l.eachSearch(name, source.Join, func(join string) string {
+		return fmt.Sprintf("    perform 1 from public.%s p where %s order by %s for key share;\n", source.Table, join, nativeKeyOrder)
+	}), unlockedRead)
 	return sql.String(), nil
 }
 
@@ -468,9 +496,11 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			need = "(" + need + ") or (" + when + ")"
 		}
 		fmt.Fprintf(&sql, "if %s then\n", need)
-		unlocked := stampSourceUnlockedSQL(columns, source.Table, source.Join, ordering, facts, variables)
+		unlocked := c.classes.eachSearch(c.name, source.Join, func(join string) string {
+			return "  " + stampSourceUnlockedSQL(columns, source.Table, join, ordering, facts, variables) + "\n"
+		})
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
-			fmt.Fprintf(&sql, "if %s then\n  %s\nend if;\n", source.When, unlocked)
+			fmt.Fprintf(&sql, "if %s then\n%send if;\n", source.When, unlocked)
 		} else {
 			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)
 			if err != nil {

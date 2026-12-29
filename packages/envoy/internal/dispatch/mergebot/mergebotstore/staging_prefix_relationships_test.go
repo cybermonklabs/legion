@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
+func TestABuiltBatchKeepsAPrefixForEachOfItsMembers(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	staging := mergebot.Staging{
@@ -29,10 +29,6 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 	if started, err := s.StartStaging(t.Context(), staging, nil); err != nil || !started {
 		t.Fatalf("start staging: %t, %v", started, err)
 	}
-	var keys int
-	if err := pool.QueryRow(t.Context(), `select cardinality(merge_bot_member_keys(members)) from merge_bot_stagings where repo=$1 and id=$2`, staging.Repo, staging.ID).Scan(&keys); err != nil {
-		t.Fatal(err)
-	}
 	retained := func() []string {
 		t.Helper()
 		var prefixes []string
@@ -41,24 +37,8 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 		}
 		return prefixes
 	}
-	if prefixes := retained(); keys != 3 || len(prefixes) != 0 {
-		t.Fatalf("unbuilt staging has %d keys, retained %v; want three computed and none eligible", keys, prefixes)
-	}
-	lookup, err := store.StagingLookupForTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	beginningWith := func(members string) int {
-		t.Helper()
-		var found int
-		if err := pool.QueryRow(t.Context(), "select count(*) from ("+lookup+") found", staging.Repo, members).Scan(&found); err != nil {
-			t.Fatal(err)
-		}
-		return found
-	}
-	const firstTwo = `[{"number":7,"head":"first"},{"number":8,"head":"second"}]`
-	if found := beginningWith(firstTwo); found != 0 {
-		t.Fatalf("unbuilt staging matches = %d; want none", found)
+	if prefixes := retained(); len(prefixes) != 0 {
+		t.Fatalf("unbuilt staging retained %v; want none", prefixes)
 	}
 	if built, err := s.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", nil); err == nil || built {
 		t.Fatalf("empty staging build = %t, %v; want refusal", built, err)
@@ -69,16 +49,6 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 	want := []string{`[[7, "first"]]`, `[[7, "first"], [8, "second"]]`, `[[7, "first"], [8, "second"], [9, "third"]]`}
 	if prefixes := retained(); !reflect.DeepEqual(prefixes, want) {
 		t.Fatalf("built staging retained %v; want %v", prefixes, want)
-	}
-	if found := beginningWith(firstTwo); found != 1 {
-		t.Fatalf("built staging matches = %d; want one", found)
-	}
-	if found := beginningWith(`[{"number":8,"head":"second"},{"number":7,"head":"first"}]`); found != 0 {
-		t.Fatalf("reordered member matches = %d; want none", found)
-	}
-	var empty []string
-	if err := pool.QueryRow(t.Context(), `select merge_bot_member_keys('[]'::jsonb)`).Scan(&empty); err != nil || len(empty) != 0 {
-		t.Fatalf("empty member prefixes = %v, %v; want none", empty, err)
 	}
 }
 
@@ -188,7 +158,7 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 		}
 		return string(text)
 	}
-	restoredByDownFile := func(_ *testing.T, _ *store.Pool, index string) string {
+	restoredByDownFile := func(index string) string {
 		for statement := range strings.SplitSeq(downFile("20261225193812_merge_bot_stagings_indexes"), ";") {
 			if strings.HasPrefix(strings.TrimSpace(statement), "create index "+index+" ") {
 				return "drop index " + index + ";" + statement
@@ -200,32 +170,20 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 		index, write string
 		stack        bool
 		verdict      mergebot.StagingVerdict
-		restore      func(*testing.T, *store.Pool, string) string
+		restore      func(index string) string
 	}{
 		{"merge_bot_stagings_unknown_unit", "end", false, mergebot.StagingUnknown, restoredByDownFile},
 		{"merge_bot_stagings_unknown_prefix", "end", true, mergebot.StagingUnknown, restoredByDownFile},
 		{"merge_bot_stagings_cooldown", "end", false, mergebot.StagingCancelledThrice, restoredByDownFile},
 		{"merge_bot_stagings_unit_cooldown", "end", true, mergebot.StagingCancelledThrice, restoredByDownFile},
-		{"merge_bot_staging_prefixes_pkey", "build", false, mergebot.StagingUnknown, func(*testing.T, *store.Pool, string) string {
+		{"merge_bot_staging_prefixes_pkey", "build", false, mergebot.StagingUnknown, func(string) string {
 			return downFile("20261225193813_merge_bot_staging_prefixes_key")
-		}},
-		{"merge_bot_stagings_member_prefixes", "build", false, mergebot.StagingUnknown, func(t *testing.T, pool *store.Pool, _ string) string {
-			t.Helper()
-			var definition string
-			if err := pool.QueryRow(t.Context(), `select pg_get_functiondef('public.merge_bot_member_keys(jsonb)'::regprocedure)`).Scan(&definition); err != nil {
-				t.Fatal(err)
-			}
-			unhashed := strings.Replace(definition, "md5(prefix)", "prefix", 1)
-			if unhashed == definition {
-				return ""
-			}
-			return unhashed
 		}},
 	} {
 		t.Run(key.index, func(t *testing.T) {
 			t.Parallel()
 			s, pool := openStore(t)
-			restore := key.restore(t, pool, key.index)
+			restore := key.restore(key.index)
 			if restore == "" {
 				t.Fatal("nothing restores the key")
 			}

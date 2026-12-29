@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -1299,6 +1300,10 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if outgoing, err = s.namedOutgoing(r.Context(), who, artifact.ID, outgoing); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader, err := s.graphReader(r.Context(), who)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1310,11 +1315,34 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := artifactReferencesRead{
-		Outgoing:     seenOutgoing(r.Context(), outgoing),
+		Outgoing:     outgoing,
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// namedOutgoing is the mentions of a document that its reader gets: of outgoing those that the reader sees and, where rows
+// can be hidden from the reader, each other address that the document's newest version names (refs.UnresolvedMentions).
+// Everyone else has those among outgoing.
+func (s *server) namedOutgoing(ctx context.Context, who model.Actor, artifactID string, outgoing []model.OutgoingReference) ([]model.OutgoingReference, error) {
+	outgoing = seenOutgoing(ctx, outgoing)
+	if !viewerHidesRows(ctx) {
+		return outgoing, nil
+	}
+	_, newest, _, err := versions.Newest(ctx, s.deps.Store.Pool, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the text that names a document's mentions: %w", err)
+	}
+	unresolved, err := refs.UnresolvedMentions(ctx, s.deps.Store.Pool, who, newest.Text, s.deps.Origins, outgoing)
+	if err != nil {
+		return nil, fmt.Errorf("read the mentions of a document that lead nowhere: %w", err)
+	}
+	outgoing = append(outgoing, unresolved...)
+	slices.SortFunc(outgoing, func(left, right model.OutgoingReference) int {
+		return cmp.Or(strings.Compare(left.Kind, right.Kind), strings.Compare(left.ToID, right.ToID))
+	})
+	return outgoing, nil
 }
 
 func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {

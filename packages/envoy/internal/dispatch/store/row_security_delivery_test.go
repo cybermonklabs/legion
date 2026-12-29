@@ -48,7 +48,6 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	}{
 		{"content", RowSecurityContentSQL},
 		{"graph", RowSecurityGraphSQL},
-		{"live", RowSecurityLiveSQL},
 		{"delivery", settledDeliverySQL},
 		{"repository-mapping", func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) }},
 	}

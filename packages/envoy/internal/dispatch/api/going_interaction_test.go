@@ -346,6 +346,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	pool := rig.database.Pool
+	seedExec(t, rig.database, "make the project that the run names", `insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`)
 	var id string
 	if err := pool.QueryRow(ctx, `
 		insert into going_requests (author, project, words, ends_at)

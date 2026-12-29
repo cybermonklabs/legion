@@ -57,14 +57,14 @@ const (
 
 var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
 
-func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
+func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) (answer []byte, changed, withheld bool, err error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
-		return body, false, nil
+		return body, false, false, nil
 	}
 	projected, changed, err := projectKeptIssueMembers(ctx, q, route.Shape, status, body)
 	if err != nil || status < http.StatusBadRequest {
-		return projected, changed, err
+		return projected, changed, false, err
 	}
 	judged := projected
 	if _, statusChange, _ := keptIssueAnswerShapes(route.Shape, status); statusChange {
@@ -77,10 +77,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: withhold an unverified kept refusal", "route", routeName(ctx), "error", err)
 	} else if readable {
-		return projected, changed, nil
+		return projected, changed, false, nil
 	}
-	answer, err := withholdRefusal(ctx, status, projected)
-	return answer, true, err
+	answer, err = withholdRefusal(ctx, status, projected)
+	return answer, true, true, err
 }
 
 func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {

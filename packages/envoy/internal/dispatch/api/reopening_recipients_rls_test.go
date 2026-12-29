@@ -87,7 +87,10 @@ func TestAReopeningNamesTheEventsOfEachIssueItsWriterSees(t *testing.T) {
 	}
 }
 
-func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
+// TestAWriteNamesNoRecipientOfAHiddenParent: a write that tells its issue's parent names neither the parent's event nor
+// who watches the parent to a writer who may not see it, whether the parent was hidden before the write or became hidden
+// before its repeat.
+func TestAWriteNamesNoRecipientOfAHiddenParent(t *testing.T) {
 	t.Parallel()
 	todo := map[string]any{"status": "todo"}
 	for name, write := range map[string]struct {
@@ -100,8 +103,8 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 		"a v2 status write": {http.MethodPost, "/api/v2/issues/PUB-1/status-writes",
 			map[string]any{"status": "todo", "expected_sequence": 0, "write_id": "414bdba8-1111-4111-8111-111111111111"}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		mount := func(t *testing.T) (*rlsServer, func() (model.WriteRecipients, string)) {
+			t.Helper()
 			database := storetest.Open(t)
 			seedIssueWriteProjects(t, database)
 			seedIssueWriteRow(t, database, "PRIV-1", "", "in_progress", "A", nil)
@@ -121,24 +124,46 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 			send := func() (model.WriteRecipients, string) {
 				t.Helper()
 				request := withPerson(brokerRequest(t, write.method, write.path, write.body, "", ""), "bob")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "before-the-parent-is-hidden")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "one-write")
 				response := mounted.serve(t, request)
 				requireTaken(t, name, response, http.StatusOK)
 				return decodeBody[struct {
 					Recipients model.WriteRecipients `json:"write_recipients"`
 				}](t, response).Recipients, response.Body.String()
 			}
+			return mounted, send
+		}
+		requireOwnWatcherAlone := func(t *testing.T, mounted *rlsServer, named model.WriteRecipients, body string) {
+			t.Helper()
+			var own, parents []int64
+			if err := mounted.database.Pool.QueryRow(t.Context(), `
+				select array_agg(id) filter (where issue_key = 'PUB-1'), array_agg(id) filter (where issue_key = 'PRIV-1' and type = 'child.status') from events
+			`).Scan(&own, &parents); err != nil || len(own) != 1 || len(parents) != 1 {
+				t.Fatalf("the write logged %v on the issue and %v on its parent, %v; want one event on each", own, parents, err)
+			}
+			if strings.Contains(body, "PRIV-1") || !strings.Contains(body, "watcher-of-PUB-1") || !slices.Equal(named.EventIDs, own) {
+				t.Errorf("the answer names %+v, want the issue's own event %v and watcher alone", named, own)
+			}
+		}
+		t.Run(name+" to a parent never seen", func(t *testing.T) {
+			t.Parallel()
+			mounted, send := mount(t)
+			takeProjectFromTheReader(t, mounted.database, mounted.served.deps.Events, "PRIV")
+			named, body := send()
+			requireOwnWatcherAlone(t, mounted, named, body)
+		})
+		t.Run(name+" repeated once the parent is hidden", func(t *testing.T) {
+			t.Parallel()
+			mounted, send := mount(t)
 			first, body := send()
 			if !strings.Contains(body, "watcher-of-PRIV-1") || !strings.Contains(body, "watcher-of-PUB-1") {
 				t.Fatalf("the write names %+v, want the watchers of the issue and of its public parent", first)
 			}
-			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			takeProjectFromTheReader(t, mounted.database, mounted.served.deps.Events, "PRIV")
 			again, body := send()
-			if strings.Contains(body, "PRIV-1") || !strings.Contains(body, "watcher-of-PUB-1") {
-				t.Errorf("the repeat names %+v once the parent is hidden, want the issue's own watcher alone", again)
-			}
-			if again.Known || len(again.EventIDs) >= len(first.EventIDs) {
-				t.Errorf("the repeat answers known %t and events %v, want an incomplete answer that keeps fewer than %v", again.Known, again.EventIDs, first.EventIDs)
+			requireOwnWatcherAlone(t, mounted, again, body)
+			if again.Known {
+				t.Errorf("the repeat names fewer events than the first answer %v and calls itself complete", first.EventIDs)
 			}
 		})
 	}
