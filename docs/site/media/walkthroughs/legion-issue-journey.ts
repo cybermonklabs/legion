@@ -152,7 +152,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         cue("question");
         await linger(page, 1.2);
         await question.click();
-        const view = page.getByTestId("inbox-reading-view");
+        const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
         await expect(carrier).toBeInViewport({ ratio: 1 });
         await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
