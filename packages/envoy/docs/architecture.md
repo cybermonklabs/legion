@@ -135,7 +135,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
-  On the takeover and hand-over passes and on the relay the letter names the session that held the role, or the replaced session, says that it may have received the message, and says to look there before sending it again.
+  On the takeover and hand-over passes and on the relay the letter says that a session may have received the message.
+  On the role lane it says so only for a repeat that is too large to keep, of a message whose earlier kept copy was handed over or had ended (`errRepeatTooLarge`).
+  A repeat that is too large for a live holder gets no such sentence: the lane forwards it without a question to the stream, so the listener does not know of an earlier send.
+  For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
   The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
@@ -2255,8 +2258,26 @@ role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its 
 The listener's letter has the message id
 `envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
 characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
-with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
-letter about a message a Legion daemon published under its own session with receipts asked (the
+with the role rendered at its cap, so listeners of two versions store one letter for one copy.
+
+No dead letter, of `internal/rolenotice` or of `endedOriginCopy`, gives the id of a session other
+than its reader and the session that its reader addressed: the session that holds or held the role
+can be in a private project that the reader may not see. The log lines keep the ids. A letter about a
+role points to `envoy_role_get`, which hides what its caller may not see and names only the present
+holder. Where a session may have received the message, the letter says so and asks the sender to say
+in a repeat that it may repeat an earlier one. That is where:
+
+- a forward was not confirmed;
+- the holder took the message and refused it (`recipient_refused`);
+- the copy was taken from the subject of a session that held the role before (`keptFrameMark`);
+- the copy was kept for a repeat of a message whose earlier kept copy was handed over or had ended
+  (`keptAgainMark`).
+
+"A copy too large for its origin header", above, has the cases of `endedOriginCopy`.
+
+A receipt to a Legion daemon is no dead letter, and names the session that took the message.
+
+A letter about a message a Legion daemon published under its own session with receipts asked (the
 listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent
 subject, with the sender's key in `source_dedupe_key`; the builder takes a report subject only where
 it is no wider than the agent subject.
@@ -2271,7 +2292,7 @@ it answered the first.
 The builder refuses no field for its length, because a letter the bus refuses would end a message in
 silence. Every body it builds is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's
 escaped bytes past 128. Each field it copies renders unchanged within its cap, measured on its
-escaped JSON bytes: 128 bytes for the role, the holder and the source event id, 256 for the key in
+escaped JSON bytes: 128 bytes for the role and the source event id, 256 for the key in
 the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role
 service chose. Past its cap a field renders as its longest rune-whole prefix that leaves room, then
 `…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value. The line that
@@ -2575,14 +2596,15 @@ That place is the stream's first message stored from 10 minutes before the end o
 What a list or a read can miss is younger: the newest messages that a stream loses with a restore or a crash, and those that a former leader does not hold.
 The 10 minutes also cover the difference between two servers' clocks.
 A pass that finds no such message, or that stopped at its limit of messages, saves the place that it reached.
-So does a pass that failed, but not one with proof that the stream went back (below).
+So does a pass whose search for that message fails or gets no answer in 10 seconds (`takeoverPlaceWindow`), and it logs that at WARN.
+A pass that failed saves the place that it reached too, but not one with proof that the stream went back (below).
 A pass that was set back, or that found no message to start at, saves none.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
 The pass then ends, at its place where it has no proof that the stream went back (below), and the next pass starts a new scan, so it skips no earlier mail.
 Where a pass has proof that the stream went back (`bus.ErrStreamWentBack`), because it lost its newest messages or a former leader answered, the pass fails and writes nothing: mail can stand anywhere behind what the pass has read, so its record keeps the place that it had.
 The one record still written is that of a pending hand-over: where its check for unread mail (`handoverPending`) fails so, the record is written with no place, which passes over nothing, and the ERROR line and the count of the pending hand-over can come only with a later sweep, where the hand-over is still pending then.
-One proof is a list, a subject's end or a "no message found" from a stream that ends before a message that the pass knows of (`bus.WithStreamReach`): its own record, the end of its first list, each message that its scan holds and, in a record's last pass, the former holder's newest message, which a pass that is to copy reads before it lists.
+One proof is a list, a subject's end or a "no message found" from a stream that ends before a message that the pass knows of (`bus.WithStreamReach`): its own record, which the check for unread mail of a pending hand-over knows too, the end that an earlier request of the same list answered, the end of its first list, each message that its scan holds and, in a record's last pass, the former holder's newest message, which a pass that is to copy reads before it lists.
 A second list is held to the scan's messages, and not to the first list's end.
 Where the leader lists that newest message and cannot read it, a hand-over's last pass goes on without its place: the scan stops at the message by itself, so mail before it on its subject is copied, and the record does not end while the message stays unreadable.
 The other is a message at a place inside the list that was stored after the list's end, on any of the subjects: the scan lists once more, and fails where the new list's end is no older than the message.
@@ -2590,13 +2612,14 @@ Where that end is older too, the stream is whole and a change of leader set its 
 Where the clock catches up between the two lists, the pass fails on a whole stream, and passes of more than one sweep can fail so until the clock has caught up with the messages stored before it went back.
 A role message whose keep time ends before a pass goes through is not delivered from there, as after any other failed pass.
 What a failed pass copied is stored once, since the next pass sends it with the same message id.
-Six ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
+Seven ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
 a loss between a pass's last read and the write of its record;
 a held message that the stream lost and has grown past again, with no younger message to tell of it;
 a second list that ends before the first one and is older than the younger message, which looks like a clock that went back;
 a loss just before a message that the scan reads after its second list, since the pass takes that message without a look at its time, and mail can stand before it, below a held message that is gone or on a form that the second list leaves out;
 a former leader that answers the search and the end of a subject while the leader answers the stream's info between them;
-and one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early.
+one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early;
+and two answers of a former leader about one form in a hand-over's last pass, that the form has no newest message and then a list that leaves it out, from a stream that reaches the record, which end the record with the form's message unread.
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenSubjectScan.start`).
