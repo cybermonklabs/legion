@@ -1,0 +1,17 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "writer",
+    size = "medium",
+    srcs = ["run.sh"],
+    args = ["$(rootpath :witness.py)", "writer"],
+    data = ["witness.py"],
+)
+
+sh_test(
+    name = "failure",
+    size = "medium",
+    srcs = ["run.sh"],
+    args = ["$(rootpath :witness.py)", "failure"],
+    data = ["witness.py"],
+)

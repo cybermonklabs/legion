@@ -64,3 +64,13 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+test:ci --spawn_strategy=linux-sandbox
+test:ci --test_strategy=linux-sandbox
+test:ci --keep_going
+test:ci --jobs=2
+test:ci --flaky_test_attempts=1
+test:ci --test_output=errors
+test:ci --sandbox_writable_path=/work/runner-temp
+test:ci --test_env=LEGION_TEST_DOCKER_HOST
+test:ci --test_env=LEGION_TEST_NET_CGROUP
