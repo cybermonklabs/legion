@@ -8,6 +8,14 @@ function button(page: Page | Locator, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
 
+async function nextFrames(page: Page) {
+  await page.evaluate(() => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    return frames.promise;
+  });
+}
+
 async function activate(trigger: Locator) {
   await trigger.focus();
   await trigger.press("Enter");
@@ -69,6 +77,7 @@ for (const width of [1440, 390]) {
         ["c", "Close issue"],
       ] as const) {
         await page.keyboard.press(key);
+        await nextFrames(page);
         await expect(item(name), `${key} moves focus to ${name}`).toBeFocused();
       }
       await page.keyboard.press("Escape");
@@ -124,6 +133,7 @@ for (const width of [1440, 390]) {
           await expect(page.getByRole("menuitem", { name: "Assign" })).toBeFocused();
         } else if (surface === "Select") {
           await activate(page.getByRole("combobox", { name: "Priority" }));
+          await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
         } else {
           const input = page.getByRole("combobox", { name: "Search labels" });
@@ -153,10 +163,13 @@ for (const width of [1440, 390]) {
       const details = button(dialog, "More details");
       const close = button(dialog, "Close preferences");
       await expect(dialog).toBeVisible();
+      await nextFrames(page);
       await expect(details).toBeFocused();
       await page.keyboard.press("Shift+Tab");
+      await nextFrames(page);
       await expect(close, "backward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Tab");
+      await nextFrames(page);
       await expect(details, "forward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
@@ -166,6 +179,7 @@ for (const width of [1440, 390]) {
       await activate(remove);
       const alert = page.getByRole("alertdialog", { name: "Remove project?" });
       await expect(alert).toBeVisible();
+      await nextFrames(page);
       await expect(button(alert, "Cancel"), "the irreversible act opens on Cancel").toBeFocused();
       await page.keyboard.press("Enter");
       await expect(alert).toBeHidden();
@@ -242,10 +256,13 @@ for (const width of [1440, 390]) {
         ).toBe(true);
         await expectTooltipLink(trigger, outside);
         await page.keyboard.press("Tab");
+        await expect(trigger).not.toHaveAttribute("aria-describedby");
+        await nextFrames(page);
         await expect(outside).toBeHidden();
       });
 
       await activate(button(page, "Open dialog"));
+      await nextFrames(page);
       const modal = page.getByRole("dialog", { name: "Preferences" });
       await expect(button(modal, "More details")).toBeFocused();
       await page.keyboard.press("Tab");
