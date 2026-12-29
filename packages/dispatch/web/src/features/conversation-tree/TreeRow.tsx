@@ -1,5 +1,5 @@
 import { Button, InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
-import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -76,6 +76,18 @@ export const ROW_ATTRIBUTE = "data-tree-row";
 
 export function rowDomId(id: string): string {
   return `tree-row-${id.replaceAll("/", "-")}`;
+}
+
+const GUIDES =
+  "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
+
+export function depthStyle(depth: number): CSSProperties {
+  return {
+    backgroundImage: depth === 0 ? undefined : GUIDES,
+    backgroundRepeat: "no-repeat",
+    backgroundSize: `calc(var(--tree-step) * min(${depth}, var(--tree-cap))) 100%`,
+    paddingLeft: `calc(var(--tree-step) * min(${depth}, var(--tree-cap)) + 4px)`,
+  };
 }
 
 export const BULLET: Record<RowKind, string> = {
@@ -158,12 +170,18 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
   );
 }
 
-function NarrowKind({ row }: { readonly row: Row }): ReactNode {
+function NarrowKind({
+  row,
+  crowded = false,
+}: {
+  readonly row: Row;
+  readonly crowded?: boolean;
+}): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
   return (
     <span
       aria-hidden
-      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${crowded ? "@max-[339px]/status:hidden" : ""} ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
       {decided ? TREE_WORDS.decided : TREE_WORDS.kinds[row.kind]}
@@ -301,7 +319,7 @@ function StatusLine({
         <span className="sr-only" data-tree-note={row.id} role="status">
           {note}
         </span>
-        <NarrowKind row={row} />
+        <NarrowKind crowded={waits} row={row} />
       </span>
     </Field>
   );
@@ -448,15 +466,7 @@ function TreeRowView({
       data-tree-state={row.state}
       id={rowDomId(row.id)}
       role="treeitem"
-      style={{
-        backgroundImage:
-          row.depth === 0
-            ? undefined
-            : "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))",
-        backgroundRepeat: "no-repeat",
-        backgroundSize: `calc(var(--tree-step) * min(${row.depth}, var(--tree-cap))) 100%`,
-        paddingLeft: `calc(var(--tree-step) * min(${row.depth}, var(--tree-cap)) + 4px)`,
-      }}
+      style={depthStyle(row.depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
       {...(here ? { "data-tree-here": "" } : {})}

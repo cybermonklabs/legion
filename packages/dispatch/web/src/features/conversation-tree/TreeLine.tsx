@@ -4,7 +4,7 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor } from "../refs/ref-picker";
-import { BULLET, MARGIN_COLOUR, ROW_ATTRIBUTE, rowDomId } from "./TreeRow";
+import { BULLET, depthStyle, MARGIN_COLOUR, ROW_ATTRIBUTE, rowDomId } from "./TreeRow";
 import { kindsTyped, type Line, type LineKind } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -80,7 +80,7 @@ function TreeLineView({
       data-tree-parent={parent ?? undefined}
       id={rowDomId(line.key)}
       role="treeitem"
-      style={{ paddingLeft: `calc(var(--tree-step) * min(${depth}, var(--tree-cap)) + 4px)` }}
+      style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: line.key }}
       {...(here ? { "data-tree-here": "" } : {})}
