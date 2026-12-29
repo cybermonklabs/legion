@@ -64,6 +64,17 @@ function addImages(parts: ConversationPart[], value: unknown): void {
   }
 }
 
+const typedSkillParts = new WeakMap<object, { command: string; parts: ConversationPart[] }>();
+
+function typedSkillContent(content: readonly unknown[], command: string): ConversationPart[] {
+  const kept = typedSkillParts.get(content);
+  if (kept?.command === command) return kept.parts;
+  const parts: ConversationPart[] = [{ type: "text", text: command }];
+  addImages(parts, content);
+  typedSkillParts.set(content, { command, parts });
+  return parts;
+}
+
 function conversationContent(content: unknown): ConversationContent {
   if (!Array.isArray(content)) return text(content);
   const parts: ConversationPart[] = [];
@@ -587,10 +598,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
-      if (!Array.isArray(content)) return command;
-      const parts: ConversationPart[] = [{ type: "text", text: command }];
-      addImages(parts, content);
-      return parts;
+      return Array.isArray(content) ? typedSkillContent(content, command) : command;
     },
   };
 }

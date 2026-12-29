@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -207,6 +207,70 @@ describe("an image in an Oh My Pi session", () => {
       expect(fromPage).toMatchObject({ bytes: 600_000, mimeType: "image/png" });
       expect(await bytesOf(fromPage?.cursor)).toBe(first);
     } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  }, 30_000);
+
+  test("of a typed /skill: command is checked once, however often an earlier page or a piece read is answered", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const fixture = createPi();
+    const session = "ses_skill_image_checks";
+    const base = sessionContext(session);
+    const shown = randomBytes(600_000).toString("base64");
+    const branch = [
+      {
+        attribution: "user",
+        content: [
+          { text: "Expanded skill context is not the typed command.", type: "text" },
+          { data: shown, mimeType: "image/png", type: "image" },
+        ],
+        customType: "skill-prompt",
+        details: { prompt: "/skill:review look at the screen" },
+        display: true,
+        id: "skill-1",
+        parentId: null,
+        timestamp: new Date(10).toISOString(),
+        type: "custom_message",
+      },
+      {
+        id: "reply-1",
+        message: { content: [{ text: "seen", type: "text" }], role: "assistant", timestamp: 20 },
+        parentId: "skill-1",
+        type: "message",
+      },
+      { firstKeptEntryId: "later", id: "compaction", parentId: "reply-1", type: "compaction" },
+      {
+        id: "later",
+        message: { content: [{ text: "after", type: "text" }], role: "assistant", timestamp: 30 },
+        parentId: "compaction",
+        type: "message",
+      },
+    ];
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => branch, getEntries: () => branch },
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const decode = spyOn(Buffer, "from");
+    const decoded = () => decode.mock.calls.filter(([value]) => value === shown).length;
+    try {
+      const { ask, bytesOf, framesOf } = controlReads(session, "inbox-skill-checks");
+      const replay = await replayAnswer(session, "inbox-skill-checks-replay");
+      if (typeof replay.earlier !== "string") throw new Error("Expected an earlier cursor");
+      const [listed] = listedIn(framesOf(await ask(replay.earlier)));
+      expect(listed).toMatchObject({ bytes: 600_000, mimeType: "image/png" });
+      expect(await bytesOf(listed?.cursor)).toBe(shown);
+      const afterFirst = decoded();
+      const [again] = listedIn(framesOf(await ask(replay.earlier)));
+      expect(again?.cursor).toBe(listed?.cursor ?? "");
+      expect(await bytesOf(again?.cursor)).toBe(shown);
+
+      expect(afterFirst).toBe(1);
+      expect(decoded()).toBe(1);
+    } finally {
+      decode.mockRestore();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   }, 30_000);
