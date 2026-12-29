@@ -416,7 +416,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 // index of every declared store at its R2 count (topology.Store.SubjectCount) × the largest cost of
 // an entry, 512,179,135 B over 1,600,000 entries, beside the idle memory and the 2,271 MiB outside
 // the heap, over the 0.7 of natsMemory that resident memory may take.
-// At production's inputs the floor is above the 32 GiB servers, and the hub is refused, naming the
+// At production's inputs the floor is above the 48 GiB servers, and the hub is refused, naming the
 // placeholder that takes most of it. The breaks it catches: a 36-byte id's 166.42 B back for the
 // stream's ids, the CI streams' ids left out, counted at one cost or over their whole age, the
 // subject index left out or counted for the delivery stream alone, envoy_ci_evidence left out,
@@ -467,7 +467,7 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 	require.ErrorAs(t, err, &input, "production's 5Gi on 1 CPU")
 	require.Equal(t, "natsMemory", input.Input)
 	require.ErrorContains(t, err, `natsMemory "5Gi" is below the 103.54 GiB that streamMaxBytes 44023414784 and the topology table need`)
-	require.ErrorContains(t, err, "above the 32 GiB each server of the clustered hub runs with")
+	require.ErrorContains(t, err, "above the 48 GiB each server of the clustered hub runs with")
 	require.ErrorContains(t, err, "the ids in the duplicate windows of ENVOY_CI_EVENTS (18683902 ids at 166.42 B each), ENVOY_CI_COPIES (21065083 ids at 261.57 B each), ENVOY_CI_RECEIPTS (21065083 ids at 261.57 B each)")
 	require.ErrorContains(t, err, "64.31 GiB of the floor is for KV_envoy_fanout alone: its 151001859 subjects are a placeholder")
 	require.ErrorContains(t, err, "6 subject counts are owed")

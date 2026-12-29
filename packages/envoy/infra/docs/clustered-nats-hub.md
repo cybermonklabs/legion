@@ -177,7 +177,7 @@ input:
   `maxFileStoreGb` it gives by default;
 - a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory
-  floor that limit and the topology table need, naming the floor, the 32 GiB servers where the
+  floor that limit and the topology table need, naming the floor, the 48 GiB servers where the
   floor is above them, the store whose placeholder count takes most of it, and the subject counts
   still owed (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
@@ -760,10 +760,10 @@ For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declare
 million messages at that limit, whose ids take about 5.16 GiB. The CI streams' ids take about 13.16
 GiB and the subject index about 51.90 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F
 is 103.54 GiB, rounded up. `natsMemory` is `104Gi` by default, and Autopilot runs that only with
-`natsCpu` of at least `15929m`, 16 in whole CPUs. F is above the 32 GiB each server of the clustered
+`natsCpu` of at least `15929m`, 16 in whole CPUs. F is above the 48 GiB each server of the clustered
 hub runs with ([R9](dispatch://INFRA-7052/spec#b-storage-headroom)), so production's inputs today,
 `natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 103.54 GiB that
-streamMaxBytes 44023414784 and the topology table need`, with the costs, the 32 GiB servers, the
+streamMaxBytes 44023414784 and the topology table need`, with the costs, the 48 GiB servers, the
 largest placeholder and the six owed counts.
 
 Most of F is one placeholder. `KV_envoy_fanout`'s 151,001,859 subjects take 64.31 GiB of it, and they

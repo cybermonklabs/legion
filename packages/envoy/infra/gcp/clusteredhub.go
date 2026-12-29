@@ -51,7 +51,7 @@ var (
 	clusteredHubShortMessageIDBytes = big.NewRat(343525786, 2064165)
 	clusteredHubSubjectEntryBytes   = big.NewRat(512179135, 1600000)
 	clusteredHubRaftHeadroom        = big.NewRat(1, 10)
-	clusteredHubServerMemory        = new(big.Rat).SetInt64(32 << 30)
+	clusteredHubServerMemory        = new(big.Rat).SetInt64(48 << 30)
 )
 
 const clusteredHubShortMessageID = 36
@@ -558,7 +558,7 @@ func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor *big.Rat, tab
 		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, clusteredHubStreamMessages(streamMaxBytes).FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
 		strings.Join(table.windows, ", "), clusteredHubSubjectEntryBytes.FloatString(2), table.subjects.FloatString(0), defaultMemoryGi)
 	if floor.Cmp(clusteredHubServerMemory) > 0 {
-		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
+		text += ". That is above the 48 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
 	}
 	// natsMemory's default is in whole GiB, so a placeholder that takes less than one explains nothing.
 	if placeholder := table.placeholder; placeholder.store != "" {
