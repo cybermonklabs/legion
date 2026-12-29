@@ -12,7 +12,8 @@ export async function onRelatedPull(
   current: unknown,
   due: FollowDue,
   mark: string,
-  cause: FollowInspection["cause"]
+  cause: FollowInspection["cause"],
+  progressOnly = false
 ): Promise<FollowInspection> {
   const runOwner = login(field(current, "actor"));
   const related = field(current, "pull_requests");
@@ -43,8 +44,13 @@ export async function onRelatedPull(
         );
       })
   );
-  const reply = authorReply(linked, runOwner, root, due.since);
-  if (reply && due.step === "replacement_or_reply") return { progress: reply };
+  if (due.step === "replacement_or_reply") {
+    const reply = authorReply(linked, runOwner, root, due.decision.interval?.upper ?? due.since);
+    if (reply) return { progress: reply };
+    if (due.decision.interval && authorReply(linked, runOwner, root, due.since))
+      throw new Error("The deployment owner's reply falls within the decision interval");
+  }
+  if (progressOnly) return {};
   return notifyOnPull(
     agent,
     comments,
@@ -63,30 +69,45 @@ export async function newerWorkflowRun(
   current: unknown,
   environment: Environment,
   jobName: string,
-  since: string
+  due: FollowDue
 ) {
   const run = runOf(current);
-  const created = encodeURIComponent(`>=${since}`);
+  const created = encodeURIComponent(`>=${due.since}`);
+  const branch = stringField(current, "head_branch");
+  const origin = positiveId(field(field(current, "head_repository"), "id"));
+  let overlapping = false;
   const runs = await source.pages(
     `/actions/workflows/${run.workflowId}/runs?created=${created}&per_page=100`,
     "workflow_runs",
     1000
   );
-  for (const candidate of runs.map(runOf).reverse()) {
+  for (const row of runs.reverse()) {
+    const candidate = runOf(row);
+    const related =
+      branch && origin
+        ? stringField(row, "head_branch") === branch &&
+          positiveId(field(field(row, "head_repository"), "id")) === origin
+        : candidate.head === run.head;
     if (
+      !related ||
       candidate.workflowFile !== run.workflowFile ||
       candidate.workflowId !== run.workflowId ||
       !later(candidate.created, run.created) ||
-      !later(candidate.created, since) ||
+      !later(candidate.created, due.since) ||
       candidate.id === run.id
     )
       continue;
     const proven = await gateProof(source, candidate, environment, false);
     if (proven.job?.name === jobName) {
+      if (due.decision.interval && !later(candidate.created, due.decision.interval.upper)) {
+        overlapping = true;
+        continue;
+      }
       return {
         at: candidate.created,
         ref: `https://github.com/${source.repository}/actions/runs/${candidate.id}/attempts/${candidate.attempt}`,
       };
     }
   }
+  if (overlapping) throw new Error("A replacement deployment falls within the decision interval");
 }

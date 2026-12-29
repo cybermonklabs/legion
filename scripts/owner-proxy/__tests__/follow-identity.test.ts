@@ -15,8 +15,11 @@ test("a follow worker can prove its Dispatch session but cannot accept the owner
     await writeFile(
       shim,
       `#!/bin/sh
-[ "$*" = 'api --path /auth/whoami' ] || exit 34
-printf '%s\\n' "$FOLLOW_IDENTITY_FIXTURE"
+case "$*" in
+  'api --path /auth/whoami') printf '%s\\n' '{"kind":"user","login":"owner@example.test","scopes":[]}' ;;
+  'api --path /api/v1/whoami') printf '%s\\n' "$FOLLOW_IDENTITY_FIXTURE" ;;
+  *) exit 34 ;;
+esac
 `
     );
     await chmod(shim, 0o700);
@@ -44,15 +47,23 @@ printf '%s\\n' "$FOLLOW_IDENTITY_FIXTURE"
       { kind: "user", login: "owner@example.test", scopes: ["approve"] },
       { kind: "agent", session: "another-session", scopes: [] },
       { kind: "agent", session: "session-fixture", scopes: ["approve"] },
+      { kind: "agent", session: "session-fixture", scopes: ["read"] },
+      { kind: "agent", session: "session-fixture", scopes: [], sign_in_required: true },
     ]) {
       const rejected = await run(actor);
       expect(rejected.code).toBe(1);
-      expect(rejected.stderr).toContain("the proxy's own Dispatch session credential");
     }
-    expect(await run({ kind: "agent", session: "session-fixture", scopes: ["write"] })).toEqual({
-      code: 0,
-      stderr: "",
-    });
+    expect(
+      await run({
+        kind: "agent",
+        owner: "owner@example.test",
+        session: "session-fixture",
+        scopes: [],
+        project: null,
+        service: null,
+        sign_in_required: false,
+      })
+    ).toEqual({ code: 0, stderr: "" });
   } finally {
     await rm(directory, { force: true, recursive: true });
   }

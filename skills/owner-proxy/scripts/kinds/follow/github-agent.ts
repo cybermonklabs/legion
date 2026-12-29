@@ -5,6 +5,18 @@ import { login } from "./github-source.ts";
 const api = ["gh", "api"];
 const userName = /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\[bot\])?$/i;
 
+function httpStatus(stderr: string): number | undefined {
+  const status = /^gh: [^\r\n]*\(HTTP ([45]\d{2})\)\r?$/m.exec(stderr)?.[1];
+  return status ? Number(status) : undefined;
+}
+
+export interface AuditRefusal {
+  scope: string;
+  status: number;
+}
+
+type AuditLog = { pages: unknown; receipt: string } | { refusal: AuditRefusal };
+
 export class AgentGitHub {
   constructor(
     readonly repository: string,
@@ -13,7 +25,10 @@ export class AgentGitHub {
   ) {}
 
   private call(cmd: string[]) {
-    return this.command([...api, ...cmd], { timeoutMs: 45_000 });
+    return this.command([...api, ...cmd], {
+      timeoutMs: 45_000,
+      env: { ...process.env, GH_REPO: this.repository },
+    });
   }
 
   async query(query: string, variables: string[] = []): Promise<unknown> {
@@ -47,6 +62,7 @@ export class AgentGitHub {
     if (!userName.test(user) || user === this.owner.toLowerCase()) return;
     const repository = field(data, "repository");
     if (stringField(repository, "nameWithOwner").toLowerCase() !== this.repository) return;
+    if (field(repository, "viewerPermission") === null && user.endsWith("[bot]")) return user;
     const access = stringField(repository, "viewerPermission");
     const roles =
       permission === "actions"
@@ -65,8 +81,39 @@ export class AgentGitHub {
       `repos/${this.repository}${endpoint}`,
       ...input,
     ]);
-    if (result.code !== 0 || result.timedOut)
+    if (result.code !== 0 || result.timedOut) {
+      const status = result.timedOut ? undefined : httpStatus(result.stderr);
+      if (status && status < 500 && status !== 408)
+        throw new Error(`GitHub refused POST ${endpoint} (HTTP ${status})`);
       throw new Error(`GitHub did not confirm POST ${endpoint}`);
+    }
     return result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
+  }
+
+  async auditLog(query: URLSearchParams): Promise<AuditLog | undefined> {
+    const organization = this.repository.split("/")[0];
+    const endpoint = `orgs/${organization}/audit-log?${query}`;
+    try {
+      const result = await this.call([
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "--paginate",
+        "--slurp",
+        endpoint,
+      ]);
+      if (result.timedOut) return;
+      if (result.code !== 0) {
+        const status = httpStatus(result.stderr);
+        return status ? { refusal: { scope: this.repository, status } } : undefined;
+      }
+      return {
+        pages: JSON.parse(result.stdout) as unknown,
+        receipt: `https://api.github.com/${endpoint}`,
+      };
+    } catch {
+      return;
+    }
   }
 }

@@ -31,41 +31,39 @@ export function initialStep(
   return step;
 }
 
+export function followDurationKey(step: FollowStep): keyof DueTimes {
+  return clocks[step];
+}
+
 export function followDeadline(step: FollowStep, since: string, due: DueTimes): string {
   return new Date(Date.parse(since) + due[clocks[step]]).toISOString();
 }
 
 export function nextDue(decision: FollowDecision, due: DueTimes): FollowDue {
   const step = initialStep(decision.kind, decision.outcome);
+  const deadline = followDeadline(step, decision.interval?.upper ?? decision.at, due);
+  const window = decision.interval
+    ? Date.parse(decision.interval.upper) - Date.parse(decision.interval.lower)
+    : 0;
   return {
     decision,
     step,
     since: decision.at,
-    due: followDeadline(step, decision.at, due),
+    due: deadline,
     stalls: 0,
+    ...(window > due[clocks[step]] && { decision_window_ms: window }),
   };
 }
 
-export function progressFields(pending: FollowDue, witness: FollowWitness, due: DueTimes) {
+export function progressFields(pending: FollowDue, witness: FollowWitness) {
   const duration = Date.parse(witness.at) - Date.parse(pending.since);
   if (!Number.isFinite(duration) || duration < 0 || !witness.ref) {
     throw new Error(`Invalid progress receipt for ${pending.decision.item}`);
   }
-  if (
-    witness.next !== undefined &&
-    (pending.step !== "merge_or_queue" || witness.next !== "merge")
-  ) {
-    throw new Error(`Invalid follow-through transition from ${pending.step} to ${witness.next}`);
-  }
   return {
-    completed: { completed_at: witness.at, duration_ms: duration, evidence: witness.ref },
-    next: witness.next
-      ? {
-          ...pending,
-          step: witness.next,
-          since: witness.at,
-          due: followDeadline(witness.next, witness.at, due),
-        }
-      : undefined,
+    completed_at: witness.at,
+    duration_ms: duration,
+    evidence: witness.ref,
+    ...(witness.observed && { completion_observed: true }),
   };
 }

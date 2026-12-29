@@ -64,7 +64,8 @@ export async function inspectDeployment(
   source: GitHubSource,
   agent: AgentGitHub,
   due: FollowDue,
-  mark: string
+  mark: string,
+  progressOnly = false
 ): Promise<FollowInspection> {
   const original = deploymentIdentity(source, due.decision.revision);
   const current = await source.json(source.item.endpoint);
@@ -99,9 +100,11 @@ export async function inspectDeployment(
       current,
       original.environment,
       original.jobName,
-      due.since
+      due
     );
-    return progress ? { progress } : onRelatedPull(source, agent, current, due, mark, unresolved);
+    return progress
+      ? { progress }
+      : onRelatedPull(source, agent, current, due, mark, unresolved, progressOnly);
   }
   if (!original.jobId || !original.jobName) {
     const proof = await gateProof(
@@ -141,6 +144,11 @@ export async function inspectDeployment(
       throw new Error(`GitHub did not establish when deployment job ${job.id} succeeded`);
     return { progress: { at: job.at, ref: job.ref } };
   }
+  if (progressOnly) {
+    if (!first && status === "completed")
+      throw new Error(`GitHub omitted the confirmed deployment job for ${source.item.ref}`);
+    return {};
+  }
   if (delivered) return { delivered };
   const failed =
     first?.state === "completed" &&
@@ -164,12 +172,13 @@ export async function inspectDeployment(
     action: {
       type: "restart",
       target: failed.ref,
-      async send() {
+      async send(_mark, beforeWrite) {
         const writer = await agent.writer("actions");
         if (!writer) throw new Error("GitHub session cannot restart this deployment job");
         const fresh = parseRun(source, await source.json(source.item.endpoint), original);
         if (fresh.attempt !== attempt || fresh.status !== "completed")
           throw new Error("GitHub deployment attempt changed before restart");
+        if (beforeWrite && !(await beforeWrite())) return;
         await agent.post(`/actions/jobs/${failed.id}/rerun`);
         const after = await source.json(source.item.endpoint);
         const restarted = parseRun(source, after, original);

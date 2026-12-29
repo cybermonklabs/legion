@@ -48,7 +48,8 @@ test("only the overdue item with no source progress enters the follow-through wo
   const config = { due: { answer: 4 * 3600000 } } as ProxyConfig;
   const probes: string[] = [];
   const eligible = await prepareFollowWork(state, config, {
-    async inspect(pending) {
+    async inspect(pending, _mark, _config, progressOnly?: boolean) {
+      if (!progressOnly) throw new Error("The writer identity check is unavailable");
       probes.push(pending.decision.item);
       if (pending.decision.item.endsWith("/progressed")) {
         return {
@@ -59,6 +60,9 @@ test("only the overdue item with no source progress enters the follow-through wo
     },
     async discoverGitHub() {
       throw new Error("Unexpected GitHub read");
+    },
+    async probeDeployment() {
+      throw new Error("Unexpected deployment read");
     },
   });
   expect(probes).toEqual([answered[0]?.item, answered[1]?.item]);
@@ -71,3 +75,107 @@ test("only the overdue item with no source progress enters the follow-through wo
     duration_ms: 7500000,
   });
 });
+
+test.each(["approved", "rejected"] as const)(
+  "a deployment %s during a long observation gap gets the full configured time after read-back",
+  async (outcome) => {
+    const item = "https://github.com/example/service/actions/runs/42#environment-8";
+    const revision = {
+      run_id: 42,
+      run_attempt: 2,
+      environment_id: 8,
+      environment: "production",
+      head: "a".repeat(40),
+    };
+    const found = {
+      kind: "deployments",
+      item,
+      project: "EXAMPLE",
+      revision,
+      type: "found",
+      id: "found",
+      at,
+    };
+    const lower = "2026-03-02T20:42:00.000Z";
+    const upper = "2026-03-03T06:47:00.000Z";
+    const config = { due: { deployment: 7200000 } } as ProxyConfig;
+    let id = 0;
+    const wake = (records: ConstructorParameters<typeof WakeState>[0]["records"], clock: string) =>
+      new WakeState({
+        records,
+        now: new Date(clock),
+        sources: [
+          {
+            kind: "deployments",
+            mode: () => "shadow",
+            waiting: async () => ({ ok: true, count: 0, items: [] }),
+            full: async () => ({ ok: true, count: 0, items: [] }),
+          },
+        ],
+        append: async (fields) => ({ ...fields, id: `new-${++id}`, at: clock }),
+        report: async () => {
+          throw new Error("Unexpected source failure");
+        },
+        alwaysAsk: [],
+      });
+    const dependencies = {
+      async inspect() {
+        throw new Error("The future deadline must not inspect progress");
+      },
+      async discoverGitHub() {
+        throw new Error("Unexpected review discovery");
+      },
+    };
+    const first = wake([found], lower);
+    await prepareFollowWork(first, config, {
+      ...dependencies,
+      probeDeployment: async () => ({
+        state: "pending",
+        observation: { at: lower, receipt: "/runs/42/pending_deployments", reviews: ["prior"] },
+      }),
+    });
+    expect(first.records.some((entry) => entry.type === "next_due")).toBe(false);
+
+    const second = wake(first.records, upper);
+    await prepareFollowWork(second, config, {
+      ...dependencies,
+      async probeDeployment(entry, _config, previous) {
+        expect(entry.revision).toEqual(revision);
+        expect(previous).toEqual({
+          at: lower,
+          receipt: "/runs/42/pending_deployments",
+          reviews: ["prior"],
+        });
+        return {
+          state: "decided",
+          decision: {
+            kind: "deployments",
+            item,
+            project: "EXAMPLE",
+            revision,
+            outcome,
+            at: lower,
+            receipt: `${item}&review=2`,
+            interval: {
+              lower,
+              upper,
+              pending_receipt: "/runs/42/pending_deployments",
+              reviewed_receipt: "/runs/42/approvals",
+            },
+          },
+          audit: { scope: "example", status: 404 },
+        };
+      },
+    });
+    expect(second.records.find((entry) => entry.type === "next_due")?.due).toBe(
+      "2026-03-03T08:47:00.000Z"
+    );
+    expect(second.records.find((entry) => entry.type === "next_due")?.decision_window_ms).toBe(
+      36_300_000
+    );
+    expect(second.records.find((entry) => entry.type === "decision_observed")?.audit).toEqual({
+      scope: "example",
+      status: 404,
+    });
+  }
+);

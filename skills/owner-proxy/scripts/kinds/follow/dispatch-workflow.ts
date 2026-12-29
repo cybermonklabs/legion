@@ -8,7 +8,8 @@ type WorkflowObservation = { progress?: FollowWitness; cause?: FollowCause };
 export async function dispatchWorkflow(
   read: ReadPath,
   issue: string,
-  due: FollowDue
+  due: FollowDue,
+  progressOnly = false
 ): Promise<WorkflowObservation> {
   const after = timeOf(due.since);
   const approved = due.step === "approval_progress" ? approvalVersions(due) : undefined;
@@ -41,6 +42,7 @@ export async function dispatchWorkflow(
       ) {
         progress = { at: timestamp(step.started_at, "workflow start"), ref: evidence };
       }
+      if (progressOnly) continue;
       const end = step.ended_at == null ? undefined : timeOf(step.ended_at);
       const order = start ?? end;
       if (order === undefined) continue;

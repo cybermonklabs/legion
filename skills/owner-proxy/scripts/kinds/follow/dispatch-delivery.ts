@@ -73,6 +73,28 @@ export async function dispatchDelivery(
       candidates.push({ post: reply, ref: scope.commentRef(reply.id), kind: "comment" });
     }
   }
+  if (target.startsWith("session:")) {
+    for (const { type, at, payload } of events) {
+      if (
+        type !== "comment.created" ||
+        timeOf(at) <= after ||
+        (!addressesNextStep(payload) && payload.body_truncated !== true)
+      )
+        continue;
+      const ref = scope.commentRef(payload.id);
+      if (candidates.some((entry) => entry.ref === ref)) continue;
+      const detail = row(await read(`/api/v1/comments/${payload.id}`), "comment detail");
+      const post = row(detail.comment, "comment");
+      if (
+        post.id !== payload.id ||
+        (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
+      )
+        throw new Error("Dispatch returned a different comment");
+      if (post.deleted_at == null && addressesNextStep(post)) {
+        candidates.push({ post, ref, kind: "comment" });
+      }
+    }
+  }
   if (scope.issue && target.startsWith("session:")) {
     for (const event of events) {
       const payload = event.payload;

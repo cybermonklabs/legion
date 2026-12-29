@@ -6,6 +6,13 @@ import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config
 const config = {
   owner: { github: "reviewer", email: "reviewer@example.test" },
   github: { orgs: ["example"], teams: [], deploy_repositories: ["example/deploy"] },
+  projects: {},
+  kinds: {
+    approvals: "off",
+    questions: "off",
+    code_owner_reviews: "shadow",
+    deployments: "shadow",
+  },
 } as Partial<ProxyConfig> as ProxyConfig;
 const arrived = "2026-03-02T19:00:00Z";
 const decided = "2026-03-02T20:00:00Z";
@@ -32,7 +39,9 @@ function fixture(
       const stdout = commands?.(cmd);
       if (stdout === undefined) throw new Error(`Unexpected gh command: ${cmd.join(" ")}`);
       return { stdout, stderr: "", code: 0, timedOut: false };
-    }
+    },
+    undefined,
+    async () => new Map([["example/deploy", "EXAMPLE"]])
   );
 }
 
@@ -162,13 +171,18 @@ function job(id: number, attempt: number, conclusion: string | null) {
   };
 }
 
-function identity(cmd: string[], login: string) {
+function identity(
+  cmd: string[],
+  login: string,
+  viewerPermission: string | null = "WRITE",
+  nameWithOwner = "example/deploy"
+) {
   if (cmd[2] !== "graphql" || !cmd.includes("owner=example") || !cmd.includes("name=deploy"))
     return;
   return JSON.stringify({
     data: {
       viewer: { login },
-      repository: { nameWithOwner: "example/deploy", viewerPermission: "WRITE" },
+      repository: { nameWithOwner, viewerPermission },
     },
   });
 }
@@ -180,7 +194,7 @@ test("restarts only the failed deployment job under the checked session login an
     [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
   };
   const adapter = fixture(responses, (cmd) => {
-    if (!cmd.includes("POST")) return identity(cmd, "deployment-agent[bot]");
+    if (!cmd.includes("POST")) return identity(cmd, "deployment-agent[bot]", null);
     posts.push(cmd);
     responses[runPath] = {
       ...run(2, "queued"),
@@ -209,6 +223,93 @@ test("restarts only the failed deployment job under the checked session login an
       "repos/example/deploy/actions/jobs/55/rerun",
     ],
   ]);
+});
+
+test.each([
+  { login: "unscoped-human", repository: "example/deploy" },
+  { login: "foreign-app[bot]", repository: "example/unrelated" },
+])("a null role grants no write path to $login for $repository", async ({ login, repository }) => {
+  const adapter = fixture(
+    {
+      [runPath]: run(1, "completed", "failure"),
+      [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+    },
+    (cmd) => identity(cmd, login, null, repository)
+  );
+  const result = await adapter.inspectGitHub(deploymentDue, "follow-27", config);
+  expect(result.cause?.reason).toBe("failed_job");
+  expect(result.action).toBeUndefined();
+});
+
+test("an unrelated successful job cannot clear the stalled deployment in a progress check", async () => {
+  const adapter = fixture({
+    [runPath]: run(1, "completed", "failure"),
+    [jobsPath]: {
+      total_count: 2,
+      jobs: [job(55, 1, "failure"), { ...job(18, 1, "success"), name: "Unrelated" }],
+    },
+  });
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", config, true)).toEqual({});
+});
+
+test("an item from a removed repository causes no GitHub reads", async () => {
+  const outside = {
+    ...config,
+    github: { ...config.github, orgs: [], deploy_repositories: [] },
+  };
+  const adapter = fixture({});
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", outside, true)).toEqual({
+    outOfScope: true,
+  });
+  expect(
+    await adapter.probeDeploymentDecision({ ...deploymentDue.decision, arrived }, outside)
+  ).toEqual({ state: "out_of_scope" });
+  expect(
+    await adapter.discoverGitHubDecision(
+      { kind: "code_owner_reviews", item: pull, project: "EXAMPLE", revision: head, arrived },
+      outside
+    )
+  ).toBeUndefined();
+  const projectOff: ProxyConfig = {
+    ...config,
+    projects: { EXAMPLE: { kinds: { deployments: "off" } } },
+  };
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", projectOff, true)).toEqual({
+    outOfScope: true,
+  });
+});
+
+test("a run on an unrelated branch cannot satisfy a rejected deployment", async () => {
+  const adapter = fixture({
+    [runPath]: {
+      ...run(1, "completed", "failure"),
+      head_branch: "main",
+      head_repository: { id: 42 },
+      pull_requests: [],
+    },
+    "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+      {
+        total_count: 1,
+        workflow_runs: [
+          {
+            ...run(1, "completed", "success"),
+            id: 43,
+            created_at: completed,
+            head_sha: otherHead,
+            head_branch: "unrelated",
+            head_repository: { id: 42 },
+          },
+        ],
+      },
+  });
+  const rejected: FollowDue = {
+    ...deploymentDue,
+    decision: { ...deploymentDue.decision, outcome: "rejected" },
+    step: "replacement_or_reply",
+  };
+  const observed = await adapter.inspectGitHub(rejected, "follow-27", config, true);
+  expect(observed.progress).toBeUndefined();
+  expect(observed.action).toBeUndefined();
 });
 
 test("a successful deployment job needs no restart even when a different workflow job failed", async () => {

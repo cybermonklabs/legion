@@ -36,7 +36,6 @@ const excludedAskEventTypes = [
   "block.repaired",
   "comment.anchor_refreshed",
   "comment.answered",
-  "comment.created",
   "comment.deleted",
   "comment.delivery",
   "comment.edited",

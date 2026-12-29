@@ -1,5 +1,8 @@
 import type { captureCommand } from "../../lib/commands.ts";
-import type { ProxyConfig } from "../../lib/config.ts";
+import { effectiveMode, type ProxyConfig } from "../../lib/config.ts";
+import { orgInScope, projectFor } from "../code-owner-reviews/scope.ts";
+import { configuredDeployments } from "../deployments/api.ts";
+import { type ProjectIndex, projectInScope, projectsForGitHub } from "../github/projects.ts";
 import { readAsGitHubOwner } from "../github/transport.ts";
 import type { JsonValue } from "../registry.ts";
 import { AgentGitHub } from "./github-agent.ts";
@@ -7,45 +10,106 @@ import { inspectDeployment } from "./github-deployment.ts";
 import { deploymentDecision } from "./github-deployment-decision.ts";
 import { inspectPullRequest, reviewDecision } from "./github-review.ts";
 import { GitHubItem, type GitHubRead, GitHubSource } from "./github-source.ts";
-import type { FollowDecision, FollowDue, FollowInspection } from "./types.ts";
+import type {
+  DeploymentDecisionProbe,
+  DeploymentPending,
+  FollowDecision,
+  FollowDue,
+  FollowInspection,
+} from "./types.ts";
 
 export interface GitHubDecisionCandidate {
   kind: string;
   item: string;
   project: string;
   revision: JsonValue;
-  arrived: string;
+  arrived: string | null;
+  observedAt?: string;
 }
 
-export function createGitHubFollow(read: GitHubRead, command?: typeof captureCommand) {
+export interface GitHubFollow {
+  discoverGitHubDecision(
+    entry: GitHubDecisionCandidate,
+    config: ProxyConfig
+  ): Promise<FollowDecision | undefined>;
+  probeDeploymentDecision(
+    entry: GitHubDecisionCandidate,
+    config: ProxyConfig,
+    previous?: DeploymentPending
+  ): Promise<DeploymentDecisionProbe>;
+  inspectGitHub(
+    due: FollowDue,
+    mark: string,
+    config: ProxyConfig,
+    progressOnly?: boolean
+  ): Promise<FollowInspection>;
+}
+
+export function createGitHubFollow(
+  read: GitHubRead,
+  command?: typeof captureCommand,
+  clock: () => Date = () => new Date(),
+  projects: () => Promise<ProjectIndex> = projectsForGitHub
+): GitHubFollow {
+  async function inScope(item: GitHubItem, project: string, config: ProxyConfig) {
+    if (effectiveMode(config, [], item.kind, project) === "off") return false;
+    const repo = item.repository;
+    const review = item.kind === "code_owner_reviews";
+    if (review ? !orgInScope(config, repo.split("/")[0]) : !configuredDeployments(config).has(repo))
+      return false;
+    const excludeProjects = Object.keys(config.projects).filter(
+      (key) => effectiveMode(config, [], item.kind, key) === "off"
+    );
+    const scope = { config, excludeProjects };
+    const index = await projects();
+    const matched = review ? projectFor(scope, index, repo) : projectInScope(scope, index, repo);
+    return project === matched;
+  }
+
   return {
     async discoverGitHubDecision(
       entry: GitHubDecisionCandidate,
       config: ProxyConfig
     ): Promise<FollowDecision | undefined> {
-      if (entry.kind !== "code_owner_reviews" && entry.kind !== "deployments") return;
+      if (entry.kind !== "code_owner_reviews") return;
       const item = new GitHubItem(entry.kind, entry.item);
-      const source = new GitHubSource(item, config, read);
-      return item.kind === "code_owner_reviews"
-        ? reviewDecision(source, entry)
-        : deploymentDecision(source, entry);
+      if (!(await inScope(item, entry.project, config))) return;
+      return reviewDecision(new GitHubSource(item, config, read), entry);
+    },
+    async probeDeploymentDecision(entry, config, previous) {
+      if (entry.kind !== "deployments") {
+        return { state: "unknown", reason: "Expected a GitHub deployment item" };
+      }
+      try {
+        const item = new GitHubItem(entry.kind, entry.item);
+        if (!(await inScope(item, entry.project, config))) return { state: "out_of_scope" };
+        const source = new GitHubSource(item, config, read);
+        const agent = new AgentGitHub(item.repository, config.owner.github, command);
+        return await deploymentDecision(source, agent, entry, clock, previous);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { state: "unknown", reason };
+      }
     },
     async inspectGitHub(
       due: FollowDue,
       mark: string,
-      config: ProxyConfig
+      config: ProxyConfig,
+      progressOnly = false
     ): Promise<FollowInspection> {
       const kind = due.decision.kind;
       if (kind !== "code_owner_reviews" && kind !== "deployments")
         throw new Error("Expected a GitHub follow-through item");
       const item = new GitHubItem(kind, due.decision.item);
+      if (!(await inScope(item, due.decision.project, config))) return { outOfScope: true };
       const source = new GitHubSource(item, config, read);
       const agent = new AgentGitHub(item.repository, config.owner.github, command);
       return item.kind === "code_owner_reviews"
-        ? inspectPullRequest(source, agent, due, mark)
-        : inspectDeployment(source, agent, due, mark);
+        ? inspectPullRequest(source, agent, due, mark, progressOnly, clock)
+        : inspectDeployment(source, agent, due, mark, progressOnly);
     },
   };
 }
 
-export const { discoverGitHubDecision, inspectGitHub } = createGitHubFollow(readAsGitHubOwner);
+export const { discoverGitHubDecision, probeDeploymentDecision, inspectGitHub } =
+  createGitHubFollow(readAsGitHubOwner);

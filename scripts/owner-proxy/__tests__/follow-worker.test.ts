@@ -178,6 +178,32 @@ test("an intervening stop cancels the follow claim before an action leaves", asy
   expect(sends).toEqual([]);
 });
 
+test("a stop received during the writer check cancels the sending claim before the POST", async () => {
+  const posts: string[] = [];
+  const { runtime, records } = fixture([]);
+  runtime.inspect = async () => ({
+    action: {
+      type: "restart",
+      target: item,
+      async send(_mark, beforeWrite) {
+        records.push({ kind: "proxy", type: "stop", id: "stop", at: "2026-03-02T22:01:00.000Z" });
+        if (beforeWrite && !(await beforeWrite())) return;
+        posts.push(item);
+        return item;
+      },
+    },
+  });
+  expect(await followWorker(runtime, "pending")).toEqual({ state: "inactive" });
+  expect(posts).toEqual([]);
+  const claim = records.find(({ type, state }) => type === "follow_claim" && state === "sending");
+  expect(claim?.id).toBeDefined();
+  expect(records.at(-1)).toMatchObject({
+    type: "followed",
+    state: "cancelled",
+    claim_id: claim?.id,
+  });
+});
+
 test("a recovery worker reads back a possibly sent action after stop without sending it", async () => {
   const sends: string[] = [];
   const witness = `${item}/attempts/4`;
@@ -198,9 +224,15 @@ test("a recovery worker reads back a possibly sent action after stop without sen
   if (!pending) throw new Error("Fixture has no pending entry");
   records.push(
     { ...pending, id: "leaving", mode: "shadow", type: "follow_claim", state: "sending" },
+    { ...decision, at: pending.at, id: "late-verdict", type: "verdict" },
     { id: "stop", kind: "proxy", type: "stop", at: pending.at }
   );
   await followWorker(runtime, "leaving");
   expect(sends).toEqual([]);
-  expect(records.at(-1)).toMatchObject({ type: "followed", state: "final", evidence: witness });
+  expect(records.at(-1)).toMatchObject({
+    type: "followed",
+    state: "final",
+    evidence: witness,
+    claim_id: "leaving",
+  });
 });

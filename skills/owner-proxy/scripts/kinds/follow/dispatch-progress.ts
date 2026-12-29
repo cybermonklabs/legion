@@ -124,9 +124,13 @@ export function dispatchProgress(
       }
     }
     if (!recent) continue;
-    if (due.step === "document_revision") {
-      const removed = text(object(payload.artifact)?.id);
-      if (type === "artifact.removed" && removed && versions?.has(removed)) found.push(witness);
+    if (
+      type === "comment.created" &&
+      attributed &&
+      due.step !== "document_revision" &&
+      (payload.ask_id == null || payload.ask_id === scope.ask)
+    ) {
+      found.push({ at, ref: scope.commentRef(payload.id) });
     }
     if (type === "artifact.version") {
       const id = text(payload.artifact_id);

@@ -8,7 +8,14 @@ export interface FollowDecision {
   at: string;
   outcome: "approved" | "changes_requested" | "answered" | "rejected";
   receipt: string;
-  interval?: { lower: string; upper: string; pending_receipt: string; reviewed_receipt: string };
+  interval?: {
+    lower: string;
+    upper: string;
+    pending_receipt: string;
+    reviewed_receipt: string;
+    pending_read_at?: string;
+    reviewed_read_at?: string;
+  };
   reviewer?: string;
   body?: string;
   audit_receipt?: string;
@@ -16,11 +23,13 @@ export interface FollowDecision {
 
 export interface DeploymentPending {
   at: string;
+  read_at?: string;
   receipt: string;
   reviews: string[];
 }
 
 export type DeploymentDecisionProbe =
+  | { state: "out_of_scope" }
   | { state: "pending"; observation: DeploymentPending }
   | { state: "decided"; decision: FollowDecision; audit?: { scope: string; status: number } }
   | { state: "unknown"; reason: string };
@@ -41,18 +50,19 @@ export interface FollowDue {
   since: string;
   due: string;
   stalls: number;
+  decision_window_ms?: number;
 }
 
 export interface FollowWitness {
   at: string;
   ref: string;
-  next?: FollowStep;
+  observed?: true;
 }
 
 export interface FollowAction {
   type: "notify" | "restart";
   target: string;
-  send(mark: string): Promise<string>;
+  send(mark: string, beforeWrite?: () => Promise<boolean>): Promise<string | undefined>;
 }
 
 export interface FollowCause {
@@ -67,6 +77,7 @@ export interface FollowCause {
 
 export interface FollowInspection {
   progress?: FollowWitness;
+  outOfScope?: true;
   delivered?: string;
   cause?: FollowCause;
   action?: FollowAction;

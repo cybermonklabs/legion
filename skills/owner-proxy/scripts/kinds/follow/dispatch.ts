@@ -7,34 +7,18 @@ import { dispatchDelivery, dispatchNotificationText } from "./dispatch-delivery.
 import { dispatchProgress } from "./dispatch-progress.ts";
 import { records, row, scopeOf, timeline } from "./dispatch-source.ts";
 import { causeOf, dispatchWorkflow } from "./dispatch-workflow.ts";
+import { requireDispatchSession } from "./identity.ts";
 import type { FollowDue, FollowInspection } from "./types.ts";
 
 interface DispatchNotification {
   session(): string;
-  checkIdentity(session: string, owner: string): Promise<void>;
+  checkIdentity(session: string): Promise<void>;
   post(path: string, body: Record<string, unknown>): Promise<unknown>;
 }
 
 const ownNotification: DispatchNotification = {
   session: proxySession,
-  async checkIdentity(session, owner) {
-    const result = await captureCommand(["dispatch", "api", "--path", "/api/v1/whoami"], {
-      timeoutMs: 30_000,
-    });
-    if (result.code !== 0)
-      throw new Error("Dispatch could not verify the follow-through credential");
-    const actor = row(JSON.parse(result.stdout), "credential");
-    if (
-      actor.kind !== "agent" ||
-      actor.session !== session ||
-      !Array.isArray(actor.scopes) ||
-      actor.scopes.some((scope) => scope === "approve" || scope === "person" || scope === "read") ||
-      text(actor.owner)?.toLowerCase() === owner.toLowerCase() ||
-      actor.sign_in_required === true
-    ) {
-      throw new Error("Dispatch follow-through needs the proxy's own writable session credential");
-    }
-  },
+  checkIdentity: requireDispatchSession,
   async post(path, body) {
     const result = await captureCommand(
       ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"],
@@ -65,7 +49,12 @@ export function createDispatchInspector(
   read: DispatchRead = readAsDispatchOwner,
   notification = ownNotification
 ) {
-  return async (due: FollowDue, mark: string, config: ProxyConfig): Promise<FollowInspection> => {
+  return async (
+    due: FollowDue,
+    mark: string,
+    config: ProxyConfig,
+    progressOnly = false
+  ): Promise<FollowInspection> => {
     const scope = scopeOf(due);
     const get = (path: string) => read(config, path);
     const [detailValue, issueValue] = await Promise.all([
@@ -104,16 +93,17 @@ export function createDispatchInspector(
       }
       workOwner = row(document.created_by, "document creator");
     }
-    const target = targetOf(due.step === "asker_action" ? asker : (assignee ?? asker));
+    const target = targetOf(workOwner);
     const replies = records(detail.replies, "ask replies").map((value) => row(value, "ask reply"));
     const events = await timeline(get, scope);
     const progress = dispatchProgress(due, scope, ask, workOwner, replies, events);
     if (progress) return { progress };
     const workflow =
       scope.issue && due.step === "approval_progress"
-        ? await dispatchWorkflow(get, scope.issue, due)
+        ? await dispatchWorkflow(get, scope.issue, due, progressOnly)
         : undefined;
     if (workflow?.progress) return { progress: workflow.progress };
+    if (progressOnly) return {};
     const delivery = await dispatchDelivery(get, due, scope, target, mark, replies, events);
     const diagnosis =
       scope.issue && due.step !== "approval_progress" && !delivery.cause
@@ -129,12 +119,13 @@ export function createDispatchInspector(
       action: {
         type: "notify",
         target,
-        async send(sendMark) {
+        async send(sendMark, beforeWrite) {
           if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
           const session = notification.session();
           if (!session || target === `session:${session}`)
             throw new Error("Dispatch follow-through requires a separate session recipient");
-          await notification.checkIdentity(session, config.owner.email);
+          await notification.checkIdentity(session);
+          if (beforeWrite && !(await beforeWrite())) return;
           const written = row(
             await notification.post(`${scope.path}/comments`, {
               ask_id: scope.ask,

@@ -46,8 +46,9 @@ export async function reviewDecision(
   source: GitHubSource,
   entry: GitHubDecisionCandidate
 ): Promise<FollowDecision | undefined> {
-  if (!sha(entry.revision) || !instant(entry.arrived))
-    throw new Error("GitHub review observation needs a head SHA and arrival time");
+  const waitingAt = instant(entry.arrived ?? entry.observedAt);
+  if (!sha(entry.revision) || !waitingAt)
+    throw new Error("GitHub review observation needs a head SHA and a waiting receipt time");
   const reviews = await source.pages(`${source.item.endpoint}/reviews?per_page=100`);
   for (const review of reviews.reverse()) {
     if (review.commit_id !== entry.revision) continue;
@@ -63,7 +64,7 @@ export async function reviewDecision(
     const id = positiveId(review.id);
     if (!at || !reviewer || !id)
       throw new Error("GitHub review did not include a decision time, actor and ID");
-    if (later(entry.arrived, at)) continue;
+    if (later(waitingAt, at)) continue;
     if (
       reviewer !== source.config.owner.github.toLowerCase() &&
       !(await teamReviewer(source, reviewer, at))
@@ -104,7 +105,6 @@ async function enqueueWitness(agent: AgentGitHub, number: number, since: string,
         return {
           at,
           ref: `${pull}#event-${encodeURIComponent(String(event.id))}`,
-          next: "merge" as const,
         };
     }
     const page = field(timeline, "pageInfo");
@@ -121,7 +121,9 @@ export async function inspectPullRequest(
   source: GitHubSource,
   agent: AgentGitHub,
   due: FollowDue,
-  mark: string
+  mark: string,
+  progressOnly = false,
+  clock: () => Date = () => new Date()
 ): Promise<FollowInspection> {
   const { number, root, endpoint } = source.item;
   const pr = await source.json(endpoint);
@@ -141,6 +143,7 @@ export async function inspectPullRequest(
   }
   const cause = { reason: "unresolved" as const, evidence: root };
   if (closed) return { cause };
+  if (progressOnly && due.step !== "review_changes") return {};
 
   const comments = await source.pages(`${issueCommentsPath(number)}?per_page=100`);
   if (due.step === "review_changes") {
@@ -158,16 +161,12 @@ export async function inspectPullRequest(
       if (later(at, due.since)) return { progress: { at, ref: `${root}#event-${id}` } };
     }
     if (head !== due.decision.revision) {
-      const commit = await source.json(`/commits/${head}`);
-      const at = instant(field(field(field(commit, "commit"), "committer"), "date"));
-      if (field(commit, "sha") !== head || !at || !later(at, due.since)) {
-        throw new Error(
-          `GitHub pull request head moved but the new commit time could not be established for ${root}`
-        );
-      }
-      return { progress: { at, ref: `${root}/commits/${head}` } };
+      return {
+        progress: { at: clock().toISOString(), ref: `${root}/commits/${head}`, observed: true },
+      };
     }
   }
+  if (progressOnly) return {};
   const receipt = URL.parse(due.decision.receipt);
   const review =
     receipt?.href.startsWith(`${root}#pullrequestreview-`) &&

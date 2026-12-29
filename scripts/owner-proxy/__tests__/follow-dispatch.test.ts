@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
 import type { FollowDue } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 
 const askId = "672a6884-ab89-4c56-8b92-190040000001";
 const artifact = "672a6884-ab89-4c56-8b92-190040000002";
@@ -114,6 +115,7 @@ function fixture(
     resolution?: unknown;
     identityFailure?: boolean;
     message?: Record<string, unknown>;
+    issueComment?: Record<string, unknown>;
   } = {}
 ) {
   const operations: unknown[] = [];
@@ -186,6 +188,9 @@ function fixture(
       if (options.message && path === `/api/v1/issues/OPS-17/messages/${options.message.id}`) {
         return { message: options.message, replies: [] };
       }
+      if (options.issueComment && path === `/api/v1/comments/${options.issueComment.id}`) {
+        return { comment: options.issueComment, replies: [] };
+      }
       if (
         path.startsWith("/api/v1/issues/OPS-17/events?") ||
         path.startsWith(`/api/v1/artifacts/${artifact}/events?`)
@@ -194,15 +199,9 @@ function fixture(
         const filters = new URL(path, "https://dispatch.example").searchParams
           .get("exclude_types")
           ?.split(",");
-        expect(filters).toEqual(
-          expect.arrayContaining([
-            "ask.opened",
-            "ask.answered",
-            "comment.created",
-            "artifact.approved",
-          ])
+        return (options.events ?? []).filter(
+          (event) => !filters?.includes(stringField(event, "type"))
         );
-        return options.events ?? [];
       }
       throw new Error(`Unexpected Dispatch read ${path}`);
     },
@@ -225,6 +224,42 @@ function fixture(
   );
   return { inspect, operations };
 }
+
+test("only a post-answer comment by the asker advances a question", async () => {
+  const proxy = { kind: "session", id: "agent-proxy", proven: true };
+  const issueComment = { ...comment, ask_id: null, author: asker };
+  const events = [
+    issueEvent(13, 13, "comment.created", after, { ...issueComment, author: proxy }, proxy),
+    issueEvent(11, 11, "comment.created", before, issueComment, asker),
+  ];
+  expect(await fixture({ events }).inspect(question, mark, config, true)).toEqual({});
+  const withProgress = [
+    ...events.slice(0, 1),
+    issueEvent(12, 12, "comment.created", after, issueComment, asker),
+    ...events.slice(1),
+  ];
+  expect(await fixture({ events: withProgress }).inspect(question, mark, config, true)).toEqual({
+    progress: { at: after, ref: `${issueRef}/comment/${commentId}` },
+  });
+});
+
+test("an accepted linked issue comment prevents a second copy outside the ask thread", async () => {
+  const issueComment = {
+    ...comment,
+    ask_id: null,
+    body: `Could you share your next step for ${askRef}?`,
+  };
+  const event = issueEvent(20, 20, "comment.created", after, {
+    id: issueComment.id,
+    body: issueComment.body,
+    ask_id: null,
+  });
+  const { inspect, operations } = fixture({ issueComment, events: [event] });
+  expect(await inspect(question, mark, config)).toEqual({
+    delivered: `${issueRef}/comment/${commentId}`,
+  });
+  expect(operations).toEqual([]);
+});
 
 test("an approval follows the first forward issue status change after the decision", async () => {
   const { inspect } = fixture({

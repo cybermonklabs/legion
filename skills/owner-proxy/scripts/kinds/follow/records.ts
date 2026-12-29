@@ -49,6 +49,10 @@ export function followDecision(value: unknown): FollowDecision {
       throw new Error("Invalid deployment decision bounds");
     }
     validateSourceTime(interval.upper, "follow.decision.interval.upper");
+    if (interval.pending_read_at !== undefined)
+      validateSourceTime(interval.pending_read_at, "follow.decision.interval.pending_read_at");
+    if (interval.reviewed_read_at !== undefined)
+      validateSourceTime(interval.reviewed_read_at, "follow.decision.interval.reviewed_read_at");
   }
   const decision = input as unknown as FollowDecision;
   initialStep(decision.kind, decision.outcome);
@@ -100,7 +104,16 @@ export function pendingObservation(value: unknown) {
     throw new Error("Invalid pending deployment observation");
   }
   validateSourceTime(pending.at, "deployment_pending.at");
-  return { at: pending.at, receipt: pending.receipt, reviews: pending.reviews };
+  if (pending.read_at !== undefined && typeof pending.read_at !== "string")
+    throw new Error("Invalid pending deployment read time");
+  if (pending.read_at !== undefined)
+    validateSourceTime(pending.read_at, "deployment_pending.read_at");
+  return {
+    at: pending.at,
+    receipt: pending.receipt,
+    reviews: pending.reviews,
+    ...(pending.read_at !== undefined && { read_at: pending.read_at }),
+  };
 }
 
 export function registerFollowEntries(): void {

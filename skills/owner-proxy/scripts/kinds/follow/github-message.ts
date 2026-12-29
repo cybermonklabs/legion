@@ -58,10 +58,11 @@ export async function notifyOnPull(
     action: {
       type: "notify",
       target: `${pull} @${author}`,
-      async send(sendingMark) {
+      async send(sendingMark, beforeWrite) {
         if (sendingMark !== mark || (await agent.writer("comment")) !== writer) {
           throw new Error("GitHub notification identity or operation changed before sending");
         }
+        if (beforeWrite && !(await beforeWrite())) return;
         const response = await agent.post(issueCommentsPath(number), { body });
         if (
           actor(response) !== writer ||

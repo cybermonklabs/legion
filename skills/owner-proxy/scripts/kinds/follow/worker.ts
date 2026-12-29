@@ -41,24 +41,65 @@ function activeEntry(snapshot: Snapshot, id: string, pending: FollowDue) {
   return { mode, latest: currentRevisionEntry(snapshot.records, pending.decision)?.id };
 }
 
+function claimHead(records: readonly FollowRecord[], pending: FollowDue, id: string) {
+  const claim = records.findLast(
+    (entry) => entry.follow && followDue(entry.follow).decision.receipt === pending.decision.receipt
+  );
+  if (claim?.id === id) return currentRevisionEntry(records, pending.decision)?.id;
+}
+
+async function finishClaim(
+  runtime: FollowRuntime,
+  pending: FollowDue,
+  id: string,
+  fields: Parameters<FollowRuntime["append"]>[0]
+) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const latest = claimHead((await runtime.read()).records, pending, id);
+    if (!latest) return;
+    const result = await runtime.append({ ...fields, claim_id: id }, latest);
+    if (result) return result;
+  }
+  throw new Error(`Could not finish follow-through claim ${id} after concurrent ledger changes`);
+}
+
+async function cancelSending(
+  runtime: FollowRuntime,
+  pending: FollowDue,
+  id: string,
+  mode: "shadow" | "decide"
+) {
+  await finishClaim(runtime, pending, id, {
+    ...followFields(pending, mode),
+    type: "followed",
+    state: "cancelled",
+    next: pending,
+    cancelled_claim: id,
+  });
+  return { state: "inactive" };
+}
+
 export function recordedProgress(
   pending: FollowDue,
   witness: FollowWitness,
-  mode: "shadow" | "decide",
-  times: ProxyConfig["due"]
+  mode: "shadow" | "decide"
 ) {
-  const { completed, next } = progressFields(pending, witness, times);
   return {
     ...followFields(pending, mode),
     type: "followed",
-    state: next ? "advanced" : "final",
-    ...completed,
-    ...(next && { next }),
+    state: "final",
+    ...progressFields(pending, witness),
   };
 }
 
 export function dueFields(pending: FollowDue, mode: "shadow" | "decide") {
-  return { ...followFields(pending, mode), type: "next_due", state: "waiting", due: pending.due };
+  return {
+    ...followFields(pending, mode),
+    type: "next_due",
+    state: "waiting",
+    due: pending.due,
+    ...(pending.decision_window_ms && { decision_window_ms: pending.decision_window_ms }),
+  };
 }
 
 async function recoverFollow(
@@ -67,8 +108,7 @@ async function recoverFollow(
   entry: FollowRecord,
   pending: FollowDue
 ) {
-  if (currentRevisionEntry(snapshot.records, pending.decision)?.id !== entry.id)
-    return { state: "inactive" };
+  if (!claimHead(snapshot.records, pending, entry.id)) return { state: "inactive" };
   const effective = snapshot.mode(pending.decision);
   const mode = effective === "off" ? (entry.mode === "decide" ? "decide" : "shadow") : effective;
   let observed: FollowInspection = {};
@@ -81,7 +121,7 @@ async function recoverFollow(
     }
   }
   const fields = observed.progress
-    ? recordedProgress(pending, observed.progress, mode, snapshot.due)
+    ? recordedProgress(pending, observed.progress, mode)
     : {
         ...followFields(pending, mode),
         type: "followed",
@@ -90,7 +130,7 @@ async function recoverFollow(
         ...(observed.delivered && { delivery: observed.delivered }),
         ...(readError && { action_error: readError }),
       };
-  const result = await runtime.append(fields, entry.id);
+  const result = await finishClaim(runtime, pending, entry.id, fields);
   if (readError && result) throw new Error(`Follow-through read-back failed: ${readError}`);
   return { state: result ? fields.state : "inactive", entry: result?.id };
 }
@@ -104,6 +144,7 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
   );
   if (!entry) throw new Error(`No follow-through due entry or sending claim ${id}`);
   const pending = followDue(entry.follow);
+  if (pending.step === "merge") return { state: "inactive" };
   if (entry.type === "follow_claim") return recoverFollow(runtime, snapshot, entry, pending);
   const scope = activeEntry(snapshot, id, pending);
   if (!scope || Date.parse(pending.due) > snapshot.now.getTime()) return { state: "inactive" };
@@ -116,11 +157,13 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
   let current = await runtime.read();
   if (!activeEntry(current, claim.id, pending)) return { state: "inactive" };
   let observed = await runtime.inspect(pending, mark);
+  if (observed.outOfScope) return { state: "inactive" };
   current = await runtime.read();
   let active = activeEntry(current, claim.id, pending);
   if (!active) return { state: "inactive" };
   let actionResult: string | undefined;
   let actionError: string | undefined;
+  let closingClaim = claim.id;
   const proposed = observed.action;
   const recordedDelivery = previousDelivery(current.records, pending);
   if (
@@ -131,6 +174,7 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
     !actionMayHaveLeft(current.records, pending, proposed.type, proposed.target)
   ) {
     observed = await runtime.inspect(pending, mark);
+    if (observed.outOfScope) return { state: "inactive" };
     current = await runtime.read();
     active = activeEntry(current, claim.id, pending);
     if (!active) return { state: "inactive" };
@@ -153,33 +197,21 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
         active.latest
       );
       if (!leaving) return { state: "inactive" };
-      current = await runtime.read();
-      active = activeEntry(current, leaving.id, pending);
-      if (!active) {
-        await runtime.append(
-          {
-            ...followFields(pending, scope.mode),
-            type: "followed",
-            state: "cancelled",
-            next: pending,
-            cancelled_claim: leaving.id,
-          },
-          leaving.id
-        );
-        return { state: "inactive" };
-      }
+      closingClaim = leaving.id;
+      const beforeWrite = async () => !!activeEntry(await runtime.read(), leaving.id, pending);
+      if (!(await beforeWrite())) return cancelSending(runtime, pending, leaving.id, active.mode);
       try {
-        actionResult = await action.send(mark);
+        actionResult = await action.send(mark, beforeWrite);
       } catch (error) {
         actionError = error instanceof Error ? error.message : String(error);
       }
+      if (!actionError && actionResult === undefined)
+        return cancelSending(runtime, pending, leaving.id, active.mode);
     }
   }
   if (observed.progress) {
-    const progress = recordedProgress(pending, observed.progress, active.mode, current.due);
-    const completed = await runtime.append(progress, active.latest);
-    if (completed && progress.next)
-      await runtime.append(dueFields(progress.next, active.mode), completed.id);
+    const progress = recordedProgress(pending, observed.progress, active.mode);
+    const completed = await finishClaim(runtime, pending, closingClaim, progress);
     return { state: completed ? "advanced" : "inactive", entry: completed?.id };
   }
 
@@ -190,20 +222,17 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
     due: followDeadline(pending.step, at, current.due),
   };
   const delivery = observed.delivered ?? recordedDelivery;
-  const followed = await runtime.append(
-    {
-      ...followFields(pending, active.mode),
-      type: "followed",
-      state: "stalled",
-      stalls: next.stalls,
-      next,
-      cause: observed.cause ?? { reason: "unresolved", evidence: pending.decision.item },
-      ...(delivery && { delivery }),
-      ...(actionResult && { action_receipt: actionResult }),
-      ...(actionError && { action_error: actionError }),
-    },
-    active.latest
-  );
+  const followed = await finishClaim(runtime, pending, closingClaim, {
+    ...followFields(pending, active.mode),
+    type: "followed",
+    state: "stalled",
+    stalls: next.stalls,
+    next,
+    cause: observed.cause ?? { reason: "unresolved", evidence: pending.decision.item },
+    ...(delivery && { delivery }),
+    ...(actionResult && { action_receipt: actionResult }),
+    ...(actionError && { action_error: actionError }),
+  });
   if (followed) await runtime.append(dueFields(next, active.mode), followed.id);
   if (actionError)
     throw new Error(`Follow-through operation has no confirmed response: ${actionError}`);
