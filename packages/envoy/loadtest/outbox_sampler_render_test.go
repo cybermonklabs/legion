@@ -89,7 +89,9 @@ kube_read() {
     local script=$8
     script=${script//\/proc\/1\/exe/"$CASE_DIR/$2/exe"}
     script=${script//\/proc\/1\/environ/"$CASE_DIR/$2/environ"}
-    sh -ec "$script"
+    script=${script//\/proc\/\$1\/stat/"$CASE_DIR/$2/stat"}
+    script=${script//\/proc\/sys\/kernel\/random\/boot_id/"$CASE_DIR/$2/boot"}
+    sh -ec "$script" sh "${@:10}"
   else
     return 1
   fi
@@ -128,7 +130,13 @@ replay_outbox_product_processes
 						t.Fatal(err)
 					}
 				}
-				podJSON := `{"metadata":{"uid":"` + p.uid + `"},"spec":{"containers":[{"name":"envoy-dispatch","image":"` + image + `"}]},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"envoy-dispatch","ready":true,"containerID":"` + p.containerID + `","imageID":"docker-pullable://` + image + `"}]}}`
+				if err := os.WriteFile(filepath.Join(pdir, "stat"), []byte("1 (product) S "+strings.Repeat("0 ", 18)+"100 0\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(pdir, "boot"), []byte("boot-id\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				podJSON := `{"metadata":{"uid":"` + p.uid + `"},"spec":{"nodeName":"node-1","containers":[{"name":"envoy-dispatch","image":"` + image + `"}]},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"envoy-dispatch","ready":true,"containerID":"` + p.containerID + `","imageID":"docker-pullable://` + image + `","state":{"running":{"startedAt":"2026-12-01T11:58:00Z"}}}],"initContainerStatuses":[{"name":"nats-shaper","ready":true,"containerID":"containerd://shaper"}]}}`
 				if err := os.WriteFile(filepath.Join(pdir, "pod.json"), []byte(podJSON), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -143,6 +151,9 @@ replay_outbox_product_processes
 			if (err == nil) != c.wantOK {
 				t.Fatalf("case %s: err=%v, wantOK=%t, output=%s", c.name, err, c.wantOK, body)
 			}
+			if !c.wantOK && !strings.Contains(string(body), "outbox process capture: pod ") {
+				t.Fatalf("capture refusal has no pod/check: %s", body)
+			}
 			if !c.wantOK {
 				return
 			}
@@ -156,6 +167,9 @@ replay_outbox_product_processes
 			for _, proc := range got {
 				if !outboxEnvironmentEqual(proc.Environment, c.wantEnv) {
 					t.Fatalf("case %s: pod %s env = %+v, want %+v", c.name, proc.Pod, proc.Environment, c.wantEnv)
+				}
+				if proc.ProcessStart != "100" || proc.BootID != "boot-id" || proc.Node != "node-1" || proc.StartedAt.IsZero() || proc.ShaperContainerID == "" || proc.ShaperProcessStart != "100" || proc.Clock == nil {
+					t.Fatalf("process clock/identity evidence is incomplete: %+v", proc)
 				}
 			}
 		})

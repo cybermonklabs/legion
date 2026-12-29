@@ -83,9 +83,91 @@ held_repeated() {
 
 held_starts() { grep -c "^$1 " "$fake/runner-starts" || true; }
 
+held_capture_cancel_check() {
+  local dir=$tmp/held-capture-cancel held_capture_dir=$tmp/held-capture-cancel mode pid rc tries stat
+  local -a pids=()
+  mkdir -p "$dir/run/tmp" "$dir/step"
+  for mode in startup following; do
+    (
+      # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+      source "$cluster"
+      NS=$ns RUN=held-capture RUN_DIR=$held_capture_dir/run LOADTEST_TENFOLD_STEP=window
+      name=$mode mix="" rate=1 sess=1 hour=peak duration=1m probe=""
+      note() { :; }
+      use_run() { :; }
+      require_own_issuer() { :; }
+      state() { printf '1\n'; }
+      state_set() { :; }
+      held_replicas() { :; }
+      held_copy_up() { :; }
+      snapshot_wait_ready() { :; }
+      outbox_watch_end() { :; }
+      replay_deleted_watch_cancel() { :; }
+      pg_log_follow_cancel() { :; }
+      hub_store_stop_say() { :; }
+      dispatch_stop() { :; }
+      dispatch_start() {
+        printf '%s\n' "$BASHPID" >"$held_capture_dir/$mode.start"
+        if [ "$mode" = startup ]; then
+          (trap - EXIT HUP INT TERM; printf '%s\n' "$BASHPID" >"$held_capture_dir/$mode.child"; for ((n = 0; n < 3000; n++)); do command sleep 0.01; done) &
+          wait "$!"
+        fi
+      }
+      kube() {
+        printf '%s\n' '{"items":[{"metadata":{"name":"dispatch-held","labels":{}},"status":{"podIP":"10.0.0.1","containerStatuses":[{"name":"envoy-dispatch","state":{"running":{"startedAt":"2026-12-01T12:00:00Z"}}}]}}]}'
+      }
+      replay_log_lines() {
+        local n
+        printf '%s\n' "$BASHPID" >"$held_capture_dir/$mode.follower"
+        printf 'time=2026-12-01T12:00:01Z level=INFO msg="captured"\n'
+        for ((n = 0; n < 3000; n++)); do
+          [ ! -e "$3.stop" ] || return 0
+          command sleep 0.01
+        done
+        return 1
+      }
+      replay_mix_run() {
+        replay_outbox_logs_start "$mode" "$dir/step"
+        : >"$dir/$mode.ready"
+        local n
+        for ((n = 0; n < 3000; n++)); do command sleep 0.01; done
+      }
+      held_step_run
+    ) >"$dir/$mode.out" 2>&1 &
+    pid=$!
+    for ((tries = 0; tries < 300; tries++)); do
+      [ -s "$dir/$mode.follower" ] && {
+        if [ "$mode" = startup ]; then [ -s "$dir/$mode.child" ]; else [ -e "$dir/$mode.ready" ]; fi
+      } && break
+      kill -0 "$pid" 2>/dev/null || break
+      command sleep 0.01
+    done
+    [ -s "$dir/$mode.follower" ] && {
+      if [ "$mode" = startup ]; then [ -s "$dir/$mode.child" ]; else [ -e "$dir/$mode.ready" ]; fi
+    } || { kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fail "held $mode capture did not reach interruption: $(cat "$dir/$mode.out")"; }
+    pids=("$pid" "$(cat "$dir/$mode.start")" "$(cat "$dir/$mode.follower")")
+    [ "$mode" != startup ] || pids+=("$(cat "$dir/$mode.child")")
+    kill -TERM "$pid"
+    rc=0
+    wait "$pid" || rc=$?
+    ((rc == 143)) || fail "interrupted held $mode exited $rc: $(cat "$dir/$mode.out")"
+    all_gone "$pid" || fail "the held $mode entry process was not joined"
+    for pid in "${pids[@]}"; do
+      if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
+        [[ ${stat##*) } == Z\ * ]] || fail "held $mode left process $pid running after its EXIT trap"
+      fi
+    done
+    [ -e "$dir/run/tmp/follow-$mode-dispatch-held.done" ] ||
+      fail "held $mode did not join its compressed log pipeline"
+    gzip -t "$dir/step/final-metrics-dispatch-held.log" ||
+      fail "held $mode left a truncated compressed log"
+  done
+}
+
 part_tenfold_hold() {
 
 local HELD_FLAGS HELD_PID bad migrate_image
+held_capture_cancel_check
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"

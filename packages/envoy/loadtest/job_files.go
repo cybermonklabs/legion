@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,6 +137,49 @@ func publicOutboxOldest(readings []outboxOldestRead) []outboxOldestRead {
 	return out
 }
 
+var publicACKFragment = regexp.MustCompile(`^(?:` + strings.Join([]string{
+	`the pass has no complete event-id list`,
+	`the pass's event-id list is not distinct and increasing`,
+	`a sent batch line has no valid first_id and last_id, so its pass membership is unknown`,
+	`a sent batch has invalid first_id/last_id`,
+	`the sent batch line has no valid (?:first_id|last_id|sent|published|commit_to_ack_sent_stamped|commit_to_ack_unstamped|max_commit_to_ack_ms|max_commit_to_ack_id|commit_to_ack_before_commit_gap_ms)`,
+	`the sent batch line has no valid commit_to_ack_before_commit_ids`,
+	`the sent batch line has no (?:max_commit_to_ack_ms measurement|sent count|commit_to_ack_sent_stamped count)`,
+	`the sent batch includes events without commit stamps`,
+	`sent=[0-9]+ over span [0-9]+–[0-9]+ does not prove membership of every event in that span`,
+	`published=-?[0-9]+ does not establish publication of the [0-9]+ sent events`,
+	`only [0-9]+ of [0-9]+ sent events are stamped and published`,
+	`distinct sent batches overlap at event [0-9]+`,
+	`their acknowledgements cannot be assigned once`,
+	`maximum event [0-9]+ is outside its sent span [0-9]+–[0-9]+`,
+	`maximum event [0-9]+ is not in the pass`,
+	`its own events' maximum is unknown`,
+	`the intersecting sent batches include [0-9]+ events? without a commit stamp when acknowledged`,
+	`their pass membership and timing are unknown`,
+	`sent batch evidence proves acknowledgements for [0-9]+ of [0-9]+ events of the pass`,
+	`the sent batch has invalid compact ID ranges`,
+	`the sent batch membership count overflows`,
+	`the sent batch membership overlaps or is outside first_id/last_id`,
+	`the four membership cardinalities do not sum to published`,
+	`the maximum does not identify an event in timed_ids`,
+	`the maximum has no timed_ids population`,
+	`invalid commit_to_ack_before_commit_ids`,
+	`commit_to_ack_before_commit_ids is not a subset of unstamped_ids`,
+	`event [0-9]+ is (?:unstamped|unacked|absent from published membership)`,
+	`maximum event [0-9]+ is outside the pass and exceeds 1 s`,
+	`no positive timed ACK population for the pass`,
+	`incomplete acknowledgement evidence`,
+}, `|`) + `)$`)
+
+func publicACKReason(reason string) string {
+	for _, fragment := range strings.Split(reason, "; ") {
+		if fragment != "" && !publicACKFragment.MatchString(fragment) {
+			return "incomplete acknowledgement evidence"
+		}
+	}
+	return reason
+}
+
 func publicAttribution(r attributionPassesRecord) attributionPassesRecord {
 	owners := map[string]string{}
 	owner := func(key string) string {
@@ -150,9 +194,7 @@ func publicAttribution(r attributionPassesRecord) attributionPassesRecord {
 	r.Passes = append([]attributionPass(nil), r.Passes...)
 	for i := range r.Passes {
 		r.Passes[i].LargestLane.Owner = owner(r.Passes[i].LargestLane.Owner)
-		if r.Passes[i].AckUnmeasured != "" {
-			r.Passes[i].AckUnmeasured = "incomplete acknowledgement evidence"
-		}
+		r.Passes[i].AckUnmeasured = publicACKReason(r.Passes[i].AckUnmeasured)
 	}
 	r.Commits = append([]attributionCommit(nil), r.Commits...)
 	for i := range r.Commits {

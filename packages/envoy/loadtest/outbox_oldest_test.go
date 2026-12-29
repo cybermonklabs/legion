@@ -27,13 +27,14 @@ func TestSharedRunOldestMinuteStates(t *testing.T) {
 				if c.state == "owed" {
 					r.EventID, r.Owner, r.Since = new(int64(42)), new("COPY-1"), new(at.Add(-c.age))
 					r.Destinations = []outboxOldestDestination{{Kind: "task_dependency", Key: "COPY-2"}}
+					r.ReadDurationSeconds = &outboxOldestDurations{Total: new(0.1)}
 				}
 				if c.state == "unavailable" {
 					r.Error = new("deadline exceeded")
 				}
 				readings = append(readings, r)
 			}
-			m := outboxOldestMeasure(readings, winStart, winStart.Add(time.Minute), "")
+			m := outboxOldestMeasure(readings, winStart, winStart.Add(time.Minute), "", 0)
 			if m.State != c.want || (c.want == measureUnmeasured && m.Value != nil) {
 				t.Fatalf("oldest minute = %+v, want %s", m, c.want)
 			}
@@ -42,23 +43,23 @@ func TestSharedRunOldestMinuteStates(t *testing.T) {
 			}
 		})
 	}
-	if m := outboxOldestMeasure(nil, winStart, winStart.Add(time.Minute), ""); m.State != measureUnmeasured || m.Value != nil {
+	if m := outboxOldestMeasure(nil, winStart, winStart.Add(time.Minute), "", 0); m.State != measureUnmeasured || m.Value != nil {
 		t.Fatalf("missing oldest file = %+v", m)
 	}
 }
 
-func TestSharedRunOldestAllowsOnlyBoundedReadClockSkew(t *testing.T) {
+func TestSharedRunOldestFutureBoundUsesTheObservedReadDuration(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		skew time.Duration
 		want measureState
-	}{{time.Millisecond, measurePass}, {2 * time.Second, measurePass}, {2001 * time.Millisecond, measureUnmeasured}} {
+	}{{time.Millisecond, measurePass}, {20 * time.Millisecond, measurePass}, {21 * time.Millisecond, measureUnmeasured}} {
 		var readings []outboxOldestRead
 		for i := range 12 {
 			at := winStart.Add(time.Duration(i*5) * time.Second)
-			readings = append(readings, outboxOldestRead{ObservedAt: at, State: "owed", EventID: new(int64(1)), Owner: new("owner"), Since: new(at.Add(c.skew)), Destinations: []outboxOldestDestination{{Kind: "owner_topic"}}})
+			readings = append(readings, outboxOldestRead{ObservedAt: at, State: "owed", EventID: new(int64(1)), Owner: new("owner"), Since: new(at.Add(c.skew)), Destinations: []outboxOldestDestination{{Kind: "owner_topic"}}, ReadDurationSeconds: &outboxOldestDurations{Total: new(0.02)}})
 		}
-		m := outboxOldestMeasure(readings, winStart, winStart.Add(time.Minute), "")
+		m := outboxOldestMeasure(readings, winStart, winStart.Add(time.Minute), "", 0)
 		if m.State != c.want || (m.Value != nil && *m.Value != 0) {
 			t.Fatalf("skew %s = %+v, want %s", c.skew, m, c.want)
 		}

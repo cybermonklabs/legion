@@ -181,13 +181,13 @@ func readOutboxPopulation(ctx context.Context, q store.Queryer, window reportWin
 		(select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
 		 and backend_type = 'client backend' and xact_start < $1),
 		(select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
-		 and backend_type = 'client backend' and state is null),
+		 and (backend_type is null or (backend_type = 'client backend' and state is null))),
 		(select count(*) from pg_prepared_xacts where database = current_database())`,
 		window.To).Scan(&r.OpenTransactions, &r.HiddenTransactions, &r.Prepared)
 	if err != nil {
 		return r, err
 	}
-	err = q.QueryRow(ctx, `select clock_timestamp(), count(*) from public.events
+	err = q.QueryRow(ctx, `select clock_timestamp(), count(*) from public.event_delivery
 		where created_at < $1 and published_at is null
 		and (payload ->> 'pending') is distinct from 'true'`, window.To).Scan(&r.At, &r.Unsent)
 	return r, err

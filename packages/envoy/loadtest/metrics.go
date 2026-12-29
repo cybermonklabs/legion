@@ -451,6 +451,9 @@ type processScrape struct {
 type finalMetrics struct {
 	Series   map[string]float64
 	Complete bool
+	Startup  time.Time
+	Through  time.Time
+	Restarts int
 }
 
 type dispatchProcess struct {
@@ -833,11 +836,13 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 	series := map[string]float64{}
 	var unstamped int64
 	read, endLines, endSeen, endComplete := 0, 0, false, false
+	var startup, through time.Time
+	restarts := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
 		text := strings.TrimSpace(sc.Text())
-		if !strings.Contains(text, finalMetricsLinePrefix) && !strings.Contains(text, events.UnstampedMessage) {
+		if !strings.Contains(text, finalMetricsLinePrefix) && !strings.Contains(text, events.UnstampedMessage) && !strings.Contains(text, "dispatch: loaded github app") && !strings.Contains(text, "dispatch: no app credentials yet") {
 			continue
 		}
 		fields, err := parseLineFields(text)
@@ -853,10 +858,14 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 			}
 		}
 		switch msg {
+		case "dispatch: loaded github app", "dispatch: no app credentials yet — dashboard will respond 503 until configured":
+			restarts++
+			startup, _ = time.Parse(time.RFC3339Nano, values["time"])
 		case finalMetricsEndMessage:
 			endSeen = true
 			endComplete = values["complete"] == "true"
 			endLines, _ = strconv.Atoi(values["lines"])
+			through, _ = time.Parse(time.RFC3339Nano, values["time"])
 		case events.UnstampedMessage:
 			if n, err := strconv.ParseInt(values["total"], 10, 64); err == nil {
 				unstamped = n
@@ -877,7 +886,7 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 		return nil, 0, err
 	}
 	complete := endSeen && endComplete && endLines == read
-	return &finalMetrics{Series: series, Complete: complete}, unstamped, nil
+	return &finalMetrics{Series: series, Complete: complete, Startup: startup, Through: through, Restarts: restarts}, unstamped, nil
 }
 
 type podEnvVar struct {

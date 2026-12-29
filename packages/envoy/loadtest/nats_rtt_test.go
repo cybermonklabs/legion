@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,6 +65,28 @@ func TestSharedRunRTTRequiresEveryPodAtBothEdges(t *testing.T) {
 	for _, m := range natsRTTMeasures(readings) {
 		if m.State != measureUnmeasured || m.Value != nil {
 			t.Errorf("missing pod/phase qualified RTT: %+v", m)
+		}
+	}
+}
+
+func TestSharedRunRTTRejectsAFallingShaperCounter(t *testing.T) {
+	t.Parallel()
+	var records []natsRTTRecord
+	for i, phase := range []string{"before", "load", "after"} {
+		records = append(records, natsRTTRecord{Path: "dispatch-to-nats", Source: "dispatch-pod", Pod: "dispatch-1", Phase: phase,
+			Target: "nats://nats.test.svc:4222", Proxy: "127.0.0.1:14222", ProductionSource: "PING/PONG reading", ProductionRTTMS: 10, AddedRTTMS: 9,
+			DispatchTargets: "nats://nats.test.svc:4222", DispatchProxy: "127.0.0.1:14222", ShaperListen: "127.0.0.1:14222", ActiveConnections: 1,
+			ExpectedAddedRTTMS: 9, DirectSamplesMS: []float64{1}, At: winStart.Add(time.Duration(i) * time.Second), SamplesMS: []float64{10}, RouteChecked: true, Connections: 10 + i})
+	}
+	for _, m := range natsRTTMeasures(records) {
+		if m.State != measurePass || m.Value == nil {
+			t.Fatalf("complete point samples were refused before the counter fell: %+v", m)
+		}
+	}
+	records[1].Connections = 9
+	for _, m := range natsRTTMeasures(records) {
+		if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "shaper connection counter fell") {
+			t.Fatalf("falling shaper counter qualified or failed at another check: %+v", m)
 		}
 	}
 }

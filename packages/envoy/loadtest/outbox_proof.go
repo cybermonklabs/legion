@@ -231,102 +231,178 @@ func outboxProofMeasures(in judgeInput) []measure {
 }
 
 type outboxACKReading struct {
-	Sent           int64     `json:"sent"`
-	Stamped        int64     `json:"stamped"`
-	Unstamped      int64     `json:"unstamped"`
-	Live           float64   `json:"live"`
-	SlowAfterStart float64   `json:"slow_after_start"`
-	Through        time.Time `json:"through"`
-	Reason         string    `json:"reason,omitempty"`
+	Sent              int64     `json:"sent"`
+	Stamped           int64     `json:"stamped"`
+	Unstamped         int64     `json:"unstamped"`
+	Live              float64   `json:"live"`
+	SlowAfterStart    float64   `json:"slow_after_start"`
+	Through           time.Time `json:"through"`
+	Reason            string    `json:"reason,omitempty"`
+	MembershipReason  string    `json:"membership_reason,omitempty"`
+	BeforeCommitGapMS float64   `json:"before_commit_gap_ms,omitempty"`
 }
 
-func outboxACKReadingOf(batches []outboxSentBatch, procs []dispatchProcess, from time.Time) *outboxACKReading {
+func outboxACKReadingOf(batches []outboxSentBatch, procs []dispatchProcess, from time.Time, sampler *outboxSamplerReading, uncertainty float64) *outboxACKReading {
 	r := &outboxACKReading{}
-	bad := func(why string) *outboxACKReading {
-		r.Reason = why
+	for _, batch := range batches {
+		r.BeforeCommitGapMS = max(r.BeforeCommitGapMS, batch.BeforeCommitGapMS)
+	}
+	bad := func(pod, why string) *outboxACKReading {
+		r.Reason = fmt.Sprintf("pod %s: %s", pod, why)
 		return r
 	}
-	seen := map[outboxSentBatch]bool{}
-	for _, b := range batches {
-		if b.Instance == "" || b.Started == "" || b.Logged == "" || b.Unmeasured != "" || b.Sent < 0 || b.SentStamped < 0 || b.Unstamped < 0 || b.Sent != b.SentStamped+b.Unstamped {
-			return bad("sent-batch log is missing identity or does not reconcile sent with stamped plus unstamped acknowledgements")
-		}
-		if seen[b] {
-			continue
-		}
-		seen[b] = true
-		r.Sent += int64(b.Sent)
-		r.Stamped += int64(b.SentStamped)
-		r.Unstamped += int64(b.Unstamped)
+	if sampler == nil || len(procs) == 0 {
+		return bad("unknown", "no lifetime log coverage and process population")
 	}
-	if len(seen) == 0 || len(procs) == 0 {
-		return bad("no complete sent-batch log and process population")
+	if uncertainty < 0 || math.IsNaN(uncertainty) || math.IsInf(uncertainty, 0) {
+		return bad("unknown", "ACK clock uncertainty is unavailable")
 	}
+	seenPods := map[string]bool{}
 	for _, p := range procs {
-		if p.Final == nil || !p.Final.Complete {
-			return bad("a Dispatch process has no complete final lifetime counters")
+		if p.Pod == "" || seenPods[p.Pod] {
+			return bad(p.Pod, "process identity is absent or reused")
 		}
-		last, ok := busCountAndSlow(p.Final.Series)
-		if !ok {
-			return bad("a final process snapshot has no complete bus histogram")
-		}
-		r.Live += last[0]
-		var first map[string]float64
-		for _, s := range p.Scrapes {
-			if !s.At.After(from) {
-				first = s.Series
+		seenPods[p.Pod] = true
+		var captured *outboxProductProcess
+		for i := range sampler.ProductProcesses {
+			if sampler.ProductProcesses[i].Pod == p.Pod {
+				captured = &sampler.ProductProcesses[i]
 			}
+		}
+		if captured == nil || captured.StartedAt.IsZero() || !captured.StartedAt.Equal(p.StartTime) {
+			return bad(p.Pod, "serving container start does not match the process record")
+		}
+		continuous := false
+		for _, coverage := range sampler.LogCoverage {
+			if coverage.Pod == p.Pod && coverage.UID == captured.UID && coverage.ContainerID == captured.ContainerID && coverage.Complete {
+				continuous = true
+			}
+		}
+		if !continuous {
+			return bad(p.Pod, "lifetime log follower coverage is incomplete")
+		}
+		if p.Final == nil || !p.Final.Complete {
+			return bad(p.Pod, "no complete final lifetime counters")
+		}
+		if p.Final.Restarts != 1 || p.Final.Startup.IsZero() || p.Final.Startup.Before(p.StartTime) || p.Final.Through.Before(p.Final.Startup) || p.Final.Through.Before(from) {
+			return bad(p.Pod, "startup prefix or final log timestamp is missing, or multiple processes share the log")
+		}
+		last, ok := busCountAndSlowAt(p.Final.Series, 1-uncertainty)
+		if !ok {
+			return bad(p.Pod, "final bus histogram is incomplete")
 		}
 		base := [2]float64{}
-		if first != nil {
-			var ok bool
-			base, ok = busCountAndSlow(first)
-			if !ok {
-				return bad("a process has no complete starting bus histogram")
+		baseSlowLower := 0.0
+		var baseAt, through time.Time
+		for _, s := range p.Scrapes {
+			if s.Series == nil || s.CompletedAt.IsZero() {
+				continue
 			}
-		} else if p.StartTime.IsZero() || p.StartTime.Before(from) {
-			return bad("a pre-window process has no starting bus counters")
+			if s.CompletedAt.After(through) {
+				through = s.CompletedAt
+			}
+			if !s.CompletedAt.After(from) && (baseAt.IsZero() || s.CompletedAt.After(baseAt)) {
+				base, ok = busCountAndSlowAt(s.Series, 1-uncertainty)
+				if !ok {
+					return bad(p.Pod, "pre-start bus histogram is incomplete")
+				}
+				baseAt = s.CompletedAt
+				baseSlowLower = busSlowLowerBound(s.Series, 1+uncertainty)
+			}
 		}
-		if last[0] < base[0] || last[1] < base[1] {
-			return bad("bus counters reset without a separate process record")
+		if through.IsZero() || (baseAt.IsZero() && p.StartTime.Before(from)) {
+			return bad(p.Pod, "no complete timestamped pre-start scrape")
 		}
-		r.SlowAfterStart += last[1] - base[1]
-		if len(p.Scrapes) == 0 {
-			return bad("a process has no timestamped scrape")
+		if last[0] < base[0] {
+			return bad(p.Pod, "bus counters fell within one process")
 		}
-		through := p.Scrapes[len(p.Scrapes)-1].At
-		if through.After(r.Through) {
-			r.Through = through
+		var stamped, unstamped int64
+		seen := map[outboxSentBatch]bool{}
+		for _, b := range batches {
+			if b.Pod != p.Pod || seen[b] {
+				continue
+			}
+			seen[b] = true
+			logged, logErr := time.Parse(time.RFC3339Nano, b.Logged)
+			started, startErr := time.Parse(time.RFC3339Nano, b.Started)
+			marker, markerErr := time.Parse(time.RFC3339Nano, b.Startup)
+			if b.Unmeasured != "" || b.Instance == "" || logErr != nil || startErr != nil || markerErr != nil || !marker.Equal(p.Final.Startup) || marker.After(started) || started.After(logged) || logged.After(p.Final.Through) {
+				return bad(p.Pod, "batch identity, startup prefix or timestamp is incomplete")
+			}
+			sentStamped := max(0, b.SentStamped)
+			stamped += int64(sentStamped)
+			unstamped += int64(b.Unstamped)
+			r.Sent += int64(max(0, b.Sent))
+			if b.Membership {
+				sets, why := b.publishedMembership()
+				if why != "" {
+					r.MembershipReason = fmt.Sprintf("pod %s: %s", p.Pod, why)
+				} else if len(sets[1]) > 0 || len(sets[3]) > 0 {
+					r.MembershipReason = fmt.Sprintf("pod %s: published membership includes unstamped or unacked events", p.Pod)
+				}
+			} else if b.Published > 0 && b.coverageProblem() != "" {
+				r.MembershipReason = fmt.Sprintf("pod %s: %s", p.Pod, b.coverageProblem())
+			}
+		}
+		if float64(stamped+unstamped) != last[0] {
+			return bad(p.Pod, "lifetime ACK fields do not equal this process's final live.bus count")
+		}
+		r.Stamped, r.Unstamped = r.Stamped+stamped, r.Unstamped+unstamped
+		r.Live += last[0]
+		r.SlowAfterStart += max(0, last[1]-baseSlowLower)
+		if r.Through.IsZero() || p.Final.Through.Before(r.Through) {
+			r.Through = p.Final.Through
 		}
 	}
-	if float64(r.Stamped+r.Unstamped) != r.Live {
-		return bad("lifetime sent-batch acknowledgements do not equal the complete final live.bus count")
+	for _, b := range batches {
+		if !seenPods[b.Pod] {
+			return bad(b.Pod, "batch log has no matching process record")
+		}
 	}
 	return r
 }
 
-func busCountAndSlow(series map[string]float64) ([2]float64, bool) {
+func busCountAndSlowAt(series map[string]float64, threshold float64) ([2]float64, bool) {
 	count, ok := series[metricKey(liveDeliveryMetric+"_count", map[string]string{"path": "bus"})]
 	if !ok || count < 0 || math.IsNaN(count) || math.IsInf(count, 0) {
 		return [2]float64{}, false
 	}
 	h := aggregateHistogram(series, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == "bus" })
-	below, found := 0.0, false
-	for _, bucket := range h.Buckets {
-		if bucket.le <= 1 {
-			below, found = bucket.count, true
-		}
-	}
-	if !found || below < 0 || below > count {
+	if len(h.Buckets) == 0 || !math.IsInf(h.Buckets[len(h.Buckets)-1].le, 1) || h.Buckets[len(h.Buckets)-1].count != count {
 		return [2]float64{}, false
 	}
+	below, previous := 0.0, 0.0
+	for _, bucket := range h.Buckets {
+		if math.IsNaN(bucket.count) || bucket.count < previous || bucket.count > count {
+			return [2]float64{}, false
+		}
+		previous = bucket.count
+		if bucket.le <= threshold {
+			below = bucket.count
+		}
+	}
 	return [2]float64{count, count - below}, true
+}
+
+func busSlowLowerBound(series map[string]float64, threshold float64) float64 {
+	h := aggregateHistogram(series, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == "bus" })
+	fastUpper, edge := h.Count, math.Inf(1)
+	for _, bucket := range h.Buckets {
+		if bucket.le >= threshold && bucket.le < edge {
+			fastUpper, edge = bucket.count, bucket.le
+		}
+	}
+	return max(0, h.Count-fastUpper)
 }
 
 func outboxPopulationMeasure(in judgeInput) measure {
 	m := measure{ID: "outbox.commit_to_bus_ack.population", Unit: unitCount, State: measureUnmeasured}
 	m.Reason = "bounded post-drain eligible-unsent snapshot, including all starts before window end; complete lifetime sent-batch/live.bus reconciliation; conservative slow-tail bound through final metrics"
 	r, a := in.OutboxPopulation, in.OutboxACKs
+	if a != nil && (a.Reason != "" || a.MembershipReason != "") {
+		m.Reason += "; " + strings.Trim(strings.Join([]string{a.Reason, a.MembershipReason}, "; "), "; ")
+		return m
+	}
 	if r == nil || a == nil || a.Reason != "" || !r.Window.From.Equal(in.Measured.From) || !r.Window.To.Equal(in.Measured.To) || r.At.Before(in.Measured.To) || a.Through.Before(r.At) || r.Unsent < 0 || r.OpenTransactions < 0 || r.HiddenTransactions < 0 || r.Prepared < 0 {
 		m.Reason += "; missing, mismatched or incomplete snapshot/counters/logs"
 		return m
@@ -345,7 +421,7 @@ func outboxPopulationMeasure(in judgeInput) measure {
 	if slow > limit {
 		m.State = measureFail
 	}
-	m.Reason += fmt.Sprintf("; %.0f acknowledgements above 1 s from the pre-start scrape through final metrics, including the drain, versus 1%% of %.0f guaranteed in-window acknowledgements; %d sent equals %d stamped plus %d unstamped, final live.bus %.0f",
+	m.Reason += fmt.Sprintf("; %.0f acknowledgements above 1 s from the pre-start scrape through final metrics, including the drain, versus 1%% of %.0f guaranteed in-window acknowledgements; %d send attempts reported separately from %d stamped plus %d unstamped ACK observations, final live.bus %.0f",
 		slow, h.guaranteedCount(), a.Sent, a.Stamped, a.Unstamped, a.Live)
 	return m
 }

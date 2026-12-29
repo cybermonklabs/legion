@@ -1718,6 +1718,12 @@ case $verb in
           esac
         done
         [ "$pod" != postgres-0 ] || role=postgres
+        if [ "$role" = dispatch ] && [ -n "${FAKE_DISPATCH_LOG_GONE:-}" ] && ! "$follows" &&
+          ! jq -e --arg pod "$pod" 'any(.items[]; .metadata.name == $pod)' "$FAKE_DIR/pods.role.dispatch.json" >/dev/null; then
+          printf 'Error from server (NotFound): pods "%s" not found\n' "$pod" >&2
+          printf '%s\n' "$pod" >>"$FAKE_DIR/deleted-log-reads"
+          exit 1
+        fi
         if [ "$pod" = postgres-0 ] && [ ! -f "$live" ]; then
           if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ]; then
             echo 'error: unexpected EOF' >&2
@@ -5525,6 +5531,163 @@ followed_logs_check() {
     [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
   done
   grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late 1' "$dir/said" && grep -qE '^postgres-0 [23]$' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+  [ ! -e "$dir/run/tmp/follow-followed-dispatch-busy.gap" ] ||
+    fail "overlapping resumed reads marked a complete Dispatch log as gapped"
+  [ -e "$dir/run/tmp/follow-followed-dispatch-busy.done" ] && [ ! -e "$dir/run/tmp/follow-followed-dispatch-busy.failed" ] ||
+    fail "the complete compressed Dispatch log has no successful pipeline completion"
+}
+
+outbox_log_capture_check() {
+  local dir=$tmp/outbox-log-capture capture_dir=$tmp/outbox-log-capture
+  mkdir -p "$dir/run/tmp" "$dir/step"
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=$ns RUN=$run RUN_DIR=$dir/run
+    note() { :; }
+    dispatch_stop() { printf 'stop\n' >>"$capture_dir/lifecycle"; }
+    dispatch_start() {
+      printf 'start\n' >>"$capture_dir/lifecycle"
+      while [ ! -e "$capture_dir/followed" ]; do command sleep 0.01; done
+      printf 'ready\n' >>"$capture_dir/lifecycle"
+    }
+    replay_logs_follow() {
+      printf 'follow\n' >>"$capture_dir/lifecycle"
+      : >"$capture_dir/followed"
+    }
+    replay_outbox_logs_start fresh "$dir/step"
+  ) || fail "fresh process startup did not finish with its log follower"
+  awk 'NR == 1 && $0 != "stop" { exit 1 }
+    $0 == "start" { start = NR }
+    $0 == "follow" && !follow { follow = NR }
+    $0 == "ready" { ready = NR }
+    END { if (!start || !follow || !ready || start >= ready || follow >= ready) exit 1 }' "$dir/lifecycle" ||
+    fail "log capture did not begin before the fresh process became ready: $(cat "$dir/lifecycle")"
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=$ns RUN=$run RUN_DIR=$dir/run RUNNER_POD=runner
+    OPT[outbox-proof]=required
+    note() { :; }
+    kube() {
+      if [ ! -e "$capture_dir/container-ready" ]; then
+        printf '%s\n' '{"items":[{"metadata":{"name":"dispatch-a","labels":{}},"status":{"podIP":"10.0.0.1"}}]}'
+        return 0
+      fi
+      printf '%s\n' '{"items":[{"metadata":{"name":"dispatch-a","labels":{}},"status":{"podIP":"10.0.0.1","containerStatuses":[{"name":"envoy-dispatch","state":{"running":{"startedAt":"2026-12-01T12:00:00Z"}}}]}}]}'
+    }
+    runner_put() { cp -- "$1" "$capture_dir/runner-copy.json"; }
+    kube_read() { cat -- "$capture_dir/runner-copy.json"; }
+    replay_log_lines() {
+      if [ "$mode" != no-startup ]; then
+        printf 'time=2026-12-01T12:00:00Z level=INFO msg="dispatch: loaded github app"\n'
+      fi
+      printf 'time=2026-12-01T12:00:01Z level=INFO msg="dispatch: final metrics envoy_dispatch_test 1"\n'
+      case $mode in
+        unread | no-end) ;;
+        wrong-count) printf 'time=2026-12-01T12:00:02Z level=INFO msg="dispatch: final metrics end" lines=2 complete=true\n' ;;
+        *) printf 'time=2026-12-01T12:00:02Z level=INFO msg="dispatch: final metrics end" lines=1 complete=true\n' ;;
+      esac
+      case $mode in
+        failed) return 1 ;;
+        gap | unread) : >"$3.$mode" ;;
+        unread-complete) : >"$3.unread" ;;
+        cancel) while [ ! -e "$3.stop" ]; do command sleep 0.01; done ;;
+      esac
+    }
+    local mode expected marker output
+    REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" " mode=complete
+    replay_logs_follow pending "$dir/step"
+    [ "$REPLAY_LOG_SEEN" = " " ] && ((${#REPLAY_LOG_PIDS[@]} == 0)) && [ ! -e "$dir/step/final-metrics-dispatch-a.log" ] ||
+      fail "a pod without container status was marked seen or started a log pipeline"
+    : >"$dir/container-ready"
+    replay_logs_follow pending "$dir/step"
+    replay_logs_stop pending
+    [[ $REPLAY_LOG_SEEN == *" dispatch-a "* ]] && [ -e "$dir/run/tmp/follow-pending-dispatch-a.done" ] ||
+      fail "a pending pod was not followed after its container status appeared"
+    for mode in complete gap unread unread-complete no-startup no-end wrong-count failed unfinished missing; do
+      REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
+      printf '%s\n' '{"product_processes":[{"pod":"dispatch-a","uid":"uid-a","container_id":"container-a"}]}' >"$dir/step/outbox-sampler.json"
+      jq '.runtime_config = {outbox_inbox:"confirmed",outbox_one_at_a_time:false}' "$dir/step/outbox-sampler.json" >"$dir/runner-copy.json"
+      replay_logs_follow "$mode" "$dir/step"
+      replay_logs_stop "$mode"
+      marker=$dir/run/tmp/follow-$mode-dispatch-a
+      case $mode in
+        unfinished) rm -- "$marker.done" ;;
+        missing) rm -- "$dir/step/final-metrics-dispatch-a.log" ;;
+      esac
+      replay_outbox_log_coverage "$mode" "$dir/step"
+      expected=false
+      case $mode in complete | unread-complete) expected=true ;; esac
+      jq -e --argjson expected "$expected" '.runtime_config == {outbox_inbox:"confirmed",outbox_one_at_a_time:false}
+        and .log_coverage == [{pod:"dispatch-a",uid:"uid-a",container_id:"container-a",complete:$expected}]' "$dir/step/outbox-sampler.json" >/dev/null ||
+        fail "log coverage for $mode is not $expected or erased runtime configuration: $(cat "$dir/step/outbox-sampler.json")"
+      cmp -s "$dir/step/outbox-sampler.json" "$dir/runner-copy.json" ||
+        fail "log coverage for $mode did not reach the runner"
+    done
+    REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" " mode=cancel
+    replay_logs_follow cancel "$dir/step"
+    replay_logs_cancel
+    [ -z "$REPLAY_LOG_NAME" ] && ((${#REPLAY_LOG_PIDS[@]} == 0)) && [ -e "$dir/run/tmp/follow-cancel-dispatch-a.stop" ] &&
+      [ -e "$dir/run/tmp/follow-cancel-dispatch-a.done" ] ||
+      fail "cancelling a run left its compressed log pipeline active or unjoined"
+    gzip -t "$dir/step/final-metrics-dispatch-a.log" ||
+      fail "cancelling a run left a truncated compressed log"
+    for mode in overlap gap; do
+      output=$dir/$mode.lines
+      {
+        printf '%s\n' '2026-12-01T12:00:01.000Z first' '2026-12-01T12:00:02.000Z second'
+        printf '\001\n'
+        [ "$mode" != overlap ] || printf '%s\n' '2026-12-01T12:00:02.000Z second'
+        printf '%s\n' '2026-12-01T12:00:03.000Z third'
+      } | awk -v newest_file="$dir/$mode.newest" "$REPLAY_LOG_LINES" >"$output"
+      [ "$(cat "$output")" = $'first\nsecond\nthird' ] ||
+        fail "resumed $mode log lost or duplicated a line: $(cat "$output")"
+      if [ "$mode" = overlap ]; then
+        [ ! -e "$dir/$mode.newest.gap" ] || fail "overlap marked a false rotation gap"
+      else
+        [ -e "$dir/$mode.newest.gap" ] || fail "missing overlap did not mark a rotation gap"
+      fi
+    done
+  ) || fail "log capture lifecycle or coverage controls failed"
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=$ns RUN=$run RUN_DIR=$dir/run RUNNER_POD=runner
+    OPT[outbox-proof]=required
+    REPLAY_LOG_SILENT_SECONDS=1 REPLAY_LOG_QUIET_SECONDS=1
+    export FAKE_DISPATCH_LOG_GONE=1
+    note() { :; }
+    kube_read() { cat -- "$capture_dir/runner-copy.json"; }
+    runner_put() { cp -- "$1" "$capture_dir/runner-copy.json"; }
+    for mode in deleted-complete deleted-incomplete; do
+      : >"$fake/deleted-log-reads"
+      REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
+      printf '%s\n' '{"items":[{"metadata":{"name":"dispatch-deleted","labels":{}},"status":{"podIP":"10.0.0.2","containerStatuses":[{"name":"envoy-dispatch","state":{"running":{"startedAt":"2026-12-01T12:00:00Z"}}}]}}]}' >"$fake/pods.role.dispatch.json"
+      printf '%s\n' '2026-12-01T12:00:00.000Z time=2026-12-01T12:00:00Z level=INFO msg="dispatch: loaded github app"' \
+        '2026-12-01T12:00:01.000Z time=2026-12-01T12:00:01Z level=INFO msg="dispatch: final metrics envoy_dispatch_test 1"' >"$fake/livelog.dispatch-deleted"
+      if [ "$mode" = deleted-complete ]; then
+        printf '%s\n' '2026-12-01T12:00:02.000Z time=2026-12-01T12:00:02Z level=INFO msg="dispatch: final metrics end" lines=1 complete=true' >>"$fake/livelog.dispatch-deleted"
+      fi
+      replay_logs_follow "$mode" "$dir/step"
+      marker=$dir/run/tmp/follow-$mode-dispatch-deleted
+      for ((tries = 0; tries < 200; tries++)); do
+        [ ! -s "$marker" ] || break
+        command sleep 0.01
+      done
+      [ -s "$marker" ] || fail "the fake follow did not deliver its log before deletion"
+      printf '%s\n' '{"items":[]}' >"$fake/pods.role.dispatch.json"
+      replay_logs_stop "$mode"
+      [ -e "$marker.unread" ] && grep -qxF dispatch-deleted "$fake/deleted-log-reads" ||
+        fail "the fake did not reproduce a failed final log read after deletion"
+      printf '%s\n' '{"product_processes":[{"pod":"dispatch-deleted","uid":"uid-deleted","container_id":"container-deleted"}],"runtime_config":{"kept":true}}' >"$dir/runner-copy.json"
+      replay_outbox_log_coverage "$mode" "$dir/step"
+      expected=false
+      [ "$mode" != deleted-complete ] || expected=true
+      jq -e --argjson expected "$expected" '.runtime_config.kept and .log_coverage[0].complete == $expected' "$dir/runner-copy.json" >/dev/null ||
+        fail "a deleted pod capture was misclassified for $mode: $(cat "$dir/runner-copy.json")"
+    done
+  ) || fail "deleted-pod capture controls failed"
 }
 
 part_replay_mix_fault_delay() {
@@ -8743,6 +8906,7 @@ run_cluster replay-mix --namespace "$ns" proof-without-shaper --mix "$replay_mix
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"
+outbox_log_capture_check
 }
 
 part_outbox_dump() {

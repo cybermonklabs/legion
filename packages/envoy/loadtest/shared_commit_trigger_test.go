@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,7 +88,7 @@ func TestSharedRunPopulationCountsPrewindowAndBoundaryTransactions(t *testing.T)
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if _, err := pool.Exec(ctx, `create table public.events (id bigint primary key, created_at timestamptz, published_at timestamptz, payload jsonb)`); err != nil {
+	if _, err := pool.Exec(ctx, populationFixtureSQL); err != nil {
 		t.Fatal(err)
 	}
 	var at time.Time
@@ -120,5 +122,135 @@ func TestSharedRunPopulationCountsPrewindowAndBoundaryTransactions(t *testing.T)
 	got, err = readOutboxPopulation(ctx, pool, window)
 	if err != nil || got.Unsent != 3 {
 		t.Fatalf("committed boundary transaction omitted: %+v, %v", got, err)
+	}
+}
+
+const populationFixtureSQL = `create table public.events (
+	id bigint primary key, created_at timestamptz, published_at timestamptz, payload jsonb);
+	create table public.event_delivery_state (id bigint primary key, published_at timestamptz);
+	create view public.event_delivery with (security_invoker = true) as
+	select e.id, e.created_at, e.payload,
+		case when s.id is not null then s.published_at else e.published_at end as published_at
+	from public.events e left join public.event_delivery_state s on s.id = e.id`
+
+func TestSharedRunPopulationUsesAuthoritativeStateRowPresence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, populationFixtureSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into public.events values
+		(1, now() - interval '1 hour', null, '{}'),
+		(2, now() - interval '1 hour', now(), '{}'),
+		(3, now() - interval '1 hour', null, '{}');
+		insert into public.event_delivery_state values (2, null), (3, now())`); err != nil {
+		t.Fatal(err)
+	}
+	var at time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	window := reportWindow{From: at.Add(-time.Minute), To: at}
+	got, err := readOutboxPopulation(ctx, pool, window)
+	if err != nil || got.Unsent != 2 {
+		t.Fatalf("absent state, present NULL and state-only completion: %+v, %v; want two unsent", got, err)
+	}
+	if _, err := pool.Exec(ctx, `update public.event_delivery_state set published_at = now() where id = 2;
+		insert into public.event_delivery_state values (1, now())`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readOutboxPopulation(ctx, pool, window)
+	if err != nil || got.Unsent != 0 {
+		t.Fatalf("state-only completion with stale legacy columns: %+v, %v; want no unsent", got, err)
+	}
+	if _, err := pool.Exec(ctx, `drop view public.event_delivery`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readOutboxPopulation(ctx, pool, window); err == nil {
+		t.Fatal("missing authoritative view silently fell back to legacy events")
+	}
+}
+
+func TestSharedRunPopulationRefusesAnUninspectableRoleTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, populationFixtureSQL); err != nil {
+		t.Fatal(err)
+	}
+	readerRole := fmt.Sprintf("outbox_reader_%d", time.Now().UnixNano())
+	writerRole := fmt.Sprintf("outbox_writer_%d", time.Now().UnixNano())
+	for _, role := range []string{readerRole, writerRole} {
+		quoted := pgx.Identifier{role}.Sanitize()
+		if _, err := pool.Exec(ctx, "create role "+quoted+" login password 'outbox-fixture'"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := pool.Exec(context.Background(), "drop owned by "+quoted+"; drop role "+quoted); err != nil {
+				t.Error(err)
+			}
+		}()
+		if _, err := pool.Exec(ctx, "grant usage on schema public to "+quoted+
+			"; grant select, insert on public.events to "+quoted+
+			"; grant select on public.event_delivery_state, public.event_delivery to "+quoted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect := func(role string) *pgx.Conn {
+		t.Helper()
+		config := pool.Config().ConnConfig.Copy()
+		config.User, config.Password = role, "outbox-fixture"
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	reader := connect(readerRole)
+	defer func() { _ = reader.Close(context.Background()) }()
+	var elevated bool
+	if err := reader.QueryRow(ctx, `select rolsuper or pg_has_role(current_user, 'pg_read_all_stats', 'member')
+		from pg_roles where rolname = current_user`).Scan(&elevated); err != nil || elevated {
+		t.Fatalf("reader must have no statistics grant: %t, %v", elevated, err)
+	}
+	writer := connect(writerRole)
+	defer func() { _ = writer.Close(context.Background()) }()
+	tx, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `insert into public.events values (1, now(), null, '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	var at time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback(context.Background()) }()
+	var hiddenState, hiddenBackend bool
+	var otherHidden int64
+	if err := snapshot.QueryRow(ctx, `select writer.state is null, writer.backend_type is null,
+		(select count(*) from pg_stat_activity
+		 where datname = current_database() and pid <> $1 and backend_type is null)
+		from pg_stat_activity writer where writer.pid = $1`, writer.PgConn().PID()).Scan(&hiddenState, &hiddenBackend, &otherHidden); err != nil || !hiddenState || !hiddenBackend {
+		t.Fatalf("writer session must be hidden from the reader: state %t, backend %t, %v", hiddenState, hiddenBackend, err)
+	}
+	got, err := readOutboxPopulation(ctx, snapshot, reportWindow{From: at.Add(-time.Minute), To: at})
+	if err != nil || got.Unsent != 0 || got.HiddenTransactions != otherHidden+1 {
+		t.Fatalf("writer's hidden session must add one to %d other hidden sessions: %+v, %v", otherHidden, got, err)
 	}
 }

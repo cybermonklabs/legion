@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -177,7 +179,7 @@ func TestSharedRunLateBurstIncludesTheFollowingMinutesBacklogAndOwner(t *testing
 			samples[i].Series[metricKey(outboxUnsentAgeMetric, map[string]string{"destination": kind})] = age
 		}
 		if i%5 == 0 {
-			oldest = append(oldest, outboxOldestRead{ObservedAt: at, State: "owed", EventID: new(int64(1)), Owner: new("COPY-1"), Since: new(at.Add(-time.Duration(age*float64(time.Second)))), Destinations: []outboxOldestDestination{{Kind: "owner_topic"}}})
+			oldest = append(oldest, outboxOldestRead{ObservedAt: at, State: "owed", EventID: new(int64(1)), Owner: new("COPY-1"), Since: new(at.Add(-time.Duration(age*float64(time.Second)))), Destinations: []outboxOldestDestination{{Kind: "owner_topic"}}, ReadDurationSeconds: &outboxOldestDurations{Total: new(0.1)}})
 		}
 	}
 	in := judgeInput{Measured: r.Window, AttributionPasses: r, Minutes: []minuteFailures{{Minute: winStart, Requests: 20}}, Outbox: &outboxReading{Samples: samples}}
@@ -188,10 +190,10 @@ func TestSharedRunLateBurstIncludesTheFollowingMinutesBacklogAndOwner(t *testing
 	if m := measureByID(t, outboxProofMeasures(in), "outbox.destination.owner_topic.burst_oldest_age.p99"); m.State != measureFail {
 		t.Fatalf("late burst backlog escaped the rolling window: %+v", m)
 	}
-	if m := outboxOldestMeasure(oldest, winStart, winStart.Add(time.Minute), ""); m.State != measurePass {
+	if m := outboxOldestMeasure(oldest, winStart, winStart.Add(time.Minute), "", 0); m.State != measurePass {
 		t.Fatalf("request minute = %+v", m)
 	}
-	if m := outboxOldestWindowMeasure(oldest, from, to, why, "burst", "rolling burst"); m.State != measureFail {
+	if m := outboxOldestWindowMeasure(oldest, from, to, why, "burst", "rolling burst", 0); m.State != measureFail {
 		t.Fatalf("late oldest owner escaped burst coverage: %+v", m)
 	}
 }
@@ -228,25 +230,68 @@ func TestSharedRunPopulationRejectsCensoringAndLateSlowACKs(t *testing.T) {
 	}
 }
 
-func TestSharedRunSentBatchPopulationReconcilesWithFinalLiveCounters(t *testing.T) {
+func TestSharedRunSentBatchPopulationRejectsOppositeProcessMismatches(t *testing.T) {
 	t.Parallel()
-	series := func(count float64) map[string]float64 {
+	r := samplerProofFixture()
+	start := winStart.Add(-time.Minute)
+	r.ProductProcesses[0].StartedAt = start
+	second := r.ProductProcesses[0]
+	second.Pod, second.UID, second.ContainerID = "dispatch-2", "uid-2", "container-2"
+	r.ProductProcesses = append(r.ProductProcesses, second)
+	r.LogCoverage = []outboxLogCoverage{
+		{Pod: "dispatch-1", UID: r.ProductProcesses[0].UID, ContainerID: r.ProductProcesses[0].ContainerID, Complete: true},
+		{Pod: "dispatch-2", UID: second.UID, ContainerID: second.ContainerID, Complete: true},
+	}
+	series := func(n float64) map[string]float64 {
 		return map[string]float64{
-			metricKey(liveDeliveryMetric+"_count", map[string]string{"path": "bus"}): count,
-			metricKey(liveDeliveryMetric+"_bucket", map[string]string{"path": "bus", "le": "1"}): count,
+			metricKey(liveDeliveryMetric+"_count", map[string]string{"path": "bus"}):                n,
+			metricKey(liveDeliveryMetric+"_bucket", map[string]string{"path": "bus", "le": "1"}):    n,
+			metricKey(liveDeliveryMetric+"_bucket", map[string]string{"path": "bus", "le": "+Inf"}): n,
 		}
 	}
-	batch := outboxSentBatch{Sent: 10, SentStamped: 10, Instance: "instance-1", Started: winStart.Format(time.RFC3339Nano), Logged: winStart.Add(time.Second).Format(time.RFC3339Nano)}
-	proc := dispatchProcess{StartTime: winStart, Ended: true, Scrapes: []processScrape{{At: winStart, Series: series(0)}, {At: winStart.Add(2 * time.Minute), Series: series(10)}}, Final: &finalMetrics{Complete: true, Series: series(10)}}
-	if got := outboxACKReadingOf([]outboxSentBatch{batch, batch}, []dispatchProcess{proc}, winStart); got.Reason != "" || got.Sent != 10 || got.Live != 10 {
-		t.Fatalf("complete duplicated log = %+v", got)
+	var procs []dispatchProcess
+	var batches []outboxSentBatch
+	for i, p := range r.ProductProcesses {
+		procs = append(procs, dispatchProcess{Pod: p.Pod, StartTime: start, Final: &finalMetrics{Complete: true, Series: series(10), Startup: start, Through: winStart.Add(time.Minute), Restarts: 1},
+			Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: series(0)}, {At: winStart.Add(time.Minute), CompletedAt: winStart.Add(time.Minute), Series: series(10)}}})
+		batches = append(batches, outboxSentBatch{Pod: p.Pod, Startup: start.Format(time.RFC3339Nano), Instance: p.Pod,
+			Started: winStart.Format(time.RFC3339Nano), Logged: winStart.Add(time.Second).Format(time.RFC3339Nano), Sent: 9 + 2*i, SentStamped: 9 + 2*i})
 	}
-	proc.Final = &finalMetrics{Complete: true, Series: series(11)}
-	if got := outboxACKReadingOf([]outboxSentBatch{batch}, []dispatchProcess{proc}, winStart); got.Reason == "" {
-		t.Fatalf("missing batch line qualified: %+v", got)
+	got := outboxACKReadingOf(batches, procs, winStart, &r, 0)
+	if !strings.Contains(got.Reason, "pod dispatch-1: lifetime ACK fields do not equal") {
+		t.Fatalf("opposite per-process mismatches cancelled: %+v", got)
 	}
-	batch.SentStamped = 9
-	if got := outboxACKReadingOf([]outboxSentBatch{batch}, []dispatchProcess{proc}, winStart); got.Reason == "" {
-		t.Fatalf("missing stamped member qualified: %+v", got)
+}
+
+func TestSharedRunACKHistogramChargesEveryUncertainBucket(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		uncertainty float64
+		buckets     []histBucket
+		wantUpper   float64
+		wantLower   float64
+		wantKnown   bool
+	}{
+		{name: "exact shifted boundary", uncertainty: 0.4, buckets: []histBucket{{0.6, 99}, {1, 100}, {math.Inf(1), 100}}, wantUpper: 1, wantKnown: true},
+		{name: "bucket crosses shifted boundary", uncertainty: 0.4, buckets: []histBucket{{0.5, 98}, {0.7, 99}, {1, 100}, {math.Inf(1), 100}}, wantUpper: 2, wantKnown: true},
+		{name: "no bucket below shifted boundary", uncertainty: 0.4, buckets: []histBucket{{1, 100}, {math.Inf(1), 100}}, wantUpper: 100, wantKnown: true},
+		{name: "uncertainty consumes limit", uncertainty: 1, buckets: []histBucket{{1, 100}, {math.Inf(1), 100}}, wantUpper: 100, wantKnown: true},
+		{name: "only proven baseline slow is subtracted", uncertainty: 0.4, buckets: []histBucket{{0.5, 90}, {1, 95}, {2, 99}, {math.Inf(1), 100}}, wantUpper: 10, wantLower: 1, wantKnown: true},
+		{name: "missing infinity bucket", buckets: []histBucket{{1, 100}}},
+		{name: "decreasing buckets", buckets: []histBucket{{0.5, 99}, {1, 98}, {math.Inf(1), 100}}},
+		{name: "nonfinite bucket", buckets: []histBucket{{1, math.NaN()}, {math.Inf(1), 100}}},
+		{name: "infinity count disagrees", buckets: []histBucket{{1, 99}, {math.Inf(1), 99}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			series := map[string]float64{metricKey(liveDeliveryMetric+"_count", map[string]string{"path": "bus"}): 100}
+			for _, bucket := range tc.buckets {
+				series[metricKey(liveDeliveryMetric+"_bucket", map[string]string{"path": "bus", "le": fmt.Sprint(bucket.le)})] = bucket.count
+			}
+			got, known := busCountAndSlowAt(series, 1-tc.uncertainty)
+			if known != tc.wantKnown || (known && (got[0] != 100 || got[1] != tc.wantUpper || busSlowLowerBound(series, 1+tc.uncertainty) != tc.wantLower)) {
+				t.Fatalf("conservative histogram = %v, known %t; want upper %g lower %g known %t", got, known, tc.wantUpper, tc.wantLower, tc.wantKnown)
+			}
+		})
 	}
 }

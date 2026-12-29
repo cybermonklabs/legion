@@ -48,6 +48,16 @@ func natsRTTMeasures(readings []natsRTTRecord) []measure {
 	for _, r := range readings {
 		pods[r.Pod] = true
 	}
+	ordered := slices.Clone(readings)
+	slices.SortStableFunc(ordered, func(a, b natsRTTRecord) int { return a.At.Compare(b.At) })
+	previous := map[string]int{}
+	fell := map[string]bool{}
+	for _, r := range ordered {
+		if n, seen := previous[r.Pod]; seen && r.Connections < n {
+			fell[r.Pod] = true
+		}
+		previous[r.Pod] = r.Connections
+	}
 	var out []measure
 	for _, phase := range []string{"before", "load", "after"} {
 		m := measure{ID: "outbox.nats_rtt." + phase, Unit: "ms", State: measureUnmeasured, Reason: "no complete direct NATS RTT evidence"}
@@ -63,6 +73,10 @@ func natsRTTMeasures(readings []natsRTTRecord) []measure {
 			}
 			seen[r.Pod] = true
 			proof := natsRTTMeasure(r)
+			if fell[r.Pod] {
+				proof.Value, proof.State = nil, measureUnmeasured
+				proof.Reason += "; shaper connection counter fell; process continuity is unavailable"
+			}
 			reasons = append(reasons, proof.Reason)
 			missing = missing || proof.State == measureUnmeasured
 			failed = failed || proof.State == measureFail
@@ -76,7 +90,7 @@ func natsRTTMeasures(readings []natsRTTRecord) []measure {
 				m.State = measureFail
 			}
 		}
-		m.Reason += "; every observed Dispatch pod needs before, under-load and after phases; " + strings.Join(reasons, "; ")
+		m.Reason += "; three point samples, each observed Dispatch pod needs before, under-load and after phases; a nondecreasing connection count does not prove continuity; " + strings.Join(reasons, "; ")
 		out = append(out, m)
 	}
 	return out

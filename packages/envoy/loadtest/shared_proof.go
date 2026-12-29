@@ -13,7 +13,7 @@ func sharedProofMeasures(in judgeInput, measures []measure) []measure {
 	if !in.SharedProof {
 		return nil
 	}
-	required := []string{measureAchievedSpike, measureAchievedOwner, measureAchievedTransaction, measureAttributionCommitToAck, "outbox.sampler", "outbox.oldest_owner_destination.age.p99", "outbox.oldest_owner_destination.burst_age.p99", "live.bus.p99", "outbox.commit_to_bus_ack.count", "outbox.commit_to_bus_ack.population", "outbox.nats_rtt.before", "outbox.nats_rtt.load", "outbox.nats_rtt.after", "outbox.destination.owner_topic.publish_round_trip.count"}
+	required := []string{measureAchievedSpike, measureAchievedOwner, measureAchievedTransaction, measureAttributionCommitToAck, "outbox.sampler", "outbox.clocks", "outbox.oldest_owner_destination.age.p99", "outbox.oldest_owner_destination.burst_age.p99", "live.bus.p99", "outbox.commit_to_bus_ack.count", "outbox.commit_to_bus_ack.population", "outbox.nats_rtt.before", "outbox.nats_rtt.load", "outbox.nats_rtt.after", "outbox.destination.owner_topic.publish_round_trip.count"}
 	for _, kind := range outboxDestinationKinds {
 		required = append(required, fmt.Sprintf("outbox.destination.%s.oldest_age.p99", kind), fmt.Sprintf("outbox.destination.%s.burst_oldest_age.p99", kind), fmt.Sprintf("outbox.destination.%s.unsent.max", kind))
 	}

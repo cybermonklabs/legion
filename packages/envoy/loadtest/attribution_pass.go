@@ -38,12 +38,13 @@ const outboxRoundTripMetric = "envoy_dispatch_outbox_publish_round_trip_seconds"
 const outboxSentBatchMessage = "dispatch outbox: sent batch"
 
 type attributionPassesRecord struct {
-	Window           reportWindow        `json:"window"`
-	Staging          *attributionStaging  `json:"staging"`
-	Passes           []attributionPass    `json:"passes"`
-	AckLines         int                 `json:"ack_lines,omitempty"`
-	Commits          []attributionCommit  `json:"commits,omitempty"`
-	CommitUnmeasured string              `json:"commit_unmeasured,omitempty"`
+	Window            reportWindow        `json:"window"`
+	Staging           *attributionStaging `json:"staging"`
+	Passes            []attributionPass   `json:"passes"`
+	AckLines          int                 `json:"ack_lines,omitempty"`
+	BeforeCommitGapMS float64             `json:"before_commit_gap_ms,omitempty"`
+	Commits           []attributionCommit `json:"commits,omitempty"`
+	CommitUnmeasured  string              `json:"commit_unmeasured,omitempty"`
 }
 
 type attributionStaging struct {
@@ -63,8 +64,11 @@ type attributionPass struct {
 	EventIDs          []int64         `json:"event_ids"`
 	AckBatches        int             `json:"ack_batches,omitempty"`
 	AckUnstamped      int             `json:"ack_unstamped,omitempty"`
+	AckNoSend         int             `json:"ack_no_send,omitempty"`
+	AckAtMost         bool            `json:"ack_at_most,omitempty"`
 	AckUnmeasured     string          `json:"ack_unmeasured,omitempty"`
 	CommitToLastAckMS *float64        `json:"commit_to_last_ack_ms,omitempty"`
+	CommitToOwnAckMS  *float64        `json:"commit_to_own_ack_ms,omitempty"`
 }
 
 type attributionLane struct {
@@ -81,6 +85,15 @@ type outboxSentBatch struct {
 	MaxCommitToAckID          int64
 	Unstamped                 int
 	Instance, Started, Logged string
+	Pod                       string
+	Startup                   string
+	Membership                bool
+	TimedIDs                  string
+	UnstampedIDs              string
+	NoSendIDs                 string
+	UnackedIDs                string
+	BeforeCommitIDs           string
+	BeforeCommitGapMS         float64
 	Unmeasured                string
 }
 
@@ -224,6 +237,14 @@ func readAttributionPasses(ctx context.Context, q store.Queryer, ws, we time.Tim
 }
 
 func (r *attributionPassesRecord) withSentBatches(batches []outboxSentBatch) {
+	r.BeforeCommitGapMS = 0
+	for _, b := range batches {
+		r.BeforeCommitGapMS = max(r.BeforeCommitGapMS, b.BeforeCommitGapMS)
+	}
+	if slices.ContainsFunc(batches, func(b outboxSentBatch) bool { return b.Membership }) {
+		r.withPublishedMembership(batches)
+		return
+	}
 	r.AckLines = 0
 	for _, b := range batches {
 		if b.Stamped || b.Unstamped > 0 || b.Unmeasured != "" {
@@ -232,8 +253,9 @@ func (r *attributionPassesRecord) withSentBatches(batches []outboxSentBatch) {
 	}
 	for i := range r.Passes {
 		p := &r.Passes[i]
-		p.AckBatches, p.AckUnstamped = 0, 0
+		p.AckBatches, p.AckUnstamped, p.AckNoSend, p.AckAtMost = 0, 0, 0, false
 		p.CommitToLastAckMS, p.AckUnmeasured = nil, ""
+		p.CommitToOwnAckMS = nil
 		if len(p.EventIDs) == 0 || len(p.EventIDs) != p.Events {
 			p.AckUnmeasured = "the pass has no complete event-id list"
 			continue
@@ -357,6 +379,26 @@ func outboxSentBatchOf(fields []lineField) (outboxSentBatch, bool) {
 		return outboxSentBatch{}, false
 	}
 	b := outboxSentBatch{Sent: -1, Published: -1, SentStamped: -1, Instance: values["instance"], Started: values["started"], Logged: values["time"]}
+	b.TimedIDs, b.UnstampedIDs = values["timed_ids"], values["unstamped_ids"]
+	b.NoSendIDs, b.UnackedIDs = values["no_send_ids"], values["unacked_ids"]
+	b.BeforeCommitIDs = values["commit_to_ack_before_commit_ids"]
+	for _, key := range []string{"timed_ids", "unstamped_ids", "no_send_ids", "unacked_ids"} {
+		if _, ok := values[key]; ok {
+			b.Membership = true
+		}
+	}
+	if _, present := values["commit_to_ack_before_commit_gap_ms"]; present || b.BeforeCommitIDs != "" {
+		gap, err := strconv.ParseFloat(values["commit_to_ack_before_commit_gap_ms"], 64)
+		if err != nil || !(gap >= 0) || gap > float64(1<<63-1)/float64(time.Millisecond) {
+			b.Unmeasured = "the sent batch line has no valid commit_to_ack_before_commit_gap_ms"
+			return b, true
+		}
+		b.BeforeCommitGapMS = gap
+		if b.BeforeCommitIDs == "" && gap != 0 {
+			b.Unmeasured = "the sent batch line has no valid commit_to_ack_before_commit_ids"
+			return b, true
+		}
+	}
 	var err error
 	if b.FirstID, err = strconv.ParseInt(values["first_id"], 10, 64); err != nil {
 		b.Unmeasured = "the sent batch line has no valid first_id"
@@ -528,8 +570,13 @@ func attributionAckLine(r attributionPassesRecord, largest *attributionPass) mea
 		return unmeasured(fmt.Sprintf("sent batch evidence does not establish a stamped acknowledgement for every event of the pass at %s", attributionMinute(*largest)))
 	}
 	m := diagnostic(measureAttributionCommitToAck, *largest.CommitToLastAckMS/1000, unitSeconds)
-	m.Reason = fmt.Sprintf("%d sent batches prove stamped acknowledgements for all %d events of the pass at %s; each batch's maximum event belongs to the pass (max_commit_to_ack_ms and max_commit_to_ack_id)",
-		largest.AckBatches, largest.Events, attributionMinute(*largest))
+	m.Reason = fmt.Sprintf("%d sent batches prove stamped acknowledgements for %d events of the pass at %s; %d no-send events counted apart (max_commit_to_ack_ms and max_commit_to_ack_id)",
+		largest.AckBatches, largest.Events-largest.AckNoSend, attributionMinute(*largest), largest.AckNoSend)
+	if largest.AckAtMost {
+		m.Reason += "; at most this value: a batch maximum belongs to another event"
+	} else {
+		m.Reason += "; the largest maximum event belongs to the pass"
+	}
 	return m
 }
 

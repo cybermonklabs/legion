@@ -261,6 +261,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		CopyFill:              readStepCopyFill(step),
 		RunnerMemory:          readStepRunnerMemory(step),
 		TreeFill:              treeFill,
+		PGClock:               meta.PGClock,
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
@@ -304,7 +305,15 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if j.OutboxPopulation, _, err = readStepFile[*outboxPopulationRead](filepath.Join(step, outboxPopulationFile), "post-drain outbox population", "a bounded population snapshot", true); err != nil {
 		return j, err
 	}
-	j.OutboxACKs = outboxACKReadingOf(sentBatches, procs, ws)
+	clockInput := judgeInput{Measured: reportWindow{From: ws, To: we}, PGClock: j.PGClock, OutboxSampler: j.OutboxSampler}
+	_, _, busUncertainty, clockWhy := outboxClockUncertainty(clockInput)
+	for _, batch := range sentBatches {
+		busUncertainty = max(busUncertainty, batch.BeforeCommitGapMS/1000)
+	}
+	if clockWhy != "" {
+		busUncertainty = math.NaN()
+	}
+	j.OutboxACKs = outboxACKReadingOf(sentBatches, procs, ws, j.OutboxSampler, busUncertainty)
 	j.OutboxOldest = publicOutboxOldest(j.OutboxOldest)
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client

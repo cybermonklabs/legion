@@ -105,6 +105,7 @@ type judgeInput struct {
 	NATSRTT               []natsRTTRecord
 	OutboxOldest          []outboxOldestRead
 	OutboxSampler         *outboxSamplerReading
+	PGClock               *pgClocks
 	SharedProof           bool
 	ProductCommit         string
 	OutboxPopulation      *outboxPopulationRead
@@ -249,6 +250,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
 	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	measures = outboxClockMeasures(in, measures)
 	return append(measures, sharedProofMeasures(in, measures)...)
 }
 
@@ -329,9 +331,18 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, outboxProofMeasures(in)...)
 	out = append(out, natsRTTMeasures(in.NATSRTT)...)
 	oldestFrom, oldestTo, oldestWhy := busiestOutboxMinute(in)
-	out = append(out, outboxOldestMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy))
+	oldestClock, oldestClockOK := pgClockUncertainty(in.PGClock)
+	if in.SharedProof {
+		var why string
+		oldestClock, _, _, why = outboxClockUncertainty(in)
+		oldestClockOK = why == ""
+	}
+	if !oldestClockOK {
+		oldestClock = math.NaN()
+	}
+	out = append(out, outboxOldestMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy, oldestClock))
 	oldestFrom, oldestTo, oldestWhy = burstOutboxMinute(in)
-	out = append(out, outboxOldestWindowMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy, "outbox.oldest_owner_destination.burst_age.p99", "rolling committed-spike minute"))
+	out = append(out, outboxOldestWindowMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy, "outbox.oldest_owner_destination.burst_age.p99", "rolling committed-spike minute", oldestClock))
 	out = append(out, outboxOldestTimingMeasures(in.OutboxOldest, in.Measured)...)
 	out = append(out, outboxPopulationMeasure(in))
 	out = append(out, outboxSamplerMeasure(in.OutboxSampler, in.ProductCommit))
@@ -598,6 +609,8 @@ type requestLines struct {
 	sweeps           []compactionSweepPass
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
+	pod              string
+	startup          string
 	dbMs             dbMsReading
 	treeFill         []treeFillLine
 	windowStart      time.Time
@@ -616,6 +629,15 @@ func (rl *requestLines) read(r io.Reader) error {
 			}
 			continue
 		}
+		for _, f := range fields {
+			if f.Key == "msg" && (f.Value == "dispatch: loaded github app" || f.Value == "dispatch: no app credentials yet — dashboard will respond 503 until configured") {
+				for _, stamp := range fields {
+					if stamp.Key == "time" && rl.startup == "" {
+						rl.startup = stamp.Value
+					}
+				}
+			}
+		}
 		pass, isSweep, err := compactionSweepPassOf(fields)
 		switch {
 		case err != nil:
@@ -630,6 +652,7 @@ func (rl *requestLines) read(r io.Reader) error {
 			continue
 		}
 		if batch, ok := outboxSentBatchOf(fields); ok {
+			batch.Pod, batch.Startup = rl.pod, rl.startup
 			rl.sentBatches = append(rl.sentBatches, batch)
 			continue
 		}
@@ -1019,6 +1042,7 @@ type judgeInputJSON struct {
 	NATSRTT               []natsRTTRecord          `json:"nats_rtt,omitempty"`
 	OutboxOldest          []outboxOldestRead       `json:"outbox_oldest,omitempty"`
 	OutboxSampler         *outboxSamplerReading    `json:"outbox_sampler,omitempty"`
+	PGClock               *pgClocks                `json:"pg_clock,omitempty"`
 	SharedProof           bool                     `json:"shared_proof,omitempty"`
 	OutboxPopulation      *outboxPopulationRead    `json:"outbox_population,omitempty"`
 	OutboxACKs            *outboxACKReading        `json:"outbox_acks,omitempty"`
@@ -1092,6 +1116,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		NATSRTT:               j.NATSRTT,
 		OutboxOldest:          j.OutboxOldest,
 		OutboxSampler:         j.OutboxSampler,
+		PGClock:               j.PGClock,
 		SharedProof:           j.SharedProof,
 		ProductCommit:         j.Run.ServerCommit,
 		OutboxPopulation:      j.OutboxPopulation,

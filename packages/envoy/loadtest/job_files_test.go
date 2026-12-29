@@ -199,7 +199,9 @@ func TestSharedRunPrivateEvidenceNeverEntersFramedLogs(t *testing.T) {
 	private := outboxOldestRead{ObservedAt: winStart, State: "owed", Owner: new("private-owner"), EventID: new(int64(42)), Since: new(winStart),
 		Destinations: []outboxOldestDestination{{Kind: "session", Key: "private-session"}}, Error: new("private-database-error")}
 	record := attributionPassesRecord{Staging: &attributionStaging{Issue: "private-owner"}, CommitUnmeasured: "private-database-error",
-		Passes: []attributionPass{{LargestLane: attributionLane{Owner: "private-owner"}}},
+		Passes: []attributionPass{{LargestLane: attributionLane{Owner: "private-owner"}, AckUnmeasured: "event 42 is unacked; event 43 is unstamped"},
+			{AckUnmeasured: "private-database-error owner=private-owner"},
+			{AckUnmeasured: "event 42 is unacked; private-owner"}},
 		Commits: []attributionCommit{{Owner: "private-owner"}, {Owner: "private-other-owner"}, {Owner: "private-owner"}}}
 	for _, c := range []struct {
 		name  string
@@ -226,6 +228,21 @@ func TestSharedRunPrivateEvidenceNeverEntersFramedLogs(t *testing.T) {
 		files, refused := assembler.assemble()
 		if len(refused) != 0 || len(files[c.name]) == 0 || bytes.Contains(files[c.name], []byte("private-")) {
 			t.Fatalf("private evidence escaped framed %s: refused %v, content %s", c.name, refused, files[c.name])
+		}
+		var framedRecord attributionPassesRecord
+		if c.name == judgeInputFile {
+			var input judgeInputJSON
+			if err := json.Unmarshal(files[c.name], &input); err != nil || input.AttributionPasses == nil {
+				t.Fatalf("framed judge input lost attribution: %v", err)
+			}
+			framedRecord = *input.AttributionPasses
+		} else if err := json.Unmarshal(files[c.name], &framedRecord); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []string{"event 42 is unacked; event 43 is unstamped", "incomplete acknowledgement evidence", "incomplete acknowledgement evidence"} {
+			if len(framedRecord.Passes) != 3 || framedRecord.Passes[i].AckUnmeasured != want {
+				t.Fatalf("framed %s ACK reason %d = %+v; want %q", c.name, i, framedRecord.Passes, want)
+			}
 		}
 		stored, err := os.ReadFile(filepath.Join(step, c.name))
 		if err != nil || !bytes.Equal(stored, b) {

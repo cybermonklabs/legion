@@ -34,11 +34,11 @@ func readOutboxOldest(path string) ([]outboxOldestRead, error) {
 	return out, scanner.Err()
 }
 
-func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, windowReason string) measure {
-	return outboxOldestWindowMeasure(readings, from, to, windowReason, "outbox.oldest_owner_destination.age.p99", "busiest request minute")
+func outboxOldestMeasure(readings []outboxOldestRead, from, to time.Time, windowReason string, uncertainty float64) measure {
+	return outboxOldestWindowMeasure(readings, from, to, windowReason, "outbox.oldest_owner_destination.age.p99", "busiest request minute", uncertainty)
 }
 
-func outboxOldestWindowMeasure(readings []outboxOldestRead, from, to time.Time, windowReason, id, context string) measure {
+func outboxOldestWindowMeasure(readings []outboxOldestRead, from, to time.Time, windowReason, id, context string, uncertainty float64) measure {
 	m := measure{ID: id, Unit: unitSeconds, Limit: new(2.0), Comparison: compareAtMost, State: measureUnmeasured}
 	m.Reason = "bounded server OldestOwed reads (2 s each), every 5 s; owner and destination keys remain in private " + outboxOldestFile
 	unavailable := func(why string) measure {
@@ -49,6 +49,9 @@ func outboxOldestWindowMeasure(readings []outboxOldestRead, from, to time.Time, 
 		return unavailable(windowReason)
 	}
 	var reads []outboxOldestRead
+	if uncertainty < 0 || math.IsNaN(uncertainty) || math.IsInf(uncertainty, 0) {
+		return unavailable("start/end measured clock uncertainty is missing or invalid")
+	}
 	for _, r := range readings {
 		if !r.ObservedAt.Before(from) && r.ObservedAt.Before(to) {
 			reads = append(reads, r)
@@ -73,15 +76,21 @@ func outboxOldestWindowMeasure(readings []outboxOldestRead, from, to time.Time, 
 				return unavailable("a none reading contains a partial oldest owner")
 			}
 		case "owed":
-			if r.Since == nil || r.Since.IsZero() || r.Since.Sub(r.ObservedAt) > 2*time.Second || r.EventID == nil || r.Owner == nil || len(r.Destinations) == 0 || r.Error != nil {
+			if r.Since == nil || r.Since.IsZero() || r.EventID == nil || r.Owner == nil || len(r.Destinations) == 0 || r.Error != nil {
 				return unavailable("an owed reading lacks a complete owner and destination observation")
+			}
+			if r.ReadDurationSeconds == nil || r.ReadDurationSeconds.Total == nil || *r.ReadDurationSeconds.Total <= 0 || math.IsNaN(*r.ReadDurationSeconds.Total) || math.IsInf(*r.ReadDurationSeconds.Total, 0) {
+				return unavailable("an owed reading has no valid measured read duration")
+			}
+			if r.Since.Sub(r.ObservedAt).Seconds() > *r.ReadDurationSeconds.Total+uncertainty {
+				return unavailable("an owed timestamp is ahead of the measured read interval and clock bound")
 			}
 			for _, d := range r.Destinations {
 				if !slices.Contains(outboxDestinationKinds, d.Kind) {
 					return unavailable("an owed reading has an unsupported destination kind")
 				}
 			}
-			age = max(0, r.ObservedAt.Sub(*r.Since).Seconds())
+			age = max(0, r.ObservedAt.Sub(*r.Since).Seconds()) + uncertainty
 		default:
 			return unavailable("an oldest-owner read failed or was unavailable")
 		}

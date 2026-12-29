@@ -52,16 +52,33 @@ type outboxSamplerReading struct {
 	ProductProcesses   []outboxProductProcess `json:"product_processes"`
 	CheckedConfig      *outboxSamplerConfig   `json:"checked_config"`
 	RuntimeConfig      *outboxSamplerConfig   `json:"runtime_config"`
+	RunnerStart        *outboxRunnerClock     `json:"runner_start,omitempty"`
+	RunnerEnd          *outboxRunnerClock     `json:"runner_end,omitempty"`
+	LogCoverage        []outboxLogCoverage    `json:"log_coverage,omitempty"`
 	EndProcesses       []outboxProductProcess `json:"end_processes"`
 }
 
 type outboxProductProcess struct {
-	Pod         string             `json:"pod"`
-	UID         string             `json:"uid"`
-	ContainerID string             `json:"container_id"`
-	Image       string             `json:"image"`
-	Commit      string             `json:"commit"`
-	Environment map[string]*string `json:"environment"`
+	Pod                string             `json:"pod"`
+	UID                string             `json:"uid"`
+	ContainerID        string             `json:"container_id"`
+	Image              string             `json:"image"`
+	Commit             string             `json:"commit"`
+	Node               string             `json:"node"`
+	BootID             string             `json:"boot_id"`
+	ProcessStart       string             `json:"process_start"`
+	StartedAt          time.Time          `json:"started_at"`
+	ShaperContainerID  string             `json:"shaper_container_id"`
+	ShaperProcessStart string             `json:"shaper_process_start"`
+	Clock              *outboxClockRead   `json:"clock,omitempty"`
+	Environment        map[string]*string `json:"environment"`
+}
+
+type outboxLogCoverage struct {
+	Pod         string `json:"pod"`
+	UID         string `json:"uid"`
+	ContainerID string `json:"container_id"`
+	Complete    bool   `json:"complete"`
 }
 
 type outboxSamplerConfig struct {
