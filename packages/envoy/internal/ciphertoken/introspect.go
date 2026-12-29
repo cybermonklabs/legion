@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"
@@ -94,6 +95,12 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
+	}
+	if len(answer.Authority) != 0 {
+		var authority native.TokenAnswer
+		if err := authority.UnmarshalJSON(answer.Authority); err == nil {
+			caller.MarkOwner = &authority.Owner
+		}
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID

@@ -98,6 +98,9 @@ type Caller struct {
 	Cut           time.Time
 	LegionStatus  bool
 	IssueCreate   bool
+	// Missing or malformed authority leaves MarkOwner nil so the token keeps its existing admission.
+	// An empty string denotes valid authority that names no owner.
+	MarkOwner *string `json:"-"`
 }
 
 type Options struct {

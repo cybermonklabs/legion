@@ -128,6 +128,7 @@ func (a *ActorAct) Holds(scope string) bool {
 type Credential struct {
 	Scopes               []string
 	Session              string
+	MarkOwner            *string `json:"-"`
 	TokenID              string
 	TokenName            string
 	TokenExpiresAt       time.Time

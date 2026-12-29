@@ -225,32 +225,42 @@ func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueCl
 	return claim.resolve(key)
 }
 
-const issueClaimedNow = "greatest(updated_at, now())"
+const updateIssueClaim = `update issues set claimed_by = $2,
+	claimed_at = case when $2::jsonb is not null then coalesce($3::timestamptz, now()) end,
+	updated_at = greatest(updated_at, coalesce($3::timestamptz, now()))
+	where key = $1 returning key, claimed_by, claimed_at, updated_at`
 
-func issueClaimStatement(key string, holder *model.Actor, at time.Time) (string, []any, error) {
-	var actor any
-	claimedAt := "null"
-	if holder != nil {
-		encoded, err := encodeJSON(*holder)
-		if err != nil {
-			return "", nil, err
-		}
-		actor, claimedAt = encoded, "now()"
-	}
-	updated := issueClaimedNow
-	args := []any{key, actor}
+const insertIssueClaimMarkOwner = `insert into issue_claim_mark_owners (key, claimed_by, claimed_at, mark_owner)`
+
+const replaceIssueClaimMarkOwner = `on conflict (key) do update set
+	claimed_by = excluded.claimed_by, claimed_at = excluded.claimed_at, mark_owner = excluded.mark_owner`
+
+const renewIssueClaimMarkOwner = insertIssueClaimMarkOwner + `
+	select key, claimed_by, claimed_at, $2 from issues where key = $1
+	` + replaceIssueClaimMarkOwner
+
+func issueClaimStatement(key string, holder *model.Actor, at time.Time, markOwner *string) (string, []any, error) {
+	var timestamp *time.Time
 	if !at.IsZero() {
-		updated, args = "greatest(updated_at, $3)", append(args, at)
-		if holder != nil {
-			claimedAt = "$3"
-		}
+		timestamp = &at
 	}
-	return `update issues set claimed_by = $2, claimed_at = ` + claimedAt + `, updated_at = ` + updated +
-		` where key = $1 returning updated_at`, args, nil
+	const written = `with written as (` + updateIssueClaim + `), recorded as (`
+	const result = `) select updated_at from written`
+	if holder == nil {
+		return written + `delete from issue_claim_mark_owners m using written where m.key = written.key` + result,
+			[]any{key, nil, timestamp}, nil
+	}
+	actor, err := encodeJSON(*holder)
+	if err != nil {
+		return "", nil, err
+	}
+	return written + insertIssueClaimMarkOwner + `
+		select key, claimed_by, claimed_at, $4 from written
+		` + replaceIssueClaimMarkOwner + result, []any{key, actor, timestamp, markOwner}, nil
 }
 
 func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.Actor) error {
-	sql, args, err := issueClaimStatement(key, holder, time.Time{})
+	sql, args, err := issueClaimStatement(key, holder, time.Time{}, nil)
 	if err != nil {
 		return err
 	}
@@ -258,8 +268,8 @@ func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.A
 	return err
 }
 
-func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at time.Time, stored *time.Time) error {
-	sql, args, err := issueClaimStatement(key, holder, at)
+func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at time.Time, markOwner *string, stored *time.Time) error {
+	sql, args, err := issueClaimStatement(key, holder, at, markOwner)
 	if err != nil {
 		return err
 	}
@@ -290,6 +300,7 @@ func claimEvent(
 
 type claimChange struct {
 	holder    *model.Actor
+	markOwner *string
 	eventType string
 	previous  *model.IssueClaim
 	reason    string
@@ -382,7 +393,7 @@ func (s *server) claimWrite(
 		appended := new(model.Event)
 		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
+			if err := queueIssueClaim(b, key, change.holder, now, change.markOwner, &after.UpdatedAt); err != nil {
 				return err
 			}
 			return s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
@@ -390,6 +401,10 @@ func (s *server) claimWrite(
 			return claimApplied{}, err
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+	} else if change.holder != nil {
+		if _, err := tx.Exec(ctx, renewIssueClaimMarkOwner, key, change.markOwner); err != nil {
+			return claimApplied{}, err
+		}
 	}
 	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
 		return claimApplied{}, err
@@ -458,6 +473,11 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 	if input.Force && !s.requireCallerScope(w, r, model.ScopePerson) {
 		return
 	}
+	var markOwner *string
+	authenticated, _, _ := admittedCallerOf(r)
+	if credentialProvesSession(authenticated) && authenticated.Credential != nil {
+		markOwner = authenticated.Credential.MarkOwner
+	}
 	key := r.PathValue("key")
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
@@ -468,7 +488,7 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			return claimChange{}, blocked
 		}
 		if before.Claim != nil && before.Claim.Actor.SameAs(actor) {
-			return claimChange{}, nil
+			return claimChange{holder: &actor, markOwner: markOwner}, nil
 		}
 		reason := "claimed"
 		previous := before.Claim
@@ -480,6 +500,7 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		}
 		return claimChange{
 			holder:    &actor,
+			markOwner: markOwner,
 			eventType: "issue.claimed",
 			previous:  previous,
 			reason:    reason,
