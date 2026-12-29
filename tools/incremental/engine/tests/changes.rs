@@ -1462,8 +1462,10 @@ fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
     fs::remove_dir_all(scratch.path("out/bad")).unwrap();
     scratch.write("out/bad", "a file where the directory was");
     let ends = scratch.drive(&mut plugin);
-    let says = |why: &str| why.starts_with("its output text can not be put back: ") && why.contains("out/bad: ");
-    assert!(matches!(&ends["bad"], End::Unplaced(why) if says(why) && why.contains("os error")), "{ends:?}");
+    let Some(End::Unplaced(unplaced)) = ends.get("bad") else { panic!("{ends:?}") };
+    assert_eq!((unplaced.output.as_str(), unplaced.errno), ("text", Some(libc::ENOTDIR)), "{ends:?}");
+    assert!(unplaced.path.ends_with("out/bad"), "the file where the directory was: {ends:?}");
+    assert!(unplaced.to_string().starts_with("its output text can not be put back: "), "{ends:?}");
     assert!(matches!(ends["behind"], End::CannotRun(_)) && ends["good"] == KEPT, "{ends:?}");
     assert_eq!(scratch.read("out/bad"), "a file where the directory was");
 }
@@ -1490,7 +1492,7 @@ fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
     let (said, errors) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     assert_eq!(done.status.code(), Some(1), "{said}{errors}");
     let line = said.lines().find(|line| line.starts_with("failed    a: its output out can not be put back: "));
-    assert!(line.is_some_and(|line| line.contains("/out: ") && line.contains("os error")), "{said}");
+    assert!(line.is_some_and(|line| line.ends_with("/out: Not a directory")), "{said}");
     assert_eq!(scratch.read("out"), "a file where the directory was");
 }
 
@@ -2511,6 +2513,6 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
     }
     // And each of them comes back whole.
     for content in contents {
-        assert!(store.restore(&content, &scratch.path("back")).unwrap(), "{content} does not come back");
+        assert!(store.restore(&content, &scratch.path("back")).unwrap().unwrap(), "{content} does not come back");
     }
 }

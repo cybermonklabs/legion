@@ -382,6 +382,7 @@ FOUND = {
     "os.path.exists('no'); another()": {"no": None},
     "os.path.exists('no'); another(); os.path.exists('no')": {},
     "os.path.exists('no'); another(); open('no')": {},
+    "os.path.exists('no'); another(); os.listdir('.')": {"no": None},
     "another(); os.path.exists('no')": {"no": "file"},
 }
 
@@ -402,6 +403,20 @@ def test_what_a_look_found_is_in_the_record(look: str, root: pathlib.Path, stage
             exec(look, {"os": os, "another": another})
 
     assert stage(work)["got"] == FOUND[look]
+
+
+def test_a_look_at_a_directory_that_is_listed_too_says_nothing_more(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    (root / "led").symlink_to("notes")
+
+    def work() -> None:
+        for folder in ("notes", "led"):
+            os.path.isdir(folder)
+            os.listdir(folder)
+
+    assert used(stage(work)) == {"dirs": ["led", "notes"], "links": ["led"]}
 
 
 def test_a_look_that_found_nothing_is_so_for_a_later_stage(
@@ -528,22 +543,33 @@ def test_a_look_from_an_open_directory_counts(
         ("open('words.txt', 'w').close()", []),
         ("open('new.txt', 'w').close(); os.remove('new.txt')", []),
         ("os.mkdir('new'); os.rmdir('new')", []),
+        ("os.mkdir('deep', dir_fd=at)", ["notes/deep"]),
+        ("os.remove('no', dir_fd=at)", ["notes/no"]),
+        ("os.rmdir('no', dir_fd=at)", ["notes/no"]),
+        ("os.rename('no', 'words.txt', src_dir_fd=at)", ["notes/no"]),
+        ("os.mkdir('new', dir_fd=at); os.path.isdir('notes/new')", []),
+        ("os.symlink('deep', 'new', dir_fd=at); os.readlink('notes/new')", []),
+        ("os.link('words.txt', 'new', dst_dir_fd=at); os.path.exists('notes/new')", []),
     ],
 )
 def test_what_a_change_fails_for_counts(
     line: str, links: list[str], root: pathlib.Path, stage: Finish
 ) -> None:
     (root / "words.txt").write_text("old")
-    (root / "notes").mkdir()
+    (root / "notes/deep").mkdir(parents=True)
+    names = {"os": os, "at": os.open("notes", os.O_RDONLY)}
 
     def work() -> None:
         if links:
             with pytest.raises(OSError):
-                exec(line)
+                exec(line, names)
         else:
-            exec(line)
+            exec(line, names)
 
-    record = stage(work)
+    try:
+        record = stage(work)
+    finally:
+        os.close(names["at"])
     assert (record["files"], record["links"], record["missed"]) == ([], links, [])
 
 
@@ -1387,7 +1413,8 @@ def test_a_command_whose_paths_the_project_makes_is_looked_through(
 ) -> None:
     (root / "level.sh").write_text("echo $LEVEL")
     record = stage(lambda: subprocess.run([Asked("/bin/sh"), Asked("level.sh")], check=True))
-    assert record["files"] == ["level.sh"] and "LEVEL" in record["variables"]
+    # In `left` where the file is so new that the shell, which nobody hears, could have written it.
+    assert "level.sh" in {*record["files"], *record["left"]} and "LEVEL" in record["variables"]
     assert not any(said.startswith("nobody looked") for said in record["missed"])
 
 

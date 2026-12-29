@@ -2,8 +2,8 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran, Reply,
-    Request, SPEAKS,
+    Answer, Asked, Asker, Claim, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran,
+    Reply, Request, SPEAKS, Use,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -60,6 +60,16 @@ pub trait Plugin {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
+    /// Asks for each of these units that no other run in this project writes what it reads or makes, until
+    /// [`Plugin::let_go`]. A plug-in that knows of no other run says [`Claim::Mine`], and holds nothing for it.
+    fn claim(&mut self, units: &[&str], _what: Use) -> Result<Vec<Claim>> {
+        Ok(vec![Claim::Mine; units.len()])
+    }
+    /// The engine is done with these units, and what is known of them is in the store: others may work on them. That goes for
+    /// a unit that ran too.
+    fn let_go(&mut self, _units: &[&str]) -> Result<()> {
+        Ok(())
+    }
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that

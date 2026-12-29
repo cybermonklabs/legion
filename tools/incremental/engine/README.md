@@ -122,7 +122,8 @@ A request can hold any units that are ready.
 Those with one `asker` come together where they can.
 Your program lives until the engine ends, so it can keep workers warm between requests.
 
-- `ended` is `done`, `failed`, or `not_run` if another unit ended the process first.
+- `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
+  After `again`, the engine looks at everything anew and decides the unit once more.
   A unit that skipped itself is `done`, and not complete.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.

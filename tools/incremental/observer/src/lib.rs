@@ -247,28 +247,24 @@ pub fn start(
         Way::Either => Way::Trace,
         way => way,
     };
-    let filter = match way {
-        Way::Notify => Some(filter::build(filter::RET_USER_NOTIF, &settings.blind)),
-        Way::Trace => Some(filter::build(filter::RET_TRACE, &settings.blind)),
-        Way::None | Way::Either => None,
-    };
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-    let mut process = child::start(command, dir, env, filter.as_ref(), way == Way::Notify, piped)?;
     // The kernel uses its numbers again, and a client can keep the lists of several processes.
     static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
-    let world = Arc::new(World::new(settings.clone(), env, process.pid, name));
+    let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
-    let (mut watching, mut tracing) = (None, None);
-    match way {
-        Way::Notify => {
-            watching =
-                process.listener().map(|listener| notify::watch(listener, &world, settings.threads, settings.hand_over))
-        }
-        Way::Trace => tracing = Some(trace::watch(process.pid, world.clone())?),
-        Way::None | Way::Either => {}
-    }
+    let watching = if way == Way::Notify {
+        let keeper = child::Keeper::new(filter::build(filter::RET_USER_NOTIF, &settings.blind))?;
+        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+    } else {
+        None
+    };
+    let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
+    let keeper = watching.as_ref().map(|watching| &watching.keeper);
+    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    world.begins(process.pid);
+    let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
     process.go()?;
     Ok(Watched { world, process, way, watching, tracing, ended: None })
@@ -350,11 +346,7 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(watching), _) => {
-                let ended = watching.wait(self.process.pid);
-                watching.end();
-                ended
-            }
+            (Some(mut watching), _) => watching.wait(self.process.pid),
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
@@ -384,8 +376,5 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.kill();
-        if let Some(watching) = self.watching.take() {
-            watching.end();
-        }
     }
 }

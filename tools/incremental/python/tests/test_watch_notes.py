@@ -278,7 +278,7 @@ def test_the_modules_that_a_program_of_the_load_looked_for(
     monkeypatch.setattr(_load, "_held", types.SimpleNamespace(end=lambda: None))
     monkeypatch.setattr(_load, "_missed", {})
     _load._end_notes(load)
-    assert {f"{root}/plugin", f"{root}/plugin.py"} <= load.found["link"].keys()
+    assert {f"{root}/plugin", f"{root}/plugin.py"} <= load.uses["link"].keys()
     assert [*_load._missed] == [_library.MODULES.format("/opt/python3.11")]
 
 

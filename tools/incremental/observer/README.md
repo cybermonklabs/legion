@@ -85,8 +85,8 @@ process, also of one of the work's, and of a group of processes is a gap: somebo
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
-| `ptrace` with the same filter | also gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
+| seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
@@ -98,7 +98,28 @@ Three things are different for the work when it is watched:
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
   taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
+  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. Under
+  `ptrace` no signal does that.
+
+How no such call is missed (`src/notify.rs`, `src/span.rs`):
+
+- The kernel numbers the calls that it holds, in the order in which it hands them out. A number that is passed over is that
+  of a call that ended before the recorder took it. The recorder makes one last call of its own after the work has ended, so
+  a number comes after each call of the work.
+- A number does not say whose call it was, and that process can have ended. So the gap goes to each unit for which a process
+  with such a handler was at work. A process has the handlers of the one that forked it.
+- A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
+  fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
+- Only a process that surely made no call is left out: the kernel counts how often each thread got a processor
+  (`/proc/<thread>/schedstat`), and that did not change since the recorder saw all its threads wait. A shell or a Python
+  that waits for a Go program is such a one. Go sends its own threads a signal every 10 ms, so most builds lose a call that
+  the kernel makes again.
+- Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
+  6.18, which was tried, a thread with such a handler so first gets something to do there, after which only a fatal signal
+  ends its wait.
+
+What stays: a process with such a handler that is at work beside a Go program can get the gap for a call of that one, which
+the kernel made again. That costs a run and keeps nothing wrong.
 
 ## Try it
 
