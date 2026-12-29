@@ -1,0 +1,2 @@
+edge	-	pass	./internal/dispatch/pmdoc	^TestAWordTypedAtAnEdgeStandsOutsideTheNewText/typing_with_one_of_two_marks$
+first-marker-only	first-mark-alone.patch	fail	./internal/dispatch/pmdoc	^TestAWordTypedAtAnEdgeStandsOutsideTheNewText/typing_with_one_of_two_marks$
