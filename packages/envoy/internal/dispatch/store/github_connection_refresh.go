@@ -124,7 +124,7 @@ func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConn
 	defer tx.Rollback(ctx)
 	written, err := tx.Exec(ctx, `update github_connections set access_token = $4, refresh_token = $5,
 		access_expires_at = $6, refresh_expires_at = $7, token_generation = token_generation + 1,
-		refresh_claimant = null, refresh_claim_until = null
+		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
 		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
 		claimed.Issuer, claimed.Subject, claimant,
 		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))

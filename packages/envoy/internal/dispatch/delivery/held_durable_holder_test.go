@@ -205,8 +205,8 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 		}, mergedRows},
 		{"the end of a person's GitHub connection", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation, updated_at)
-				values ('https://issuer.example', 'octocat', 'connected', 1, 'octocat', 'gh1:throwaway', 2, now() - interval '1 hour')`)
+			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)
+				values ('https://issuer.example', 'octocat', 'connected', 1, 'octocat', 'gh1:throwaway', 2)`)
 		}, route(nil, revoked[0]), `select state || coalesce(' with ' || access_token, '') from github_connections`},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)

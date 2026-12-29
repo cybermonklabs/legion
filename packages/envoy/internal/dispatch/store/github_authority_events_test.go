@@ -2,7 +2,6 @@ package store
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
@@ -36,60 +35,39 @@ func TestGitHubAuthorityEventRevocationEndsMatchingConnections(t *testing.T) {
 		(issuer, subject, state, github_user_id, github_login, access_token, connection_generation, token_generation)
 		values ('https://issuer.example','bob','connected',20,'bob','gh1:throwaway',6,7),
 		('https://issuer.example','unlinked','unlinked',10,'alice',null,8,9)`)
-	githubAuthorityExec(t, database, `insert into github_connections
-		(issuer, subject, state, github_user_id, github_login, access_token, connection_generation, token_generation, updated_at)
-		values ('https://issuer.example','linked-again','connected',10,'alice','gh1:throwaway',11,12, clock_timestamp() + interval '1 hour')`)
 	githubAuthorityExec(t, database, `insert into github_reader_proofs
 		(issuer,subject,github_user_id,connection_generation,token_generation,repository,repository_generation,granted,validated_at)
 		select issuer,subject,github_user_id,connection_generation,token_generation,'acme/widgets',0,true,clock_timestamp()
 		from github_connections where state = 'connected'`)
-	readKept := func() string {
+	readBob := func() string {
 		var snapshot string
-		if err := database.Pool.QueryRow(t.Context(), `select jsonb_agg(c order by subject)::text from github_connections c
-			where subject in ('bob', 'linked-again')`).Scan(&snapshot); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select row_to_json(c)::text from github_connections c where subject = 'bob'`).Scan(&snapshot); err != nil {
 			t.Fatal(err)
 		}
 		return snapshot
 	}
-	kept := readKept()
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{GitHubUserID: reader.Key.GitHubUserID, RevokedAt: time.Now().Add(time.Minute)})
+	bob := readBob()
+	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{GitHubUserID: reader.Key.GitHubUserID})
 	if ended.Connections != 2 || ended.Repositories != 0 {
 		t.Fatalf("ended %+v, want two connections and no repository", ended)
 	}
-	var endedRows, endedProofs, keptProofs, unlinked int
+	var endedRows, bobProofs, aliceProofs, unlinked int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from github_connections where github_user_id = 10
 		and state = 'reconnect_required' and access_token is null and refresh_token is null
 		and connection_generation = case subject when 'alice' then 3 else 5 end`).Scan(&endedRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where subject in ('alice', 'same-user')),
-		count(*) filter (where subject in ('bob', 'linked-again')) from github_reader_proofs`).Scan(&endedProofs, &keptProofs); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where github_user_id = 10),
+		count(*) filter (where github_user_id = 20) from github_reader_proofs`).Scan(&aliceProofs, &bobProofs); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from github_connections
 		where subject = 'unlinked' and state = 'unlinked' and connection_generation = 8`).Scan(&unlinked); err != nil {
 		t.Fatal(err)
 	}
-	if endedRows != 2 || endedProofs != 0 || keptProofs != 2 || unlinked != 1 || readKept() != kept {
-		t.Fatalf("ended rows=%d, their proofs=%d, the proofs of bob and of the connection linked after the revocation=%d, unchanged unlinked=%d; those two connections before %s and after %s",
-			endedRows, endedProofs, keptProofs, unlinked, kept, readKept())
-	}
-}
-
-func TestARevocationEndsAConnectionWhoseTokenWasRefreshedAfterIt(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	connections, c := expiredConnection(t, database)
-	var revokedAt time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&revokedAt); err != nil {
-		t.Fatal(err)
-	}
-	next, err := connections.Refresh(t.Context(), c, &heldProvider{answer: rotatedPair})
-	if err != nil || next.TokenGeneration != c.TokenGeneration+1 {
-		t.Fatalf("setup: refresh the token: %+v, %v", next, err)
-	}
-	if ended := endAuthorityForTest(t, database, GitHubAuthorityChange{GitHubUserID: c.GitHubUserID, RevokedAt: revokedAt}); ended.Connections != 1 {
-		t.Fatalf("the revocation ended %d connections, want the one linked before it whose token was refreshed after it", ended.Connections)
+	if endedRows != 2 || aliceProofs != 0 || bobProofs != 1 || unlinked != 1 || readBob() != bob {
+		t.Fatalf("ended rows=%d revoked proofs=%d unrelated proofs=%d unchanged unlinked=%d; unrelated connection changed=%t",
+			endedRows, aliceProofs, bobProofs, unlinked, readBob() != bob)
 	}
 }
 

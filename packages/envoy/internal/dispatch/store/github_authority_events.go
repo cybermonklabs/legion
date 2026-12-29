@@ -3,22 +3,17 @@ package store
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const GitHubAuthorityChannel = "dispatch_github_authority"
 
-// GitHubAuthorityChange is what one event ends. RevokedAt is when GitHub's revocation of
-// GitHubUserID arrived: a connection linked since then stands, since the revocation is of one that
-// it replaced. The zero time ends each of them.
 type GitHubAuthorityChange struct {
 	RepositoryIDs   []int64
 	Repositories    []string
 	EveryRepository bool
 	GitHubUserID    int64
-	RevokedAt       time.Time
 }
 
 type GitHubAuthorityEnded struct {
@@ -44,20 +39,14 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		}
 	}
 	if change.GitHubUserID > 0 {
-		var issuers, subjects []string
-		err := tx.QueryRow(ctx, `with ended as (
-				update github_connections set state = 'reconnect_required', access_token = null,
-				refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-				where github_user_id = $1 and state <> 'unlinked' and (updated_at <= $2 or $3)
-				returning issuer, subject)
-			select coalesce(array_agg(issuer order by issuer, subject), '{}'), coalesce(array_agg(subject order by issuer, subject), '{}') from ended`,
-			change.GitHubUserID, change.RevokedAt, change.RevokedAt.IsZero()).Scan(&issuers, &subjects)
+		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,
+			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
+			where github_user_id = $1 and state <> 'unlinked'`, change.GitHubUserID)
 		if err != nil {
 			return ended, fmt.Errorf("end the GitHub connections of user %d: %w", change.GitHubUserID, err)
 		}
-		ended.Connections = int64(len(subjects))
-		if _, err := tx.Exec(ctx, `delete from github_reader_proofs p using unnest($1::text[], $2::text[]) e(issuer, subject)
-			where p.issuer = e.issuer and p.subject = e.subject`, issuers, subjects); err != nil {
+		ended.Connections = tag.RowsAffected()
+		if _, err := tx.Exec(ctx, `delete from github_reader_proofs where github_user_id = $1`, change.GitHubUserID); err != nil {
 			return ended, fmt.Errorf("delete the reader proofs of user %d: %w", change.GitHubUserID, err)
 		}
 	}

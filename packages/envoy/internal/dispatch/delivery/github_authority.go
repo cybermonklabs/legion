@@ -38,7 +38,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		}
 	case contracts.GitHubAuthorityKindAuthorization:
 		if event.Action == "revoked" {
-			change.GitHubUserID, change.RevokedAt = event.GitHubUserID, envelopeReceivedAt(envelope)
+			change.GitHubUserID = event.GitHubUserID
 		}
 	}
 	applied, ended, err := in.endGitHubAuthority(ctx, change)

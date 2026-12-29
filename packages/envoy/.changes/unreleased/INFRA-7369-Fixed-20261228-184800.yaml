@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  GitHub's notice that a person revoked the app no longer ends a GitHub connection that the person
-  made after it. A notice handled late, as after a restart, did so, and the person had to connect
-  again.
-time: 2026-12-28T18:48:00Z
-custom:
-  Issue: INFRA-7369

@@ -325,7 +325,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 				return
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := EndGitHubAuthority(t.Context(), tx, GitHubAuthorityChange{GitHubUserID: 10, RevokedAt: time.Now().Add(time.Minute)}); err != nil {
+			if _, err := EndGitHubAuthority(t.Context(), tx, GitHubAuthorityChange{GitHubUserID: 10}); err != nil {
 				t.Errorf("the revocation after the commit: %v", err)
 				return
 			}

@@ -250,7 +250,6 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		payload     string
 		every       bool
 		ids         []string
-		revokes     bool
 	}{
 		{name: "removed repositories", event: "installation_repositories", body: map[string]any{"action": "removed", "installation": installation,
 			"repositories_removed": []any{map[string]any{"id": float64(3130), "full_name": "acme/widgets"}, map[string]any{"id": float64(7), "full_name": "acme/other"}}},
@@ -261,15 +260,8 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			`"repositories_truncated":"true","repository_ids":"3130"}`, every: true},
 		{name: "a suspension", event: "installation", body: map[string]any{"action": "suspend", "installation": installation}},
 		{name: "a revocation", event: "github_app_authorization", body: map[string]any{"action": "revoked",
-			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"}}, revokes: true},
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"}}},
 	} {
-		if row.revokes {
-			if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
-				select 'https://issuer.example', subject, 'connected', 1, 'octocat', 'gh1:throwaway', clock_timestamp() + age
-				from (values ('before', interval '-1 hour'), ('after', interval '1 hour')) linked(subject, age)`); err != nil {
-				t.Fatal(err)
-			}
-		}
 		before, deliveries := len(invalidatedEvents(t, ctx, pool)), recorded()
 		items := []contracts.Envelope{{Source: "github", SourceEventID: row.name, Payload: row.payload}}
 		if row.payload == "" {
@@ -284,16 +276,6 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		}
 		if now := recorded(); now != deliveries+1 {
 			t.Fatalf("%s: the github_authority effect holds %d deliveries, want %d: the delivery was not applied once", row.name, now, deliveries+1)
-		}
-		if row.revokes {
-			var before, after string
-			if err := pool.QueryRow(ctx, `select max(state) filter (where subject = 'before'), max(state) filter (where subject = 'after')
-				from github_connections`).Scan(&before, &after); err != nil {
-				t.Fatal(err)
-			}
-			if before != "reconnect_required" || after != "connected" {
-				t.Errorf("%s left the connection made before it %s and the one made after it %s, want reconnect_required and connected", row.name, before, after)
-			}
 		}
 		logged := invalidatedEvents(t, ctx, pool)[before:]
 		if row.ids == nil && !row.every {
