@@ -260,6 +260,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		FixturePreparation:    readStepFixturePreparation(step),
 		CopyFill:              readStepCopyFill(step),
 		RunnerMemory:          readStepRunnerMemory(step),
+		NATSMemory:            readStepNATSMemory(step, ws, we),
 		TreeFill:              treeFill,
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)

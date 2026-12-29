@@ -210,6 +210,7 @@ const (
 	unitRatio           = "ratio"
 	unitCount           = "count"
 	unitGiB             = "GiB"
+	unitMiB             = "MiB"
 	unitWritesPerSecond = "writes/s"
 	unitBytesPerSecond  = "bytes/s"
 )

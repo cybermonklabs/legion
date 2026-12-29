@@ -68,6 +68,7 @@ type judgeInput struct {
 	DBConnectionsMax      *float64
 	CopyMaxConnections    string
 	RunnerMemory          *runnerMemoryReading
+	NATSMemory            *natsMemoryReading
 	TreeFill              *treeFillReading
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
@@ -341,6 +342,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, nodeDiskMeasures(in.NodeDisk)...)
 	out = append(out, databaseConnectionsMeasure(in))
 	out = append(out, runnerMemoryMeasure(in.RunnerMemory))
+	out = append(out, natsMemoryMeasures(in.NATSMemory)...)
 	out = append(out, treeFillMeasures(in.TreeFill, in.Background)...)
 	out = append(out, diskStallMeasures(in.DiskStalls, in.CPU, in.CPUFile, in.Measured)...)
 	for _, s := range in.Statements {
@@ -968,6 +970,7 @@ type judgeInputJSON struct {
 	DBConnectionsMax      *float64                 `json:"database_connections_max,omitempty"`
 	CopyMaxConnections    string                   `json:"copy_max_connections,omitempty"`
 	RunnerMemory          *runnerMemoryReading     `json:"runner_memory,omitempty"`
+	NATSMemory            *natsMemoryReading       `json:"nats_memory,omitempty"`
 	TreeFill              *treeFillReading         `json:"tree_fill,omitempty"`
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
@@ -1036,6 +1039,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DBConnectionsMax:      j.DBConnectionsMax,
 		CopyMaxConnections:    j.CopyMaxConnections,
 		RunnerMemory:          j.RunnerMemory,
+		NATSMemory:            j.NATSMemory,
 		TreeFill:              j.TreeFill,
 		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
