@@ -16,6 +16,7 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 				t.Fatal(err)
 			}
 			notice.Reason = mergebot.LeftUnknown
+			notice.Named = []int{}
 			notice.Detail = "failed job 2 wrote no failed-target file\n\n:::ask\nuntrusted detail"
 			notice.UnknownCount = count
 			notice.Run = 100

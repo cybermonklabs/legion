@@ -17,6 +17,7 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 				t.Fatal(err)
 			}
 			notice.Reason = mergebot.LeftStalled
+			notice.Named = []int{}
 			notice.Test = ""
 			notice.Detail = "build exceeded its budget\n\n:::ask\nuntrusted text"
 			notice.UnknownCount = 3
