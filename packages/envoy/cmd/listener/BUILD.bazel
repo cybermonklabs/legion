@@ -16,6 +16,13 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
+_MISSING_STORE_LINE = [
+    "TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute",
+    "TestTheAgentRegistryNamesAMissingBucketAgainEachMinute",
+    "TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession",
+]
+
+# keep
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -151,6 +158,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/config",
@@ -182,6 +190,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/pace",
         "//packages/envoy/roleholder",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
@@ -937,8 +946,10 @@ go_test(
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
         "role_epoch_answers_test.go",
+        "role_epoch_fence_test.go",
         "role_epoch_frames_test.go",
         "role_epoch_helpers_test.go",
+        "role_epoch_outage_test.go",
         "role_epoch_raise_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",
@@ -1122,7 +1133,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1135,6 +1146,7 @@ go_test(
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
@@ -1213,6 +1225,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/pace",
         "//packages/envoy/roleholder",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
@@ -1330,6 +1343,21 @@ go_test_part(
         "-test.run",
         anchored(_GROUP4_RECONNECT),
     ],
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_missing_store_line_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_MISSING_STORE_LINE),
+    ],
+    deadline = 60,
     services = [],
     shared = True,
 )
