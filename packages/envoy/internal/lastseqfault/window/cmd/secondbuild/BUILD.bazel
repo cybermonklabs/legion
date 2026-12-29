@@ -26,3 +26,9 @@ go_test(
         "//packages/envoy/natsversion",
     ],
 )
+
+# keep
+exports_files(
+    ["main_test.go"],
+    visibility = ["//packages/envoy/internal/lastseqfault/window:__pkg__"],
+)

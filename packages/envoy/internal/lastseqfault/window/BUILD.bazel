@@ -31,9 +31,12 @@ go_test(
         "secondbuild_test.go",
         "window_test.go",
     ],
-    data = [
-        "//packages/envoy/internal/lastseqfault:test_files",
-        "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild:test_files",
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + [
+        "//packages/envoy/internal/lastseqfault:plant_files",
+        "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild:main_test.go",
         "//packages/envoy/scripts:forced-order.test.sh",
     ],  # keep
     embed = [":window"],

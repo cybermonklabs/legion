@@ -66,3 +66,11 @@ go_srcs(
     external_importpaths = ["github.com/nats-io/nats-server/v2/server"],
     deps = [":lastseqfault"],
 )
+
+# keep
+filegroup(
+    name = "plant_files",
+    testonly = True,
+    srcs = glob(["*_test.go"]) + ["testdata/plants/ledger.tsv"],
+    visibility = ["//packages/envoy/internal/lastseqfault/window:__pkg__"],
+)
