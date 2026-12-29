@@ -24,11 +24,12 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
   Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
-  The one-record cases run in three Bazel targets, because together they take most of one target's limit on a slow machine: the test `TestOneRecord` alone in `telemetry_containers_one_record_test`, `TestOneRecordPart4` alone in `telemetry_containers_one_record_github_rate_test`, and `TestOneRecordPart2`, `TestOneRecordPart3` and `TestOneRecordPart5` in `telemetry_containers_github_rate_contract_test`, whose budget is 300 seconds.
+
+- The one-record cases run in three Bazel targets, because together they take most of one target's limit on a slow machine: the test `TestOneRecord` alone in `telemetry_containers_one_record_test`, `TestOneRecordPart4` alone in `telemetry_containers_one_record_github_rate_test`, and `TestOneRecordPart2`, `TestOneRecordPart3` and `TestOneRecordPart5` in `telemetry_containers_github_rate_contract_test`, whose budget is 300 seconds.
   Each of the five tests may take 60 seconds, the default for one test, so do not join any two of them.
-  `TestOneRecordPart4` holds the github-rate case alone: for each of its 14 publishes, the test holds the first insert for a second, so that the stream delivers the message again before the reader acknowledges it.
-  As a subtest of `TestOneRecord` it read 22 to 27 seconds; alone in its own target it read about 28 seconds on a developer box.
-  Keep it out of `telemetry_containers_github_rate_contract_test`: after that target's own tests, each copy came about 2.0 seconds after the first, against 1.17 seconds in `telemetry_containers_one_record_test`, and the test read 46 seconds.
+  `TestOneRecordPart4` holds the github-rate case alone: for each of its 14 publishes, the test holds the first insert so that the stream delivers the message again before the reader acknowledges it.
+  As a subtest of `TestOneRecord` it read 22 to 27 seconds on GitHub's runner.
+  Keep it out of `telemetry_containers_github_rate_contract_test`: after that target's own tests, the median interval between a copy and the first was about 2.0 seconds, against 1.17 seconds in `telemetry_containers_one_record_test`, and the test read 46 seconds.
   Parts 2, 3 and 5 are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
   The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs all three, and the other targets that take recorded events.
 

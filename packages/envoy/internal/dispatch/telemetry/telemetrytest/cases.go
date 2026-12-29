@@ -324,10 +324,16 @@ type TableCounts struct {
 
 type CaseCounts map[string]TableCounts
 
+// A case holds the first insert of each message (ackHold) so that the stream delivers the message
+// again (ackWait) before the reader acknowledges it. What the hold must beat is the acknowledgement,
+// which cannot come before the insert the hold blocks, so the stream delivers again whenever
+// ackHold is longer than ackWait; the margin is ackHold - ackWait plus the time from the delivery to
+// the insert. The two are as short as that margin allows, because a case pays the hold once for each
+// of its publishes and the reader inserts them one after another: the github-rate case holds 14.
 const (
 	redeliveryDeadline = 3 * time.Minute
-	ackWait            = 250 * time.Millisecond
-	ackHold            = time.Second
+	ackWait            = 100 * time.Millisecond
+	ackHold            = 400 * time.Millisecond
 )
 
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
