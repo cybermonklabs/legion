@@ -148,7 +148,8 @@ func runSeedFinish(args []string) error {
 	f.register(fs)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-skip-tree-fill] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>]")
-		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; counts the search")
+		_, _ = fmt.Fprintln(fs.Output(), "words of each project the server's walk still owes, and deletes the file texts a copy owes the extractor; waits for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
@@ -192,6 +193,9 @@ func runSeedFinish(args []string) error {
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
+		return err
+	}
+	if err := f.fillSearchWords(ctx, db); err != nil {
 		return err
 	}
 	if err := f.waitBootWork(ctx, db); err != nil {

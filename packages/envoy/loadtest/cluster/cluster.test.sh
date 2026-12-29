@@ -4791,9 +4791,9 @@ ended=$EPOCHSECONDS
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
 end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
-reserve=$((21600 + 300 + 5400 + 2400 + 5400 + 1800))
+reserve=$((21600 + 300 + 5400 + 14400 + 5400 + 1800))
 ((end_s >= started + 172800 - reserve && end_s <= ended + 172800 - reserve)) ||
-  fail "copy in a run-job Job of 172800 s with --migrate-deadline 21600, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline (the migrate's 21900 s, the probe's 5400, seed-finish's 2400, the ranking's 5400 and 1800 for the teardown): '$end_by'"
+  fail "copy in a run-job Job of 172800 s with --migrate-deadline 21600, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline (the migrate's 21900 s, the probe's 5400, seed-finish's 14400, the ranking's 5400 and 1800 for the teardown): '$end_by'"
 first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
@@ -6273,7 +6273,7 @@ ended=$EPOCHSECONDS
 ((RC == 0)) || fail "tenfold --database cloudsql exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
 end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
-reserve=$((3600 + 300 + 5400 + 2400 + 5400 + 120 + 1800))
+reserve=$((3600 + 300 + 5400 + 14400 + 5400 + 120 + 1800))
 ((end_s >= started + 216000 - reserve && end_s <= ended + 216000 - reserve)) ||
   fail "tenfold in a run-job Job of 216000 s with --migrate-deadline 3600 and a 2 min window, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline, its window among the steps after the multiply: '$end_by'"
 scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")

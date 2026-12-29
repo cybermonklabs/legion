@@ -106,6 +106,14 @@ func (mp *copyMultiplier) indexesLeft(ctx context.Context, sets ...copyIndexSet)
 }
 
 func (mp *copyMultiplier) buildIndexes(ctx context.Context, logger *log.Logger, endBy time.Time, sets ...copyIndexSet) error {
+	if err := mp.buildIndexesLeft(ctx, logger, endBy, sets...); err != nil {
+		return err
+	}
+	_, err := mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error { return mp.checkIndexesBuilt(ctx, tx, sets...) })
+	return err
+}
+
+func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logger, endBy time.Time, sets ...copyIndexSet) error {
 	builds, err := mp.indexesLeft(ctx, sets...)
 	if err != nil {
 		return err
@@ -135,22 +143,23 @@ func (mp *copyMultiplier) buildIndexes(ctx context.Context, logger *log.Logger, 
 			return err
 		}
 	}
-	_, err = mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error {
-		for _, set := range sets {
-			dropped, err := mp.progress.done(ctx, set.step, "", 0)
-			if err != nil {
-				return err
-			}
-			if !dropped {
-				continue
-			}
-			if err := set.checkBuilt(ctx, tx); err != nil {
-				return err
-			}
+	return nil
+}
+
+func (mp *copyMultiplier) checkIndexesBuilt(ctx context.Context, tx pgx.Tx, sets ...copyIndexSet) error {
+	for _, set := range sets {
+		dropped, err := mp.progress.done(ctx, set.step, "", 0)
+		if err != nil {
+			return err
 		}
-		return nil
-	})
-	return err
+		if !dropped {
+			continue
+		}
+		if err := set.checkBuilt(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s copyIndexSet) checkBuilt(ctx context.Context, tx pgx.Tx) error {

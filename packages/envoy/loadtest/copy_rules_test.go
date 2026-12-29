@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -406,19 +407,68 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	}
 }
 
-// TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt proves the copy leaves search_items for the
-// server to rebuild over the multiplied items. A source holding search_items for every item with its
-// fill recorded done - as a production clone is - is copied; the copy empties search_items (its omit
-// rule) and resets its fill cursor (copy_multiply.go's numbers step), so the server's fill
-// (store.FillSearchItems) then writes one row per item of the copy, replicas included, and
-// seed-finish's boot work wait returns once that pass is done and the queue is drained.
-// Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
-// stays empty, which the per-kind counts below catch.
-func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
+func searchItemRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select s.kind || ' ' || s.id, row(s.*)::text || coalesce((select string_agg(to_jsonb(b)::text, ' ' order by to_jsonb(b)::text) from search_items_bm25_terms b where b.kind = s.kind and b.id = s.id), '') from search_items s`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	var id, row string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &row}, func() error {
+		found[id] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func requireServersSearchItems(t *testing.T, ctx context.Context, database *store.Store, wrote map[string]string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.FillSearchItems(ctx); err != nil {
+		t.Fatalf("fill search_items as the server does: %v", err)
+	}
+	server := searchItemRows(t, ctx, database.Pool)
+	for id, row := range server {
+		if wrote[id] != row {
+			t.Errorf("the copy wrote the item %s as\n%.600s\nthe server's fill writes it as\n%.600s", id, wrote[id], row)
+		}
+	}
+	for id := range wrote {
+		if _, ok := server[id]; !ok {
+			t.Errorf("the copy wrote the item %s, which the server's fill does not", id)
+		}
+	}
+}
+
+// TestTheCopyWritesTheSearchItemsTheServersFillWrites: production's build no longer runs the
+// one-time fill of search_items, and its worker writes what the queue names one batch at a time
+// under one lock, too slow for a tenfold copy. So the copy writes every item's row itself, with
+// several workers and shard by shard. A stopped copy goes on at the shards left, with the table's
+// indexes still dropped. At its end the rows are those the server's fill writes over the same
+// copy, the BM25 counts of a long item among them, the indexes are the ones the clone held, and
+// the fill is recorded done.
+func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
+	for _, change := range []string{
+		`update comments set body = repeat('a long comment of many words ', 400), edited_at = created_at + interval '1 minute' where id = (select id from comments order by id limit 1)`,
+		`update asks set edited_at = created_at + interval '1 minute' where id = (select id from asks order by id limit 1)`,
+		`update messages set edited_at = created_at + interval '1 minute' where id = (select id from messages order by id limit 1)`,
+	} {
+		if tag, err := database.Pool.Exec(ctx, change); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows, %v", change, tag.RowsAffected(), err)
+		}
+	}
 	for {
 		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
@@ -428,11 +478,6 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			break
 		}
 	}
-	if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil {
-		t.Fatalf("read the source fill's done: %v", err)
-	} else if !done {
-		t.Fatal("the source's search-items fill is not recorded done")
-	}
 	searchKinds := []string{"issue", "document", "comment", "ask", "message"}
 	before := searchItemsByKind(t, ctx, database.Pool)
 	for _, kind := range searchKinds {
@@ -440,25 +485,65 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			t.Fatalf("the source holds no searchable %s before the copy: %v", kind, before)
 		}
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "search-items-rebuild", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("copyDatabase: %v", err)
+	indexes := func() (found string) {
+		if err := database.Pool.QueryRow(ctx, `select string_agg(indexdef, e'\n' order by indexdef) from pg_indexes where schemaname = 'public' and tablename = 'search_items'`).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
 	}
-	if emptied := countTable(t, ctx, database.Pool, "search_items"); emptied != 0 {
-		t.Fatalf("search_items holds %d rows after the copy, want 0 until the server's fill reruns", emptied)
+	indexesBefore := indexes()
+	opts := copyOptions{
+		CopyID: "search-items", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), SearchShardRows: 2,
 	}
-	if _, err := database.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill search_items over the copy: %v", err)
-	}
-	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
-	after := searchItemsByKind(t, ctx, database.Pool)
-	for _, kind := range searchKinds {
-		if after[kind] != copyTestMultiple*before[kind] {
-			t.Errorf("search_items holds %d %s rows after the copy's rebuild, want %d (%d * %d)",
-				after[kind], kind, copyTestMultiple*before[kind], copyTestMultiple, before[kind])
+	requireWritten := func(when string) {
+		t.Helper()
+		if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil || !done {
+			t.Errorf("%s the search items fill is done %t, %v", when, done, err)
+		}
+		if got := indexes(); got != indexesBefore {
+			t.Errorf("%s search_items has the indexes\n%s\nwant\n%s", when, got, indexesBefore)
+		}
+		after := searchItemsByKind(t, ctx, database.Pool)
+		for _, kind := range searchKinds {
+			if after[kind] != copyTestMultiple*before[kind] {
+				t.Errorf("%s search_items holds %d %s rows, want %d (%d * %d)", when, after[kind], kind, copyTestMultiple*before[kind], copyTestMultiple, before[kind])
+			}
+		}
+		if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err != nil {
+			t.Errorf("%s: %v", when, err)
 		}
 	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	requireWritten("after the copy")
+	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
+
+	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where step like 'search-items%' or step like '%index search_items%'`); err != nil {
+		t.Fatal(err)
+	}
+	stopped := opts
+	stopped.StopAfterSteps = 3
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), stopped); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("copyDatabase stopped after 3 shards: %v", err)
+	}
+	if n := countTable(t, ctx, database.Pool, "search_items"); n == 0 || int64(n) >= copyTestMultiple*before["comment"]*5 {
+		t.Errorf("the stopped copy wrote %d search items, want some and not all", n)
+	}
+	if got := indexes(); strings.Contains(got, "search_items_bm25") {
+		t.Errorf("the stopped copy left search_items the indexes\n%s", got)
+	}
+	if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err == nil || !strings.Contains(err.Error(), copyStepSearch) {
+		t.Errorf("checkCopyComplete of the stopped copy = %v, want it to name the step %s", err, copyStepSearch)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("copyDatabase after the stop: %v", err)
+	}
+	requireWritten("after the stop and the rest")
+	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
 }
 
 // TestCopyKeepsPriorityMembersAcrossReplicas proves that copying a source with a priority, an

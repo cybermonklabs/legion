@@ -993,7 +993,7 @@
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
 #       runner made by up lives. In such a Job the copy's multiply must end before the Job's
 #       deadline by the time the steps after it may take: the migrate's deadline and its 300 s
-#       wait, the probe projects' 1.5 h, seed-finish's 40 min, the copy's ranking's 1.5 h,
+#       wait, the probe projects' 1.5 h, seed-finish's 4 h, the copy's ranking's 1.5 h,
 #       the replay's --duration (tenfold's) and 30 min for the replay's roll and the teardown.
 #       The note before the multiply gives each part. That end is the multiply's limit in place
 #       of its own 24 hours, and its loadgen copy -end-by, so it stops after a replica once the
@@ -1521,7 +1521,7 @@ export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
 JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=${LOADTEST_JOB_STARTED:-$EPOCHSECONDS}
-COPY_PROBE_SECONDS=5400 COPY_SEED_FINISH_SECONDS=2400 COPY_RANK_COPY_SECONDS=5400 COPY_END_ROLL_SECONDS=1800
+COPY_PROBE_SECONDS=5400 COPY_SEED_FINISH_SECONDS=14400 COPY_RANK_COPY_SECONDS=5400 COPY_END_ROLL_SECONDS=1800
 job_pod_deadline() {
   if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
@@ -7184,7 +7184,7 @@ copy_check_opts() {
     die "$cmd: --title-check-accept '$COPY_TITLE_CHECK_ACCEPT' is not a comma-separated list of table.column or schema.table.column, the columns the copy's title check names; it takes no pattern such as '*'"
   COPY_INDEX_ALLOWANCE=${OPT[index-allowance]:-}
   [ -z "$COPY_INDEX_ALLOWANCE" ] || valid duration "$COPY_INDEX_ALLOWANCE" ||
-    die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's index builds may take together"
+    die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's index builds and its write of search_items may take together"
 }
 
 copy_snapshot() {
@@ -9142,7 +9142,7 @@ reuse_copy_run() {
   github_fake_start
   start_copy
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
-  copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
+  copy_detached reuse-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   copy_migrate_stage
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
 }

@@ -52,6 +52,7 @@ const (
 	copyStepBuildIndex = "buildindex"
 	copyStepNumbers    = "numbers"
 	copyStepRebuild    = "rebuild"
+	copyStepSearch     = "search-items"
 	copyStepCoverage   = "coverage"
 	copyStepOwed       = "owed"
 	copyStepSeed       = "seed"
@@ -747,6 +748,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	if err := mp.rebuild(ctx); err != nil {
+		return err
+	}
+	if err := mp.writeSearchItems(ctx, logger, opts); err != nil {
 		return err
 	}
 	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
@@ -1557,11 +1561,6 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		    updated_at = now()
 		where id = 1`); err != nil {
 			return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-		update search_items_fill
-		set kind = '', id = '', done = false, completed_at = null`); err != nil {
-			return fmt.Errorf("reset search_items_fill cursor: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
 			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
