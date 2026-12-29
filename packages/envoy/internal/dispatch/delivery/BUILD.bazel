@@ -437,6 +437,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",

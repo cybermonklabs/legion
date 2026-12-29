@@ -180,7 +180,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	if len(changes) > 0 {
 		body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
 		if err == nil {
-			err = write(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body)
+			err = write(ctx, conn, ConsumerCreateSubject(stream, durable, update.legacy), body)
 		}
 		if isAPIError(err, errCodeConsumerDoesNotExist) {
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
@@ -207,7 +207,7 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	config := consumer.Config
 	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
-		err = write(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body)
+		err = write(ctx, conn, ConsumerCreateSubject(stream, config.Durable, config), body)
 	}
 	if err != nil {
 		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)

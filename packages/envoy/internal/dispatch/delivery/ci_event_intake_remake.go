@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -16,24 +17,17 @@ import (
 )
 
 const (
-	ciDurableMadeAgain = "dispatch ci intake: made the lost durable again from its topology row"
-	ciDurableMoved     = "dispatch ci intake: moved a durable this lane never bound to its stored position"
+	ciDurableMadeAgain            = "dispatch ci intake: made the lost durable again from its topology row"
+	ciDurableFoundAfterUnanswered = "dispatch ci intake: found the durable after its create went unanswered"
+	ciDurableMoved                = "dispatch ci intake: moved a durable this lane never bound to its stored position"
 )
 
-// errCIRequestRefused answers a request a dedicated lane never sends (dedicatedCIRequests).
+const dedicatedCIAPI = "$JS.API."
+
 var errCIRequestRefused = errors.New("the CI intake sends no such request")
 
-// ensureDedicatedCIDurable binds the durable of a dedicated CI lane, which the topology declares
-// and its Job makes. While the lane holds its hold and its stream exists, a durable the hub lost is
-// made again from the lane's topology row, as the row declares it, and the lane makes no stream.
-// A durable the lane has not bound since its stored position (one made here, or made again by the
-// Job or an operator) is then reset to the sequence after the last one the lane fetched, so the
-// lane neither delivers again what it applied nor skips what came after. The bind's watch records
-// the change of durable as the copy lane's gap.
 func (c *CIIntake) ensureDedicatedCIDurable(ctx context.Context, state bus.CIConsumerState) error {
-	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-	stream, err := c.nats.CIStreamInfo(bounded, c.stream)
-	cancel()
+	stream, err := c.dedicatedCIStreamInfo(ctx)
 	if err != nil {
 		return err
 	}
@@ -41,31 +35,79 @@ func (c *CIIntake) ensureDedicatedCIDurable(ctx context.Context, state bus.CICon
 	if err != nil {
 		return err
 	}
-	requests := newDedicatedCIRequests(c.nats.APIRequester(), c.stream, row.Consumers[0].Config)
-	made := false
+	config := row.Consumers[0].Config
+	requests := newDedicatedCIRequests(c.nats.APIRequester(), c.stream, config)
+	var message string
+	var next uint64
+	var atStoredPosition bool
+	defer func() {
+		if message == "" {
+			return
+		}
+		fields := []any{"durable", c.durable, "stream", c.stream}
+		if next != 0 {
+			fields = append(fields, "start_seq", next, "at_stored_position", atStoredPosition)
+		}
+		c.tuning.log.Info(message, fields...)
+	}()
 	if !state.Exists {
-		if made, err = c.makeDedicatedCIDurable(ctx, requests, row); err != nil {
-			return err
+		accepted, createErr := c.makeDedicatedCIDurable(ctx, requests, row)
+		if accepted {
+			message = ciDurableMadeAgain
 		}
-		if state, err = c.consumerInfo(ctx); err != nil {
-			return err
+		var unanswered *reconcile.UnansweredCreate
+		if createErr != nil && (!errors.As(createErr, &unanswered) ||
+			unanswered.Change.Stream != c.stream || unanswered.Change.Consumer != c.durable) {
+			return createErr
 		}
-		if !state.Exists {
-			return errCIDurableGone
+		if state, err = c.presentDedicatedCIDurable(ctx); err != nil {
+			return errors.Join(createErr, err)
+		}
+		if createErr != nil {
+			message = ciDurableFoundAfterUnanswered
 		}
 	}
-	want := cievidence.CopiesSubjects
-	if c.stream == cievidence.ReceiptsStream {
-		want = cievidence.ReceiptsSubjects
-	}
-	if err := requireCIFilter(state.Config, want); err != nil {
+	if err := requireCIFilter(state.Config, config.FilterSubject); err != nil {
 		return err
 	}
-	return c.moveDedicatedCIDurable(ctx, requests, state, stream, made)
+	position, err := readCIPosition(ctx, c.pool, c.positionKey, false)
+	if err != nil {
+		return err
+	}
+	start, stored := dedicatedCIStart(c.stream, position, stream, state)
+	if message != "" || stored && state.DeliveredStreamSeq < start-1 {
+		if state, err = c.presentDedicatedCIDurable(ctx); err != nil {
+			return err
+		}
+		if err := requireCIFilter(state.Config, config.FilterSubject); err != nil {
+			return err
+		}
+		stream, err = c.dedicatedCIStreamAtEpoch(ctx, stream.Epoch)
+		if err != nil {
+			return err
+		}
+		start, stored = dedicatedCIStart(c.stream, position, stream, state)
+	}
+	if stored && state.DeliveredStreamSeq < start-1 {
+		if err := resetCIDurable(ctx, requests, c.stream, c.durable, start, state.Created); err != nil {
+			return fmt.Errorf("move %s on %s to its stored position %d: %w", c.durable, c.stream, start, err)
+		}
+		if message == "" {
+			message = ciDurableMoved
+		}
+		if _, err := c.dedicatedCIStreamAtEpoch(ctx, stream.Epoch); err != nil {
+			return err
+		}
+		next, atStoredPosition = start, true
+		return nil
+	}
+	if state.NumAckPending == 0 {
+		next = max(stream.FirstSeq, state.DeliveredStreamSeq+1, 1)
+		atStoredPosition = stored && start == next
+	}
+	return nil
 }
 
-// makeDedicatedCIDurable makes the lane's durable from its row, and reports whether this call made
-// it: another creator can make it first.
 func (c *CIIntake) makeDedicatedCIDurable(ctx context.Context, requests reconcile.Requester, row topology.Store) (bool, error) {
 	changes, differences, err := reconcile.CreateOnly(ctx, requests, row)
 	if err != nil {
@@ -79,48 +121,40 @@ func (c *CIIntake) makeDedicatedCIDurable(ctx context.Context, requests reconcil
 	return slices.ContainsFunc(changes, func(change reconcile.Change) bool { return change.Consumer == c.durable }), nil
 }
 
-func (c *CIIntake) moveDedicatedCIDurable(ctx context.Context, requests reconcile.Requester, state bus.CIConsumerState,
-	stream bus.NotificationStreamState, made bool) error {
-	position, err := readCIPosition(ctx, c.pool, c.positionKey, false)
-	if err != nil {
-		return err
-	}
-	start, stored := dedicatedCIStart(position, stream, state)
-	if !stored {
-		if made {
-			c.tuning.log.Info(ciDurableMadeAgain, "durable", c.durable, "stream", c.stream,
-				"start_seq", max(stream.FirstSeq, 1), "at_stored_position", false)
-		}
-		return nil
-	}
-	if state.DeliveredStreamSeq+1 < start {
-		if err := resetCIDurable(ctx, requests, c.stream, c.durable, start); err != nil {
-			return fmt.Errorf("move %s on %s to its stored position %d: %w", c.durable, c.stream, start, err)
-		}
-	} else if !made {
-		return nil
-	}
-	message := ciDurableMoved
-	if made {
-		message = ciDurableMadeAgain
-	}
-	c.tuning.log.Info(message, "durable", c.durable, "stream", c.stream, "start_seq", start, "at_stored_position", true)
-	return nil
+func (c *CIIntake) dedicatedCIStreamInfo(ctx context.Context) (bus.NotificationStreamState, error) {
+	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+	defer cancel()
+	return c.nats.CIStreamInfo(bounded, c.stream)
 }
 
-// dedicatedCIStart is the sequence a durable this lane has not bound starts at: the one after the
-// last the lane fetched, bounded below by the stream's first. It applies only when the lane stored
-// a position on this stream that the stream still holds, the durable is not the one the position
-// names, and none of its messages waits for an acknowledgement.
-func dedicatedCIStart(position ciPosition, stream bus.NotificationStreamState, state bus.CIConsumerState) (uint64, bool) {
+func (c *CIIntake) dedicatedCIStreamAtEpoch(ctx context.Context, epoch int64) (bus.NotificationStreamState, error) {
+	stream, err := c.dedicatedCIStreamInfo(ctx)
+	if err == nil && stream.Epoch != epoch {
+		err = fmt.Errorf("stream %s changed during durable recovery", c.stream)
+	}
+	return stream, err
+}
+
+func (c *CIIntake) presentDedicatedCIDurable(ctx context.Context) (bus.CIConsumerState, error) {
+	state, err := c.consumerInfo(ctx)
+	if err == nil && !state.Exists {
+		err = errCIDurableGone
+	}
+	return state, err
+}
+
+func dedicatedCIStart(streamName string, position ciPosition, stream bus.NotificationStreamState, state bus.CIConsumerState) (uint64, bool) {
 	if !position.stored || position.epoch != stream.Epoch || stream.LastSeq < position.fetchedSeq ||
 		state.Created == position.consumerCreated || state.NumAckPending != 0 {
 		return 0, false
 	}
-	return max(position.fetchedSeq+1, stream.FirstSeq), true
+	resumeAfter := position.fetchedSeq
+	if streamName == cievidence.ReceiptsStream {
+		resumeAfter = position.lastAppliedSeq
+	}
+	return max(resumeAfter+1, stream.FirstSeq), true
 }
 
-// dedicatedCIRow is the topology row of stream with only durable's consumer.
 func dedicatedCIRow(stream, durable string) (topology.Store, error) {
 	for _, store := range topology.Declared() {
 		if store.Stream == nil || store.Name() != stream {
@@ -136,7 +170,7 @@ func dedicatedCIRow(stream, durable string) (topology.Store, error) {
 	return topology.Store{}, fmt.Errorf("the topology declares no %s on %s", durable, stream)
 }
 
-func resetCIDurable(ctx context.Context, requests reconcile.Requester, stream, durable string, seq uint64) error {
+func resetCIDurable(ctx context.Context, requests reconcile.Requester, stream, durable string, seq uint64, created int64) error {
 	body, err := json.Marshal(struct {
 		Seq uint64 `json:"seq"`
 	}{seq})
@@ -150,27 +184,29 @@ func resetCIDurable(ctx context.Context, requests reconcile.Requester, stream, d
 		return err
 	}
 	var answer struct {
+		Type     string              `json:"type"`
 		Error    *reconcile.APIError `json:"error"`
 		ResetSeq uint64              `json:"reset_seq"`
+		Created  time.Time           `json:"created"`
 	}
 	if err := json.Unmarshal(msg.Data, &answer); err != nil {
-		return fmt.Errorf("decode the reset's answer %q: %w", msg.Data, err)
+		return fmt.Errorf("decode the reset's answer: %w", err)
 	}
 	if answer.Error != nil {
 		return answer.Error
 	}
+	if answer.Type != "io.nats.jetstream.api.v1.consumer_reset_response" {
+		return fmt.Errorf("the reset answered with type %q", answer.Type)
+	}
 	if answer.ResetSeq != seq {
 		return fmt.Errorf("the reset answered sequence %d, want %d", answer.ResetSeq, seq)
+	}
+	if answer.Created.UnixMicro() != created {
+		return fmt.Errorf("the reset answered for a different generation of durable %s", durable)
 	}
 	return nil
 }
 
-const dedicatedCIAPI = "$JS.API."
-
-// dedicatedCIRequests passes a dedicated lane's own requests and refuses every other one: the info
-// of its stream and of its durable, the create of its durable in the form internal/topology sends
-// for its row, and the reset of its durable. It refuses a stream's create above all, so a stream
-// that went between the lane's read and its create is not made here.
 type dedicatedCIRequests struct {
 	next   reconcile.Requester
 	admits []string
@@ -178,21 +214,17 @@ type dedicatedCIRequests struct {
 
 func newDedicatedCIRequests(next reconcile.Requester, stream string, consumer nats.ConsumerConfig) dedicatedCIRequests {
 	durable := stream + "." + consumer.Durable
-	create := dedicatedCIAPI + "CONSUMER.CREATE." + durable
-	if len(consumer.FilterSubjects) == 0 && consumer.FilterSubject != "" && consumer.FilterSubject != ">" {
-		create += "." + consumer.FilterSubject
-	}
 	return dedicatedCIRequests{next: next, admits: []string{
 		dedicatedCIAPI + "STREAM.INFO." + stream,
 		dedicatedCIAPI + "CONSUMER.INFO." + durable,
-		create,
+		reconcile.ConsumerCreateSubject(stream, consumer.Durable, consumer),
 		dedicatedCIAPI + "CONSUMER.RESET." + durable,
 	}}
 }
 
 func (r dedicatedCIRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if !slices.Contains(r.admits, subject) {
-		return nil, fmt.Errorf("%w: %s", errCIRequestRefused, subject)
+		return nil, fmt.Errorf("%w: %s: %w", errCIRequestRefused, subject, bus.ErrPublishDenied)
 	}
 	return r.next.RequestWithContext(ctx, subject, data)
 }
