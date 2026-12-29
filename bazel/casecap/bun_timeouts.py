@@ -29,10 +29,11 @@ _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
     ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv",
 ))
+_PROCESS_FIXTURE_CONTEXT = '[["processRowWithSetup",1]]'
 _FIXTURE_HOOK_BOUNDS = {
-    ("packages/activity/server/process-row.ts", '["","beforeEach",1]'): 30_000,
-    ("packages/activity/server/process-row.ts", '["","afterEach",1]'): 30_000,
-    ("packages/activity/server/surfaces/overview/deploys.test.ts", '["beforeAll",1]'): 20_000,
+    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, '["","beforeEach",1]'): 30_000,
+    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, '["","afterEach",1]'): 30_000,
+    ("packages/activity/server/surfaces/overview/deploys.test.ts", None, '["beforeAll",1]'): 20_000,
 }
 
 
@@ -389,14 +390,19 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         key = site(call)
         old = records.get(key)
         bound = call["literal"]
-        fixture_bound = _FIXTURE_HOOK_BOUNDS.get((path, key[1])) if key[0] == "hook" else None
+        fixture_bound = (
+            _FIXTURE_HOOK_BOUNDS.get((path, call.get("registrationContext"), call["key"]))
+            if call["kind"] == "hook" and call.get("directStatement")
+            else None
+        )
         if fixture_bound is not None and (bound is None or not 0 < bound < 2**32):
             operand = call["raw"] if call["raw"] is not None else "no timeout"
             problems.append(f"{where}: fixture timeout must be a positive integer literal, got {operand}")
             continue
         certified_table = (
             table_bounds.get(tuple(json.loads(call["key"])))
-            if table_bounds and call["table"] and bound is not None else None
+            if table_bounds and call["table"] and bound is not None
+            and call.get("registrationContext") is None else None
         )
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
@@ -416,7 +422,11 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
             previous = certified_table if certified_table is not None else before_map.get(key, after)
             if fixture_bound is not None:
                 previous = min(before_map.get(key, fixture_bound), fixture_bound)
-            allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
+            allowed = (
+                max(caps.get((target, *call["id"]), [0]))
+                if call["kind"] == "row" and call["id"] is not None
+                else 0
+            )
             legacy = old and old.get("resolved", old["literal"]) == value
             # A table's template is not a JUnit case ID. Its existing source site
             # may retain the prior native bound; JUnit enforces listed rows only.
@@ -612,7 +622,13 @@ def apply_bootstrap_bounds(path, calls, bounds):
             call["resolved"] = value
 
 def site(call):
-    return call["kind"], call["key"]
+    kind = call["kind"]
+    return (
+        kind,
+        call["key"],
+        call.get("registrationContext"),
+        kind == "hook" and call.get("directStatement", False),
+    )
 
 
 

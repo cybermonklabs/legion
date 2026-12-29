@@ -29,6 +29,7 @@ function scan(file, text) {
   const symbol = (node) => types.getSymbolAtLocation(node);
   const aliases = new Map();
   const binds = [];
+  const callNodes = [];
   const calls = [];
   const problems = [];
   let computedNames = false;
@@ -109,6 +110,7 @@ function scan(file, text) {
       }
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
+    if (ts.isCallExpression(node)) callNodes.push(node);
     ts.forEachChild(node, collect);
   }
   collect(source);
@@ -138,6 +140,118 @@ function scan(file, text) {
       declaration.parent.flags & ts.NodeFlags.Const
       ? declaration.initializer
       : undefined;
+  }
+  function registrationApi(node) {
+    const api = callee(node.expression);
+    const [root, modifier] = api?.split(".") ?? [];
+    if (
+      roots.has(root) &&
+      !(
+        modifier &&
+        /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
+        !ts.isCallExpression(node.expression)
+      )
+    )
+      return api;
+  }
+  function callbackIndex([title, body, third]) {
+    const isFunction = (argument) =>
+      argument &&
+      (ts.isArrowFunction(argument) ||
+        ts.isFunctionExpression(argument) ||
+        (ts.isIdentifier(argument) &&
+          types.getSignaturesOfType(types.getTypeAtLocation(argument), ts.SignatureKind.Call)
+            .length > 0));
+    return isFunction(title) ? 0 : !isFunction(body) && isFunction(third) ? 2 : 1;
+  }
+  function resolveCallback(node) {
+    const references = new Set();
+    let exported = false;
+    while (node) {
+      if (ts.isParenthesizedExpression(node)) {
+        node = node.expression;
+        continue;
+      }
+      if (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+        return { callback: node, references, exported };
+      if (!ts.isIdentifier(node) || references.has(node)) return;
+      const declaration = symbol(node)?.valueDeclaration;
+      if (!declaration) return;
+      references.add(node);
+      references.add(declaration.name);
+      exported ||= Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
+      if (ts.isFunctionDeclaration(declaration) && declaration.body)
+        return { callback: declaration, references, exported };
+      node = initializer(node);
+    }
+  }
+  const registrations = new Map();
+  const describeCallbacks = new Map();
+  const namedCallbacks = new Set();
+  const escapedCallbacks = new Set();
+  const callbackReferences = new Set();
+  const callbackBindings = new Map();
+  const callbackNames = new Set();
+  for (const node of callNodes) {
+    const api = registrationApi(node);
+    if (!api) continue;
+    registrations.set(node, api);
+    if (api.split(".")[0] !== "describe") continue;
+    const found = resolveCallback(node.arguments[callbackIndex(node.arguments)]);
+    if (!found) continue;
+    const { callback, references, exported } = found;
+    const inline = references.size === 0;
+    describeCallbacks.set(node, { callback, inline });
+    if (inline) continue;
+    namedCallbacks.add(callback);
+    if (exported) escapedCallbacks.add(callback);
+    for (const use of references) {
+      callbackReferences.add(use);
+      callbackBindings.set(symbol(use), callback);
+      callbackNames.add(use.text);
+    }
+  }
+  function findOtherUses(node) {
+    if (ts.isExportSpecifier(node)) {
+      const declaration = node.parent.parent;
+      if (!node.isTypeOnly && !declaration.isTypeOnly && !declaration.moduleSpecifier) {
+        const callback = callbackBindings.get(types.getExportSpecifierLocalTargetSymbol(node));
+        if (callback) escapedCallbacks.add(callback);
+      }
+      return;
+    }
+    if (ts.isIdentifier(node) && callbackNames.has(node.text) && !callbackReferences.has(node)) {
+      const binding = ts.isShorthandPropertyAssignment(node.parent)
+        ? types.getShorthandAssignmentValueSymbol(node.parent)
+        : symbol(node);
+      const callback = callbackBindings.get(binding);
+      if (callback) escapedCallbacks.add(callback);
+    }
+    ts.forEachChild(node, findOtherUses);
+  }
+  if (namedCallbacks.size) findOtherUses(source);
+  const activeCallbacks = new Set();
+  const functionContexts = new Map();
+  const functionOccurrences = new Map();
+  function functionContext(node, enclosing) {
+    const contexts = functionContexts.get(node) ?? new Map();
+    functionContexts.set(node, contexts);
+    if (!contexts.has(enclosing)) contexts.set(enclosing, { node, enclosing });
+    return contexts.get(enclosing);
+  }
+  function opaqueFunctionPath(context) {
+    if (context === null) return [];
+    if (!context.parts) {
+      const { node, enclosing } = context;
+      const parents = opaqueFunctionPath(enclosing);
+      const name =
+        simple(node.name) ?? (ts.isVariableDeclaration(node.parent) ? simple(node.parent.name) : null);
+      const key = JSON.stringify([parents, name]);
+      const ordinal = (functionOccurrences.get(key) ?? 0) + 1;
+      functionOccurrences.set(key, ordinal);
+      context.parts = [...parents, [name, ordinal]];
+    }
+    return context.parts;
   }
   function literalOf(node) {
     if (!node || !ts.isNumericLiteral(node)) return null;
@@ -202,34 +316,23 @@ function scan(file, text) {
       : null;
   }
 
-  function inspect(node, scopes = []) {
-    if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
-    const api = callee(node.expression);
-    const [root, modifier] = api?.split(".") ?? [];
-    if (
-      !api &&
-      ["test", "it", "describe"].includes(simple(node.expression)) &&
-      !symbol(node.expression)
-    ) {
-      computedNames = true;
+  function inspect(node, scopes = [], directScope = source, context = null) {
+    const inspectWithinScope = (child) => inspect(child, scopes, directScope, context);
+    if (ts.isFunctionLike(node) && node.body) {
+      if (namedCallbacks.has(node) && !escapedCallbacks.has(node)) return;
+      const opaque = functionContext(node, context);
+      return ts.forEachChild(node, (child) => inspect(child, scopes, null, opaque));
     }
-    if (
-      !roots.has(root) ||
-      (modifier &&
-        /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
-        !ts.isCallExpression(node.expression))
-    ) {
-      return ts.forEachChild(node, (child) => inspect(child, scopes));
+    if (!ts.isCallExpression(node)) return ts.forEachChild(node, inspectWithinScope);
+    const api = registrations.get(node);
+    if (!api) {
+      if (["test", "it", "describe"].includes(simple(node.expression)) && !symbol(node.expression))
+        computedNames = true;
+      return ts.forEachChild(node, inspectWithinScope);
     }
-    const [title, body, third] = node.arguments;
-    const isFunction = (argument) =>
-      argument &&
-      (ts.isArrowFunction(argument) ||
-        ts.isFunctionExpression(argument) ||
-        (ts.isIdentifier(argument) &&
-          types.getSignaturesOfType(types.getTypeAtLocation(argument), ts.SignatureKind.Call)
-            .length > 0));
-    const callbackSlot = isFunction(title) ? 0 : !isFunction(body) && isFunction(third) ? 2 : 1;
+    const [root] = api.split(".");
+    const [title] = node.arguments;
+    const callbackSlot = callbackIndex(node.arguments);
     const optionsSlot = callbackSlot === 2 ? 1 : callbackSlot + 1;
     const label =
       title && (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title))
@@ -244,7 +347,7 @@ function scan(file, text) {
           : root === "describe"
             ? "describe"
             : null;
-    if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes));
+    if (!kind) return ts.forEachChild(node, inspectWithinScope);
     if (
       (kind === "row" || kind === "describe") &&
       (api.split(".").includes("each") ||
@@ -291,22 +394,35 @@ function scan(file, text) {
         problems.push(
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
         );
+      const found = describeCallbacks.get(node);
+      if (!found) computedNames = true;
       node.arguments.forEach((arg, index) => {
-        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes);
+        if (index !== callbackSlot || !found) return inspectWithinScope(arg);
+        const { callback, inline } = found;
+        if (activeCallbacks.has(callback)) {
+          computedNames = true;
+          return;
+        }
+        activeCallbacks.add(callback);
+        const suite = [...scopes, label];
+        const block = inline && api === "describe" ? callback.body : null;
+        ts.forEachChild(callback, (child) => inspect(child, suite, block, context));
+        activeCallbacks.delete(callback);
       });
       return;
     }
     if (api.split(".").includes("unknown"))
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
-    // The ordinal is the site's position within this describe path and hook phase.
-    // Changing the callback must not create a new allowance or lose the old one.
+    const directStatement =
+      ts.isExpressionStatement(node.parent) && node.parent.parent === directScope;
     const identity =
       kind === "hook" || kind === "default"
         ? [...scopes, root]
         : table
           ? [...scopes, label, "each"]
           : [...scopes, label];
-    const key = JSON.stringify([kind, ...identity]);
+    const registrationContext = context === null ? null : JSON.stringify(opaqueFunctionPath(context));
+    const key = JSON.stringify([kind, registrationContext, kind === "hook" && directStatement, ...identity]);
     const ordinal = (occurrence.get(key) ?? 0) + 1;
     occurrence.set(key, ordinal);
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
@@ -316,7 +432,9 @@ function scan(file, text) {
       kind,
       table,
       key: JSON.stringify([...identity, ordinal]),
-      id: [file, ...scopes, label],
+      id: context === null ? [file, ...scopes, label] : null,
+      registrationContext,
+      directStatement,
       raw,
       literal,
       resolved,
@@ -324,15 +442,14 @@ function scan(file, text) {
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
     });
-    node.arguments.forEach((arg) => {
-      inspect(arg, scopes);
-    });
+    if (kind === "row" && context !== null) computedNames = true;
+    node.arguments.forEach(inspectWithinScope);
   }
   inspect(source);
   return {
     calls,
     problems,
-    staticRows: computedNames
+    staticRows: computedNames || escapedCallbacks.size
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
   };

@@ -55,6 +55,10 @@ _DEPLOYS_FIXTURE = (
 )
 
 
+def _process_fixture_wrapper(source, *, name="processRowWithSetup"):
+    return f"export function {name}() {{\n{source}\n}}\n"
+
+
 class BunTimeoutTest(TestCase):
     def parse(self, sources):
         compiler = (
@@ -73,19 +77,46 @@ class BunTimeoutTest(TestCase):
         return problems
 
     def compare_activity(self, file, base, head):
-        parsed = self.parse({"base": [file, base], "head": [file, head]})
-        calls = parsed["head"]["calls"]
-        problems = parsed["head"]["problems"]
-        compare_sources(file, parsed["base"]["calls"], calls, [("", 5_000, 5_000)], {}, problems)
-        return calls, problems
+        return self.compare_activity_pairs([(file, base, head)])[0]
 
-    def assert_activity_timeout_refused(self, file, base, head, kind, key):
-        calls, problems = self.compare_activity(file, base, head)
+    def compare_activity_pairs(self, pairs):
+        sources = dict.fromkeys(
+            (file, source) for file, base, head in pairs for source in (base, head)
+        )
+        ids = {source: str(index) for index, source in enumerate(sources)}
+        parsed = self.parse({key: source for source, key in ids.items()})
+        comparisons = []
+        for file, base, head in pairs:
+            prior = parsed[ids[file, base]]
+            current = parsed[ids[file, head]]
+            problems = list(current["problems"])
+            compare_sources(file, prior["calls"], current["calls"], [], {}, problems)
+            comparisons.append((current["calls"], problems))
+        return comparisons
+
+    def assert_activity_timeout_refused(self, file, comparison, kind, key):
+        calls, problems = comparison
         lines = [call["line"] for call in calls if (call["kind"], call["key"]) == (kind, key)]
         self.assertEqual(len(lines), 1, calls)
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].startswith(f"{file}:{lines[0]}: Bun {kind} {key}:"), problems[0])
         return problems[0]
+
+    def assert_fixture_registrations_refused(self, file, imports, direct, timeout, registrations):
+        parsed = self.parse({
+            "fresh": [file, imports],
+            "prior fixture": [file, imports + direct],
+            **{location: [file, imports + source] for location, source in registrations.items()},
+        })
+        for location in registrations:
+            calls = parsed[location]["calls"]
+            for state in ("fresh", "prior fixture"):
+                with self.subTest(location=location, state=state):
+                    self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("hook", timeout)])
+                    problems = list(parsed[location]["problems"])
+                    compare_sources(file, parsed[state]["calls"], calls, [], {}, problems)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(f"rose from 5000 to {timeout} ms", problems[0])
 
     def test_activity_accepts_process_fixture_hooks_and_original_behavior_row(self):
         calls, problems = self.compare_activity(_PROCESS_PATH, _PROCESS_BASE, _PROCESS_BASE + _PROCESS_FIXTURES)
@@ -114,27 +145,30 @@ class BunTimeoutTest(TestCase):
         source = (
             'import { beforeEach, describe } from "bun:test";\n'
             'const setupMs = 30_000;\n'
-            'describe("", () => { beforeEach(async () => {}, setupMs); });\n'
+            + _process_fixture_wrapper('describe("", () => { beforeEach(async () => {}, setupMs); });')
         )
-        for state, base in (("new", ""), ("unchanged", source)):
+        comparisons = self.compare_activity_pairs([
+            (_PROCESS_PATH, "", source),
+            (_PROCESS_PATH, source, source),
+        ])
+        for state, comparison in zip(("new", "unchanged"), comparisons, strict=True):
             with self.subTest(state=state):
                 diagnostic = self.assert_activity_timeout_refused(
-                    _PROCESS_PATH, base, source, "hook", '["","beforeEach",1]'
+                    _PROCESS_PATH, comparison, "hook", '["","beforeEach",1]'
                 )
                 self.assertIn("literal", diagnostic)
                 self.assertIn("setupMs", diagnostic)
 
     def test_activity_fixture_rejects_a_zero_timeout(self):
         source = 'import { beforeAll } from "bun:test"; beforeAll(async () => {}, 0);'
-        diagnostic = self.assert_activity_timeout_refused(
-            _DEPLOYS_PATH, source, source, "hook", '["beforeAll",1]'
-        )
+        comparison = self.compare_activity(_DEPLOYS_PATH, source, source)
+        diagnostic = self.assert_activity_timeout_refused(_DEPLOYS_PATH, comparison, "hook", '["beforeAll",1]')
         self.assertIn("positive integer", diagnostic)
 
     def test_activity_fixture_budget_requires_exact_path_scope_phase_and_ordinal(self):
         imports = 'import { beforeEach, beforeAll, describe } from "bun:test";\n'
         hook = 'describe("", () => { beforeEach(async () => {}, 30_000); });'
-        for change, path, source, key in (
+        cases = (
             ("path", "packages/activity/server/other/process-row.ts", hook, '["","beforeEach",1]'),
             ("scope", _PROCESS_PATH, hook.replace('""', '"other"'), '["other","beforeEach",1]'),
             ("file scope", _PROCESS_PATH, "beforeEach(async () => {}, 30_000);", '["beforeEach",1]'),
@@ -144,22 +178,70 @@ class BunTimeoutTest(TestCase):
                 hook.replace("beforeEach", "beforeEach(async () => {}, 5_000); beforeEach"),
                 '["","beforeEach",2]',
             ),
-        ):
+        )
+        pairs = [
+            (path, "", imports + (source if change == "file scope" else _process_fixture_wrapper(source)))
+            for change, path, source, _ in cases
+        ]
+        for (change, path, _, key), comparison in zip(cases, self.compare_activity_pairs(pairs), strict=True):
             with self.subTest(change=change):
-                self.assert_activity_timeout_refused(path, "", imports + source, "hook", key)
+                self.assert_activity_timeout_refused(path, comparison, "hook", key)
+
+    def test_activity_deploys_hook_must_be_a_file_scope_statement(self):
+        imports = 'import { beforeAll, describe } from "bun:test";\n'
+        hook = "beforeAll(setup, 20_000);"
+        self.assert_fixture_registrations_refused(_DEPLOYS_PATH, imports, hook, 20_000, {
+            "named describe": f'function install() {{ {hook} }} describe("other", install);',
+            "helper call": f"function install() {{ {hook} }} install();",
+            "IIFE": f"(() => {{ {hook} }})();",
+            "block": f"{{ {hook} }}",
+            "if": f"if (enabled) {hook}",
+        })
+
+    def test_activity_process_hook_must_be_a_direct_inline_describe_statement(self):
+        imports = 'import { beforeEach, describe } from "bun:test";\n'
+        hook = "beforeEach(setup, 30_000);"
+        inline = f'describe("", () => {{ {hook} }});'
+        registrations = {
+            "named callback": f'function install() {{ {hook} }} describe("", install);',
+            "aliased callback": f'const install = () => {{ {hook} }}; const alias = install; describe("", alias);',
+            "nested helper": f'describe("", () => {{ function install() {{ {hook} }} install(); }});',
+            "IIFE": f'describe("", () => {{ (() => {{ {hook} }})(); }});',
+            "block": f'describe("", () => {{ {{ {hook} }} }});',
+            "if": f'describe("", () => {{ if (enabled) {hook} }});',
+            "initializer": 'describe("", () => { const result = beforeEach(setup, 30_000); });',
+        }
+        self.assert_fixture_registrations_refused(
+            _PROCESS_PATH, imports, _process_fixture_wrapper(inline), 30_000,
+            {location: _process_fixture_wrapper(source) for location, source in registrations.items()},
+        )
+
+    def test_activity_process_inline_describe_requires_the_fixture_wrapper(self):
+        imports = 'import { beforeEach, describe } from "bun:test";\n'
+        inline = 'describe("", () => { beforeEach(setup, 30_000); });'
+        self.assert_fixture_registrations_refused(
+            _PROCESS_PATH, imports, _process_fixture_wrapper(inline), 30_000, {
+                "file scope": inline,
+                "other wrapper": _process_fixture_wrapper(inline, name="otherSetup") + "otherSetup();",
+                "nested wrapper": _process_fixture_wrapper(
+                    f"function otherSetup() {{ {inline} }} otherSetup();"
+                ),
+                "IIFE around the describe": _process_fixture_wrapper(f"(() => {{ {inline} }})();"),
+            },
+        )
 
     def test_activity_fixture_rejects_one_ms_above_each_ceiling(self):
-        for file, source, key in (
+        hooks = (
             (
                 _PROCESS_PATH,
                 'import { beforeEach, describe } from "bun:test";\n'
-                'describe("", () => { beforeEach(async () => {}, 30_001); });',
+                + _process_fixture_wrapper('describe("", () => { beforeEach(async () => {}, 30_001); });'),
                 '["","beforeEach",1]',
             ),
             (
                 _PROCESS_PATH,
                 'import { afterEach, describe } from "bun:test";\n'
-                'describe("", () => { afterEach(async () => {}, 30_001); });',
+                + _process_fixture_wrapper('describe("", () => { afterEach(async () => {}, 30_001); });'),
                 '["","afterEach",1]',
             ),
             (
@@ -168,35 +250,171 @@ class BunTimeoutTest(TestCase):
                 "beforeAll(async () => {}, 20_001);",
                 '["beforeAll",1]',
             ),
-        ):
-            for state, base in (("new", ""), ("over ceiling at base", source)):
-                with self.subTest(file=file, key=key, state=state):
-                    self.assert_activity_timeout_refused(file, base, source, "hook", key)
+        )
+        cases = [
+            (file, key, state, base, source)
+            for file, source, key in hooks
+            for state, base in (("new", ""), ("over ceiling at base", source))
+        ]
+        pairs = [(file, base, source) for file, _, _, base, source in cases]
+        for (file, key, state, _, _), comparison in zip(cases, self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(file=file, key=key, state=state):
+                self.assert_activity_timeout_refused(file, comparison, "hook", key)
 
     def test_activity_process_fixture_does_not_raise_behavior_row_budget(self):
         base = _PROCESS_BASE + _PROCESS_FIXTURES
         raised = base.replace("}, processRowMs);", "}, 20_001);")
-        self.assert_activity_timeout_refused(_PROCESS_PATH, base, raised, "row", '["name",1]')
+        comparison = self.compare_activity(_PROCESS_PATH, base, raised)
+        self.assert_activity_timeout_refused(_PROCESS_PATH, comparison, "row", '["name",1]')
 
     def test_activity_row_cannot_use_a_hook_budget_with_the_same_key(self):
         source = (
             'import { describe, test } from "bun:test";'
-            'describe("", () => { test("beforeEach", async () => {}, 30_000); });'
+            + _process_fixture_wrapper('describe("", () => { test("beforeEach", async () => {}, 30_000); });')
         )
-        self.assert_activity_timeout_refused(_PROCESS_PATH, "", source, "row", '["","beforeEach",1]')
+        comparison = self.compare_activity(_PROCESS_PATH, "", source)
+        self.assert_activity_timeout_refused(_PROCESS_PATH, comparison, "row", '["","beforeEach",1]')
 
     def test_activity_deploys_fixture_does_not_raise_default_behavior_row_budget(self):
         at_default = _DEPLOYS_FIXTURE.replace(_DEPLOYS_ROW, _DEPLOYS_ROW.replace("});", "}, 5_000);"))
-        self.assertEqual(self.compare_activity(_DEPLOYS_PATH, _DEPLOYS_FIXTURE, at_default)[1], [])
         raised = at_default.replace("5_000", "5_001")
+        accepted, refused = self.compare_activity_pairs([
+            (_DEPLOYS_PATH, _DEPLOYS_FIXTURE, at_default),
+            (_DEPLOYS_PATH, at_default, raised),
+        ])
+        self.assertEqual(accepted[1], [])
         key = json.dumps([_DEPLOYS_CASE, 1], separators=(",", ":"))
-        self.assert_activity_timeout_refused(_DEPLOYS_PATH, _DEPLOYS_FIXTURE, raised, "row", key)
+        self.assert_activity_timeout_refused(_DEPLOYS_PATH, refused, "row", key)
 
     def test_activity_fixture_reduction_cannot_be_raised_again_below_the_ceiling(self):
         reduced = _DEPLOYS_FIXTURE.replace("20_000", "19_998")
         raised = reduced.replace("19_998", "19_999")
-        self.assertEqual(self.compare_activity(_DEPLOYS_PATH, _DEPLOYS_FIXTURE, reduced)[1], [])
-        self.assert_activity_timeout_refused(_DEPLOYS_PATH, reduced, raised, "hook", '["beforeAll",1]')
+        accepted, refused = self.compare_activity_pairs([
+            (_DEPLOYS_PATH, _DEPLOYS_FIXTURE, reduced),
+            (_DEPLOYS_PATH, reduced, raised),
+        ])
+        self.assertEqual(accepted[1], [])
+        self.assert_activity_timeout_refused(_DEPLOYS_PATH, refused, "hook", '["beforeAll",1]')
+
+    def test_named_describe_row_cannot_borrow_another_scopes_timeout(self):
+        imports = 'import { describe, test } from "bun:test";\n'
+        row = 'test("case", () => {}, 20_000);'
+        install = f"function install() {{ {row} }}\n"
+        cases = (
+            ("file to named", row, install + 'describe("new", install);'),
+            ("named to named", install + 'describe("old", install);', install + 'describe("new", install);'),
+            (
+                "file to alias", row,
+                f'const install = () => {{ {row} }}; const alias = install; describe("new", alias);',
+            ),
+            (
+                "enclosing suite changes",
+                install + 'describe("old", () => { describe("new", install); });',
+                install + 'describe("parent", () => { describe("new", install); });',
+            ),
+        )
+        pairs = [(_PROCESS_PATH, imports + base, imports + head) for _, base, head in cases]
+        for (scope, _, _), (calls, problems) in zip(cases, self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(scope=scope):
+                self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("row", 20_000)])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("rose from 5000 to 20000 ms", problems[0])
+
+    def test_named_describe_uses_the_runtime_suite_in_row_ids_and_comparison(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        row = 'test("case", () => {}, 20_000);'
+        base = imports + f'describe("first", () => {{ {row} }}); describe("second", () => {{ {row} }});'
+        head = imports + f"""
+            function install() {{ {row} }}
+            const alias = install;
+            describe("first", alias);
+            describe("second", install);
+        """
+        parsed = self.parse({"base": [path, base], "head": [path, head]})
+        current = parsed["head"]
+        self.assertEqual(current["staticRows"], [[path, "first", "case"], [path, "second", "case"]])
+        self.assertEqual(len(current["calls"]), 2, current["calls"])
+        problems = current["problems"]
+        compare_sources(path, parsed["base"]["calls"], current["calls"], [], {}, problems)
+        self.assertEqual(problems, [])
+
+    def test_named_describe_callback_also_used_as_a_helper_keeps_both_registrations(self):
+        path = "test/control.test.ts"
+        base = """
+            import { describe, test } from "bun:test";
+            function install() { test("case", () => {}, 20_000); }
+            describe("suite", install);
+        """
+        calls, problems = self.compare_activity(path, base, base + "install();")
+        self.assertEqual(len(calls), 2, calls)
+        self.assertCountEqual([call["id"] for call in calls], [[path, "suite", "case"], None])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('Bun row ["case",1]: timeout rose from 5000 to 20000 ms', problems[0])
+
+    def test_export_specifier_keeps_the_callback_registration_outside_its_suite(self):
+        path = "test/control.test.ts"
+        base = """
+            import { describe, test } from "bun:test";
+            function install() { test("case", () => {}, 20_000); }
+            describe("suite", install);
+        """
+        exports = (
+            "export { install };",
+            "export { install as register };",
+            "export { install as default };",
+            "export type { install };",
+        )
+        pairs = [(path, base, base + declaration) for declaration in exports]
+        for declaration, (calls, problems) in zip(exports, self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(declaration=declaration):
+                case_ids = [[path, "suite", "case"]]
+                if declaration.startswith("export type"):
+                    self.assertEqual(problems, [])
+                else:
+                    case_ids.append(None)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn('Bun row ["case",1]: timeout rose from 5000 to 20000 ms', problems[0])
+                self.assertCountEqual([call["id"] for call in calls], case_ids)
+
+    def test_helper_row_cannot_borrow_a_direct_rows_timeout(self):
+        imports = 'import { describe, test } from "bun:test";\n'
+        row = 'test("case", () => {}, 20_000);'
+        base = imports + row
+        cases = (
+            ("helper", f"function install() {{ {row} }} install();"),
+            ("opaque callback", f'function install() {{ {row} }} describe("other", choose(install));'),
+        )
+        pairs = [(_PROCESS_PATH, base, imports + registration) for _, registration in cases]
+        for (location, _), (calls, problems) in zip(cases, self.compare_activity_pairs(pairs), strict=True):
+            with self.subTest(location=location):
+                self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("row", 20_000)])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("rose from 5000 to 20000 ms", problems[0])
+
+    def test_new_unrelated_row_preserves_opaque_helper_comparison(self):
+        imports = 'import { test } from "bun:test";\n'
+        helper = '(() => { test("legacy", () => {}, 20_000); })();'
+        head = imports + 'test("another case", () => {});\n' + helper
+        calls, problems = self.compare_activity("test/control.test.ts", imports + helper, head)
+        self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("row", None), ("row", 20_000)])
+        self.assertEqual(problems, [])
+
+    def test_opaque_describe_callback_makes_literal_row_census_incomplete(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        previous = imports + 'describe("suite", () => { test("case", () => {}); });'
+        current = imports + """
+            import { install } from "./shared.js";
+            describe("suite", install);
+            test("another case", () => {});
+        """
+        parsed = self.parse({"base": [path, previous], "head": [path, current]})
+        case = (path, "suite", "case")
+        self.assertEqual(parsed["base"]["staticRows"], [list(case)])
+        self.assertEqual([call["kind"] for call in parsed["head"]["calls"]], ["row"])
+        self.assertIsNone(parsed["head"]["staticRows"])
+        self.assertEqual(stale_source_rows(parsed["base"]["staticRows"], parsed["head"]["staticRows"], [case]), [])
 
     def test_cli_literal_and_toml_types(self):
         self.assertEqual(command_timeout(["--timeout", "20000"]), 20_000)
@@ -292,6 +510,10 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(self.compare(base, bounded, table_bounds=measured), [])
         self.assertIn("rose", self.compare(base, bounded.replace("266_000", "266_001"), table_bounds=measured)[0])
         self.assertIn("rose", self.compare(base, bounded.replace("case $name", "other $name"), table_bounds=measured)[0])
+        helper = imports + f'function install() {{ {bounded.removeprefix(imports)} }} install();'
+        problems = self.compare(base, helper, table_bounds=measured)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("rose", problems[0])
         tightened = bounded.replace("266_000", "265_000")
         self.assertIn("rose", self.compare(tightened, bounded)[0])
 
