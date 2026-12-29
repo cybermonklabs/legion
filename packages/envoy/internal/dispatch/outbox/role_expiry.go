@@ -184,6 +184,9 @@ type expiredCopy struct {
 	controllerFeed bool
 	triedFor       float64
 	readAt         time.Time
+	number         int
+	wait           float64
+	payloadLeftOut bool
 }
 
 func (c expiredCopy) pastRoleLimit(now time.Time) bool {
@@ -196,6 +199,10 @@ type expiryRecord struct {
 	failed  bool
 	delay   time.Duration
 	try     *roleTry
+	epoch   uint64
+
+	number            int
+	refused, tooLarge bool
 }
 
 func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, failed bool) {
@@ -253,7 +260,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		standIn bool
 	}
 	attrsOf := func(held expiredCopy) []any {
-		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
+		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1, "publication_number", held.number}
 	}
 	deps.holdDeadline = hold.Deadline
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
@@ -297,7 +304,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
-		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
+		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.number
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
@@ -309,8 +316,18 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held, forward.failedTry(forward.err))
 		case forward.service != nil:
+			if wait := remaining(held.wait, deps.now().Sub(held.readAt)); wait > 0 {
+				release(held, wait, nil)
+				later := make(chan bool, 1)
+				later <- false
+				turns[held.role] = later
+				continue
+			}
 			keep := sentKeep{held: held, item: event.item, forward: forward}
-			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, held, keep.item, turns[held.role], attrsOf(held))
+			if held.payloadLeftOut {
+				keep.item = standInEnvelope(keep.item)
+			}
+			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, held, keep.item, turns[held.role])
 			sent = append(sent, keep)
 		default:
 			keep := sentKeep{held: held, item: event.item, forward: forward}
@@ -326,6 +343,11 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	for _, item := range sent {
 		attrs := attrsOf(item.held)
 		err := awaitForward(ctx, item.forward, item.answer)
+		if refused, tooLarge := item.forward.refusedUnderID(err); refused {
+			judgeSend(ctx, deps, err, "expired copy", attrs...)
+			records = append(records, expiryRecord{held: item.held, delay: newIDEvery, number: item.held.number, refused: true, tooLarge: tooLarge})
+			continue
+		}
 		var verdict sendVerdict
 		if !item.standIn {
 			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused {
@@ -347,9 +369,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		switch verdict.outcome {
 		case sendReached:
 			if item.forward.keptFor != "" || item.forward.storedByRoleService() {
-				records = append(records, expiryRecord{held: item.held, outcome: expiryKept})
+				records = append(records, expiryRecord{held: item.held, outcome: expiryKept, number: item.held.number})
 			} else {
-				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded})
+				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded, epoch: item.forward.deliveredEpoch(), number: item.held.number})
 			}
 		case sendRefused:
 			if item.held.controllerFeed {
@@ -410,7 +432,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 const expiryClaim = time.Minute
 
 // The last order by is what keeps a role's events in order: an update returns its rows in any order.
-const expiryClaimQuery = `
+var expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
 			where (event_id, role, keep_attempt) in (
@@ -431,8 +453,15 @@ const expiryClaimQuery = `
 			coalesce(e.type = '` + model.ControllerFeedEventType + `', false),
 			(select extract(epoch from now() - coalesce(first.first_tried_at, first.kept_at))::float8
 			 from outbox_role_copy_expiries first where first.event_id = c.event_id and first.role = c.role
-			 order by first.keep_attempt limit 1)
+			 order by first.keep_attempt limit 1),
+			1 + greatest(1, sends.number, (
+				select max(kept.keep_attempt) from outbox_role_copy_expiries kept where kept.event_id = c.event_id and kept.role = c.role)),
+			coalesce(extract(epoch from sends.number_from - now()), 0)::float8, coalesce(sends.payload_left_out, false)
 		from claimed c left join events e on e.id = c.event_id
+		cross join lateral (
+			select max(r.publication_number) as number, max(r.publication_number_from) as number_from, bool_or(r.payload_left_out) as payload_left_out
+			from event_recipients r where ` + roleRowsSQL("c.event_id", "c.role") + `
+		) sends
 		order by c.received_at, c.copy_sequence
 	`
 
@@ -448,7 +477,8 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 		held := expiredCopy{readAt: readAt}
 		var sequence int64
 		if err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey,
-			&held.failures, &held.claim, &held.controllerFeed, &held.triedFor); err != nil {
+			&held.failures, &held.claim, &held.controllerFeed, &held.triedFor,
+			&held.number, &held.wait, &held.payloadLeftOut); err != nil {
 			return expiredCopy{}, err
 		}
 		held.sequence = uint64(sequence)
@@ -456,14 +486,15 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 	})
 }
 
-const expiryRecordQuery = `
+var expiryRecordQuery = `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $9 and holder = $8 and expires_at > now()
 			) as mine
 		), outcome as (
-			select * from unnest($1::bigint[], $2::text[], $3::int[], $4::timestamptz[], $5::text[], $6::interval[], $7::bool[], $10::text[])
-				as o(event_id, role, keep_attempt, claim, outcome, retry_after, counted, try_reason)
+			select * from unnest($1::bigint[], $2::text[], $3::int[], $4::timestamptz[], $5::text[], $6::interval[], $7::bool[], $10::text[],
+					$11::bigint[], $12::bool[], $13::bool[])
+				as o(event_id, role, keep_attempt, claim, outcome, retry_after, counted, try_reason, number, refused, too_large)
 		), recorded as (
 			update outbox_role_copy_expiries x set
 				settled_at = case when o.outcome is not null then now() end,
@@ -478,6 +509,14 @@ const expiryRecordQuery = `
 			cross join hold h
 			where x.event_id = o.event_id and x.role = o.role and x.keep_attempt = o.keep_attempt
 				and x.settled_at is null and x.next_attempt_at = o.claim and h.mine
+		), numbered as (
+			update event_recipients r set
+				publication_number = greatest(r.publication_number, o.number),
+				publication_number_from = case when o.refused then now() + $14 else r.publication_number_from end,
+				payload_left_out = r.payload_left_out or o.too_large
+			from outcome o
+			cross join hold h
+			where ` + roleRowsSQL("o.event_id", "o.role") + ` and o.number > 0 and h.mine
 		)
 		select mine from hold
 	`
@@ -494,12 +533,22 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 	retryAfter := make([]*time.Duration, 0, len(records))
 	counted := make([]bool, 0, len(records))
 	tryReasons := make([]*string, 0, len(records))
+	numbers := make([]int64, 0, len(records))
+	refused := make([]bool, 0, len(records))
+	tooLarge := make([]bool, 0, len(records))
+	var taken graphWrite
 	for _, record := range records {
+		if record.epoch != 0 {
+			taken.epochs = append(taken.epochs, roleEpoch{role: record.held.role, epoch: record.epoch})
+		}
 		eventIDs = append(eventIDs, record.held.eventID)
 		roles = append(roles, record.held.role)
 		attempts = append(attempts, record.held.attempt)
 		claims = append(claims, record.held.claim)
 		counted = append(counted, record.failed)
+		numbers = append(numbers, int64(record.number))
+		refused = append(refused, record.refused)
+		tooLarge = append(tooLarge, record.tooLarge)
 		var tried *string
 		if record.try != nil {
 			tried = &record.try.reason
@@ -520,11 +569,12 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 		}
 	}
 	var holds bool
-	if err := deps.Store.Pool.QueryRow(ctx, expiryRecordQuery,
-		eventIDs, roles, attempts, claims, outcomes, retryAfter, counted, instance, publisherHold, tryReasons).Scan(&holds); err != nil {
-		return false, err
-	}
-	return holds, nil
+	err := inRaisedEpochs(ctx, deps.Store, &taken, func(q store.Queryer) error {
+		return q.QueryRow(ctx, expiryRecordQuery,
+			eventIDs, roles, attempts, claims, outcomes, retryAfter, counted, instance, publisherHold, tryReasons,
+			numbers, refused, tooLarge, newIDEvery).Scan(&holds)
+	})
+	return holds && err == nil, err
 }
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
