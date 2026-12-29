@@ -183,7 +183,7 @@ func (r *expiryRig) walkAt(ctx context.Context, now time.Time) error {
 func (r *expiryRig) movePlace(ctx context.Context, now time.Time) (session.ExpiryWalk, error) {
 	leader := r.leader()
 	defer r.led(leader)
-	return leader.moveExpiryPlace(ctx, now)
+	return leader.moveExpiryPlace(ctx, leader.newExpiryCycle(now))
 }
 
 // pass is one cycle of the active listener's stream pass, and then of the rig's own where that one stands by.
