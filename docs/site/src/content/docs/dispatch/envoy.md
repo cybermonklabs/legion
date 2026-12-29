@@ -74,6 +74,9 @@ wildcard in the owner or repository position does not replace the kind name. The
 `stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
 refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
 receives the `body` copies too and acknowledges each without reading it.
+A Legion daemon with `scoped_nats_intake: true` always uses that one filter. It then receives the
+`ci` and `body` copies and the events of every repository, and acknowledges what the topics of its own
+repositories do not name without handling it.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
