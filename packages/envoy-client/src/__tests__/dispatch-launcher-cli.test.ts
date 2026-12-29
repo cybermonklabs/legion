@@ -558,6 +558,7 @@ describe("start-task reads task text after may-start", () => {
           id: "",
           state: "ok",
           issue: "INFRA-999",
+          task_issue: "INFRA-999",
           role: "implementer",
           session: "other-session",
           attempt: "different-attempt",

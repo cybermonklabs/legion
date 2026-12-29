@@ -676,6 +676,7 @@ describe("broker credential loopback in resend", () => {
     const receivedMethods: string[] = [];
     const receivedAuths: string[] = [];
     const receivedDPoPs: string[] = [];
+    const receivedUrls: string[] = [];
     const result = await resendSavedRequest(filePath, {
       credential,
       dispatchUrl: dispatch.url,
@@ -685,10 +686,11 @@ describe("broker credential loopback in resend", () => {
         receivedMethods.push(method);
         receivedAuths.push(headers?.Authorization ?? "");
         receivedDPoPs.push(headers?.DPoP ?? "");
+        receivedUrls.push(String(input));
         if (method === "PUT") {
           return new Response(
-            JSON.stringify({ code: "KEY_COMMITTED", receipt: "pending" }),
-            { status: 200 }
+            JSON.stringify({ code: "KEY_COMMITTED" }),
+            { status: 409 }
           );
         }
         return new Response(
@@ -700,14 +702,14 @@ describe("broker credential loopback in resend", () => {
 
     expect(result.sent).toBe(true);
     expect(result.receiptFetched).toBe(true);
-    expect(receivedMethods).toContain("PUT");
-    expect(receivedMethods).toContain("GET");
+    expect(receivedMethods).toEqual(["PUT", "GET"]);
+    expect(receivedUrls[0]).not.toBe(receivedUrls[1]);
     for (const auth of receivedAuths) {
       expect(auth).toMatch(/^DPoP /);
     }
-    for (const dpop of receivedDPoPs) {
-      expect(dpop.length).toBeGreaterThan(0);
-    }
+    expect(receivedDPoPs[0].length).toBeGreaterThan(0);
+    expect(receivedDPoPs[1].length).toBeGreaterThan(0);
+    expect(receivedDPoPs[0]).not.toBe(receivedDPoPs[1]);
   });
 
   test("broker secret redacted from resend error", async () => {
@@ -734,8 +736,92 @@ describe("broker credential loopback in resend", () => {
 
     expect(result.sent).toBe(true);
     if (result.answer !== undefined) {
+      const bodyHasRedacted = result.answer.body.includes("[REDACTED]");
+      expect(bodyHasRedacted).toBe(true);
       for (const trade of broker.trades) {
-        expect(result.answer.body).not.toContain(trade.token);
+        const bodyLeaks = result.answer.body.includes(trade.token);
+        expect(bodyLeaks).toBe(false);
+      }
+    }
+  });
+
+  test("server error echoing credential is redacted in saved answer", async () => {
+    const dir = brokerTempDir();
+    const { filePath } = brokerSampleReport(dir);
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const env = podEnvironment(broker.url, dispatch.url);
+    const credential = brokerCredential(env, "broker-session");
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: dispatch.url,
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        const auth = headers?.Authorization ?? "";
+        const secret = auth.replace("DPoP ", "");
+        return new Response(
+          JSON.stringify({ code: "INTERNAL_ERROR", error: `auth failed with ${secret}` }),
+          { status: 500 }
+        );
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    if (result.answer !== undefined) {
+      const bodyHasRedacted = result.answer.body.includes("[REDACTED]");
+      expect(bodyHasRedacted).toBe(true);
+      for (const trade of broker.trades) {
+        const bodyLeaks = result.answer.body.includes(trade.token);
+        expect(bodyLeaks).toBe(false);
+      }
+    }
+  });
+
+  test("receipt GET echoing credential is redacted before saving", async () => {
+    const dir = brokerTempDir();
+    const { filePath, fields } = brokerSampleReport(dir);
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const env = podEnvironment(broker.url, dispatch.url);
+    const credential = brokerCredential(env, "broker-session");
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: dispatch.url,
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        const headers = init?.headers as Record<string, string> | undefined;
+        const auth = headers?.Authorization ?? "";
+        const secret = auth.replace("DPoP ", "");
+        if (method === "PUT") {
+          return new Response(
+            JSON.stringify({ code: "KEY_COMMITTED" }),
+            { status: 409 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ receipt: "r-1", debug: `token was ${secret}` }),
+          { status: 200 }
+        );
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    if (result.answer !== undefined) {
+      const bodyHasRedacted = result.answer.body.includes("[REDACTED]");
+      expect(bodyHasRedacted).toBe(true);
+      for (const trade of broker.trades) {
+        const bodyLeaks = result.answer.body.includes(trade.token);
+        expect(bodyLeaks).toBe(false);
+      }
+    }
+    const savedAnswer = readSavedAnswer(dir, fields.key);
+    if (savedAnswer !== undefined) {
+      for (const trade of broker.trades) {
+        const savedLeaks = savedAnswer.body.includes(trade.token);
+        expect(savedLeaks).toBe(false);
       }
     }
   });

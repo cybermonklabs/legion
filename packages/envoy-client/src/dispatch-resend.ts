@@ -83,19 +83,28 @@ function extractCode(bodyText: string): string | undefined {
   return undefined;
 }
 
-async function fetchReceipt(saved: SavedRequest, options: ResendOptions): Promise<SavedAnswer> {
+async function fetchReceipt(
+  saved: SavedRequest,
+  options: ResendOptions,
+  secrets: Set<string>
+): Promise<SavedAnswer> {
   if (saved.path === undefined) throw new Error("fetchReceipt: saved.path is undefined");
   const url = `${options.dispatchUrl}${reportReceiptPath(saved.path)}`;
   const fetchFn = options.fetchImpl ?? fetch;
   const headers = await options.credential.headers("GET", url);
+  const currentSecret = options.credential.secret();
+  if (currentSecret !== "") secrets.add(currentSecret);
   const response = await fetchFn(url, {
     method: "GET",
     headers,
   });
-  const responseBody = await response.text();
+  let body = await response.text();
+  for (const s of secrets) {
+    body = body.replaceAll(s, "[REDACTED]");
+  }
   return {
     status: response.status,
-    body: responseBody,
+    body,
     at: new Date().toISOString(),
   };
 }
@@ -215,10 +224,21 @@ export async function resendSavedRequest(
       };
     }
 
+    const secrets = new Set<string>();
+    function redact(text: string): string {
+      for (const s of secrets) {
+        text = text.replaceAll(s, "[REDACTED]");
+      }
+      return text;
+    }
+
     const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
     const fetchFn = options.fetchImpl ?? fetch;
 
     const authHeaders = await options.credential.headers(saved.method, url);
+    const putSecret = options.credential.secret();
+    if (putSecret !== "") secrets.add(putSecret);
+
     const response = await fetchFn(url, {
       method: saved.method,
       headers: {
@@ -235,7 +255,7 @@ export async function resendSavedRequest(
     const now = new Date().toISOString();
 
     if (isKeyCommitted(response.status, code)) {
-      const receipt = await fetchReceipt(saved, options);
+      const receipt = await fetchReceipt(saved, options, secrets);
       saveAnswer(savedDir, saved.key, receipt);
       return {
         sent: true,
@@ -254,7 +274,7 @@ export async function resendSavedRequest(
     }
 
     if (isAnswerNotKept(response.status, replayed, parsedBody)) {
-      const receipt = await fetchReceipt(saved, options);
+      const receipt = await fetchReceipt(saved, options, secrets);
       saveAnswer(savedDir, saved.key, receipt);
       return {
         sent: true,
@@ -267,7 +287,7 @@ export async function resendSavedRequest(
 
     const answer: SavedAnswer = {
       status: response.status,
-      body: responseBody,
+      body: redact(responseBody),
       at: now,
     };
 
@@ -282,6 +302,14 @@ export async function resendSavedRequest(
       refusalReason: undefined,
       receiptFetched: false,
     };
+  } catch (error) {
+    throw new Error(
+      (() => {
+        const msg = error instanceof Error ? error.message : String(error);
+        const putSecret = options.credential.secret();
+        return putSecret !== "" ? msg.replaceAll(putSecret, "[REDACTED]") : msg;
+      })()
+    );
   } finally {
     releaseLock(lockFd);
   }
