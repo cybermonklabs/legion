@@ -721,6 +721,7 @@ go_test(
         "forged_origin_test.go",
         "form_copy_too_large_test.go",
         "form_mail_test.go",
+        "form_mail_went_back_test.go",
         "form_origin_test.go",
         "forward_may_have_stored_test.go",
         "forward_origin_test.go",
