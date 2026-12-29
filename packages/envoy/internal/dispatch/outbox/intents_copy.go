@@ -1,12 +1,14 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -14,6 +16,27 @@ import (
 
 var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is still pending"}
 
+// decidePostIntentCopy evaluates D4's mention rule for a copy of an event whose comment has
+// delivery intents, right before that copy is sent on the chain behind its mention intent(s).
+// targets are the targets of that event's own intents - the mentions this event carries, and no
+// other of the comment, so an edit that adds one decides on that one alone - and sessionID the
+// session the copy is bound for. It reads those mentions' attempts as they stand after the
+// intent(s) on this chain have settled:
+//   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
+//     (the session already got the comment through the mention);
+//   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
+//     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
+//     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
+//     the event's own key;
+//   - if the newest attempt of one of them naming sessionID (or a session:<sessionID> target)
+//     ended failed, returns that mention's key (mentionKey) as dedupeKey, so a host that already
+//     holds the mention drops the copy;
+//   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
+//
+// A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
+// takes the pool's one-statement-at-a-time lock, which holds up this batch's other sends and the
+// statements of the batches running beside it, and on an issue with N followers all but one or
+// two of those reads could match no row.
 func decidePostIntentCopy(
 	ctx context.Context, deps Deps, commentID, sessionID string, targets []string,
 ) (skip bool, dedupeKey string, err error) {
@@ -28,9 +51,11 @@ func decidePostIntentCopy(
 			       coalesce(m.delivery, d.delivery),
 			       d.state,
 			       d.session_id is null and d.target like 'role:%',
-			       `+model.MentionAbandonedSQL("d")+`
+			       `+model.MentionAbandonedSQL("d")+`,
+			       coalesce(i.dedupe_id, '')
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			`+intentOfAttempt+`
 			where d.comment_id = $1
 			  and d.target = any($3)
 			  and (`+model.MentionSessionSQL("d")+` = $2
@@ -43,7 +68,7 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned, &read.dedupeID)
 		})
 		return qErr
 	}); err != nil {
@@ -51,7 +76,7 @@ func decidePostIntentCopy(
 	}
 	seenNewest := map[string]bool{}
 	taken, pending := false, false
-	var failedTarget, failedMode string
+	var failed intentCopyAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
@@ -66,8 +91,8 @@ func decidePostIntentCopy(
 				pending = true
 			}
 		case model.DeliveryStateFailed:
-			if failedTarget == "" || read.target < failedTarget {
-				failedTarget, failedMode = read.target, read.mode
+			if failed.target == "" || read.target < failed.target {
+				failed = read
 			}
 		}
 	}
@@ -76,9 +101,8 @@ func decidePostIntentCopy(
 		return true, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
-	case failedTarget != "":
-		mentionKey := model.CommentMentionIdempotencyKey(commentID, failedTarget, failedMode)
-		return false, contracts.AgentSendDedupeKey(sessionID, mentionKey), nil
+	case failed.target != "":
+		return false, mentionKey(deps, commentID, failed.target, failed.mode, failed.dedupeID, sessionID), nil
 	}
 	return false, "", nil
 }
@@ -89,6 +113,22 @@ type intentCopyAttempt struct {
 	state        string
 	unpinnedRole bool
 	abandoned    bool
+	dedupeID     string
+}
+
+const intentOfAttempt = `left join delivery_intents i
+			  on i.post_kind = '` + model.IntentPostComment + `' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt`
+
+// mentionKey is the dedupe key under which sessionID got the mention of target. dedupeID is that of
+// the mention's intent, and empty for an attempt that a build before the intents left. A mention of a
+// role goes through the role service without the holder's name, so a holder has it under the key of
+// the role's message.
+func mentionKey(deps Deps, commentID, target, mode, dedupeID, sessionID string) string {
+	dedupeID = cmp.Or(dedupeID, model.CommentMentionIdempotencyKey(commentID, target, mode))
+	if deps.RoleSender != nil && strings.HasPrefix(target, "role:") {
+		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + dedupeID}, sessionID)
+	}
+	return contracts.AgentSendDedupeKey(sessionID, dedupeID)
 }
 
 func intentCopyTargets(sessionID string, targets []string) []string {
@@ -128,9 +168,20 @@ func copyWaitsForIntentAttempt(
 	return resolved.Holder == sessionID
 }
 
+// decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
+// delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
+// the decision settles the copy itself and no call is made, and unsent where the copy goes out,
+// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy
+// that the batch keeps for the role's next holder, or that goes through the role service, is decided
+// by decideRoleIntentCopy, and keeps the event's own key. Any other
+// copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
-	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
-		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, forward.keptFor, send.dest.postIntentTargets)
+	if forward := send.dest.forward; forward != nil && (forward.keptFor != "" || forward.service != nil) {
+		role, holder := forward.keptFor, ""
+		if forward.service != nil {
+			role, holder = forward.service.role, forward.holder
+		}
+		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, role, holder, send.dest.postIntentTargets)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			return waiting, nil
@@ -167,36 +218,36 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	return unsent, nil
 }
 
-// decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no
-// session holds now, on behalf of an event whose comment has delivery intents. It reads the
-// attempts of targets, the event's own intents' targets, once the intents ahead of the copy on its
-// chain have settled:
-//   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
-//     keep for that role) delivered the comment to the role's next holder already, so the copy is
-//     skipped;
+// decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
+// route keeps, or any that goes through the role service. holder is the session that holds role now,
+// and empty for a role that no session holds. It reads the attempts of targets, the targets of the
+// event's own intents:
+//   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
+//     one that names holder, delivered the comment already, so the copy is skipped;
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
 //     its key is known once it has settled: without that key its session would see the comment twice
 //     if it claims the role later;
-//   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
-//     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
-//     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
-//     target wins (settledMention.beats). The session that claims the role next drops the copy when
-//     its host already holds that mention.
-func decideKeptIntentCopy(
-	ctx context.Context, deps Deps, commentID, role string, targets []string,
+//   - otherwise the copy goes out carrying, for each session a mention of the comment named, the
+//     key of that session's settled mention (mentionKey, contracts.Envelope.MentionDedupeKeys): a
+//     delivered mention beats a failed one, and of two of one kind the lowest target wins
+//     (settledMention.beats). The session that claims the role next drops the copy when its host
+//     already holds that mention.
+func decideRoleIntentCopy(
+	ctx context.Context, deps Deps, commentID, role, holder string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
 	type keptCopyAttempt struct {
-		target, mode, state string
-		sessionID           *string
-		abandoned           bool
+		target, mode, state, dedupeID string
+		sessionID                     *string
+		abandoned                     bool
 	}
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id,
+			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id, coalesce(i.dedupe_id, ''),
 			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			`+intentOfAttempt+`
 			where d.comment_id = $1 and d.target = any($2)
 			order by d.target, d.attempt desc
 		`, commentID, targets)
@@ -205,7 +256,7 @@ func decideKeptIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
 			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID, &read.dedupeID, &read.abandoned)
 		})
 		return qErr
 	}); err != nil {
@@ -216,7 +267,7 @@ func decideKeptIntentCopy(
 	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
-		if taken && read.target == "role:"+role {
+		if taken && (read.target == "role:"+role || holder != "" && read.sessionID != nil && *read.sessionID == holder) {
 			return true, nil, nil
 		}
 		pending = pending || read.state == model.DeliveryStatePending && !read.abandoned
@@ -228,8 +279,7 @@ func decideKeptIntentCopy(
 			continue
 		}
 		chosen[*read.sessionID] = settled
-		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(
-			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
+		settledKeys[*read.sessionID] = mentionKey(deps, commentID, read.target, read.mode, read.dedupeID, *read.sessionID)
 	}
 	if pending {
 		return false, nil, errIntentCopyWaits

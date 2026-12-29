@@ -25,9 +25,12 @@ func relayIntentDestination(
 		turn.Release(false)
 		return failedAnswer(intentRetryError{text: "delivery intent relay is not configured"})
 	}
-	if hold != nil && !time.Now().Before(hold.Deadline()) {
-		turn.Release(false)
-		return failedAnswer(errIntentFenced)
+	if hold != nil {
+		if !time.Now().Before(hold.Deadline()) {
+			turn.Release(false)
+			return failedAnswer(errIntentFenced)
+		}
+		deps.holdDeadline = hold.Deadline
 	}
 	answer := make(chan error, 1)
 	go func() {
@@ -48,6 +51,10 @@ func relayIntentDestination(
 		}
 		if outcome.Settled {
 			answer <- nil
+			return
+		}
+		if outcome.AwaitsRoleService {
+			answer <- roleServiceWait{text: outcome.Error}
 			return
 		}
 		if outcome.Retry {
@@ -83,6 +90,9 @@ func relayWithTurn(
 	}
 	defer deps.relaying.release(intent.ID)
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
+	if errors.Is(err, model.ErrFencePassed) {
+		err = errIntentFenced
+	}
 	settled := err == nil && outcome.Settled
 	turn.Release(settled)
 	if settled && deps.afterIntentSettle != nil {
@@ -122,7 +132,7 @@ func (r *relayingIntents) release(id string) {
 }
 
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
-	var fence model.Fence
+	fence := model.Fence{Deadline: deps.holdDeadline}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {
