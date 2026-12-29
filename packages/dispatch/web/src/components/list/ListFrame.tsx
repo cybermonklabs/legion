@@ -14,6 +14,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { TruncatedText } from "../TruncatedText";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
@@ -219,7 +220,7 @@ function TableGroupLine({
               open={expanded}
               tone="inherit"
             >
-              <span className="truncate">{title}</span>
+              {title === null ? null : <TruncatedText title={title}>{title}</TruncatedText>}
               {continued ? (
                 <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
               ) : null}

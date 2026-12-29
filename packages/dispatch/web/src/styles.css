@@ -675,7 +675,8 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
-  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+  input.ds-control:not([type="checkbox"]):not([type="radio"]),
+  [data-list-group-toggle] {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -778,17 +779,13 @@ html[data-issue-page-drawn] {
     touch-action: none;
   }
 
-  :is(
-    .bar-control,
-    [data-control="control-row"] :is(button, a[href]),
-    [data-list-group-toggle]
-  ):not([hidden]) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-target: 44px;
 
     min-width: var(--bar-control-target);
   }
 
-  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
+  [data-control="control-row"] :is(button, a[href])::after {
     content: "";
     position: absolute;
     left: 50%;

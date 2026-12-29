@@ -344,7 +344,28 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       await expect(page.getByText(labels[10] ?? "", { exact: true })).toHaveCount(0);
       const more = page.getByRole("button", { name: "+2, show all 12 labels" });
       await expect(more).toHaveText("+2");
-      expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      const drawnMore = await more.evaluate((control) => {
+        const box = control.getBoundingClientRect();
+        const before = getComputedStyle(control, "::before");
+        const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+        return {
+          coarse: window.matchMedia("(any-pointer: coarse)").matches,
+          height: Math.round(box.height),
+          pressHeight: Math.round(Math.max(box.height, drawn(before.height))),
+          pressWidth: Math.round(Math.max(box.width, drawn(before.width))),
+        };
+      });
+      if (drawnMore.coarse) {
+        expect(
+          Math.min(drawnMore.pressWidth, drawnMore.pressHeight),
+          `${width}x${height}: the "+2" control takes a press of ${drawnMore.pressWidth}x${drawnMore.pressHeight} px under a finger`
+        ).toBeGreaterThanOrEqual(44);
+      } else {
+        expect(
+          drawnMore.height,
+          `${width}x${height}: the "+2" control is drawn ${drawnMore.height} px high with a mouse`
+        ).toBe(28);
+      }
 
       expect(await title.boundingBox()).toEqual(titleBefore);
       const tops = await page

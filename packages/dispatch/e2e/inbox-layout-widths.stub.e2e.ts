@@ -513,7 +513,8 @@ const HEADINGS = {
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
  *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
  *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
- *  square its `::after` draws past the line - and records the least as `<named> press <window>`. */
+ *  square its `::before` draws past the line, which the shared control lays over itself - and
+ *  records the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
@@ -536,10 +537,13 @@ async function expectCompactHeadings(
   const presses = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
     all.map((button) => {
       const box = button.getBoundingClientRect();
-      const after = getComputedStyle(button, "::after");
+      const before = getComputedStyle(button, "::before");
       const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
       return Math.round(
-        Math.min(Math.max(box.width, drawn(after.width)), Math.max(box.height, drawn(after.height)))
+        Math.min(
+          Math.max(box.width, drawn(before.width)),
+          Math.max(box.height, drawn(before.height))
+        )
       );
     })
   );
