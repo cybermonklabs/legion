@@ -10,10 +10,10 @@ body: |-
   Known gap: GitHub issue cards have no matching content event. A GitHub check run that leaves
   Dispatch's published check state unchanged can wait for the next window focus that refreshes
   stale data. A title or body edit alone can leave even an attributed pull request's unfurl stale.
-  Finalization requires completed attribution and a closed or merged pull request. Removing
-  attribution sends an event to the former issue. A cross-repository link on a Dispatch issue can
-  qualify an open pull request for check-state events. Cards can read missing or stale data on
-  mount, and unfurls retry transient proxy failures up to the retry limit.
+  Finalization requires completed attribution to a Dispatch issue and a closed or merged pull
+  request. Removing attribution sends an event to the former issue. A cross-repository link on a
+  Dispatch issue can qualify an open pull request for check-state events. Cards can read missing or
+  stale data on mount, and unfurls retry transient proxy failures up to the retry limit.
 time: 2026-12-29T16:51:52.061669511Z
 custom:
     Issue: INFRA-3663

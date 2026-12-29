@@ -2,7 +2,10 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
+  type Query,
+  type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
   type QueryState,
   queryOptions,
   replaceEqualDeep,
@@ -583,6 +586,31 @@ const GITHUB = {
   refetchOnReconnect: false,
 } as const;
 
+const GITHUB_REVALIDATION_HEADERS = { "Cache-Control": "no-cache" } as const;
+const pendingGitHubChecks = new WeakMap<Query, symbol>();
+
+export function markGitHubChecksForRevalidation(client: QueryClient, queryKey: QueryKey): void {
+  // The pull read can still be in flight, so the checks query may have no observer yet.
+  const query = client.getQueryCache().build(client, { ...GITHUB, queryKey });
+  pendingGitHubChecks.set(query, Symbol());
+}
+
+export async function withGitHubChecksRevalidation<T>(
+  context: QueryFunctionContext,
+  read: (headers?: Readonly<Record<string, string>>) => Promise<T>
+): Promise<T> {
+  const query = context.client.getQueryCache().find({ exact: true, queryKey: context.queryKey });
+  const event = query === undefined ? undefined : pendingGitHubChecks.get(query);
+  if (query === undefined || event === undefined) return read();
+
+  const answer = await read(GITHUB_REVALIDATION_HEADERS);
+  // A newer event can arrive while the lists are being read. Leave its mark in place.
+  if (pendingGitHubChecks.get(query) === event && !context.signal.aborted) {
+    pendingGitHubChecks.delete(query);
+  }
+  return answer;
+}
+
 export function githubQueryNeedsRevalidation({ client, queryKey }: QueryFunctionContext): boolean {
   return client.getQueryState(queryKey)?.isInvalidated === true;
 }
@@ -593,7 +621,7 @@ export function readGitHubQuery(
   headers?: Readonly<Record<string, string>>
 ): Promise<Response> {
   if (githubQueryNeedsRevalidation(context)) {
-    return api.githubRest(path, { headers: { ...headers, "Cache-Control": "no-cache" } });
+    return api.githubRest(path, { headers: { ...headers, ...GITHUB_REVALIDATION_HEADERS } });
   }
   return headers === undefined ? api.githubRest(path) : api.githubRest(path, { headers });
 }

@@ -3,7 +3,12 @@ import { type QueryFunctionContext, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { isFinalGitHubProxyError } from "../../api/client";
-import { GITHUB, githubQueryNeedsRevalidation, readGitHubQuery } from "../../api/queries";
+import {
+  GITHUB,
+  githubQueryNeedsRevalidation,
+  readGitHubQuery,
+  withGitHubChecksRevalidation,
+} from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -53,7 +58,7 @@ async function readEveryPage<T>(
   path: string,
   field: string,
   sources: Set<string>,
-  pinned: boolean
+  headers?: Readonly<Record<string, string>>
 ): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
@@ -61,7 +66,7 @@ async function readEveryPage<T>(
     const response = await readGitHubQuery(
       context,
       `${path}${separator}per_page=${pageSize}&page=${page}`,
-      pinned ? { [SOURCE_HEADER]: GITHUB_SOURCE } : undefined
+      headers
     );
     sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
@@ -83,7 +88,7 @@ async function readHeadLists(
   context: QueryFunctionContext,
   repositoryPath: string,
   headSHA: string,
-  pinned: boolean
+  headers?: Readonly<Record<string, string>>
 ): Promise<HeadLists> {
   const sources = new Set<string>();
   const checkRuns = await readEveryPage<CheckRun>(
@@ -91,14 +96,14 @@ async function readHeadLists(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     sources,
-    pinned
+    headers
   );
   const workflowRuns = await readEveryPage<WorkflowRun>(
     context,
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
     sources,
-    pinned
+    headers
   );
   return { checkRuns, mixed: sources.size > 1, workflowRuns };
 }
@@ -108,8 +113,14 @@ async function readHeadChecks(
   repositoryPath: string,
   headSHA: string
 ): Promise<HeadLists> {
-  const head = await readHeadLists(context, repositoryPath, headSHA, false);
-  return head.mixed ? readHeadLists(context, repositoryPath, headSHA, true) : head;
+  return withGitHubChecksRevalidation(context, async (headers) => {
+    const head = await readHeadLists(context, repositoryPath, headSHA, headers);
+    if (!head.mixed) return head;
+    return readHeadLists(context, repositoryPath, headSHA, {
+      ...headers,
+      [SOURCE_HEADER]: GITHUB_SOURCE,
+    });
+  });
 }
 
 const evaluatedEvents: Record<string, true> = {
