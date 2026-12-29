@@ -36,7 +36,7 @@ func unstorableTextReader(field string, value interface {
 			}
 		}
 		char, width, err := value.ReadRune()
-		if err == io.EOF {
+		if err == io.EOF || err == io.ErrNoProgress {
 			return nil, nil
 		}
 		if err != nil {
