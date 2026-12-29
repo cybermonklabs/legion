@@ -190,7 +190,19 @@ Before a deployment gives a process such a value:
   The tests of `internal/bus` hold the gates there.
 
 - A store that a later release asks for, that nothing makes and that no line names.
-  Only an alert on the hub's own answers finds it.
+  Only an alert on the hub's own answers finds it, and that alert does not see a store that is read with `$JS.API.STREAM.MSG.GET` alone.
+
+- Whether the webhook listener takes webhooks.
+  It opens them apart from its readiness, and no run posts one.
+  A change that opens them only once its new store is there passes each run, while each delivery is answered 503.
+
+- That a waiting process uses a store once it is made.
+  The runs show that it asks again.
+
+- The first pass of the listeners' loops of five minutes.
+  In the source, they read or purge stores that are already open, and create or update none.
+
+- Which line of code sent a request.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
   `envoy-infra topology check` against the deployment's hub shows it.
@@ -202,4 +214,10 @@ Before a deployment gives a process such a value:
   A merge test knows a missing store only by the message that `internal/bus` makes for it, so such a process passes.
   The release check lists that store as unnamed.
 
+- At a merge, a stream keeper that runs although the variable is set.
+  `TestAnOperatorMadeStartKeepsNothing` in `internal/bus` holds that, and the release check sees the keeper's first pass.
+
 - At a merge, a fault that only a longer run shows, such as a process that never names one missing store.
+
+- A fault that comes with a merge after a release check, and that only a run without one store shows.
+  No later merge or release starts that check by itself.
