@@ -15,7 +15,7 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
-import { type PhoneMore, PhoneReadingView } from "../inbox/PhoneReadingView";
+import { type PhoneMore, PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
 import { sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
@@ -28,11 +28,20 @@ import {
 } from "../inbox/useInboxLayout";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { HandoffPane } from "./HandoffPane";
+import { HandoffShortRow } from "./HandoffShortRow";
+import { handoffRowId, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads } from "./issue-thread-rows";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
-import { type IssueThreadOpening, useIssueThread, useIssueThreads } from "./useIssueThreads";
+import {
+  entryRecord,
+  type IssueThreadOpening,
+  isHandoffEntry,
+  useIssueThread,
+  useIssueThreads,
+} from "./useIssueThreads";
 
 const DIVIDER_ROOM = 32;
 
@@ -261,28 +270,35 @@ export default function ThreadsTab({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const list = useIssueThreads(issue, view.section, viewer);
   const listed =
-    record === undefined
-      ? undefined
-      : list.rows.find((entry) => entry.thread.thread_id === record)?.thread;
+    record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
   const opened = useIssueThread(issue, record, listed);
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
+  const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
+  const openedShown = openedRow !== undefined || openedHandoff !== undefined;
   const looped = useHeldThread(issueKey, record, opened);
   const [box, boxRef, width] = useBox();
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadOf = new Map(list.rows.map((entry) => [rowId(entry.row), entry.thread]));
+  const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
+  const recordOf = (id: string) => {
+    const entry = entryOf.get(id);
+    return entry === undefined ? undefined : entryRecord(entry);
+  };
   const atOf = (row: InboxListRow) =>
-    threadOf.get(rowId(row))?.reply.created_at ?? rowLastActivityAt(row);
+    entryOf.get(rowId(row))?.thread?.reply.created_at ?? rowLastActivityAt(row);
   const factOf = new Map(
     list.rows.flatMap((entry) =>
-      entry.facts === undefined ? [] : [[rowId(entry.row), entry.facts] as const]
+      isHandoffEntry(entry) || entry.facts === undefined
+        ? []
+        : [[rowId(entry.row), entry.facts] as const]
     )
   );
   const factsOf = (row: InboxListRow) => factOf.get(rowId(row)) ?? row;
-  const closedOf = (row: InboxListRow) =>
-    row.kind === "ask"
+  const closedOf = (row: ThreadsRow) =>
+    row.kind === "handoff" ||
+    (row.kind === "ask"
       ? row.ask.state !== "open"
-      : list.closed.has(threadOf.get(rowId(row))?.thread_id ?? "");
+      : list.closed.has(entryOf.get(rowId(row))?.thread?.thread_id ?? ""));
   const shown = shownThreads(
     list.rows.map((entry) => entry.row),
     view,
@@ -291,17 +307,14 @@ export default function ThreadsTab({
     atOf,
     factsOf
   );
-  useFocusKeptInList(
-    box,
-    shown.map((row) => rowId(row))
-  );
-  const shownThreadIds = shown.flatMap((row) => {
-    const thread = threadOf.get(rowId(row));
-    return thread === undefined ? [] : [thread.thread_id];
+  useFocusKeptInList(box, shown.map(threadsRowId));
+  const shownRecords = shown.flatMap((row) => {
+    const shownRecord = recordOf(threadsRowId(row));
+    return shownRecord === undefined ? [] : [shownRecord];
   });
-  const single = useSingleView(box, phone, !columns, record, openedRow !== undefined, (id) => {
-    const entry = list.rows.find((each) => each.thread.thread_id === id);
-    return entry === undefined ? undefined : rowId(entry.row);
+  const single = useSingleView(box, phone, !columns, record, openedShown, (id) => {
+    const entry = list.rows.find((each) => entryRecord(each) === id);
+    return entry === undefined ? undefined : threadsRowId(entry.row);
   });
   const [listWidth, setListWidth] = useListWidth();
   const more = useRef<PhoneMore | null>(null);
@@ -332,9 +345,9 @@ export default function ThreadsTab({
       open(undefined, true);
     }
   };
-  const place = openedRow === undefined ? -1 : shownThreadIds.indexOf(openedRow.thread_id);
+  const place = record === undefined || !openedShown ? -1 : shownRecords.indexOf(record);
   const step = (delta: 1 | -1) => {
-    const next = place < 0 ? undefined : shownThreadIds[place + delta];
+    const next = place < 0 ? undefined : shownRecords[place + delta];
     return next === undefined ? undefined : () => open(next, true);
   };
   const clock = Date.now();
@@ -345,10 +358,21 @@ export default function ThreadsTab({
   const rows = (
     <ul aria-label="Threads" className="flex flex-col gap-3" tabIndex={-1}>
       {shown.map((row) => {
-        const id = rowId(row);
-        const thread = threadOf.get(id);
-        const onSelect = (selectId: string) => open(threadOf.get(selectId)?.thread_id);
-        const selected = thread !== undefined && thread.thread_id === record;
+        const id = threadsRowId(row);
+        const rowRecord = recordOf(id);
+        const onSelect = (selectId: string) => open(recordOf(selectId));
+        const selected = rowRecord !== undefined && rowRecord === record;
+        if (row.kind === "handoff") {
+          return (
+            <HandoffShortRow
+              handoff={row.handoff}
+              key={id}
+              onSelect={onSelect}
+              phone={!columns}
+              selected={selected}
+            />
+          );
+        }
         if (row.kind === "ask") {
           return (
             <InAskRowContext key={id} value>
@@ -401,18 +425,23 @@ export default function ThreadsTab({
       )}
     </div>
   );
+  const failure = list.error
+    ? { ...list.retry, message: "Couldn't load this issue's threads." }
+    : list.partFailed
+      ? { ...list.retry, message: "Couldn't load some of this issue's threads." }
+      : list.detailFailed
+        ? { ...list.detailRetry, message: "Couldn't load the state of some threads." }
+        : undefined;
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
-  ) : list.error ? (
-    <QueryError {...list.retry} message="Couldn't load this issue's threads." />
   ) : (
     <>
-      {list.detailFailed ? (
+      {failure === undefined ? null : (
         <div className="mb-3">
-          <QueryError {...list.detailRetry} message="Couldn't load the state of some threads." />
+          <QueryError {...failure} />
         </div>
-      ) : null}
-      {listRows}
+      )}
+      {list.error ? null : listRows}
     </>
   );
   const controls = (
@@ -427,11 +456,23 @@ export default function ThreadsTab({
     />
   );
   const pane =
-    record === undefined ? null : openedRow === undefined ? (
+    record === undefined ? null : openedHandoff !== undefined ? (
+      <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
+    ) : openedRow === undefined ? (
       paneNote(opened, looped)
     ) : (
       <ThreadPane key={openedRow.thread_id} thread={openedRow} withinIssue={issueKey} />
     );
+  const readingRow: InboxListRow | ReadingItem | undefined =
+    openedHandoff !== undefined
+      ? {
+          id: handoffRowId(openedHandoff),
+          kind: "item",
+          owner: { issue: { key: issueKey, title } },
+        }
+      : openedRow === undefined
+        ? undefined
+        : threadRow(openedRow);
   return (
     <InboxAskWrites>
       <div
@@ -460,7 +501,7 @@ export default function ThreadsTab({
               </>
             )}
           </div>
-        ) : pane === null || openedRow === undefined ? (
+        ) : pane === null || readingRow === undefined ? (
           <>
             {pane === null ? (
               <div className="mb-4 min-w-0" data-issue-threads-head="">
@@ -477,7 +518,7 @@ export default function ThreadsTab({
             itemControlsHost={null}
             more={more}
             onBack={back}
-            row={threadRow(openedRow)}
+            row={readingRow}
             selectionShown={false}
             steps={{ next: step(1), previous: step(-1) }}
           >

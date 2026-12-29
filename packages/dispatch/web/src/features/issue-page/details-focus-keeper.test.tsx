@@ -14,6 +14,7 @@ import { api } from "../../api/client";
 import type { Subscriber } from "../../api/types";
 import * as focusPlace from "../../components/focus-place";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
+import { runningAgent } from "../credentials/agent-fixture";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { subscriber } from "../inbox/ask-recipients-fixture";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
@@ -870,7 +871,9 @@ const TESTER = subscriber("b2b2b2b2b2b2b2b2", "Tester");
 const REVIEWER = subscriber("c3c3c3c3c3c3c3c3", "Reviewer");
 
 interface Reached {
+  readonly claimant?: Subscriber;
   readonly followers?: readonly Subscriber[];
+  readonly routed?: Subscriber;
   readonly subscribers?: readonly Subscriber[];
 }
 
@@ -879,25 +882,31 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
   const client = signedInClient();
   let subscribers = first.subscribers ?? [];
   const mocks = [
-    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    spyOn(api, "listAgentStates").mockImplementation(
+      statesOf(
+        [PLANNER, TESTER, REVIEWER].map(({ session_id, title }) =>
+          runningAgent({ session_id, title })
+        )
+      )
+    ),
     spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribers]),
     spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
       subscribers = afterWrite.subscribers ?? [];
     }),
   ];
-  const box = drawBox(true, first.followers ?? [], (followers, setFollowers) => (
+  const box = drawBox(true, first, ({ claimant, followers = [], routed }, setReached) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <AskRecipients
           askId="ask-1"
-          claimant={null}
+          claimant={claimant?.session_id ?? null}
           followers={followers.map(({ session_id }) => ({
             session_id,
             since: "2026-12-28T10:00:00Z",
           }))}
           owner={{ artifact_id: null, issue_key: "CORE-1" }}
-          removeFollower={async () => setFollowers(afterWrite.followers ?? [])}
-          route={null}
+          removeFollower={async () => setReached(afterWrite)}
+          route={routed === undefined ? null : `session:${routed.session_id}`}
           routeHolder={null}
           routeStatus={null}
         />
@@ -914,7 +923,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
     read: async (next: Reached) => {
       subscribers = next.subscribers ?? [];
       await act(() => client.invalidateQueries({ queryKey: ["subscribers"] }));
-      await box.change(next.followers ?? []);
+      await box.change(next);
     },
     unmount: () => {
       box.unmount();
@@ -964,20 +973,57 @@ test.each([
   }
 );
 
+const FOLLOWS: Reached = { followers: [TESTER], subscribers: [PLANNER, TESTER] };
+const SUBSCRIBES: Reached = { subscribers: [PLANNER, TESTER] };
+const FOLLOWS_AND_CLAIMS: Reached = { claimant: TESTER, followers: [PLANNER, TESTER] };
+const SUBSCRIBES_AND_CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER, TESTER] };
+const CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER] };
+const FOLLOWS_AND_ROUTED: Reached = { followers: [PLANNER, TESTER], routed: TESTER };
+const ROUTED: Reached = { routed: TESTER, subscribers: [PLANNER] };
+
+test.each([
+  { first: FOLLOWS, from: "followers", next: SUBSCRIBES, to: "subscribers" },
+  { first: SUBSCRIBES, from: "subscribers", next: FOLLOWS, to: "followers" },
+  { first: FOLLOWS_AND_CLAIMS, from: "followers", next: CLAIMS, to: "claim" },
+  { first: CLAIMS, from: "claim", next: FOLLOWS_AND_CLAIMS, to: "followers" },
+  { first: SUBSCRIBES_AND_CLAIMS, from: "subscribers", next: CLAIMS, to: "claim" },
+  { first: CLAIMS, from: "claim", next: SUBSCRIBES_AND_CLAIMS, to: "subscribers" },
+  { first: FOLLOWS_AND_ROUTED, from: "followers", next: ROUTED, to: "route" },
+])(
+  "the focus on an agent's name follows it when another person moves the agent from a question's $from to its $to",
+  async ({ first, next }) => {
+    const question = drawRecipients(first);
+    const nameOf = () => screen.findByRole("link", { name: "Tester" });
+    try {
+      const focused = await nameOf();
+      act(() => focused.focus());
+      expect(document.activeElement).toBe(focused);
+
+      await question.read(next);
+      await waitFor(() => expect(focused.isConnected).toBe(false));
+      expect(document.activeElement).toBe(await nameOf());
+    } finally {
+      question.unmount();
+    }
+  }
+);
+
 test.each([
   {
     action: "Unsubscribe",
     after: { subscribers: [PLANNER, TESTER_REQUESTED] },
     first: { subscribers: [PLANNER, TESTER] },
+    lands: "Tester",
   },
   {
     action: "Unfollow",
     after: { followers: [PLANNER] },
     first: { followers: [PLANNER, TESTER] },
+    lands: "Unfollow",
   },
 ])(
-  "the reader's own $action of a question's agent keeps the focus in the drawer once its row changes",
-  async ({ action, after, first }) => {
+  "the reader's own $action of a question's agent gives the focus to $lands once its row changes",
+  async ({ action, after, first, lands }) => {
     const question = drawRecipients(first, after);
     try {
       const pressed = await question.buttonOf(action, TESTER);
@@ -990,9 +1036,9 @@ test.each([
       await question.frame();
       await waitFor(() => expect(pressed.isConnected).toBe(false));
       await settled();
-      expect(screen.getByRole("complementary", { name: "Details" })).toContainElement(
-        document.activeElement as HTMLElement
-      );
+      const focused = document.activeElement as HTMLElement;
+      expect(screen.getByRole("complementary", { name: "Details" })).toContainElement(focused);
+      expect(focused).toHaveAccessibleName(lands);
     } finally {
       question.unmount();
     }
