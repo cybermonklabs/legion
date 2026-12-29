@@ -1,0 +1,160 @@
+{
+  "description": "Whether a session that follows topic is handed a frame on subject. A subject under a kind of GitHub's lane a session gets only by naming it, the CI kind (notifications.github.<owner>.<repo>.ci.>) or GitHub's Event Streams events (notifications.github.<owner>.<repo>.stream.>), is followed only by a topic of GitHub's lane whose fifth token is that kind itself; a * there or before the owner's place, or a > at or before the kind's place, does not reach it, and a topic that names the other kind does not either. The listener's subject index (packages/envoy/internal/store/subject_index_test.go) and the client's follow filter (packages/envoy-client consumer-delivery reaches, through @legion/contracts githubNamedOnlyKind and topicNamesGithubKind) both run these rows.",
+  "cases": [
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.pr.7",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.stream.7.read",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*.>",
+      "subject": "notifications.github.acme.widgets.stream.7.read",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.>",
+      "subject": "notifications.github.acme.widgets.ci.check_run.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*.>",
+      "subject": "notifications.github.acme.widgets.ci.status.success",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.*.*.>",
+      "subject": "notifications.github.acme.widgets.ci.hook_deliveries",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.*.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.workflow_job.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.workflow_job.>",
+      "subject": "notifications.github.acme.widgets.ci.check_run.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.hook_deliveries",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.pr.7",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.pr.>",
+      "subject": "notifications.github.acme.widgets.pr.7",
+      "follows": true
+    },
+    {
+      "topic": "notifications.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.*.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "*.github.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.>",
+      "subject": "notifications.github.acme.widgets.stream.7.read",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*.7.>",
+      "subject": "notifications.github.acme.widgets.stream.7.unwatched",
+      "follows": false
+    },
+    {
+      "topic": "notifications.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.stream.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.stream.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.*.*.stream.>",
+      "subject": "notifications.github.acme.widgets.stream.7.read",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.stream.7.>",
+      "subject": "notifications.github.acme.widgets.stream.7.unwatched",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.stream.7.>",
+      "subject": "notifications.github.acme.widgets.stream.8.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "notifications.*.acme.widgets.stream.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "*.github.acme.widgets.stream.>",
+      "subject": "notifications.github.acme.widgets.stream.7.merge_conflict",
+      "follows": false
+    },
+    {
+      "topic": "notifications.dispatch.issue.INFRA.>",
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+      "follows": true
+    }
+  ]
+}

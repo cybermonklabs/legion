@@ -1,0 +1,15 @@
+# nats-reader-msg-get-imported: READER_MAILBOXES also imports the stored-message get of its store account's streams.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes/msg-get
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -357,6 +357,9 @@
+ 			if account == JetStreamAccount {
+ 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
++			if account == storeAccounts[1] {
++				reads = append(reads, jsAPI+"STREAM.MSG.GET.*")
++			}
+ 			for _, read := range reads {
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}
