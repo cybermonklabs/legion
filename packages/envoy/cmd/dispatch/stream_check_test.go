@@ -149,18 +149,19 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
+	var serving int
 	checkDispatchStartsWithoutNATS(t, hold.URL(), map[string]string{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": heldHandshakeBound.String()},
-		func(t *testing.T) { requireEachHeldAttemptEndedByTheBound(t, hold) })
+		func(t *testing.T) { serving = requireNoHeldAttemptPastTheBound(t, hold) })
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
+	requireTheServingAttemptsEndedAtTheBound(t, hold, serving)
 	hold.Release()
 }
 
-// requireEachHeldAttemptEndedByTheBound runs as /healthz first answers. Each NATS connection the
-// boot makes waits its first handshake out before the server serves, so by then at least one held
-// attempt has ended, and every attempt the hold has held, a reconnect still open included, must have
-// lasted under heldAttemptLimit: one connection that missed the shorter bound cannot hide in the
-// boot's total.
-func requireEachHeldAttemptEndedByTheBound(t *testing.T, hold *testnats.HandshakeHold) {
+// requireNoHeldAttemptPastTheBound runs as /healthz first answers, and returns how many handshake
+// attempts the hold held by then. It fails where an attempt has already lasted heldAttemptLimit,
+// and where the hold held none or none has ended: the boot waits each connection's first handshake
+// out before it serves, so by then at least one attempt has ended at its bound.
+func requireNoHeldAttemptPastTheBound(t *testing.T, hold *testnats.HandshakeHold) int {
 	t.Helper()
 	now := time.Now()
 	attempts := hold.HeldAttempts()
@@ -173,12 +174,44 @@ func requireEachHeldAttemptEndedByTheBound(t *testing.T, hold *testnats.Handshak
 			ended++
 		}
 		if lasted := end.Sub(attempt.Began); lasted >= heldAttemptLimit {
-			t.Errorf("held handshake attempt %d of %d lasted %s (%s), want under %s: a NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
-				i+1, len(attempts), lasted.Round(time.Millisecond), state, heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
+			t.Errorf("at the first /healthz, held handshake attempt %d of %d (client %q) had lasted %s (%s), want under %s: a NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
+				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), state, heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
 		}
 	}
 	if ended == 0 {
 		t.Fatalf("/healthz answered with none of the %d held handshake attempts ended: the server served before a held handshake ended at its bound", len(attempts))
+	}
+	return len(attempts)
+}
+
+// requireTheServingAttemptsEndedAtTheBound waits for every handshake attempt the hold held before
+// the server served to end, with the hold still holding, and requires each to have lasted under
+// heldAttemptLimit. An attempt still open at the first /healthz ends here, so one connection that
+// kept a deployment's five seconds cannot pass as an attempt that was merely young.
+func requireTheServingAttemptsEndedAtTheBound(t *testing.T, hold *testnats.HandshakeHold, serving int) {
+	t.Helper()
+	if serving == 0 {
+		t.Fatal("the hold held no handshake attempt before the server served")
+	}
+	attempts := testwait.Until(t, fmt.Sprintf("each of the %d handshake attempts held before the server served to end", serving),
+		func() ([]testnats.HeldAttempt, bool) {
+			held := hold.HeldAttempts()
+			if len(held) < serving {
+				return held, false
+			}
+			held = held[:serving]
+			for _, attempt := range held {
+				if attempt.Ended.IsZero() {
+					return held, false
+				}
+			}
+			return held, true
+		})
+	for i, attempt := range attempts {
+		if lasted := attempt.Ended.Sub(attempt.Began); lasted >= heldAttemptLimit {
+			t.Errorf("held handshake attempt %d of %d (client %q), held before the server served, lasted %s, want under %s: that NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
+				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
+		}
 	}
 }
 

@@ -4,6 +4,8 @@ package testnats
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,8 +43,10 @@ type HandshakeHold struct {
 }
 
 // HeldAttempt is one handshake attempt the hold held: from the CONNECT it read to the end of the
-// attempt's connection. Ended is the zero time while that connection is still open.
+// attempt's connection. Client is the name that CONNECT gave, empty when it gave none. Ended is the
+// zero time while that connection is still open.
 type HeldAttempt struct {
+	Client       string
 	Began, Ended time.Time
 }
 
@@ -91,11 +95,16 @@ func (h *HandshakeHold) HeldAttempts() []HeldAttempt {
 	return slices.Clone(h.heldAttempts)
 }
 
-func (h *HandshakeHold) beginHeldAttempt() (end func()) {
+func (h *HandshakeHold) beginHeldAttempt(connect []byte) (end func()) {
+	var named struct {
+		Name string `json:"name"`
+	}
+	_, body, _ := bytes.Cut(connect, []byte(" "))
+	_ = json.Unmarshal(bytes.TrimSpace(body), &named)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	at := len(h.heldAttempts)
-	h.heldAttempts = append(h.heldAttempts, HeldAttempt{Began: time.Now()})
+	h.heldAttempts = append(h.heldAttempts, HeldAttempt{Client: named.Name, Began: time.Now()})
 	return func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -623,7 +632,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 				if stream.connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
-					endAttempt := h.beginHeldAttempt()
+					endAttempt := h.beginHeldAttempt(stream.connect)
 					endHeld = func() {
 						endAttempt()
 						heldEndedOnce.Do(func() { close(heldEnded) })

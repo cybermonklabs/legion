@@ -191,16 +191,13 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
-	exitBound := time.NewTimer(time.Until(signalled.Add(grace)))
-	defer exitBound.Stop()
-	select {
-	case <-process.Exited:
-	case <-exitBound.C:
-		t.Fatalf("Dispatch had not exited %s after SIGTERM, want an exit within DISPATCH_TEST_STOP_GRACE=%s once the held write commits",
-			time.Since(signalled).Round(time.Millisecond), grace)
-	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("exited %v after SIGTERM", time.Since(signalled))
+	exited := process.ExitedAt().Sub(signalled)
+	t.Logf("exited %v after SIGTERM", exited)
+	if exited > grace {
+		t.Errorf("Dispatch exited %s after SIGTERM, want an exit within DISPATCH_TEST_STOP_GRACE=%s once the held write commits",
+			exited.Round(time.Millisecond), grace)
+	}
 	got := testwait.Receive(t, "the title change's answer", answered)
 	if got.err != nil || got.status != http.StatusOK {
 		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
@@ -552,6 +549,76 @@ func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, strin
 }
 
 func (p *stallingPublisher) Probe(time.Duration) error { return nil }
+
+// A write still in flight at a deployment's stop grace, released after the exit deadline (27 s into
+// the 30 s grace, where this package's SIGTERM case held it before DISPATCH_TEST_STOP_GRACE),
+// answers before the shutdown returns: neither the HTTP drain, the document service's budget nor
+// the exit deadline gives up on it. The shutdown runs on a fake clock, so the test waits out none of
+// the 30 s; it logs the real time from the release to the answer and to the return.
+func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		if _, err := database.Pool.Exec(r.Context(), "select 1"); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	type answer struct {
+		status int
+		err    error
+		at     time.Time
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := http.Get(server.URL)
+		if err != nil {
+			answered <- answer{err: err, at: time.Now()}
+			return
+		}
+		_ = response.Body.Close()
+		answered <- answer{status: response.StatusCode, at: time.Now()}
+	}()
+	testwait.Receive(t, "the write to reach its handler", entered)
+
+	began := time.Date(2026, time.December, 29, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	returned := make(chan time.Time, 1)
+	go func() {
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		returned <- time.Now()
+	}()
+	fake.AwaitArmedAt(t, "the HTTP drain's bound", began.Add(httpDrainBeforeDocuments))
+	fake.Set(began.Add(httpDrainBeforeDocuments))
+	fake.AwaitArmedAt(t, "the document service's budget, which ends at the exit deadline", exitDeadline)
+	fake.Set(began.Add(stopGrace - 3*time.Second))
+	testwait.Quiet(t, "the shutdown's return", returned, time.Second,
+		"no state shows whether a bound of a deployment's grace gives up on the write. Releasing the write, the only later action, ends it")
+	select {
+	case got := <-answered:
+		t.Fatalf("the write was answered (%d, %v) before its release, 27 s into a deployment's grace", got.status, got.err)
+	default:
+	}
+	released := time.Now()
+	close(release)
+	got := testwait.Receive(t, "the write's answer", answered)
+	if got.err != nil || got.status != http.StatusOK {
+		t.Fatalf("the write released 27 s into a deployment's grace answered %d (%v), want 200", got.status, got.err)
+	}
+	exited := testwait.Receive(t, "the shutdown to return once the write answered", returned)
+	t.Logf("real time from the release: the answer %s, the shutdown's return %s", got.at.Sub(released), exited.Sub(released))
+}
 
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
