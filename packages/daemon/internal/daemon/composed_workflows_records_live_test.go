@@ -27,19 +27,22 @@ import (
 const composedRecordModel = "records"
 
 type composedAuthoredRecord struct {
-	start   composedWorkerStart
-	receipt report.Receipt
-	role    string
-	kind    string
-	model   string
-	result  string
-	ordinal int
+	start              composedWorkerStart
+	receipt            report.Receipt
+	role, kind, model  string
+	result             string
+	ordinal            int
+	startedAt, endedAt time.Time
+	replayed           bool
 }
 
 type composedRecordsIssue struct {
 	key, title, planID, artifact string
 	tasks                        []string
 	attempts                     []composedAuthoredRecord
+	deliveries                   []composedFinalization
+	closeEvent                   string
+	closedAt                     time.Time
 }
 
 type composedRecordsDelivery struct {
@@ -61,14 +64,15 @@ func composedRecords(t *testing.T) {
 	var dataset []composedRecordsIssue
 	f.home.boot()
 	for _, tc := range []struct {
-		title   string
-		checks  []claim.Role
-		ratings []*int
-		reasons []*string
-		owner   bool
+		title       string
+		checks      []claim.Role
+		ratings     []*int
+		reasons     []*string
+		owner       bool
+		testerScore bool
 	}{
 		{title: "Owner plan with an unrated retro", checks: []claim.Role{claim.RoleReviewer}, owner: true},
-		{title: "Owner plan with a rated retro", checks: []claim.Role{claim.RoleTester}, ratings: []*int{new(5)}, reasons: []*string{new("The plan was the work, step for step.")}, owner: true},
+		{title: "Owner plan with tester and retro ratings", checks: []claim.Role{claim.RoleTester}, ratings: []*int{new(5)}, reasons: []*string{new("The plan was the work, step for step.")}, owner: true, testerScore: true},
 		{title: "Default plan with a failed review", checks: []claim.Role{claim.RoleReviewer}, ratings: []*int{new(3)}, reasons: []*string{new("The review found one missing case.")}},
 		{title: "Owner plan with two separate deliveries", checks: []claim.Role{claim.RoleTester, claim.RoleReviewer}, ratings: []*int{new(4), nil}, reasons: []*string{new("The first part fit the plan."), nil}, owner: true},
 	} {
@@ -115,11 +119,12 @@ func composedRecords(t *testing.T) {
 			row.record(f, planner, "planner", "step", "passed", 1, report.Facts{Summary: "Plan the exact work", Body: `{}`}, false, false)
 		}
 		for _, delivery := range deliveries {
-			f.walkRecordDelivery(&row, listener, delivery, !tc.owner, false)
+			f.walkRecordDelivery(&row, listener, delivery, !tc.owner, tc.testerScore)
 		}
-		f.waitRecordedClose(row)
+		row.closeEvent = f.waitRecordedClose(row)
 		dataset = append(dataset, row)
 	}
+	requireCombinedRecordCoverage(t, dataset)
 	f.checkRecordsDataset(dataset, open.Key, true)
 }
 
@@ -136,7 +141,7 @@ func composedRecordsNonRetro(t *testing.T) {
 	f.admitWithApprovedSpec(f.home, issue)
 	f.walkRecordDelivery(&row, listener, composedRecordsDelivery{pull: pull, workID: "work", checkID: "check", check: claim.RoleTester,
 		rating: new(5), reason: new("The retro found that the task brief matched the work.")}, false, true)
-	f.waitRecordedClose(row)
+	row.closeEvent = f.waitRecordedClose(row)
 	f.checkRecordsDataset([]composedRecordsIssue{row}, "", false)
 }
 
@@ -214,6 +219,7 @@ func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener
 		row.record(f, retro, "retro", "retro", "passed", 1, retroReport, false, false)
 	}
 	landed := f.landDeliveryPull(listener, "protected-"+work.start.Attempt, pull, true)
+	row.deliveries = append(row.deliveries, landed)
 	mergePull := pull.result()
 	mergePull.MergeCommit = landed.Merge
 	row.record(f, merger, "merger", "merge", "passed", 1, report.Facts{Summary: "Merged the exact protected head", Commit: pull.head, PullRequest: mergePull}, false, false)
@@ -257,10 +263,12 @@ func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorke
 	}
 	if replay {
 		again := message.ReplayReceipt
-		if again == nil || again.ID != receipt.ID || !again.ForLaunch(row.key, worker.start.Attempt, worker.start.Launch, worker.start.Session) ||
+		if again == nil || again.ID != receipt.ID || again.Status != report.Accepted || message.ReportKey == "" ||
+			!again.ForLaunch(row.key, worker.start.Attempt, worker.start.Launch, worker.start.Session) ||
 			!again.Facts.SameAs(facts) {
 			t.Fatalf("%s/%s did not replay the exact signed report: %+v", row.key, worker.start.Attempt, again)
 		}
+		composedCapture(t, f.name+"-report-replay-"+receipt.ID+".json", again)
 	}
 	f.assertSingleWorkerReport("records-"+receipt.ID, *receipt)
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to record the execution model of "+worker.start.Attempt, func() bool {
@@ -277,10 +285,13 @@ func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorke
 		}
 		return false
 	})
-	row.attempts = append(row.attempts, composedAuthoredRecord{worker.start, *receipt, role, kind, composedRecordModel + "/" + model, result, ordinal})
+	row.attempts = append(row.attempts, composedAuthoredRecord{
+		start: worker.start, receipt: *receipt, role: role, kind: kind, model: composedRecordModel + "/" + model,
+		result: result, ordinal: ordinal, replayed: replay,
+	})
 }
 
-func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) {
+func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) string {
 	t := f.t
 	t.Helper()
 	var closed composedCloseState
@@ -327,7 +338,7 @@ func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) {
 		}
 		t.Fatalf("%s: expected the original successful close receipt for request %s by %+v, got %s. Close state: %s", row.key, requestID, actor, observed, state)
 	}
-	f.verifiedCloseEvent(row.key, requestID, actor)
+	return f.verifiedCloseEvent(row.key, requestID, actor)
 }
 
 func composedRecordRead[T any](f *composedOutside, label, path string) T {
@@ -369,12 +380,125 @@ func checkComposedAttemptIDs(issue string, want []composedAuthoredRecord, got []
 	return nil
 }
 
+func requireCombinedRecordCoverage(t *testing.T, dataset []composedRecordsIssue) {
+	t.Helper()
+	wantMerges := []int{1, 1, 1, 2}
+	if len(dataset) != len(wantMerges) {
+		t.Fatalf("records exercised %d issues, want three one-merge issues and one two-merge issue", len(dataset))
+	}
+	for i, row := range dataset {
+		seen := make(map[int]bool)
+		for _, delivery := range row.deliveries {
+			if !delivery.Protected || delivery.Evidence == "" || seen[delivery.Number] {
+				t.Fatalf("%s has repeated or unverified delivery evidence: %+v", row.key, delivery)
+			}
+			seen[delivery.Number] = true
+		}
+		var reports []int
+		var retros []int
+		var failedReview, retryReview *composedAuthoredRecord
+		replays := 0
+		for j := range row.attempts {
+			attempt := &row.attempts[j]
+			if attempt.role == "reviewer" {
+				switch {
+				case attempt.result == "failed":
+					failedReview = attempt
+				case attempt.ordinal == 2:
+					retryReview = attempt
+				}
+			}
+			if attempt.replayed {
+				replays++
+			}
+			if attempt.kind == "retro" {
+				rating := 0
+				if attempt.receipt.Rating != nil {
+					rating = *attempt.receipt.Rating
+				}
+				retros = append(retros, rating)
+			} else if attempt.receipt.Rating != nil {
+				reports = append(reports, *attempt.receipt.Rating)
+				if attempt.role != "tester" || !attempt.replayed {
+					t.Fatalf("%s: expected the signed tester's replay, got %+v", row.key, attempt)
+				}
+			}
+		}
+		if len(seen) != wantMerges[i] || len(retros) != wantMerges[i] {
+			t.Fatalf("%s observed %d distinct protected merges and %d retros, want %d of each", row.key, len(seen), len(retros), wantMerges[i])
+		}
+		wantRetros := [][]int{{0}, {5}, {3}, {4, 0}}[i]
+		var wantReports []int
+		wantReplays := 0
+		if i == 1 {
+			wantReports, wantReplays = []int{2}, 1
+		}
+		if !slices.Equal(retros, wantRetros) || !slices.Equal(reports, wantReports) || replays != wantReplays {
+			t.Fatalf("%s: retro ratings %v, non-retro ratings %v, replays %d, want %v, %v, %d",
+				row.key, retros, reports, replays, wantRetros, wantReports, wantReplays)
+		}
+		if i == 2 && (failedReview == nil || retryReview == nil || failedReview.start.Task != retryReview.start.Task ||
+			failedReview.start.Attempt == retryReview.start.Attempt || failedReview.receipt.Verdict != "fail" ||
+			retryReview.receipt.Verdict != "pass" || failedReview.receipt.Commit == retryReview.receipt.Commit) {
+			t.Fatalf("%s: default review must fail and retry on a distinct revision with the same task, got %+v and %+v",
+				row.key, failedReview, retryReview)
+		}
+		composedCapture(t, "records-deliveries-"+row.key+".json", row.deliveries)
+	}
+}
+
+func (f *composedOutside) readRecordClocks(dataset []composedRecordsIssue) {
+	t := f.t
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+
+	for i := range dataset {
+		row := &dataset[i]
+		if err := conn.QueryRow(ctx, `select i.closed_at
+			from issues i join events e on e.issue_key = i.key
+			where i.key = $1 and i.status = 'done' and e.type = 'issue.closed' and e.id::text = $2`,
+			row.key, row.closeEvent).Scan(&row.closedAt); err != nil || row.closedAt.IsZero() {
+			t.Fatalf("%s: read the time of verified close event %s: %v, %v", row.key, row.closeEvent, row.closedAt, err)
+		}
+		if i > 0 && !row.closedAt.After(dataset[i-1].closedAt) {
+			t.Fatalf("%s closed at %s, want it after %s closed at %s", row.key, row.closedAt, dataset[i-1].key, dataset[i-1].closedAt)
+		}
+		var clocks []map[string]any
+		for j := range row.attempts {
+			attempt := &row.attempts[j]
+			if err := conn.QueryRow(ctx, `select a.started_at,
+				(select e.created_at from events e where e.issue_key = a.issue_key and e.type = $3
+					and e.payload->>'run' = a.id::text and e.payload->>'receipt' = $4)
+				from workflow_task_attempts a where a.issue_key = $1 and a.id = $2::uuid`,
+				row.key, attempt.start.Attempt, report.Event, attempt.receipt.ID).Scan(&attempt.startedAt, &attempt.endedAt); err != nil ||
+				attempt.startedAt.IsZero() || attempt.endedAt.IsZero() || attempt.endedAt.Before(attempt.startedAt) {
+				t.Fatalf("%s: read clocks of authored attempt %s and receipt %s: %v .. %v (%v)",
+					row.key, attempt.start.Attempt, attempt.receipt.ID, attempt.startedAt, attempt.endedAt, err)
+			}
+			if attempt.kind == "retro" && attempt.receipt.Rating == nil && attempt.endedAt.Before(row.closedAt) {
+				t.Fatalf("%s: unrated retro %s completed at %s before its verified close at %s",
+					row.key, attempt.start.Attempt, attempt.endedAt, row.closedAt)
+			}
+			clocks = append(clocks, map[string]any{"attempt": attempt.start.Attempt, "receipt": attempt.receipt.ID,
+				"started_at": attempt.startedAt, "accepted_at": attempt.endedAt})
+		}
+		composedCapture(t, f.name+"-record-clocks-"+row.key+".json", map[string]any{
+			"issue": row.key, "close_event": row.closeEvent, "closed_at": row.closedAt, "attempts": clocks,
+		})
+	}
+}
+
 func (f *composedOutside) checkRecordsDataset(dataset []composedRecordsIssue, open string, controls bool) {
 	t := f.t
 	t.Helper()
+	f.readRecordClocks(dataset)
 	project := f.home.cfg.Project
 	plansPath := "/api/v1/projects/" + project + "/plans"
-	issueRecords := make(map[string][]report.StepRecord, len(dataset))
 	var starts []composedWorkerStart
 	var receipts []report.Receipt
 	var failed composedAuthoredRecord
@@ -384,12 +508,23 @@ func (f *composedOutside) checkRecordsDataset(dataset []composedRecordsIssue, op
 		if read.Issue != row.key {
 			t.Fatalf("requested %s but read issue %s", row.key, read.Issue)
 		}
-		for _, want := range row.tasks {
-			found := false
-			for _, task := range read.Tasks {
-				found = found || task.Task == want
+		seenTasks := make(map[string]bool, len(read.Tasks))
+		for _, task := range read.Tasks {
+			if seenTasks[task.Task] {
+				t.Errorf("%s: public issue read repeated task %s", row.key, task.Task)
 			}
-			if !found {
+			seenTasks[task.Task] = true
+			if len(task.Steps) == 0 && !slices.Contains(row.tasks, task.Task) {
+				t.Errorf("%s: public issue read listed unexpected empty task %s", row.key, task.Task)
+			}
+			for _, step := range task.Steps {
+				if step.Task != task.Task {
+					t.Errorf("%s: public issue read placed attempt %s of task %s under %s", row.key, step.ID, step.Task, task.Task)
+				}
+			}
+		}
+		for _, want := range row.tasks {
+			if !seenTasks[want] {
 				t.Errorf("%s: public issue read omitted planned task %s", row.key, want)
 			}
 		}
@@ -412,7 +547,6 @@ func (f *composedOutside) checkRecordsDataset(dataset []composedRecordsIssue, op
 		if err := checkComposedAttemptIDs(row.key, row.attempts, got); err != nil {
 			t.Fatal(err)
 		}
-		issueRecords[row.key] = got
 		snapshot := composedRecordRead[struct {
 			Attempts []report.TaskAttempt `json:"attempts"`
 		}](f, "workflow-"+row.key, "/api/v2/issues/"+row.key+"/workflow")
@@ -431,7 +565,7 @@ func (f *composedOutside) checkRecordsDataset(dataset []composedRecordsIssue, op
 		}
 	}
 	plans := composedRecordRead[projectPlansRead](f, "project-before-omission", plansPath)
-	if err := f.checkRecordPlans(plans, dataset, issueRecords); err != nil {
+	if err := f.checkRecordPlans(plans, dataset); err != nil {
 		t.Error(err)
 	}
 	if controls {
@@ -460,11 +594,12 @@ func (f *composedOutside) checkRecordIdentity(row composedRecordsIssue, want com
 		document = &report.StepPlanDocument{ArtifactID: row.artifact, Version: 1}
 	}
 	roleType := map[string]string{"planner": "planning", "implementer": "implementation", "tester": "testing", "reviewer": "review", "retro": "review"}[want.role]
-	if got.Issue != row.key || got.Task != attempt.Task || got.Kind != want.kind || got.Attempt != want.ordinal || got.Role != want.role ||
+	if got.Issue != row.key || got.Task != attempt.Task || attempt.TaskKey != want.start.Task ||
+		got.Kind != want.kind || got.Attempt != want.ordinal || got.Role != want.role ||
 		got.Type != roleType || got.Agent != launch.Agent || got.Session != want.start.Session || got.Model != want.model || got.Result != want.result ||
 		got.Generation != 1 || attempt.PlanID != row.planID || !reflect.DeepEqual(got.PlanDocument, document) ||
 		document != nil && attempt.PlanVersion != document.Version || document == nil && attempt.PlanVersion != 0 ||
-		got.StartedAt == nil || got.EndedAt == nil || got.StartedAt.IsZero() || got.EndedAt.IsZero() || got.EndedAt.Before(*got.StartedAt) {
+		got.StartedAt == nil || got.EndedAt == nil || !got.StartedAt.Equal(want.startedAt) || !got.EndedAt.Equal(want.endedAt) {
 		t.Errorf("%s: incomplete role, execution identity, plan or timing in the public record of %s/%d: %+v; want %+v, type %q, plan %s document %+v",
 			row.key, attempt.ID, want.start.Launch, got, want, roleType, row.planID, document)
 	}
@@ -482,7 +617,12 @@ func (f *composedOutside) checkRecordIdentity(row composedRecordsIssue, want com
 		repo, number = facts.PullRequest.Repository, facts.PullRequest.Number
 	}
 	if number == 0 && (got.Repo != nil || got.PullRequest != nil) || number > 0 && (!composedRecordText(got.Repo, repo) || got.PullRequest == nil || *got.PullRequest != number) {
-		t.Errorf("%s: public attempt %s lost its Dispatch pull evidence, want %s#%d: %+v", row.key, attempt.ID, repo, number, got)
+		observed, err := json.Marshal(map[string]any{"repository": got.Repo, "pull_request": got.PullRequest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("%s: public attempt %s reports pull association %s, want %s#%d from Dispatch",
+			row.key, attempt.ID, observed, repo, number)
 	}
 	if want.role == "tester" || want.role == "reviewer" {
 		attests := slices.ContainsFunc(attempt.Inputs, func(input report.AttemptInput) bool {
@@ -500,14 +640,14 @@ func composedRecordText(got *string, want string) bool {
 	return got == nil && want == "" || got != nil && *got == want
 }
 
-func (f *composedOutside) checkRecordPlans(plans projectPlansRead, dataset []composedRecordsIssue, reads map[string][]report.StepRecord) error {
+func (f *composedOutside) checkRecordPlans(plans projectPlansRead, dataset []composedRecordsIssue) error {
 	if plans.Project != f.home.cfg.Project || len(plans.Issues) != len(dataset) {
 		return fmt.Errorf("project plans = %s with %d finished issues, want %s with %d", plans.Project, len(plans.Issues), f.home.cfg.Project, len(dataset))
 	}
 	for i, got := range plans.Issues {
 		row := dataset[len(dataset)-1-i]
-		if got.Issue != row.key || got.Title != row.title || got.ClosedAt.IsZero() || i > 0 && got.ClosedAt.After(plans.Issues[i-1].ClosedAt) {
-			return fmt.Errorf("project read entry %d = %+v, want the verified close of %s %q in descending close order", i, got, row.key, row.title)
+		if got.Issue != row.key || got.Title != row.title || !got.ClosedAt.Equal(row.closedAt) {
+			return fmt.Errorf("project read entry %d = %+v, want the verified close of %s %q at %s in descending close order", i, got, row.key, row.title, row.closedAt)
 		}
 		plan := got.Plan
 		if plan == nil || plan.ID != row.planID || plan.Issue != row.key || plan.Generation != 1 || len(plan.Tasks) != len(row.tasks) {
@@ -542,27 +682,26 @@ func (f *composedOutside) checkRecordPlans(plans projectPlansRead, dataset []com
 			return fmt.Errorf("%s: project lists %d ratings, want %d", row.key, len(got.Ratings), len(rated))
 		}
 		var start, end time.Time
-		for _, step := range reads[row.key] {
-			if step.StartedAt != nil && (start.IsZero() || step.StartedAt.Before(start)) {
-				start = *step.StartedAt
+		for _, attempt := range row.attempts {
+			if start.IsZero() || attempt.startedAt.Before(start) {
+				start = attempt.startedAt
 			}
-			if step.EndedAt != nil && step.EndedAt.After(end) {
-				end = *step.EndedAt
+			if attempt.endedAt.After(end) {
+				end = attempt.endedAt
 			}
 		}
 		for r, rating := range got.Ratings {
 			want := rated[r]
-			step := reads[row.key][slices.IndexFunc(reads[row.key], func(step report.StepRecord) bool { return step.ID == want.start.Attempt })]
-			if rating.Rating != *want.receipt.Rating || rating.Reason != *want.receipt.RatingReason || rating.StepID != step.ID ||
-				rating.EndedAt == nil || step.EndedAt == nil || !rating.EndedAt.Equal(*step.EndedAt) {
-				return fmt.Errorf("%s: project rating or end time differs from authored retro %s (%d %q ended %v): %+v", row.key,
-					step.ID, *want.receipt.Rating, *want.receipt.RatingReason, step.EndedAt, rating)
+			if rating.Rating != *want.receipt.Rating || rating.Reason != *want.receipt.RatingReason || rating.StepID != want.start.Attempt ||
+				rating.EndedAt == nil || !rating.EndedAt.Equal(want.endedAt) {
+				return fmt.Errorf("%s: project rating or end time differs from authored retro %s (%d %q ended %s): %+v", row.key,
+					want.start.Attempt, *want.receipt.Rating, *want.receipt.RatingReason, want.endedAt, rating)
 			}
 		}
 		seconds := int64(end.Sub(start) / time.Second)
 		if start.IsZero() || end.IsZero() || got.StartedAt == nil || got.EndedAt == nil || got.DurationSeconds == nil ||
 			!got.StartedAt.Equal(start) || !got.EndedAt.Equal(end) || *got.DurationSeconds != seconds {
-			return fmt.Errorf("%s: project time %v .. %v, seconds %v, want %s .. %s (%d seconds) from its issue read",
+			return fmt.Errorf("%s: project time %v .. %v, seconds %v, want %s .. %s (%d seconds) from the launch and acceptance trace",
 				row.key, got.StartedAt, got.EndedAt, got.DurationSeconds, start, end, seconds)
 		}
 	}
