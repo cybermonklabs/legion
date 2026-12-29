@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/events/log` reads the events of its page and no more. With tens of thousands of newer
+  events in the log, PostgreSQL could read and sort all of them, each with its issue and its
+  document, to answer the first 1,000. Dispatch now picks the first events that the caller may see,
+  and then reads the issues and documents of those events alone. The read that feeds the live pages
+  from the same log has the same repair. The answers are unchanged.
+time: 2026-12-29T05:00:00Z
+custom:
+    Issue: INFRA-7293
