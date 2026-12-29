@@ -23,6 +23,7 @@ type jobID int
 const (
 	jobListenerHub jobID = iota
 	jobRoomSync
+	jobPrivateProjects
 	jobSchemaInstaller
 	jobStartupAnnouncer
 	jobPprof
@@ -30,7 +31,6 @@ const (
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
-	jobPrivateProjects
 	jobSignIn
 	jobServiceTokens
 	jobKeywordFill
@@ -105,6 +105,7 @@ var jobs = [...]struct {
 }{
 	jobListenerHub:                    {"listener hub", roles.All, nil, nil},
 	jobRoomSync:                       {"room sync", roles.All, nil, nil},
+	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
 	jobSchemaInstaller:                {"schema installer", roles.All, nil, nil},
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
@@ -112,7 +113,6 @@ var jobs = [...]struct {
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
-	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
 	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
