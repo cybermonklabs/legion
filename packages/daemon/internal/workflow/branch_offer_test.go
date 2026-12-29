@@ -71,7 +71,7 @@ func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"default": "planner implementer"}, textTask{id: "default"})
 	stored.Version.Source, stored.Version.Version = record.PlanSourceDefault, 0
-	w := walkOfTask(issue.Key, stored, stored.Tasks[0], "default")
+	w := walkOfTask(issue.Key, stored, stored.Tasks[0])
 	w.Place = stepPlace(1)
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
 	told, err := planToldOf(issue, stored, "default")
@@ -134,7 +134,7 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 
 func branchOfferText(t *testing.T, issue record.Issue, stored *record.StoredPlan, place record.TaskPlace) string {
 	t.Helper()
-	w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+	w := walkOfTask(issue.Key, stored, stored.Tasks[1])
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
 	told, err := planToldOf(issue, stored, "b")

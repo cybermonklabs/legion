@@ -235,7 +235,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				route(t, fields)
 			}
 			for _, observation := range tc.runs {
-				if err := listener.Record(ctx, observation); err != nil {
+				if _, err := listener.Record(ctx, observation); err != nil {
 					t.Fatalf("record run %d: %v", observation.CheckRunID, err)
 				}
 			}
@@ -439,7 +439,7 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	listener, records := openJournalCIStore(t, ctx)
 	record := func(run contracts.CIObservation) {
 		t.Helper()
-		if err := listener.Record(ctx, run); err != nil {
+		if _, err := listener.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
@@ -510,7 +510,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}
 	seedApprovedSeven(t, ctx, pool, head)
 	listener, records := openJournalCIStore(t, ctx)
-	if err := listener.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+	if _, err := listener.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
 		CheckRunID: 300, Status: "completed", Conclusion: "success", ObservedAt: completedAt}); err != nil {
 		t.Fatal(err)
 	}

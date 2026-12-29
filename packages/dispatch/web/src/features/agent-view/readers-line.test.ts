@@ -44,7 +44,10 @@ function threadOf(turn: string): HTMLElement {
 }
 
 function heldName(turn: string): string | null {
-  const line = lineAt(threadOf(turn));
+  return nameOf(lineAt(threadOf(turn)));
+}
+
+function nameOf(line: ReturnType<typeof lineAt>): string | null {
   if (line === null || line === "top") throw new Error(`no line is held: ${line}`);
   return line[0]?.element.getAttribute("data-name") ?? null;
 }
@@ -63,6 +66,15 @@ test("the middle in the gap between two paragraphs takes the one below, whose to
       <p data-name="above" data-box="0 ${MIDDLE - 2}">Above</p>
       <p data-name="below" data-box="${MIDDLE + 14} 90">Below</p>`)
   ).toBe("below");
+});
+
+test("a dialog over the thread does not hide the paragraph across the middle", () => {
+  const thread = threadOf(`data-name="turn" data-box="-900 1800">
+      <p data-name="above" data-box="0 90">Above</p>
+      <p data-name="across" data-box="106 200">Across</p>`);
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  spyOn(document, "elementFromPoint").mockReturnValue(dialog);
+  expect(nameOf(lineAt(thread))).toBe("across");
 });
 
 test("the middle in a list's gap takes the item below", () => {

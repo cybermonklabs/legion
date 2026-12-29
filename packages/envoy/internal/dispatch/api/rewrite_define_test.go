@@ -214,8 +214,8 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 }
 
 type listenerFrame struct {
-	id, mode, body string
-	actor          model.Actor
+	id, mode, body, payload string
+	actor                   model.Actor
 }
 
 func (l *rewriteListener) frames() []listenerFrame {
@@ -238,7 +238,7 @@ func (l *rewriteListener) frames() []listenerFrame {
 		}
 		id, _ := frame.Event.Payload["id"].(string)
 		body, _ := frame.Event.Payload["body"].(string)
-		frames = append(frames, listenerFrame{id: id, mode: frame.Delivery.Mode, body: body, actor: frame.Event.Actor})
+		frames = append(frames, listenerFrame{id: id, mode: frame.Delivery.Mode, body: body, payload: payload, actor: frame.Event.Actor})
 	}
 	return frames
 }
@@ -2249,6 +2249,9 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	frames := rig.listener.frames()
 	if len(frames) != 1 || frames[0].id != defined.ID || frames[0].mode != "btw" || frames[0].actor != reviewerActor || !strings.Contains(frames[0].body, "store") {
 		t.Fatalf("the listener's frames = %+v, want one side question carrying the definition's id", frames)
+	}
+	if !contracts.DispatchPayloadIsEvent([]byte(frames[0].payload)) {
+		t.Fatalf("the listener and its clients take no event from the side question's frame %s", frames[0].payload)
 	}
 	if other := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine.",
