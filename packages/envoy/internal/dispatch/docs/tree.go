@@ -217,7 +217,11 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 }
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
+	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
+}
+
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := parse(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
