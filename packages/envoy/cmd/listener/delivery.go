@@ -316,15 +316,17 @@ func publishDeliveryException(clk clock.Clock, client *bus.Client, item contract
 }
 
 func storeException(clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	whole, end := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound)
+	defer end()
 	for try := 1; ; try++ {
-		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound/exceptionTries)
+		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
 			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
 		})
 		// A try that no stream takes, as while the stream has no leader, ends before its context does.
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
-		if err == nil || !unanswered || try == exceptionTries {
+		if err == nil || !unanswered || try == exceptionTries || whole.Err() != nil {
 			return err
 		}
 	}

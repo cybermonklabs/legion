@@ -95,11 +95,13 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 	for _, row := range []struct {
 		name                    string
 		untaken, lost           int
+		late                    time.Duration
 		full                    bool
 		sends, stored, failures int
 	}{
 		{name: "the first answer is lost", lost: 1, sends: 2, stored: 1},
 		{name: "every answer is lost", lost: 3, sends: 3, stored: 1, failures: 1},
+		{name: "every answer is lost and the first try ends late", late: bus.PublishBound / 2, lost: 2, sends: 2, stored: 1, failures: 1},
 		{name: "no stream takes the first try", untaken: 1, sends: 1, stored: 1},
 		{name: "no stream takes any try", untaken: 3, failures: 1},
 		{name: "the stream refuses it", full: true, sends: 1, failures: 1},
@@ -139,10 +141,15 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 					answer.Release()
 					continue
 				}
-				clk.Advance(bus.PublishBound / 3)
+				bound := bus.PublishBound / 3
+				if send == 1 {
+					bound += row.late
+				}
+				clk.Advance(bound)
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			tries := clk.since(0)
+			// The first bound is the one that the tries share.
+			tries := clk.since(0)[1:]
 			if want := row.untaken + row.sends; len(tries) != want {
 				t.Errorf("the exception had %d tries, want %d", len(tries), want)
 			}
