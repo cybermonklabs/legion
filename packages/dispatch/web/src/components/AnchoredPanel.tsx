@@ -1,4 +1,10 @@
-import { usePopupLayer } from "@legion/design/ui";
+import {
+  hearPresses,
+  scrollPanelToShow,
+  stuckSide,
+  uncoveredSpan,
+  usePopupLayer,
+} from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -13,11 +19,10 @@ import {
 import { createPortal } from "react-dom";
 
 import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
-import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { firstFocusableIn, focusableIn } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 const PANEL_WIDTH = 256;
@@ -35,56 +40,6 @@ interface Placement {
   readonly left: number;
   readonly maxHeight?: number;
   readonly top: number;
-}
-
-interface Span {
-  readonly bottom: number;
-  readonly top: number;
-}
-
-export function shownSpan(box: Element): Span {
-  const top = box.getBoundingClientRect().top + box.clientTop;
-  return { bottom: top + box.clientHeight, top };
-}
-
-export function scrollToShow(box: Element, span: Span, shown: Span): void {
-  let by = 0;
-  if (span.top < shown.top) by = span.top - shown.top;
-  else if (span.bottom > shown.bottom) by = span.bottom - shown.bottom;
-  // place-keeping watches.
-  if (by !== 0) box.scrollTop += by;
-}
-
-function stuckSide(child: Element): "bottom" | "top" | null {
-  const { bottom, position, top } = getComputedStyle(child);
-  if (position !== "sticky") return null;
-  if (top !== "auto" && top !== "") return "top";
-  return bottom !== "auto" && bottom !== "" ? "bottom" : null;
-}
-
-function uncoveredSpan(panel: Element, control: Element): Span {
-  let { bottom, top } = shownSpan(panel);
-  for (const child of panel.children) {
-    if (child.contains(control)) continue;
-    const side = stuckSide(child);
-    if (side === null) continue;
-    const box = child.getBoundingClientRect();
-    if (side === "top") top = Math.max(top, box.bottom);
-    else bottom = Math.min(bottom, box.top);
-  }
-  return { bottom, top };
-}
-
-export function scrollPanelToShow(panel: HTMLElement, control: Element): void {
-  let { bottom, top } = control.getBoundingClientRect();
-  for (let box = control.parentElement; box !== null && box !== panel; box = box.parentElement) {
-    if (CLIPPING_OVERFLOW[getComputedStyle(box).overflowY] !== true) continue;
-    const cut = shownSpan(box);
-    top = Math.max(top, cut.top);
-    bottom = Math.min(bottom, cut.bottom);
-  }
-  if (top > bottom) return;
-  scrollToShow(panel, { bottom, top }, uncoveredSpan(panel, control));
 }
 
 function leastHeight(panel: HTMLElement): number {

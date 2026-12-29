@@ -1,21 +1,21 @@
-diff --git a/packages/dispatch/web/src/components/PanelPopover.tsx b/packages/dispatch/web/src/components/PanelPopover.tsx
---- a/packages/dispatch/web/src/components/PanelPopover.tsx
-+++ b/packages/dispatch/web/src/components/PanelPopover.tsx
-@@ -85,8 +85,16 @@ export function PanelPopover({
-     if (popup === null) return;
-     let pressing = false;
-     const reveal = ({ target }: FocusEvent) => {
--      if (!pressing && target instanceof Element && target !== popup)
-+      if (!pressing && target instanceof Element && target !== popup) {
-         scrollPanelToShow(popup, target);
+diff --git a/packages/design/src/ui/popup-rules.ts b/packages/design/src/ui/popup-rules.ts
+--- a/packages/design/src/ui/popup-rules.ts
++++ b/packages/design/src/ui/popup-rules.ts
+@@ -60,7 +60,16 @@
+     let shown: Element | null = null;
+     const show = ({ target }: FocusEvent) => {
+       shown = !pressing && target instanceof Element && target !== popup ? target : null;
+-      if (shown !== null) scrollPanelToShow(popup, shown);
++      if (shown !== null) {
++        scrollPanelToShow(popup, shown);
 +        if (
 +          /Firefox\//.test(window.navigator.userAgent) &&
 +          window.innerWidth === 390 &&
-+          target.getAttribute("aria-label") === "Remove Assignee: everyone filter"
++          shown.getAttribute("aria-label") === "Remove Assignee: everyone filter"
 +        ) {
 +          popup.scrollTop -= 12;
 +        }
 +      }
      };
-     const stopPresses = hearPresses(
-       document,
+     const letGo = () => {
+       shown = null;

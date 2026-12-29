@@ -29,12 +29,13 @@ export async function openPage(
   {
     hash,
     heading,
+    height = 900,
     scheme,
     width,
-  }: { hash: string; heading: string; scheme: Scheme; width?: number }
+  }: { hash: string; heading: string; height?: number; scheme: Scheme; width?: number }
 ): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
-  if (width !== undefined) await page.setViewportSize({ width, height: 900 });
+  if (width !== undefined) await page.setViewportSize({ width, height });
   await page.goto(`/#${hash}`);
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
 }
