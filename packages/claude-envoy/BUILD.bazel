@@ -154,6 +154,7 @@ _CODEX_SHARED_TESTS = {
     "bun_test_codex_shared_faults": "tests/codex-shared-faults.test.ts",
     "bun_test_codex_shared_server": "tests/codex-shared-server.test.ts",
     "bun_test_codex_shared_server_broker": "tests/codex-shared-server-broker.test.ts",
+    "bun_test_codex_shared_server_pod": "tests/codex-shared-server-pod.test.ts",
     "bun_test_codex_shared": "tests/codex-shared.test.ts",
 }
 
