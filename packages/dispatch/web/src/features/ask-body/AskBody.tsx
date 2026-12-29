@@ -222,7 +222,7 @@ function AskByline({
                 className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}
                 data-byline-badge=""
               >
-                <RewriteBadge {...rewrite} />
+                <RewriteBadge {...rewrite} reasonPanel />
               </span>
             </span>
           )}
@@ -1158,7 +1158,6 @@ export function AskBody({
         <>
           {snoozeLine}
           {byline}
-          {ruleLine}
           {boxSlot === null ? instructionsBox : null}
           {question}
           <div className="mt-3 empty:hidden" data-ask-about="">
