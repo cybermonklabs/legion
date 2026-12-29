@@ -90,6 +90,53 @@ func TestGeneratedAgentEditsReplayOneSequence(t *testing.T) {
 	t.Logf("the generated replay's seed is %d; case-000 ran warm and cold", generatedReplaySeed)
 }
 
+func TestGeneratedRetypeTurnsItsBlockIntoATypedBlock(t *testing.T) {
+	t.Parallel()
+	live, err := generatedSeeded("## Alpha heading names amber\n\nBravo paragraph holds **basil** beside *cedar* near Bravo.\n\n" +
+		":::callout{kind=\"note\" title=\"\"}\nCharlie callout holds dune.\n:::\n\n- Delta item one holds ember\n- Delta item two holds fern\n")
+	if err != nil {
+		t.Fatalf("seed the document: %v", err)
+	}
+	rng := rand.New(rand.NewPCG(generatedReplaySeed, 0))
+	paragraphs, typed := 0, 0
+	for range 4096 {
+		step, at, _ := generatedOperation(rng, live, 0)
+		if step.kind != "retype" {
+			continue
+		}
+		source, op := live.Children[at[0]], step.ops[0]
+		out, err := pmdoc.RetypeBlock(live, op.Block, op.Type, op.Attributes)
+		if err != nil {
+			t.Fatalf("%s: pmdoc.RetypeBlock refused it: %v", step.describe, err)
+		}
+		retyped := out.Children[at[0]]
+		if retyped.ID() != source.ID() || retyped.Type != op.Type || !pmdoc.IsTypedBlock(retyped.Type) {
+			t.Fatalf("%s: the block made is a %s holding the block id %q, want the typed block %s holding %q", step.describe, retyped.Type, retyped.ID(), op.Type, source.ID())
+		}
+		for name, value := range op.Attributes {
+			if got := retyped.Attrs.Block[name]; got != value {
+				t.Errorf("%s: the typed block's %s is %v, want %v", step.describe, name, got, value)
+			}
+		}
+		body := retyped.Children
+		if pmdoc.IsTypedBlock(source.Type) {
+			typed++
+		} else {
+			paragraphs++
+			if len(body) != 1 || body[0].Type != source.Type || body[0].ID() == source.ID() {
+				t.Fatalf("%s: the typed block holds %d blocks, want only the %s it was made from, without its block id", step.describe, len(body), source.Type)
+			}
+			body = body[0].Children
+		}
+		if !slices.EqualFunc(body, source.Children, (*pmdoc.Node).Equal) {
+			t.Errorf("%s: the typed block's content is not the content of the %s it was made from", step.describe, source.Type)
+		}
+	}
+	if paragraphs == 0 || typed == 0 {
+		t.Fatalf("4096 generated operations retyped %d paragraphs and %d typed blocks, want both", paragraphs, typed)
+	}
+}
+
 var generatedKinds = []string{
 	"replace", "insert at the top level", "insert into a block", "delete of a block", "delete of text",
 	"move of a top-level block", "move of a list item", "retype", "delete_row", "delete_column",
@@ -283,6 +330,8 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	var points [][]byte
 	var typed []generatedBrowse
 	refusedLost := false
+	stepChanged := make([]bool, len(write.steps))
+	stored := true
 	for at, step := range write.steps {
 		if open := joinedLiveWrite(joined, artifactID); open == nil || len(open.updates) == 0 {
 			points = append(points, g.readPoint(t, artifactID))
@@ -293,11 +342,11 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 			condition = nil
 		}
 		outcome, err := g.service.ApplyOps(joined, artifactID, step.ops, editCostActor, condition)
-		g.count(step.kind, err == nil)
 		if err != nil {
 			refusals = append(refusals, fmt.Sprintf("operation %d: %v", at, err))
 			readBacks = append(readBacks, nil)
 		} else {
+			stepChanged[at] = outcome.Changed
 			changed = changed || outcome.Changed
 			lastToken = outcome.Token
 			readBacks = append(readBacks, &replayReadBack{Applied: outcome.Applied, Unchanged: outcome.Unchanged, Written: outcome.Written, AddedAskBlocks: outcome.AddedAskBlocks})
@@ -326,12 +375,14 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 				err = causeInWritePhase(joined, tx, written.Blocks, graphstore.NoEvent)
 			}
 			if err != nil {
+				stored = false
 				refusedLost = refusedLost || errors.As(err, new(*ErrEditLost))
 				refusals = append(refusals, fmt.Sprintf("version: %v", err))
 			}
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
+		stored = false
 		refusedLost = refusedLost || errors.As(err, new(*ErrEditLost))
 		refusals = append(refusals, fmt.Sprintf("commit: %v", err))
 	}
@@ -348,6 +399,9 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 		row.VersionMarkdown, row.DocumentToken = g.versionRow(t, artifactID, number)
 		row.VersionTokenJSON = versionTokenJSON
 		g.holdVersionDigest(t, number, row, replayShape{name: shape}, replayEdit{name: row.Edit})
+	}
+	for at, step := range write.steps {
+		g.count(step.kind, stored && row.VersionMade && len(lost) == 0 && stepChanged[at])
 	}
 	row.ReadBack = generatedJSON(t, readBacks)
 	if verdict {
@@ -1166,7 +1220,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 		case 13:
 			var retypable []int
 			for _, index := range ids {
-				if kind := live.Children[index].Type; kind == "paragraph" || kind == "callout" {
+				if replayRetypable(live.Children[index]) {
 					retypable = append(retypable, index)
 				}
 			}
@@ -1174,12 +1228,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				continue
 			}
 			index := retypable[rng.IntN(len(retypable))]
-			kind := []string{"note", "warning"}[rng.IntN(2)]
-			return generatedStep{
-				kind:     "retype",
-				describe: fmt.Sprintf("retype %s to a %s callout", generatedBlockOf(live, index), kind),
-				ops:      []model.EditOp{{Op: "retype", Block: live.Children[index].ID(), Type: "callout", Attributes: map[string]any{"kind": kind, "title": "Retyped"}}},
-			}, []int{index}, true
+			return generatedRetype(live, index, []string{"note", "warning"}[rng.IntN(2)]), []int{index}, true
 		case 14, 15:
 			if len(tables) == 0 {
 				continue
@@ -1240,6 +1289,14 @@ func generatedReplace(find, with string) generatedStep {
 	}
 }
 
+func generatedRetype(live *pmdoc.Node, index int, kind string) generatedStep {
+	return generatedStep{
+		kind:     "retype",
+		describe: fmt.Sprintf("retype %s to a %s callout", generatedBlockOf(live, index), kind),
+		ops:      []model.EditOp{replayRetype(live.Children[index].ID(), kind)},
+	}
+}
+
 func generatedIndexed(c generatedReplayCase) generatedReplayCase {
 	c.indexSeed = true
 	return c
@@ -1268,6 +1325,12 @@ func generatedRegressionRows() []generatedReplayCase {
 	replace := func(find, with string) func(*pmdoc.Node) generatedWrite {
 		return func(*pmdoc.Node) generatedWrite {
 			return generatedWrite{steps: []generatedStep{generatedReplace(find, with)}}
+		}
+	}
+	retype := func(phrase, kind string) func(*pmdoc.Node) generatedWrite {
+		return func(live *pmdoc.Node) generatedWrite {
+			index := slices.IndexFunc(live.Children, func(block *pmdoc.Node) bool { return strings.Contains(readPointTextOf(block), phrase) })
+			return generatedWrite{steps: []generatedStep{generatedRetype(live, index, kind)}}
 		}
 	}
 	return []generatedReplayCase{
@@ -1368,6 +1431,12 @@ func generatedRegressionRows() []generatedReplayCase {
 					},
 				}}
 			},
+		),
+		generatedFixed("retyped-paragraph-and-callout",
+			prose+":::callout{kind=\"note\" title=\"\"}\nBravo callout holds basil.\n:::\n\nCharlie paragraph holds cedar near Charlie.\n", nil,
+			replace("Charlie paragraph holds", "Charlie paragraph now holds"),
+			retype("Alpha paragraph", "warning"),
+			retype("Bravo callout", "warning"),
 		),
 		generatedFixed("changed-then-deleted-last-paragraph",
 			prose+"Bravo paragraph holds basil near Bravo.\n\nOmega paragraph closes the document.\n", nil,

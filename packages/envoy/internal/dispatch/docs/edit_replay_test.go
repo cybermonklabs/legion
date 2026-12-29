@@ -616,8 +616,10 @@ func replayCorpusEdits(seed *pmdoc.Node) []replayEdit {
 			},
 			replayEdit{name: "delete-block", ops: []model.EditOp{{Op: "delete", Block: ids[len(ids)-1]}}},
 			replayEdit{name: "move-to-start", ops: []model.EditOp{{Op: "move", Block: ids[len(ids)-1], Before: "start"}}},
-			replayEdit{name: "retype-paragraph", ops: []model.EditOp{{Op: "retype", Block: ids[0], Type: "paragraph"}}},
 		)
+	}
+	if source := slices.IndexFunc(seed.Children, replayRetypable); source >= 0 {
+		edits = append(edits, replayEdit{name: "retype-to-a-callout", ops: []model.EditOp{replayRetype(seed.Children[source].ID(), "warning")}})
 	}
 	if table, held := replayTableID(seed); held {
 		edits = append(edits,
@@ -693,6 +695,14 @@ func replayTableID(seed *pmdoc.Node) (string, bool) {
 	return "", false
 }
 
+func replayRetypable(block *pmdoc.Node) bool {
+	return block.ID() != "" && (block.Type == "paragraph" || block.Type == "callout")
+}
+
+func replayRetype(blockID, kind string) model.EditOp {
+	return model.EditOp{Op: "retype", Block: blockID, Type: "callout", Attributes: map[string]any{"kind": kind, "title": "Retyped"}}
+}
+
 func replayTreeCopy(tree *pmdoc.Node) *pmdoc.Node {
 	if tree == nil {
 		return nil
@@ -741,6 +751,19 @@ func replayNamedShapes() []replayShape {
 					},
 					mustApply: true,
 				}}
+			},
+		},
+		{
+			name:     "named/retype-sources",
+			markdown: "Alpha paragraph holds the words the edit retypes.\n\n:::callout{kind=\"note\" title=\"\"}\nBravo callout stands beside it.\n:::\n\n## Charlie heading closes the document\n",
+			edits: func(seed *pmdoc.Node) []replayEdit {
+				ids := replayTopLevelIDs(seed)
+				return []replayEdit{
+					{name: "retype-a-paragraph-to-a-callout", ops: []model.EditOp{replayRetype(ids[0], "warning")}, mustApply: true},
+					{name: "retype-a-callout-to-another-kind", ops: []model.EditOp{replayRetype(ids[1], "warning")}, mustApply: true},
+					{name: "retype-to-a-type-the-schema-does-not-declare", ops: []model.EditOp{{Op: "retype", Block: ids[0], Type: "paragraph"}}},
+					{name: "retype-a-heading", ops: []model.EditOp{replayRetype(ids[2], "warning")}},
+				}
 			},
 		},
 		{
