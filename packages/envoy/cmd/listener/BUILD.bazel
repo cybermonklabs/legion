@@ -249,7 +249,7 @@ go_binary(
 )
 
 _PROMPT_DEFS = [
-    ("main.promptReconnectBuild", "1"),
+    ("main.publishBusCallLinesBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
     ("main.discoveryRetrySpacingBuild", "10ms"),
     ("main.discoveryRetryFirstBuild", "20ms"),
@@ -752,6 +752,7 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
+        "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
         "interest_key_refused_list_test.go",
@@ -856,6 +857,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
@@ -1236,6 +1238,7 @@ go_test(
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
         "//packages/envoy/roleholder",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -1305,6 +1308,18 @@ go_tagged_test(
     deadline = 150,
     services = [],
     tag = "serverchange",
+    tags = [],
+)
+
+# keep
+go_tagged_test(
+    name = "listener_observation_control_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    deadline = 60,
+    services = [],
+    tag = "envoy_observation_test",
     tags = [],
 )
 

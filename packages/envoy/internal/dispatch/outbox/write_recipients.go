@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
@@ -130,7 +131,7 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 		answer.Subjects = append(answer.Subjects, subject)
 		return
 	}
-	id, ok := sessionOfSubject(subject)
+	id, ok := subjectnames.AgentSession(subject)
 	if ok {
 		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
 	}

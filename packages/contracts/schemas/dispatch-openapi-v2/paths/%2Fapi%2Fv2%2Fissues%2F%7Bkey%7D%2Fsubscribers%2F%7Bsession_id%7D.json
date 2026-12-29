@@ -99,8 +99,13 @@
       "EARLIER_PAGE_REFUSED": 409,
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
+<<<<<<< ddae28bb8ecb55bfc13eb2c6811ac379e27f6e67
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
+||||||| a42a01bc43a
+      "ENVOY_UNSUBSCRIBE_FAILED": 502,
+=======
+>>>>>>> b3caae2d74ff9db3a321d8a7531009fd8bf5c4fe
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
