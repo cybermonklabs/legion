@@ -150,12 +150,16 @@ const tables = [
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
+  "github_repository_observations",
   "github_repository_visibility",
   "github_reader_proofs",
   "github_snippet_files",
   "github_snippet_refs",
   "github_read_claims",
   "pull_request_attribution_moves",
+  "pull_request_item_claim_marks",
+  "pull_request_item_heads",
+  "pull_request_items",
   "pull_request_link_reads",
   "pull_request_moves_owed",
   "pull_request_reads_owed",
@@ -217,6 +221,7 @@ const tablesIfPresent = [
   "refs_one_source_seed_owed",
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -324,6 +329,8 @@ const kept: Readonly<Record<string, string>> = {
     "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
+  github_repository_identity_cursor:
+    "the repository identity resolver's migration-seeded singleton: deleting it would stop every later leased name page",
   ci_reconcile_passes:
     "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
@@ -335,7 +342,17 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
+=======
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
+  priority_members_fill: keptRetiredFill,
+  priority_members_fields_fill: keptRetiredFill,
+  priority_members_order_fill: keptRetiredFill,
+  issue_resolved_fill: keptRetiredFill,
+  agent_sessions:
+    "the record of each session's first use (migration 20261225163100), which no process writes yet",
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",
