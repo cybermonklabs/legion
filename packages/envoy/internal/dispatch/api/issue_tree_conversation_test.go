@@ -1291,3 +1291,72 @@ func TestTheConversationNamesOnlyADocumentTheReaderSees(t *testing.T) {
 		t.Errorf("bob reads the comment on the deleted document on %+v, want the quote alone", got)
 	}
 }
+
+func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVINF", "What informed a requirement")
+	source := c.ask("Which format does the export use?", cvAt(1), "CSV", "JSON")
+	c.place(graphstore.KindAsk, source.ID, graphstore.KindIssue, c.issue)
+	ids := map[string]string{
+		graphstore.KindAsk:        c.ask("Which job reads the files?", cvAt(2), "Reporting", "Billing").ID,
+		graphstore.KindComment:    c.comment(cvPerson, "The reporting job reads the files at seven.", cvAt(3), ""),
+		graphstore.KindMessage:    c.message(cvPerson, "Keep each file for a week.", cvAt(4), ""),
+		graphstore.KindConstraint: c.constraint("Dates follow ISO 8601.", cvAt(5)),
+		"private":                 c.privateComment("A note only its author sees.", cvAt(6), ""),
+		"deleted":                 c.comment(cvPerson, "A note its author took back.", cvAt(7), ""),
+		"dropped":                 c.comment(cvPerson, "A note the agent named and then dropped.", cvAt(8), ""),
+	}
+	informed := c.node(cvNode{kind: "requirement", parentKind: graphstore.KindAsk, parentID: source.ID, at: cvAt(9),
+		text: "Export the orders as CSV.", rank: "a0"})
+	bare := c.node(cvNode{kind: "requirement", parentKind: graphstore.KindAsk, parentID: source.ID, at: cvAt(10),
+		text: "Keep each file a week.", rank: "a1"})
+	check := c.node(cvNode{kind: "check", parentKind: "requirement", parentID: informed, at: cvAt(11),
+		text: "Count the rows of one file.", rank: "a0", serves: []string{informed}})
+	kindOf := func(name string) string {
+		switch name {
+		case "private", "deleted", "dropped":
+			return graphstore.KindComment
+		}
+		return name
+	}
+	inform := func(name string, asserted bool, minute int) {
+		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: "informed_by", ToKind: kindOf(name),
+			ToID: ids[name], At: cvAt(minute), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: asserted}})
+	}
+	for minute, name := range []string{graphstore.KindMessage, "dropped", graphstore.KindAsk, graphstore.KindConstraint, "private", "deleted", graphstore.KindComment} {
+		inform(name, true, 12+minute)
+	}
+	inform("dropped", false, 20)
+	c.deletePost("comments", ids["deleted"])
+	addresses := func(names ...string) []string {
+		out := make([]string, len(names))
+		for i, name := range names {
+			if kindOf(name) == graphstore.KindConstraint {
+				out[i] = "dispatch://constraint/" + ids[name]
+			} else {
+				out[i] = "dispatch://" + c.issue + "/" + kindOf(name) + "/" + ids[name]
+			}
+		}
+		return out
+	}
+	for _, row := range []struct {
+		login string
+		want  []string
+	}{
+		{"alice", addresses(graphstore.KindMessage, graphstore.KindAsk, graphstore.KindConstraint, "private", graphstore.KindComment)},
+		{"bob", addresses(graphstore.KindMessage, graphstore.KindAsk, graphstore.KindConstraint, graphstore.KindComment)},
+	} {
+		nodes := map[string]displaymodel.IssueTreeNode{}
+		for _, node := range c.readAll(row.login) {
+			nodes[node.ID] = node
+		}
+		if node, ok := nodes[informed]; !ok || !slices.Equal(node.InformedBy, row.want) {
+			t.Errorf("%s reads the requirement (present %t) as informed by %v, want %v", row.login, ok, node.InformedBy, row.want)
+		}
+		for name, id := range map[string]string{"the requirement that names none": bare, "the check": check, "the source ask": source.ID} {
+			if node, ok := nodes[id]; !ok || node.InformedBy != nil {
+				t.Errorf("%s reads %s (present %t) as informed by %v, want no informed_by", row.login, name, ok, node.InformedBy)
+			}
+		}
+	}
+}

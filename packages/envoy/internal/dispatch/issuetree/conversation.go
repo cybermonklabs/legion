@@ -43,6 +43,7 @@ const (
 	kindCheck       = "check"
 	attributeRank   = "rank"
 	tupleOfIssue    = "of_issue"
+	tupleInformedBy = "informed_by"
 )
 
 const (
@@ -224,7 +225,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
 	a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `,
-	served.addresses,
+	served.addresses, informed.addresses,
 	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
@@ -262,6 +263,22 @@ var conversationBodies = `select k.position, k.kind, k.id,
 				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) s where s.asserted
 	) served on true
+	left join lateral (
+		select array_agg(case when s.to_kind = '` + graphstore.KindConstraint + `' then 'dispatch://' || s.to_kind || '/' || s.to_id
+			else 'dispatch://' || $7::text || '/' || s.to_kind || '/' || s.to_id end order by s.seq) as addresses from (
+			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+	`k.kind = '`+kindRequirement+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = '`+tupleInformedBy+`'
+				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+		) s where s.asserted and case s.to_kind
+			when 'ask' then exists (select from asks a where a.id = s.to_id::uuid) and ` + refs.VisibleKind("ask", "s.to_id", "$5") + `
+			when 'comment' then exists (select from comments c where c.id = s.to_id::uuid and c.deleted_at is null)
+				and ` + refs.VisibleKind("comment", "s.to_id", "$5") + `
+			when 'message' then exists (select from messages m where m.id = s.to_id::uuid and m.deleted_at is null)
+				and ` + refs.VisibleKind("message", "s.to_id", "$5") + `
+			when '` + graphstore.KindConstraint + `' then ` + refs.VisibleKind(graphstore.KindConstraint, "s.to_id", "$5") + `
+			else false
+		end
+	) informed on true
 	left join lateral (
 		select case k.above_kind
 			when '` + graphstore.KindIssue + `' then (select i.title from issues i where i.key = k.above_id)
@@ -468,7 +485,7 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 	for i, row := range listed {
 		kinds[i], ids[i], aboveKinds[i], aboveIDs[i] = row.kind, row.id, row.aboveKind, row.aboveID
 	}
-	rows, err := s.q.Query(ctx, conversationBodies, kinds, ids, aboveKinds, aboveIDs, s.actor, s.viewer)
+	rows, err := s.q.Query(ctx, conversationBodies, kinds, ids, aboveKinds, aboveIDs, s.actor, s.viewer, s.issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the conversation nodes of %s: %w", s.issue, err)
 	}
@@ -480,10 +497,10 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var editedAt, removedAt *time.Time
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, removedBy []byte
 		var askState, revision *string
-		var serves []string
+		var serves, informedBy []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
-			&attributes, &values, &askState, &answer, &nodeAnswer, &serves, &revision, &aboveWords, &aboveAuthor,
+			&attributes, &values, &askState, &answer, &nodeAnswer, &serves, &informedBy, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
 			&removedBy, &removedAt); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
@@ -500,7 +517,7 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		n := displaymodel.IssueTreeNode{
 			Kind: kind, ID: id, Supertag: supertag, Role: "tree", State: state, Visibility: visibility,
 			MadeAt: madeAt, EditedAt: editedAt, Text: project(who, text), ChildCount: row.children, Serves: serves,
-			Author: []model.Actor{}, Attributes: map[string]string{},
+			Author: []model.Actor{}, Attributes: map[string]string{}, InformedBy: informedBy,
 			Parent: &displaymodel.IssueTreeParent{Kind: row.aboveKind, ID: row.aboveID, Supertag: row.aboveKind,
 				FirstLine: strings.TrimSpace(contracts.FirstNonEmptyLine(project(above, aboveWords)))},
 			On: on.place(), Under: row.under,
