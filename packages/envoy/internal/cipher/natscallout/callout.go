@@ -477,7 +477,7 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
+const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 

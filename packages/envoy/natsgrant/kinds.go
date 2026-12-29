@@ -29,6 +29,9 @@ const (
 	KindConsumerAge       = "consumer-age"
 	KindConsumerDrill     = "consumer-drill"
 	KindCaptureRead       = natscred.CaptureReadUser
+	KindAuditRead         = "audit-read"
+	KindAuditDrill        = natscred.AuditDrillUser
+	KindAuditDrillControl = natscred.AuditDrillControlUser
 	KindSessionMove       = "session-move"
 	KindClickHouse        = natscred.ClickHouseUser
 	KindFanout            = "fanout"

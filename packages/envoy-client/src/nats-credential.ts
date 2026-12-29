@@ -36,7 +36,7 @@ import {
   natsFailureReason,
   natsRefusal,
 } from "./errors";
-import { RECONNECT_FLUSH_MS, reconnectAfterFlush } from "./nats-reconnect";
+import { reconnectAfterFlush } from "./nats-reconnect";
 import { tradeFailureReason } from "./trade-failure";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
@@ -598,11 +598,7 @@ export function keepNatsCredential(
       landed = Date.now();
       if (stopped) return;
       if (reconnectsNow()) {
-        await reconnectAfterFlush(
-          connection,
-          RECONNECT_FLUSH_MS,
-          () => !stopped && reconnectsNow()
-        );
+        await reconnectAfterFlush(connection, () => !stopped && reconnectsNow());
       }
     } catch (error) {
       if (stopped) return;
@@ -735,7 +731,7 @@ export async function followNatsCredential(
     await credential.ready({ boundMs });
     return;
   }
-  const started = Date.now();
+  const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);
   try {
@@ -748,16 +744,12 @@ export async function followNatsCredential(
     );
   }
   if (!credential.awaitsAdmission()) return;
-  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
+  const left = bound - (performance.now() - started);
+  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
-  const endsAt = Date.now() + reconnectMs;
-  let following = true;
+  let isClosed = false;
   const reconnect = () =>
-    reconnectAfterFlush(
-      connection,
-      Math.min(RECONNECT_FLUSH_MS, Math.max(0, endsAt - Date.now()) / 4),
-      () => following && credential.awaitsAdmission()
-    );
+    reconnectAfterFlush(connection, () => !isClosed && credential.awaitsAdmission());
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
@@ -771,6 +763,7 @@ export async function followNatsCredential(
     );
   })();
   const closed = connection.closed().then(() => {
+    isClosed = true;
     throw new LoggableError("the NATS connection closed before it came back as the new session");
   });
   const late = Promise.withResolvers<never>();
@@ -787,7 +780,6 @@ export async function followNatsCredential(
     await Promise.race([reconnect(), outcome]);
     await outcome;
   } finally {
-    following = false;
     deadline.removeEventListener("abort", expire);
     statuses.stop?.();
   }
