@@ -1,9 +1,9 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { activePrincipleLines } from "./active-principles.ts";
 import { captureCommand } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { activePrincipleLines } from "./learning-types.ts";
 
 async function principleText(value: Principles, path: string, cut?: string) {
   if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };

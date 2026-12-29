@@ -1,5 +1,3 @@
-import type { ProxyEntry } from "./entry.ts";
-
 export type Owner = { email: string; github: string };
 export type GitHubDestination = { kind: "github"; repo: string; path: string };
 export type DirectDestination = { kind: "document"; ref: string } | { kind: "file"; path: string };
@@ -22,20 +20,6 @@ export function decisionAction(action: string): string {
     .toLowerCase()
     .replace(/^approve$/, "approved")
     .replace(/^request[ _]changes$/, "changes_requested");
-}
-
-export function activePrincipleLines(records: readonly ProxyEntry[], asOf = Infinity) {
-  const visible = records.filter((entry) => Date.parse(entry.at) <= asOf);
-  const retired = new Set(
-    visible.flatMap((entry) => {
-      if (entry.type === "principle_retired") return [entry.principle_id];
-      if (entry.type === "principle_line" && typeof entry.replaces === "string") {
-        return [entry.replaces];
-      }
-      return [];
-    })
-  );
-  return visible.filter((entry) => entry.type === "principle_line" && !retired.has(entry.id));
 }
 
 export function renderLesson(lesson: Lesson): string {

@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SourceEvent } from "../kinds/registry.ts";
+import { activePrincipleLines } from "./active-principles.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 import { ATTRIBUTION } from "./judge-model.ts";
-import { activePrincipleLines, decisionAction } from "./learning-types.ts";
+import { decisionAction } from "./learning-types.ts";
 
-export { activePrincipleLines } from "./learning-types.ts";
+export { activePrincipleLines } from "./active-principles.ts";
 
 type Trigger = "direct" | "correction" | "sampled_disagreement";
 type LearningRecord = Pick<ProxyEntry, "type" | "kind" | "id" | "at"> & Record<string, unknown>;
