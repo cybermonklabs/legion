@@ -4,7 +4,10 @@ import type { NodeState } from "./conversation-wire";
 export const TREE_WORDS = {
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
   contents: "Contents",
-  editLabel: "Edit the words",
+  decided: "decided",
+  editLabel: "Row words",
+  fieldLabel: "Row words",
+  kindMenu: "Kind of this row",
   empty: "No questions or posts yet.",
   emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
@@ -20,11 +23,14 @@ export const TREE_WORDS = {
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
+    nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
     unknown: "Dispatch did not answer; the tree is read again.",
+    unsaved: "Not saved yet; trying again.",
   },
+  here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   states: {
     gone: "rejected",

@@ -172,15 +172,15 @@ func underGraphNode(ctx context.Context, q store.Queryer, issue, kind, id string
 		select exists (
 			select from graph_nodes n
 			join issues i on i.key = $3 and i.project_key = n.project_key
-			where n.kind = $1 and n.id = $2 and n.state <> $4 and n.visibility = $5
+			where n.kind = $1 and n.id = $2 and n.visibility = $4
 			  and coalesce(cardinality(n.parties), 0) = 0
 			  and coalesce((
 				select t.asserted from graph_tuples t
-				where t.from_kind = n.kind and t.from_id = n.id and t.kind = $6 and t.to_kind = $7 and t.to_id = $3
+				where t.from_kind = n.kind and t.from_id = n.id and t.kind = $5 and t.to_kind = $6 and t.to_id = $3
 				order by t.seq desc limit 1
 			  ), false)
 		)
-	`, kind, id, issue, graphstore.StateGone, graphstore.VisibilityProject, underOfIssue, graphstore.KindIssue).Scan(&held); err != nil {
+	`, kind, id, issue, graphstore.VisibilityProject, underOfIssue, graphstore.KindIssue).Scan(&held); err != nil {
 		return nil, fmt.Errorf("read the %s node %s under %s: %w", kind, id, issue, err)
 	}
 	if !held {

@@ -9,6 +9,7 @@ export const TREE_SCOPE = "tree";
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "undo" | "undoSteps">;
   readonly editing: boolean;
+  readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
   readonly list: HTMLElement | null;
@@ -117,6 +118,15 @@ export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {
         const row = current();
         if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-enter",
+      keys: "Enter",
+      label: "Answer, or write under the row",
+      run: () => {
+        if (!keys().editing) keys().enter();
       },
     },
     {

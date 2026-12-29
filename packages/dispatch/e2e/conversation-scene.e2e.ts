@@ -153,36 +153,38 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const tree = treeOf(page);
 
-  const post = await test.step("1: an empty tree opens on one empty row with the caret in it, and the post is saved on leaving it", async () => {
-    await expect(liveField(page)).toBeFocused();
-    await expect(tree.getByRole("button")).toHaveCount(0);
-    await page.keyboard.type(WORDS.thoughts);
-    await page.keyboard.press("Escape");
-    const stored = await storedNode(
-      key,
-      (node) => node.kind === "comment" && node.text === WORDS.thoughts,
-      "the person's post"
-    );
-    expect(stored.parent, "the post stands at the top of the tree").toBeNull();
-    expect(stored.by?.kind).toBe("user");
-    await expect(rowOf(page, `comment/${stored.id}`)).toContainText(WORDS.thoughts);
-    await expect(liveField(page)).toHaveCount(0);
-    return stored;
-  });
+  const post =
+    await test.step("1: an empty tree opens on one empty row with the caret in it, and the post is saved on leaving it", async () => {
+      await expect(liveField(page)).toBeFocused();
+      await expect(tree.getByRole("button")).toHaveCount(0);
+      await page.keyboard.type(WORDS.thoughts);
+      await page.keyboard.press("Escape");
+      const stored = await storedNode(
+        key,
+        (node) => node.kind === "comment" && node.text === WORDS.thoughts,
+        "the person's post"
+      );
+      expect(stored.parent, "the post stands at the top of the tree").toBeNull();
+      expect(stored.by?.kind).toBe("user");
+      await expect(rowOf(page, `comment/${stored.id}`)).toContainText(WORDS.thoughts);
+      await expect(liveField(page)).toHaveCount(0);
+      return stored;
+    });
 
   const postRow = rowOf(page, `comment/${post.id}`);
   const postRef = `dispatch://${key}/comment/${post.id}`;
 
-  const firstAsk = await test.step("2: the session's question appears under the post on the open page, marked as here", async () => {
-    const id = await askUnder(key, postRef, WORDS.firstQuestion, ["Write order", "Clock order"]);
-    const question = rowOf(page, `ask/${id}`);
-    await expect(question).toContainText(WORDS.firstQuestion);
-    await expect(question).toHaveAttribute("aria-level", "2");
-    await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
-    await expect(question).toHaveAttribute("data-tree-here", "");
-    await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
-    return id;
-  });
+  const firstAsk =
+    await test.step("2: the session's question appears under the post on the open page, marked as here", async () => {
+      const id = await askUnder(key, postRef, WORDS.firstQuestion, ["Write order", "Clock order"]);
+      const question = rowOf(page, `ask/${id}`);
+      await expect(question).toContainText(WORDS.firstQuestion);
+      await expect(question).toHaveAttribute("aria-level", "2");
+      await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
+      await expect(question).toHaveAttribute("data-tree-here", "");
+      await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
+      return id;
+    });
 
   const question = rowOf(page, `ask/${firstAsk}`);
 
@@ -205,26 +207,28 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
 
   const askRef = `dispatch://${key}/ask/${firstAsk}`;
 
-  const requirement = await test.step("4: the session's requirement appears under the answer, waiting; Accept stores it settled", async () => {
-    const written = await propose(key, {
-      kind: "requirement",
-      op: "create",
-      text: WORDS.requirement,
-      under: askRef,
+  const requirement =
+    await test.step("4: the session's requirement appears under the answer, waiting; Accept stores it settled", async () => {
+      const written = await propose(key, {
+        kind: "requirement",
+        op: "create",
+        text: WORDS.requirement,
+        under: askRef,
+      });
+      const row = rowOf(page, nodeId(written.address));
+      await expect(row).toContainText(WORDS.requirement);
+      await expect(row).toHaveAttribute("data-tree-state", "proposed");
+      await expect(row).toHaveAttribute("data-tree-here", "");
+      await act(row, "Accept").click();
+      await expect(row).toHaveAttribute("data-tree-state", "settled");
+      await storedNode(
+        key,
+        (node) =>
+          `dispatch://${node.kind}/${node.id}` === written.address && node.state === "settled",
+        "the accepted requirement"
+      );
+      return written;
     });
-    const row = rowOf(page, nodeId(written.address));
-    await expect(row).toContainText(WORDS.requirement);
-    await expect(row).toHaveAttribute("data-tree-state", "proposed");
-    await expect(row).toHaveAttribute("data-tree-here", "");
-    await act(row, "Accept").click();
-    await expect(row).toHaveAttribute("data-tree-state", "settled");
-    await storedNode(
-      key,
-      (node) => `dispatch://${node.kind}/${node.id}` === written.address && node.state === "settled",
-      "the accepted requirement"
-    );
-    return written;
-  });
 
   await test.step("5: the session's check appears under the requirement; the person edits it, and then accepts it", async () => {
     const written = await propose(key, {
@@ -244,14 +248,16 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await page.keyboard.press("Escape");
     await storedNode(
       key,
-      (node) => `dispatch://${node.kind}/${node.id}` === written.address && node.text === WORDS.checkEdited,
+      (node) =>
+        `dispatch://${node.kind}/${node.id}` === written.address && node.text === WORDS.checkEdited,
       "the edited check"
     );
     await expect(row).toHaveAttribute("data-tree-state", "proposed");
     await act(row, "Accept").click();
     await storedNode(
       key,
-      (node) => `dispatch://${node.kind}/${node.id}` === written.address && node.state === "settled",
+      (node) =>
+        `dispatch://${node.kind}/${node.id}` === written.address && node.state === "settled",
       "the accepted check"
     );
   });
@@ -273,7 +279,9 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await page.keyboard.type(WORDS.reason);
     await page.keyboard.press("Escape");
     await expect
-      .poll(async () => (await storedComments(key)).some((comment) => comment.body === WORDS.reason))
+      .poll(async () =>
+        (await storedComments(key)).some((comment) => comment.body === WORDS.reason)
+      )
       .toBe(true);
     await expect(tree.getByText(WORDS.reason)).toBeVisible();
 

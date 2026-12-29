@@ -52,6 +52,13 @@ export type NodeOperation =
       readonly revision?: string;
     };
 
+export interface CreateOperation {
+  readonly op: "create";
+  readonly kind: "requirement" | "check";
+  readonly text: string;
+  readonly under: string;
+  readonly serves?: readonly string[];
+}
 export interface NodeOperationResult {
   readonly address: string;
   readonly state: NodeState;
@@ -85,7 +92,7 @@ export function readConversationPage(
 
 export function nodeOperationsRequest(
   issueKey: string,
-  ops: readonly NodeOperation[]
+  ops: readonly (NodeOperation | CreateOperation)[]
 ): WriteRequest<NodeOperationsAnswer> {
   return {
     body: { ops },

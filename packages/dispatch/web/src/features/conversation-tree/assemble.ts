@@ -137,24 +137,19 @@ function finish(draft: Draft, depth: number): TreeRow {
 
 export function assembleTree(
   nodes: readonly ConversationNode[],
-  kept: ReadonlyMap<string, KeptRow> = new Map()
+  kept: ReadonlyMap<string, KeptRow> = new Map(),
+  placed: ReadonlyMap<string, string | null> = new Map()
 ): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
   const childrenOf = (parent: string | null): string[] =>
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
+  const read: Draft[] = [];
   for (const node of nodes) {
     const draft = draftOf(node, false);
     if (drafts.has(draft.id)) continue;
-    const parentId = node.parent === null ? null : rowIdOf(node.parent.kind, node.parent.id);
-    let parent = parentId !== null && drafts.has(parentId) ? parentId : null;
-    if (parent !== null && isProposalKind(draft.kind)) {
-      const answer = answerRowId(parent);
-      if (drafts.has(answer)) parent = answer;
-    }
-    draft.parent = parent;
     drafts.set(draft.id, draft);
-    childrenOf(parent).push(draft.id);
+    read.push(draft);
     if (draft.kind === "question" && node.answer !== undefined) {
       const answer: Draft = {
         ...draftOf(node, false),
@@ -166,6 +161,20 @@ export function assembleTree(
       drafts.set(answer.id, answer);
       draft.children.push(answer.id);
     }
+  }
+  for (const draft of read) {
+    const { node } = draft;
+    const readParent = node.parent === null ? null : rowIdOf(node.parent.kind, node.parent.id);
+    const parentId =
+      readParent === null && placed.has(draft.id) ? (placed.get(draft.id) ?? null) : readParent;
+    let parent =
+      parentId !== null && drafts.has(parentId) && parentId !== draft.id ? parentId : null;
+    if (parent !== null && draft.kind !== "post") {
+      const answer = answerRowId(parent);
+      if (drafts.has(answer)) parent = answer;
+    }
+    draft.parent = parent;
+    childrenOf(parent).push(draft.id);
   }
   const drawnKept = [...kept.entries()]
     .filter(([id]) => !drafts.has(id))
@@ -328,4 +337,52 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   let row = tree.rows.get(id);
   while (row?.parent !== null && row !== undefined) row = tree.rows.get(row.parent);
   return row?.id;
+}
+
+export function waitsOnReader(row: TreeRow, maySettle: boolean): boolean {
+  if (row.kind === "question") return row.node.answer === undefined && row.state !== "gone";
+  return rowWaits(row, maySettle);
+}
+
+function wroteBy(row: TreeRow, reader: string | undefined): boolean {
+  return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
+}
+
+export function hereOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  maySettle: boolean
+): string | undefined {
+  let last = -1;
+  let lastAt = "";
+  let newest: string | undefined;
+  let newestAt = "";
+  const waiting: { readonly id: string; readonly index: number; readonly at: string }[] = [];
+  tree.order.forEach((id, index) => {
+    const row = tree.rows.get(id);
+    if (row === undefined) return;
+    const at = row.at ?? "";
+    if (wroteBy(row, reader) && at >= lastAt) {
+      last = index;
+      lastAt = at;
+    }
+    if (at >= newestAt) {
+      newest = id;
+      newestAt = at;
+    }
+    if (waitsOnReader(row, maySettle)) waiting.push({ at, id, index });
+  });
+  const lastId = tree.order[last];
+  if (lastId !== undefined) {
+    const branch = rootOf(tree, lastId);
+    const near = waiting
+      .filter((each) => rootOf(tree, each.id) === branch)
+      .sort((a, b) => Math.abs(a.index - last) - Math.abs(b.index - last) || b.index - a.index)[0];
+    if (near !== undefined) return near.id;
+  }
+  const latest = waiting.reduce<(typeof waiting)[number] | undefined>(
+    (best, each) => (best === undefined || each.at >= best.at ? each : best),
+    undefined
+  );
+  return latest?.id ?? newest;
 }

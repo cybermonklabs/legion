@@ -63,6 +63,9 @@ export interface TreeRowProps {
   readonly near: NearCards;
   readonly position: number;
   readonly siblings: number;
+  readonly here: boolean;
+  readonly parentNode: string | null;
+  readonly below?: ReactNode;
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -71,7 +74,7 @@ export function rowDomId(id: string): string {
   return `tree-row-${id.replaceAll("/", "-")}`;
 }
 
-const BULLET: Record<RowKind, string> = {
+export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
   check: "rotate-45 rounded-xs",
   constraint: "rounded-xs",
@@ -98,7 +101,7 @@ function bulletColour(row: Row): { fill: string; ring: string } {
   }
 }
 
-const MARGIN_COLOUR: Record<RowKind, string> = {
+export const MARGIN_COLOUR: Record<RowKind, string> = {
   answer: "text-page-quiet",
   check: "text-page-check",
   constraint: "text-page-step",
@@ -402,12 +405,16 @@ function TreeRowView({
   near,
   position,
   siblings,
+  here,
+  parentNode,
+  below,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
   const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
+  const decided = row.kind === "question" && row.node.answer !== undefined;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -417,6 +424,7 @@ function TreeRowView({
       aria-setsize={siblings}
       className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] has-[textarea:focus]:shadow-[inset_2px_0_0_var(--color-page-ink)] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
+      data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
       role="treeitem"
@@ -431,6 +439,7 @@ function TreeRowView({
       }}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
+      {...(here ? { "data-tree-here": "" } : {})}
     >
       <span
         aria-hidden
@@ -438,10 +447,10 @@ function TreeRowView({
         data-fold-mark={hasChildren ? row.id : undefined}
       >
         <span
-          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""}`}
+          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? "shadow-[0_0_0_2px_var(--color-page-guide)]" : ""}`}
         >
           <span
-            className={`block size-[7px] ${BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
+            className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
           />
         </span>
       </span>
@@ -460,11 +469,14 @@ function TreeRowView({
         )}
       </div>
       <span
-        aria-hidden
-        className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${row.state === "gone" ? "text-page-quiet" : MARGIN_COLOUR[row.kind]}`}
+        className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
         data-tree-margin=""
       >
-        {TREE_WORDS.kinds[row.kind]}
+        {decided ? (
+          <span data-tree-decision="">{`${TREE_WORDS.decided}: ${row.node.answer?.selected.join(", ") ?? ""}`}</span>
+        ) : (
+          <span aria-hidden>{TREE_WORDS.kinds[row.kind]}</span>
+        )}
       </span>
       <div
         className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-2 ${personLine ? "pl-3" : ""}`}
@@ -485,6 +497,9 @@ function TreeRowView({
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>
+      {below === undefined ? null : (
+        <div className="col-start-2 -col-end-1 row-start-3 min-w-0">{below}</div>
+      )}
     </div>
   );
 }
