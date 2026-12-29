@@ -1,49 +1,47 @@
--- The head and base a delivery row's commit keys were read at, and the keys' version, where they
--- came from a read of the merged pull request's whole history: the head commit's SHA, the base
--- branch's name, and the whole-read version (wholeHistoryKeysVersion, the parser's version
--- negated). A delivery step that read the whole history writes the three on each spelling of the
--- pull request whose attribution_commit_keys and attribution_commit_trailer_keys are that read's
--- (delivery.markWholeKeys). A head-row write that finds no head row holding commit keys at its
--- merged head and base takes those two columns only where all three match (delivery.storedCommitKeys),
--- so a head row that comes to exist after the delivery step is credited from the whole history and
--- not from GitHub's 250-commit list.
---
--- The trigger writes the three null when an update changes either keys column and leaves the three
--- as they were, so a write of keys from any other read, by this release or by the release before,
--- which names no such column, leaves no mark that its keys do not bear. An insert that names none
--- of them stores them null. The trigger fires for updates that name a keys column, and compares two
--- arrays and three scalars of the row.
---
--- No stored row is filled: a row with no version matches no head, which is the answer the release
--- before gives. Nullable columns with no default and no constraint are a catalog change that
--- refuses and rewrites no row, under delivery_pull_requests' ACCESS EXCLUSIVE lock for milliseconds,
--- and the trigger's creation takes SHARE ROW EXCLUSIVE on it as briefly. The release before neither
--- reads nor writes the columns: its inserts and updates name their columns.
--- An image rollback leaves the columns and the trigger in place; the trigger then clears the mark
--- of each row whose keys that release writes, so no down migration is needed.
--- dispatch_reader reads the three columns, since none holds a credential.
+-- A whole-history read records its head, base and key version beside the immutable GitHub identity
+-- that qualified the read. An unheaded delivery row uses that identity; any matching head row,
+-- including one with missing ids, supplies its own identity instead. Missing ids qualify nothing.
+-- No row is backfilled. The nullable columns have no default and rewrite no stored row.
+-- Writers name their columns, so an earlier build can continue to write beside this one.
+-- Key changes without replacement proof and changes of the row's key clear the proof and identity.
+-- A proof change clears identity before markWholeKeys replaces it in the same transaction.
+-- dispatch_reader may read these public ids and commit references; none holds a credential.
 alter table delivery_pull_requests
     add column attribution_keys_head text,
     add column attribution_keys_base text,
-    add column attribution_keys_version integer;
+    add column attribution_keys_version integer,
+    add column attribution_keys_repository_id bigint,
+    add column attribution_keys_pull_request_id bigint,
+    add column attribution_keys_held_repository_id bigint;
 
 create function delivery_pull_requests_whole_keys_follow() returns trigger
 language plpgsql as $$
 begin
-    if (new.attribution_commit_keys, new.attribution_commit_trailer_keys)
+    if (new.repo, new.number) is distinct from (old.repo, old.number)
+        or ((new.attribution_commit_keys, new.attribution_commit_trailer_keys)
             is distinct from (old.attribution_commit_keys, old.attribution_commit_trailer_keys)
         and (new.attribution_keys_head, new.attribution_keys_base, new.attribution_keys_version)
-            is not distinct from (old.attribution_keys_head, old.attribution_keys_base, old.attribution_keys_version) then
+            is not distinct from (old.attribution_keys_head, old.attribution_keys_base, old.attribution_keys_version)) then
         new.attribution_keys_head := null;
         new.attribution_keys_base := null;
         new.attribution_keys_version := null;
+    end if;
+    if (new.repo, new.number, new.attribution_keys_head, new.attribution_keys_base, new.attribution_keys_version)
+            is distinct from (old.repo, old.number, old.attribution_keys_head, old.attribution_keys_base, old.attribution_keys_version)
+        or new.attribution_keys_head is null or new.attribution_keys_base is null or new.attribution_keys_version is null then
+        new.attribution_keys_repository_id := null;
+        new.attribution_keys_pull_request_id := null;
+        new.attribution_keys_held_repository_id := null;
     end if;
     return new;
 end
 $$;
 
 create trigger delivery_pull_requests_whole_keys_follow
-    before update of attribution_commit_keys, attribution_commit_trailer_keys on delivery_pull_requests
+    before update of repo, number, attribution_commit_keys, attribution_commit_trailer_keys,
+        attribution_keys_head, attribution_keys_base, attribution_keys_version on delivery_pull_requests
     for each row execute function delivery_pull_requests_whole_keys_follow();
 
-grant select (attribution_keys_head, attribution_keys_base, attribution_keys_version) on public.delivery_pull_requests to dispatch_reader;
+grant select (attribution_keys_head, attribution_keys_base, attribution_keys_version,
+    attribution_keys_repository_id, attribution_keys_pull_request_id, attribution_keys_held_repository_id)
+    on public.delivery_pull_requests to dispatch_reader;

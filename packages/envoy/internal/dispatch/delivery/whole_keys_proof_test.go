@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -385,5 +386,212 @@ func TestTheBackfillFilesNoWholeKeysFromAnOpenAnswer(t *testing.T) {
 	}
 	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); keys.head != nil {
 		t.Errorf("#%d's stored keys are %v, filed from an answer that says it is open; want none", number, keys)
+	}
+}
+
+// TestAPlanReadOfAMergedPullRequestTakesItsWholeHistoryKeys: a plan's read of the pull request a
+// task names (ReadOriginalTaskPull) finds #N merged with 300 commits: GitHub's list of 250 names
+// bystander, and its whole history names own first. Where the merge's intake filed the whole
+// history's keys at the merged head and main, the read credits own from them. Where no read filed
+// them, it credits from the list, as a results read does: it reads no page of the history, and
+// the head it hands the plan's write (RecordObservedTaskPullHead) files no keys from that list.
+func TestAPlanReadOfAMergedPullRequestTakesItsWholeHistoryKeys(t *testing.T) {
+	t.Parallel()
+	for _, filed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("whole keys filed %t", filed), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22560, true)
+			want := r.issues.bystander
+			if filed {
+				r.closed(t, "merge")
+				if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !keys.filedAt(r.h.headSHA(), r.wholeTrailers(true)) {
+					t.Fatalf("premise: #%d's stored keys are %v; want the whole history's at its head and main", r.h.number, keys)
+				}
+				want = r.issues.own
+			}
+			compares := r.calls.compare.Load()
+			head, err := NewAttributor().ReadOriginalTaskPull(r.ctx, r.pool, r.client, gadgetsRepo, r.h.number, time.Now())
+			if err != nil {
+				t.Fatalf("read #%d for the plan: %v", r.h.number, err)
+			}
+			if got := r.calls.compare.Load() - compares; got != 0 {
+				t.Errorf("the plan's read asked %d pages of #%d's comparison, want none", got, r.h.number)
+			}
+			if creditedTo(head.IssueKey) != want {
+				t.Errorf("the plan's read credits #%d to %q, want %s", r.h.number, creditedTo(head.IssueKey), want)
+			}
+			if head.commitKeys != nil {
+				t.Errorf("the plan's read carries keys %+v for #%d's head row, want none", *head.commitKeys, r.h.number)
+			}
+			if filed {
+				return
+			}
+			tx, err := r.pool.Begin(r.ctx)
+			if err != nil {
+				t.Fatalf("begin the plan's write: %v", err)
+			}
+			defer func() { _ = tx.Rollback(r.ctx) }()
+			if err := RecordObservedTaskPullHead(r.ctx, tx, head); err != nil {
+				t.Fatalf("store #%d's observed head: %v", r.h.number, err)
+			}
+			if err := tx.Commit(r.ctx); err != nil {
+				t.Fatalf("commit the plan's write: %v", err)
+			}
+			if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); keys.head != nil {
+				t.Errorf("#%d's stored keys are %v, from GitHub's list of 250; want none", r.h.number, keys)
+			}
+		})
+	}
+}
+
+// TestAnUnheadedWholeHistoryKeepsTheReadRepositoryIdentity checks the identity gate before a head row exists.
+func TestAnUnheadedWholeHistoryKeepsTheReadRepositoryIdentity(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("repository recorded %t", recorded), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22561, true)
+			if !recorded {
+				if _, err := r.pool.Exec(r.ctx, `update project_repository_ids set repository_id = repository_id + 1
+					where project = 'GDGT' and repo = $1`, gadgetsRepo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			storeListedDelivery(t, r, &r.issues.bystander)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			a := NewAttributor()
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			for pass := range 2 {
+				if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				want := ""
+				if recorded {
+					want = r.issues.own
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != want {
+					t.Errorf("pass %d credits the unheaded delivery row to %q, want %q", pass+1, row.issue, want)
+				}
+			}
+			if n := count(t, r.ctx, r.pool, `select count(*) from pull_request_heads where lower(repo) = lower($1) and number = $2`,
+				gadgetsRepo, r.h.number); n != 0 {
+				t.Errorf("the delivery read created %d head rows, want none", n)
+			}
+		})
+	}
+}
+
+// TestAHeadIdentityWinsOverAnUnheadedWholeRead checks that delivery evidence never fills a head's missing ids.
+func TestAHeadIdentityWinsOverAnUnheadedWholeRead(t *testing.T) {
+	t.Parallel()
+	for _, identified := range []bool{false, true} {
+		t.Run(fmt.Sprintf("head identified %t", identified), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22562, true)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			a := NewAttributor()
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			repositoryID, pullID := int64(0), int64(0)
+			if identified {
+				repositoryID, pullID = testRepositoryID(gadgetsRepo)+1, testPullRequestID(gadgetsRepo, r.h.number)
+			}
+			if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+				Repo: strings.ToUpper(gadgetsRepo), Number: r.h.number, HeadSHA: r.h.headSHA(), BaseRef: "main", State: "merged",
+				MergeCommitSHA: firstSourceMerge(r.h.number), AttributionComplete: true, AttributionSource: string(sourceNone),
+				PullRepositoryID: repositoryID, PullRequestID: pullID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+				t.Fatal(err)
+			}
+			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != "" {
+				t.Errorf("the delivery row borrowed identity past its head and credits %q, want nobody", row.issue)
+			}
+		})
+	}
+}
+
+// TestAnUnprovedWriteClearsTheWholeReadIdentity checks older writers and row-key changes.
+func TestAnUnprovedWriteClearsTheWholeReadIdentity(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, set string
+		moves     bool
+	}{
+		{"commit keys", "attribution_commit_keys = array['unproved']", false},
+		{"trailer keys", "attribution_commit_trailer_keys = array['unproved']", false},
+		{"head", "attribution_keys_head = repeat('d', 40)", false},
+		{"base", "attribution_keys_base = 'another-base'", false},
+		{"version", "attribution_keys_version = 1", false},
+		{"repository", "repo = 'acme/another-repository'", true},
+		{"number", "number = number + 100000", true},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22563, true)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			a := NewAttributor()
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+				t.Fatal(err)
+			}
+			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != r.issues.own {
+				t.Fatalf("premise: the whole read credits %q, want %s", row.issue, r.issues.own)
+			}
+			var cleared bool
+			if err := r.pool.QueryRow(r.ctx, `update delivery_pull_requests set `+change.set+`
+				where repo = $1 and number = $2 returning attribution_keys_repository_id is null
+					and attribution_keys_pull_request_id is null and attribution_keys_held_repository_id is null`,
+				gadgetsRepo, r.h.number).Scan(&cleared); err != nil {
+				t.Fatal(err)
+			}
+			if !cleared {
+				t.Fatal("the unproved write kept the whole read's identity")
+			}
+			if !change.moves {
+				if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != "" {
+					t.Errorf("after invalidation the row credits %q, want nobody", row.issue)
+				}
+			}
+		})
+	}
+}
+
+// TestAWholeReadMarkNamesOnlyItsPayloadPull checks exact row identity before storing GitHub ids.
+func TestAWholeReadMarkNamesOnlyItsPayloadPull(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22564, true)
+	for _, row := range []struct {
+		repo   string
+		number int
+		want   bool
+	}{
+		{gadgetsRepo, r.h.number, true},
+		{strings.ToUpper(gadgetsRepo), r.h.number, true},
+		{"acme/another-repository", r.h.number, false},
+		{gadgetsRepo, r.h.number + 1, false},
+	} {
+		mark := wholeKeysMarkOf(row.repo, row.number, r.payload(t))
+		if (mark != nil) != row.want {
+			t.Errorf("whole mark for %s#%d present %t, want %t", row.repo, row.number, mark != nil, row.want)
+		}
 	}
 }

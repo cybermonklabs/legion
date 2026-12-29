@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
@@ -528,15 +529,31 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 	if keysOnly {
 		sessions = nil
 	}
+	if err := r.storeAttributionRead(ctx, rows, facts, inputs, sessions); err != nil {
+		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+	}
+	return nil
+}
+
+func (r *Reconcile) storeAttributionRead(ctx context.Context, rows []DeliveryPullRequest, facts attributionFacts, inputs AttributionInputs, sessions []string) error {
+	pr := rows[0]
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin storing attribution inputs: %w", err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
 	for _, row := range rows {
-		if err := StoreAttributionInputs(ctx, r.pool, row.Repo, row.Number, row.UpdatedAt, inputs, sessions); err != nil {
-			slog.Warn("dispatch delivery: store attribution inputs", "repo", row.Repo, "number", row.Number, "error", err)
+		if err := storeAttributionInputs(ctx, tx, row.Repo, row.Number, row.UpdatedAt, inputs, sessions, ""); err != nil {
+			return fmt.Errorf("store attribution inputs of %s#%d: %w", row.Repo, row.Number, err)
 		}
 	}
 	if mark := facts.wholeKeys; mark != nil {
-		if err := markWholeKeys(ctx, r.pool, pr.Repo, pr.Number, *mark, inputs.CommitKeys, inputs.CommitTrailerKeys); err != nil {
-			slog.Warn("dispatch delivery: mark the whole history's commit keys", "repo", pr.Repo, "number", pr.Number, "error", err)
+		if err := markWholeKeys(ctx, tx, pr.Repo, pr.Number, *mark, inputs.CommitKeys, inputs.CommitTrailerKeys); err != nil {
+			return err
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit attribution inputs of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	return nil
 }

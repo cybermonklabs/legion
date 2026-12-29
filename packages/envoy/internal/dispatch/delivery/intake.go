@@ -786,7 +786,7 @@ func (a *Attributor) storeCompletion(ctx context.Context, pool *store.Pool, repo
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	}, mergeEventAt, wholeKeysMarkOf(fetched.payload))
+	}, mergeEventAt, wholeKeysMarkOf(repoFull, number, fetched.payload))
 }
 
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {

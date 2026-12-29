@@ -293,7 +293,7 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 			return attributionFacts{}, "", 1 + read, false, fmt.Errorf("store the attribution inputs of %s#%d: %w", repoFull, number, errWholeReadNotApplied)
 		}
 	}
-	facts.CommitMessages, facts.wholeKeys = messages, wholeKeysMarkOf(payload)
+	facts.CommitMessages, facts.wholeKeys = messages, wholeKeysMarkOf(repoFull, number, payload)
 	return facts, headRepo, 1 + read, false, nil
 }
 

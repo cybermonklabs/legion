@@ -337,22 +337,37 @@ func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, br
 
 type wholeKeysMark struct {
 	head, base string
+	ids        pullIdentity
 }
 
-func wholeKeysMarkOf(payload pullRequestPayload) *wholeKeysMark {
-	if !payload.Merged && payload.MergedAt == nil {
+func wholeKeysMarkOf(repoFull string, number int, payload pullRequestPayload) *wholeKeysMark {
+	if !payload.Merged && payload.MergedAt == nil || payload.Number != number ||
+		!strings.EqualFold(payload.Base.Repo.FullName, repoFull) {
 		return nil
 	}
-	return &wholeKeysMark{head: payload.Head.SHA, base: payload.Base.Ref}
+	return &wholeKeysMark{
+		head: payload.Head.SHA, base: payload.Base.Ref,
+		ids: heldIdentity(repoFull, repoFull, payload),
+	}
 }
 
 const markWholeKeysQuery = `
 	update delivery_pull_requests set attribution_keys_head = $3, attribution_keys_base = $4, attribution_keys_version = $5
 	where lower(repo) = lower($1) and number = $2 and attribution_commit_keys = $6 and attribution_commit_trailer_keys = $7`
 
-func markWholeKeys(ctx context.Context, q dbWriter, repoFull string, number int, mark wholeKeysMark, keys, trailerKeys []string) error {
-	if _, err := q.Exec(ctx, markWholeKeysQuery, repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion, nonNil(keys), nonNil(trailerKeys)); err != nil {
+func markWholeKeys(ctx context.Context, tx pgx.Tx, repoFull string, number int, mark wholeKeysMark, keys, trailerKeys []string) error {
+	if _, err := tx.Exec(ctx, markWholeKeysQuery, repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion,
+		nonNil(keys), nonNil(trailerKeys)); err != nil {
 		return fmt.Errorf("mark the commit keys of %s#%d's delivery rows as its whole history's at %s: %w", repoFull, number, mark.head, err)
+	}
+	if _, err := tx.Exec(ctx, `update delivery_pull_requests
+		set attribution_keys_repository_id = nullif($8::bigint, 0), attribution_keys_pull_request_id = nullif($9::bigint, 0),
+			attribution_keys_held_repository_id = nullif($10::bigint, 0)
+		where lower(repo) = lower($1) and number = $2 and attribution_keys_head = $3 and attribution_keys_base = $4
+			and attribution_keys_version = $5 and attribution_commit_keys = $6 and attribution_commit_trailer_keys = $7`,
+		repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion, nonNil(keys), nonNil(trailerKeys),
+		mark.ids.repositoryID, mark.ids.pullID, mark.ids.heldID()); err != nil {
+		return fmt.Errorf("mark the whole history's identity of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
 }

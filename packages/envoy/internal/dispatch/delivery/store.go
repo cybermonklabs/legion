@@ -340,8 +340,8 @@ func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, 
 	return err
 }
 
-func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
-	_, err := pool.Exec(ctx, `
+func storeAttributionInputs(ctx context.Context, db dbWriter, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
+	_, err := db.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
 			attribution_commit_keys = $6, sessions = coalesce($7, sessions), attribution_checked_at = null,
