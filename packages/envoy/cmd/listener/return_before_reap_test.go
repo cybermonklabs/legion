@@ -4,7 +4,6 @@ package main
 
 import (
 	"slices"
-	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"

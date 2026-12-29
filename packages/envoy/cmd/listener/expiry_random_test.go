@@ -977,7 +977,7 @@ func TestARandomScheduleTellsEachLossOnceAndNothingElse(t *testing.T) {
 			listener, host := s.listeners[0], s.hosts[1]
 			listener.rig.sessionID = host.id
 			listener.rig.comeBack(t, expiryReturn{epoch: "epoch-2", topics: host.topics, confirms: true})
-			s.logf("register %s through %s with epoch-2 before its consumer is removed", host.id, listener.name)
+			s.logf("register %s at listener %d with epoch-2 before its consumer is removed", host.id, slices.Index(s.listeners, listener))
 			s.wind(listener)
 			post := listener.rig.store(t, expiryRandomTopic)
 			s.logf("store %s at %d before %s returns", expiryRandomTopic, post, host.id)
