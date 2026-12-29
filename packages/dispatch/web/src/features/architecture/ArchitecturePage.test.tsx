@@ -1380,6 +1380,29 @@ test("the retired toggle turns the list of issues pointing at retired components
   }
 });
 
+test("the scope toggles are the package's text buttons in the link colour, and the pressed one says so", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture());
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    const names = ["1 component with no tracked work", "1 unassigned", "2 not architectural"];
+    const pressed = () =>
+      names.map((name) => screen.getByRole("button", { name }).getAttribute("aria-pressed"));
+    for (const name of names) {
+      const toggle = screen.getByRole("button", { name });
+      expect(toggle).toHaveAttribute("data-design-focus", "");
+      expect(toggle.parentElement).toHaveClass("text-link", "hover:text-link-hover");
+    }
+    expect(pressed()).toEqual(["false", "false", "false"]);
+    await user.click(screen.getByRole("button", { name: "1 unassigned" }));
+    expect(pressed()).toEqual(["false", "true", "false"]);
+    await user.click(screen.getByRole("button", { name: "2 not architectural" }));
+    expect(pressed()).toEqual(["false", "false", "true"]);
+  } finally {
+    pane.restore();
+  }
+});
+
 test("the no-tracked-work link filters the tree to those components, wherever they sit", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());

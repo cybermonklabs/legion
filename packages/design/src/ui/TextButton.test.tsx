@@ -86,6 +86,21 @@ test("a text button of the inherited tone takes the type and colour of the line 
   ).toEqual([]);
 });
 
+test("a text button pressed with aria-pressed says so and takes the pressed look in every tone", () => {
+  const { rerender } = render(<TextButton aria-pressed={false}>{NAME}</TextButton>);
+  const button = () => screen.getByRole("button", { name: NAME });
+  expect(button().getAttribute("aria-pressed")).toBe("false");
+  for (const tone of ["default", "muted", "inherit"] as const) {
+    rerender(
+      <TextButton aria-pressed tone={tone}>
+        {NAME}
+      </TextButton>
+    );
+    expect(button().getAttribute("aria-pressed")).toBe("true");
+    expect(button().classList.contains("aria-pressed:font-semibold")).toBe(true);
+  }
+});
+
 test("a text button carries the palette of the scope around it", () => {
   const mark = () => screen.getByRole("button", { name: NAME }).getAttribute("data-palette");
   const { rerender } = render(<TextButton>{NAME}</TextButton>);

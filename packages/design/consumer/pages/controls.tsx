@@ -46,6 +46,8 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  const [unassigned, setUnassigned] = useState(false);
   const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
@@ -91,6 +93,24 @@ export function Page() {
             </TextButton>
             <Button onClick={press}>Change</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton aria-pressed={onlyOpen} onClick={() => setOnlyOpen((on) => !on)}>
+              Only open issues
+            </TextButton>
+          </div>
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-text-muted">
+            <span>3/8 issues done</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex text-primary dark:text-accent">
+              <TextButton
+                aria-pressed={unassigned}
+                onClick={() => setUnassigned((on) => !on)}
+                tone="inherit"
+              >
+                1 unassigned
+              </TextButton>
+            </span>
+          </p>
         </div>
       </Section>
       <Section heading="Icons">
