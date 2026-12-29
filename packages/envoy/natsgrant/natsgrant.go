@@ -128,9 +128,9 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
+	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
 	return built(grant)
 }
