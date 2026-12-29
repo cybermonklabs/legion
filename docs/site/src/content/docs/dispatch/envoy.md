@@ -1029,7 +1029,7 @@ given a new consumer starting where the old one stopped: at the lower of the res
 plugin kept and that record, or at the record alone when the plugin has none, as after a `/clear`
 or a fresh install, and never past the stream's end. So it is handed what was published while it
 was away. Its plugin drops a message it already wrote, so each message is written once. A Codex
-session finds it in its record file, which the plugin never removes. An Oh My Pi or Claude Code
+or Claude Code session finds it in its record file, which the plugin never removes. An Oh My Pi
 session finds it in its delivery ledger, within the ledger's limits: 72 hours and 20,000 frames
 (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
 `packages/envoy-client/src/delivery-ledger.ts`).
@@ -1084,8 +1084,9 @@ notification topic.
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
 - **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a state
-  file per session (Claude Code), so a restart or resume does not show a message again (up to
-  20,000 messages shown in 72 hours). An Oh My Pi session counts a message shown only once its
+  file per session (Claude Code), so a restart or resume does not show a message again. The
+  plugin never removes Claude Code's file; an Oh My Pi session remembers up to 20,000 messages shown
+  in 72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
   takes it, and one still waiting when the session stopped is shown after the restart. A crash
   between showing a message and recording it can show that message twice; it is never lost. A

@@ -10,8 +10,9 @@ This package has no `AGENTS.md`.
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
-  The Codex plugin keeps durable host records (`src/host/`).
-  The Oh My Pi and Claude Code plugins do not yet: each still answers a repeat from the delivery ledger.
+  The Claude Code and Codex plugins keep durable host records (`src/host/`).
+  A Claude Code session keeps none where its Envoy id is not the id of its transcript, or where it runs beside a Legion bridge that is older than the plugin; there it answers a repeat from the delivery ledger.
+  The Oh My Pi plugin keeps none yet: it still answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
@@ -60,7 +61,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
-  Codex saves the answer to a side question and the outcome of a command before it sends it, as an `owed` record with one idempotency key.
+  Claude Code and Codex save the answer to a side question and the outcome of a command before they send it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.
   Only a copy with the same words gets that answer, in whichever mode it comes, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.

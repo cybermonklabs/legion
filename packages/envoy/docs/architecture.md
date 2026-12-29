@@ -1652,7 +1652,7 @@ Two listeners bound to the durable's same delivery subject cannot be distinguish
 Both subscriptions can also handle the same durable message.
 If a message of a session awaits acknowledgement while the other relay's pull request waits, a relay start recreates that session's consumer at its acknowledgement floor and ends the other relay's pull.
 The relays can take that consumer from each other, redelivering waiting messages and changing their arrival order.
-The session drops repeats by message identity: Codex by its host records, Oh My Pi and Claude Code by their bounded delivery ledger.
+The session drops repeats by message identity: Claude Code and Codex by their host records, Oh My Pi by its bounded delivery ledger.
 
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.

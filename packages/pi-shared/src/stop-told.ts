@@ -165,20 +165,20 @@ interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
   readonly stoppedAt: () => number | undefined;
 }
 
-function isBeforeStop({ rendered, stoppedAt }: StopAwareAcceptOptions): boolean {
-  const stopped = stoppedAt();
-  if (stopped === undefined) return false;
-  const madeAt = rendered.envelope?.issued_at;
-  return madeAt === undefined || madeAt <= stopped + FOLLOW_CLOCK_ALLOWANCE_MS;
+export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
+  if (stoppedAt === undefined) return false;
+  return madeAt === undefined || madeAt <= stoppedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
 }
 
 function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
-  if (refusal.reason === "handled") return isBeforeStop(options);
+  if (refusal.reason === "handled")
+    return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
   if (refusal.reason !== "failed") return false;
   const { error } = refusal;
   return refusedForGood(error)
     ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : options.frame?.late !== false || isBeforeStop(options);
+    : options.frame?.late !== false ||
+        isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
 }
 
 export async function acceptUnlessStopped(

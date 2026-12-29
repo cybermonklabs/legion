@@ -306,7 +306,6 @@ The transcript, the phase reminder's record and the plugin's record of the messa
 So the pod's launcher keeps all three in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`), in its manager of that role in the `roles` container:
 the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code and the plugin write them.
 This part of the launcher is the keeper.
-No plugin writes the record of handled messages yet, and none asks for a save, so the row of that record holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
 
@@ -322,7 +321,9 @@ Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved,
 Before the keeper reads any of the three rows, it writes the claim that the start command names, the launch generation and an id of its own into a row of the same table, `.legion-keeper/<claim>/<id>` (`AcquireKeeper`, `internal/ompsessions/keeper.go`).
 In the same transaction it adds an empty line to each row, or makes a missing one with an empty line, or `{}` for the phase reminder's record.
 It also adds the whole lines of the transcript and of the handled-message record that the local file holds and the row lacks, up to the first one that the table cannot take: one that is not valid UTF-8 or holds a zero byte.
-That line, each line behind it and a last line without its newline stay only in the file.
+That line and each line behind it stay only in the file.
+A transcript's last line without its newline is left out of both, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
+A record's last line without its newline stays in the file.
 A save of the running generation that meets such a line is refused, logged and tried again, so nothing behind the line is saved.
 A keeper's transaction that hears nothing from its launcher for 10 seconds ends, so the rows that a vanished node had locked are free for the next start.
 The launcher reads its local files before the transaction of a start, and a transaction sends its bytes in parts of at most 1 MiB, so neither a slow disk nor a slow network uses up those 10 seconds.
@@ -363,9 +364,9 @@ A saved record is never replaced by a local file that does not begin with it, so
 Where the table holds no record either, the launcher leaves a file with an empty line, and the plugin makes the record again from the transcript and its older state files.
 
 A resume takes the ownership first, then looks up when the transcript's row was last written, which decides the recreated-workspace notice below.
-Then the launcher writes each row to its path, and behind it what the local file holds more: a last line without its newline, or lines that the table cannot store.
+Then the launcher writes each row to its path, and behind it the lines of the local file that the table cannot store.
 So after a start the file begins with the exact bytes of its row, its empty lines included, except where the two really differ and the local file is taken.
-A row whose file holds exactly its bytes keeps its `mtime_ms`, although an earlier start that put the file back made the file newer: the notice below goes by when the conversation was last written.
+A row whose file begins with exactly its bytes and holds no further line that the table can take keeps its `mtime_ms`, although an earlier start that put the file back made the file newer: the notice below goes by when the conversation was last written.
 The launcher compares the two without their empty lines, wherever those stand, since a start adds one and a save over a longer row can add more.
 A file that holds only the beginning of its row, also one that ends inside a line, gets the rest back from the row.
 Where a transcript and its row really differ, each with a line that the other lacks in that place, the launcher takes the one that was written later, by the file's own time and the `mtime_ms` of the row.

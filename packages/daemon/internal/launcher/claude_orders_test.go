@@ -518,7 +518,11 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 			r.must(os.Chtimes(r.paths[i], at, at))
 		}
 	}
-	held := keeperOrderLines(r.contents()[r.main()])
+	content := r.contents()[r.main()]
+	if !r.row.records && content != "" && !strings.HasSuffix(content, "\n") {
+		return "the start leaves half a line at the end of the file"
+	}
+	held := keeperOrderLines(content)
 	s.passed = nil
 	for _, version := range s.disk {
 		for _, line := range keeperOrderLines(version.content) {
@@ -731,7 +735,7 @@ var wideKeeperOrderRows = []keeperOrderRow{
 	{name: "a conversation that is shortened and rewritten", lines: 4, rewrites: 2, starts: 2, cuts: true, shortens: true},
 	{name: "an older launcher beside the new one, and a rewrite", lines: 4, rewrites: 1, starts: 2, older: true},
 	{name: "a longer record of handled messages", lines: 3, starts: 3, halves: true, records: true},
-	{name: "a rewritten conversation and the record of its messages", lines: 4, rewrites: 1, starts: 2, pair: true},
+	{name: "a rewritten conversation and the record of its messages", lines: 3, rewrites: 1, starts: 2, pair: true},
 }
 
 func TestNoOrderOfEventsLosesASavedLine(t *testing.T) {
