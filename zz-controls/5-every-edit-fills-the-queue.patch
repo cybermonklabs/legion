@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+index 9be369f..727bbf9 100644
+--- a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
++++ b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+@@ -67,6 +67,9 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
+ // AcquireConditionalEdit, so a full queue refuses no edit that names no precondition, and such edits
+ // fill the queue for no other.
+ func (s *Service) AcquireEditTurn(ctx context.Context, artifactID string) (func(), error) {
++	if ctx != nil {
++		return s.AcquireConditionalEdit(ctx, artifactID)
++	}
+ 	gate := s.joinConditionalGate(artifactID)
+ 	select {
+ 	case <-gate.turn:

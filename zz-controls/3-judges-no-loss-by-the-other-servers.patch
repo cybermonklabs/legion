@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/docs/lostedit.go b/packages/envoy/internal/dispatch/docs/lostedit.go
+index da24aaa..9c625d4 100644
+--- a/packages/envoy/internal/dispatch/docs/lostedit.go
++++ b/packages/envoy/internal/dispatch/docs/lostedit.go
+@@ -93,7 +93,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
+ 			return err
+ 		}
+ 	}
+-	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
++	answers, err := []roomAnswer(nil), error(nil)
+ 	if err != nil {
+ 		return err
+ 	}

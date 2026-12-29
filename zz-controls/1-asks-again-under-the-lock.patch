@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+index 449fd2d..beaafb3 100644
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -82,7 +82,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID
+ 	if write := ledger.liveWriteFor(artifactID); write != nil {
+ 		return write, nil
+ 	}
+-	if !askedBeforeLock(ctx, artifactID) {
++	if askedBeforeLock(ctx, artifactID) || true {
+ 		if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
+ 			return nil, err
+ 		}

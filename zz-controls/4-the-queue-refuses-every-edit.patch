@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/artifacts.go b/packages/envoy/internal/dispatch/api/artifacts.go
+index d9f32e8..655d71e 100644
+--- a/packages/envoy/internal/dispatch/api/artifacts.go
++++ b/packages/envoy/internal/dispatch/api/artifacts.go
+@@ -1834,7 +1834,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
+ 		return
+ 	}
+ 	s.pauseContentWrite(r.Context(), artifact.ID)
+-	acquire := s.deps.Docs.AcquireEditTurn
++	acquire := s.deps.Docs.AcquireConditionalEdit
+ 	if input.Precondition != nil {
+ 		acquire = s.deps.Docs.AcquireConditionalEdit
+ 	}

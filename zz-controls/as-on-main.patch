@@ -1,0 +1,201 @@
+diff --git a/packages/envoy/internal/dispatch/api/artifacts.go b/packages/envoy/internal/dispatch/api/artifacts.go
+index d9f32e863e..88bee31166 100644
+--- a/packages/envoy/internal/dispatch/api/artifacts.go
++++ b/packages/envoy/internal/dispatch/api/artifacts.go
+@@ -1834,21 +1834,15 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
+ 		return
+ 	}
+ 	s.pauseContentWrite(r.Context(), artifact.ID)
+-	acquire := s.deps.Docs.AcquireEditTurn
++	release := func() {}
+ 	if input.Precondition != nil {
+-		acquire = s.deps.Docs.AcquireConditionalEdit
+-	}
+-	acquired, err := acquire(r.Context(), artifact.ID)
+-	if err != nil {
+-		s.writeHandlerError(w, r, err)
+-		return
+-	}
+-	release := sync.OnceFunc(acquired)
+-	defer release()
+-	asked, err := s.deps.Docs.LoadBeforeLock(r.Context(), artifact.ID)
+-	if err != nil {
+-		s.writeHandlerError(w, r, err)
+-		return
++		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
++		if err != nil {
++			s.writeHandlerError(w, r, err)
++			return
++		}
++		release = sync.OnceFunc(acquired)
++		defer release()
+ 	}
+ 	tx, err := s.begin(r.Context())
+ 	if err != nil {
+@@ -1870,7 +1864,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	documentCtx, ledger := s.deps.Docs.Join(asked, tx)
++	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+ 	defer ledger.Discard()
+ 	mutation := goingMutation(r.Context())
+ 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
+diff --git a/packages/envoy/internal/dispatch/docs/api.go b/packages/envoy/internal/dispatch/docs/api.go
+index 7fc372b35b..abeb302433 100644
+--- a/packages/envoy/internal/dispatch/docs/api.go
++++ b/packages/envoy/internal/dispatch/docs/api.go
+@@ -37,8 +37,6 @@ type API interface {
+ 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
+ 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
+ 	AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error)
+-	AcquireEditTurn(ctx context.Context, artifactID string) (func(), error)
+-	LoadBeforeLock(ctx context.Context, artifactID string) (context.Context, error)
+ 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
+ 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
+ 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
+diff --git a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+index 9be369f98b..6a44f9bc36 100644
+--- a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
++++ b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+@@ -63,23 +63,6 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
+ 	}
+ }
+ 
+-// AcquireEditTurn waits for the document's turn without counting toward the bound of
+-// AcquireConditionalEdit, so a full queue refuses no edit that names no precondition, and such edits
+-// fill the queue for no other.
+-func (s *Service) AcquireEditTurn(ctx context.Context, artifactID string) (func(), error) {
+-	gate := s.joinConditionalGate(artifactID)
+-	select {
+-	case <-gate.turn:
+-		return func() {
+-			gate.turn <- struct{}{}
+-			s.leaveConditionalGate(artifactID, gate)
+-		}, nil
+-	case <-ctx.Done():
+-		s.leaveConditionalGate(artifactID, gate)
+-		return nil, ctx.Err()
+-	}
+-}
+-
+ func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
+ 	for {
+ 		created := &conditionalEditGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
+diff --git a/packages/envoy/internal/dispatch/docs/conditional_edit_queue_test.go b/packages/envoy/internal/dispatch/docs/conditional_edit_queue_test.go
+index 596b1feb1c..c8b2ab4f9e 100644
+--- a/packages/envoy/internal/dispatch/docs/conditional_edit_queue_test.go
++++ b/packages/envoy/internal/dispatch/docs/conditional_edit_queue_test.go
+@@ -258,49 +258,3 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
+ 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)
+ 	}
+ }
+-
+-func TestEditsWithoutAPreconditionFillNoQueue(t *testing.T) {
+-	t.Parallel()
+-	service, artifactID := newTestService(t)
+-	first, err := service.AcquireEditTurn(context.Background(), artifactID)
+-	if err != nil {
+-		t.Fatalf("take the turn of the first edit: %v", err)
+-	}
+-	type acquired struct {
+-		release func()
+-		err     error
+-	}
+-	turns := make(chan acquired, maxQueuedConditionalEdits+1)
+-	wait := func(acquire func(context.Context, string) (func(), error)) {
+-		release, err := acquire(testwait.Context(t), artifactID)
+-		turns <- acquired{release: release, err: err}
+-	}
+-	for range maxQueuedConditionalEdits {
+-		go wait(service.AcquireEditTurn)
+-	}
+-	testwait.UntilBeforeAnswer(t, "32 edits without a precondition to wait for the first one's turn (the users of the document's gate)", "one of them", turns,
+-		func() (int, bool) {
+-			held, ok := service.conditionalGates.Load(artifactID)
+-			if !ok {
+-				return 0, false
+-			}
+-			gate := held.(*conditionalEditGate)
+-			gate.mu.Lock()
+-			defer gate.mu.Unlock()
+-			return gate.users, gate.users == maxQueuedConditionalEdits+1
+-		})
+-	go wait(service.AcquireConditionalEdit)
+-	testwait.UntilBeforeAnswer(t, "a conditional edit to be the only one that the queue counts beside them", "the conditional edit", turns,
+-		func() (int, bool) {
+-			queued, _ := queuedAcrossProcesses(t, service.store, artifactID)
+-			return queued, queued == 1
+-		})
+-	first()
+-	for range maxQueuedConditionalEdits + 1 {
+-		turn := testwait.Receive(t, "the next edit's turn", turns)
+-		if turn.err != nil {
+-			t.Fatalf("an edit that waited for its turn: %v", turn.err)
+-		}
+-		turn.release()
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+index 449fd2d489..8830bb2749 100644
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -82,10 +82,8 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID
+ 	if write := ledger.liveWriteFor(artifactID); write != nil {
+ 		return write, nil
+ 	}
+-	if !askedBeforeLock(ctx, artifactID) {
+-		if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
+-			return nil, err
+-		}
++	if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
++		return nil, err
+ 	}
+ 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
+ 	if err != nil {
+diff --git a/packages/envoy/internal/dispatch/docs/stored_head.go b/packages/envoy/internal/dispatch/docs/stored_head.go
+index d033a2707a..858970e64c 100644
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -22,28 +22,6 @@ func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactI
+ 	return err
+ }
+ 
+-type askedBeforeLockKey struct{}
+-
+-// LoadBeforeLock asks the other processes to store their rooms' updates of the document, before the
+-// caller's transaction takes a lock that would then be held for as long as one of them stays silent.
+-// A write joined under the context it returns does not ask again. What another process takes after
+-// its answer is judged by refuseLostWrite.
+-func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
+-	rooms, err := s.store.Pool.Rooms()
+-	if err != nil {
+-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+-	}
+-	if _, _, err := s.roomQueries.ask(ctx, rooms, artifactID, roomQueryFlush); err != nil {
+-		return nil, err
+-	}
+-	return context.WithValue(ctx, askedBeforeLockKey{}, artifactID), nil
+-}
+-
+-func askedBeforeLock(ctx context.Context, artifactID string) bool {
+-	asked, _ := ctx.Value(askedBeforeLockKey{}).(string)
+-	return asked == artifactID
+-}
+-
+ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
+ 	var q store.Queryer
+ 	if tx, joined := txFromContext(ctx); joined {
+diff --git a/packages/envoy/internal/dispatch/graphstore/write-path-map.md b/packages/envoy/internal/dispatch/graphstore/write-path-map.md
+index 0611056a21..c15e98774c 100644
+--- a/packages/envoy/internal/dispatch/graphstore/write-path-map.md
++++ b/packages/envoy/internal/dispatch/graphstore/write-path-map.md
+@@ -201,7 +201,7 @@ These clauses hold wherever a row names the check, beside the rows' own **At `8a
+ 
+ **Document write lock order** (`docs/livewrite.go:29-46,284-310`, `joinLiveWrite`):
+ 
+-1. Flush other processes' room updates through `flushOtherRooms`, before this document's locks (`docs/livewrite.go:288-292`, `docs/stored_head.go:40-42`). A per-document admission gate, when used, precedes this flush rather than running under the owner/document lock (`docs/livewrite.go:288-289`). An edit through `applyEdits` asks before its transaction begins instead (`LoadBeforeLock`, `docs/stored_head.go`), after its turn (`AcquireEditTurn` or `AcquireConditionalEdit`, `docs/conditional_edit_queue.go`) and before the owner lock.
++1. Flush other processes' room updates through `flushOtherRooms`, before this document's locks (`docs/livewrite.go:288-292`, `docs/stored_head.go:40-42`). A per-document admission gate, when used, precedes this flush rather than running under the owner/document lock (`docs/livewrite.go:288-289`).
+ 2. Take the owner lock and read whether its issue is open; refuse a retired document (`docs/livewrite.go:293-300`, `docs/service.go:745-768`).
+ 3. Check room recovery with `awaitRoomRecovery`; a failed room is refused rather than waited on under a database lock (`docs/livewrite.go:301-303,49-51`).
+ 4. Take the in-process writer slot with `openLiveWrite` (`docs/livewrite.go:304-310,333`).

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/docs/stored_head.go b/packages/envoy/internal/dispatch/docs/stored_head.go
+index d033a27..66656bd 100644
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -33,8 +33,8 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) (contex
+ 	if err != nil {
+ 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+ 	}
+-	if _, _, err := s.roomQueries.ask(ctx, rooms, artifactID, roomQueryFlush); err != nil {
+-		return nil, err
++	if ctx.Err() != nil || rooms == nil {
++		return nil, ctx.Err()
+ 	}
+ 	return context.WithValue(ctx, askedBeforeLockKey{}, artifactID), nil
+ }

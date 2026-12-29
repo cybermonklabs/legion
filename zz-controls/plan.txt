@@ -1,0 +1,9 @@
+head-api	-	pass	./internal/dispatch/api	^(TestTheRigFindsTheSpanOfAnEdit|TestAnEditAsksTheOtherServersBeforeItsLock|TestAnEditStoresTheTextTheOtherServerHeld|TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue)$
+head-docs	-	pass	./internal/dispatch/docs	^(TestEditsWithoutAPreconditionFillNoQueue|TestAMemberThatNeverAnswersCostsTheWaitAndAWarn|TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock|TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom|TestTheConditionalEditQueueIsCappedAcrossProcesses|TestANonMembersConditionalEditsCountForNothingAndAreDeleted|TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection)$
+head-api-edits	-	pass	./internal/dispatch/api	^TestDocumentEdit
+main-1	as-on-main.patch	fail	./internal/dispatch/api	^TestAnEditAsksTheOtherServersBeforeItsLock$
+control-1	1-asks-again-under-the-lock.patch	fail	./internal/dispatch/api	^TestAnEditAsksTheOtherServersBeforeItsLock$
+control-2	2-asks-nobody-before-the-lock.patch	fail	./internal/dispatch/api	^TestAnEditStoresTheTextTheOtherServerHeld$
+control-3	3-judges-no-loss-by-the-other-servers.patch	fail	./internal/dispatch/api	^TestAnEditStoresTheTextTheOtherServerHeld$
+control-4	4-the-queue-refuses-every-edit.patch	fail	./internal/dispatch/api	^TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue$
+control-5	5-every-edit-fills-the-queue.patch	fail	./internal/dispatch/docs	^TestEditsWithoutAPreconditionFillNoQueue$
