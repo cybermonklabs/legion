@@ -223,6 +223,16 @@ export function takeFormRefusalFocus(
   );
 }
 
+export function takeRefusedPressLanding(key: string): boolean {
+  const refusal = refusals.get(key);
+  if (refusal === undefined || !refusal.focusOwed) return false;
+  const { press } = refusal;
+  if (watched?.press.at !== press.at || watched.moved || drawn.has(press.surface)) return false;
+  refusal.focusOwed = false;
+  endPressWatch();
+  return true;
+}
+
 export function takeFormRefusalReason(key: string): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.reasonOwed) return false;

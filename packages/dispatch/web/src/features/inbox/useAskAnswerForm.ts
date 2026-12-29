@@ -54,6 +54,7 @@ import {
   settlePress,
   takeFormRefusalFocus,
   takeFormRefusalReason,
+  takeRefusedPressLanding,
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
@@ -168,6 +169,7 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
+  readonly ownRefusedPressLanding: () => boolean;
   readonly pickHeld: boolean;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
@@ -310,6 +312,10 @@ export function useAskAnswerForm({
         restoreDisabled,
       }),
     [formRefusalKey, refusalSurface]
+  );
+  const ownRefusedPressLanding = useCallback(
+    () => takeRefusedPressLanding(formRefusalKey),
+    [formRefusalKey]
   );
   const initialChangeConsumed = useRef(false);
   const submitGuard = useSubmitGuard();
@@ -943,6 +949,7 @@ export function useAskAnswerForm({
     mutation: answerMutation,
     onFormAttached,
     otherSelected,
+    ownRefusedPressLanding,
     pickHeld,
     questionBackOut,
     questionLabel: question.line,

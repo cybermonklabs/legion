@@ -17,6 +17,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import type {
@@ -327,11 +328,13 @@ function PhoneSlots({
 function renderPane({
   ask,
   createEditor,
+  inMain = false,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
   createEditor?: (inner: CreateEditor) => CreateEditor;
+  inMain?: boolean;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
@@ -366,13 +369,14 @@ function renderPane({
       }
     : undefined;
   const tree = (row: InboxRow) => {
-    const pane = (
+    const column = (
       <ReadingPane
         onAnswered={(id) => answered.push(id)}
         row={{ ask: row, kind: "ask" }}
         viewer="alice"
       />
     );
+    const pane = inMain ? <main>{column}</main> : column;
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -1599,6 +1603,47 @@ test("a form refusal is shown once when the lead document has an older copy of t
     answerAsk.mockRestore();
   }
 });
+
+for (const press of ["click", "Enter"] as const) {
+  test(`a form refusal of Approve pressed by ${press} in the foot gives the focus to Send request for changes, under the reason Dispatch wrote`, async () => {
+    const user = userEvent.setup();
+    const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
+    const stopFixup = emulateChromiumFocusFixup();
+    const { view } = renderPane({
+      ask: approvalAsk(undefined, {
+        options: [{ label: "Approve" }, { label: "Request changes" }],
+      }),
+      inMain: true,
+      seed: (client) => seedPhoneSpec(client, "awaiting"),
+    });
+    try {
+      const approve = await within(await screen.findByTestId("inbox-pane")).findByRole("button", {
+        name: "Approve",
+      });
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      if (press === "click") {
+        await user.click(approve);
+      } else {
+        act(() => approve.focus());
+        await user.keyboard("{Enter}");
+      }
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      const pane = within(screen.getByTestId("inbox-pane"));
+      expect((await pane.findByRole("alert")).textContent).toContain(
+        "2 texts break the form of The Spec."
+      );
+      expect(await pane.findByLabelText("Reason (required)")).toHaveValue(
+        specFormRefusalBody.changes_reason
+      );
+      await afterFrameAndTasks();
+      expect(pane.getByRole("button", { name: "Send request for changes" })).toHaveFocus();
+    } finally {
+      view.unmount();
+      stopFixup();
+      answerAsk.mockRestore();
+    }
+  });
+}
 
 test("a stopped approval says it may have been recorded", async () => {
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());

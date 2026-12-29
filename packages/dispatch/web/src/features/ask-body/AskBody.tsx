@@ -315,6 +315,7 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
+    ownRefusedPressLanding,
     questionBackOut,
     questionLabel,
     reasonFieldShownBefore,
@@ -391,6 +392,7 @@ export function AskBody({
     closedByReader,
     formRefusal,
     onFormAttached,
+    ownRefusedPressLanding,
     pending: answerOut,
     takeFormRefusalFocus,
   });
