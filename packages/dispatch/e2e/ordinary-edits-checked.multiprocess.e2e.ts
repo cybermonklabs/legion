@@ -29,6 +29,7 @@ import {
   connectedDot,
   type DocumentTransport,
   documentEditor,
+  documentTexts,
   editorMemory,
   lastFrameIndex,
   mountedEditorHandle,
@@ -119,6 +120,10 @@ function expectNoServerClose(page: OnePage, what: string): void {
     `${what}: the server closed no socket of the page on ${page.process}`
   ).toEqual([]);
   expectNoStateless(page, what);
+}
+
+function expectTextOutsideCards(page: Page) {
+  return expect.poll(async () => (await documentTexts(documentEditor(page))).join(""));
 }
 
 function blockIn(page: Page, blockId: string | null) {
@@ -243,7 +248,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         await b.page.keyboard.press("Backspace");
         await b.page.keyboard.press("Backspace");
       },
-      () => expect(documentEditor(a.page)).not.toContainText("Inserted paragraph."),
+      () => expectTextOutsideCards(a.page).not.toContain("Inserted paragraph."),
       markdown("Inserted paragraph.", false)
     );
     await edit(
@@ -251,7 +256,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       b,
       a,
       () => b.page.keyboard.press("ControlOrMeta+z"),
-      () => expect(documentEditor(a.page)).toContainText("Inserted paragraph."),
+      () => expectTextOutsideCards(a.page).toContain("Inserted paragraph."),
       markdown("Inserted paragraph.")
     );
 
