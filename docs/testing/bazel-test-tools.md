@@ -215,6 +215,12 @@ Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Bazel's action keys, not a test's duration or comparison of results, decide reuse.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
 
+## Gazelle import order
+
+The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's resolved import map by repository name.
+Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
+Without the patch, a change in insertion order alone would select unrelated Go targets.
+
 ## Compiled types for the workflow source walk
 
 `workflow_source_walk_test` reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`) instead of running a second Go build.
