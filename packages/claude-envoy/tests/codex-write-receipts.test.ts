@@ -514,3 +514,19 @@ test("a post's row that reaches the rollout after the last read is receipted as 
     host.stop()
   }
 })
+
+test("a receipt that fails as the thread ends is sent again before its follower stops", async () => {
+  const directory = scratch()
+  const write = await rollout(directory)
+  const dispatch = standInDispatch(true)
+  dispatch.failures.push(new Error("Dispatch is down"))
+  const host = await codexHost(directory, dispatch)
+  try {
+    await host.route(postFrame())
+    await write(queuedRow("post-row", BODY))
+    await host.settle()
+    expect(dispatch.receipts).toEqual([RECEIPT, RECEIPT])
+  } finally {
+    host.stop()
+  }
+})
