@@ -85,6 +85,7 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
     go_notices(
