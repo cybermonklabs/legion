@@ -245,7 +245,7 @@ func closedIssueWriteRefusal(call issueWriteCall, read issueWriteRead, before mo
 
 func (s *server) patchStatusRights(
 	ctx context.Context, q queryer, call issueWriteCall, before model.Issue, plan issueWritePlan, provenSessions bool,
-	labels []string, labelsAfter *[]string, reopen patchReopenDecision, fold *issueFold,
+	labels []string, labelsAfter *[]string, reopen patchReopenDecision, read issueWriteRead,
 ) (statusAuthorization, bool, error) {
 	var authority statusAuthorization
 	if call.close.needsManagingParent() {
@@ -256,15 +256,15 @@ func (s *server) patchStatusRights(
 			return statusAuthorization{}, false, err
 		}
 	}
-	if fold != nil {
-		if err := fold.verifyTarget(ctx, q, call.writer); err != nil {
+	if read.fold != nil {
+		if err := read.fold.verifyTarget(ctx, q, call.writer); err != nil {
 			return statusAuthorization{}, false, err
 		}
 	}
 	if reopen == reopenAsController {
 		authority.controller = true
 	}
-	if call.fields.Status != nil && *plan.steps[0].statusAfter != "done" && before.ClosedAt != nil && before.Parent != nil && before.CancelledCloseSeq > 0 {
+	if call.fields.Status != nil && !read.closes && before.ClosedAt != nil && before.Parent != nil && before.CancelledCloseSeq > 0 {
 		authority.marked = true
 		if call.writer.actor.Kind != "user" && call.writer.credential.IsPerson() {
 			authority.parkRole = personParkRole
@@ -335,6 +335,10 @@ type issueWriteRead struct {
 
 func (read issueWriteRead) p0() p0Write {
 	return p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+}
+
+func (read issueWriteRead) ordinaryClose() bool {
+	return read.closes && read.fold == nil
 }
 
 func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueWriteRead, error) {
@@ -481,7 +485,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
 	closes, p0, fold := read.closes, read.p0(), read.fold
 	var verifiedRead *verifiedCloseCheckRead
-	if closes && fold == nil {
+	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, pool, call); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -881,7 +885,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		}
 	}
 	var recheckCloseBasis bool
-	if closing && call.close == nil && fold == nil {
+	if closing && call.close == nil && read.ordinaryClose() {
 		recheckCloseBasis, err = s.confirmCloseCheckRead(ctx, tx, key, call.closeRead)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -906,7 +910,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
 	plan := issueWritePlanOfPatch(call, read, before)
-	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, fold)
+	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

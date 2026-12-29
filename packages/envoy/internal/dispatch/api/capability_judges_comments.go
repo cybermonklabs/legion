@@ -241,8 +241,8 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 		case comment.Anchor == nil:
 			return nil, nil
 		case action == "accept":
-			if plan, err := judgePlanDocumentWrite(ctx, q, caller.writing(actor), artifact); err != nil || plan != nil {
-				return plan, err
+			if _, err := planDocumentWriteRefusal(ctx, q, caller.writing(actor), artifact); err != nil {
+				return nil, err
 			}
 			return ruleAtCallOf(apicode.AnchorOrphaned,
 				"the suggestion's replacement is applied to the live document, which only the call itself writes"), nil

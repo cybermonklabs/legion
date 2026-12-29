@@ -127,7 +127,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		return nil, err
 	}
 	var closeEdit *closeBasisEdit
-	if read.closes && read.fold == nil {
+	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
 		}
@@ -182,7 +182,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if read.closes && read.fold == nil && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
+	if read.ordinaryClose() && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
 		if settles, err := s.closeSettlesAtCall(ctx, q, key, closeEdit); err != nil || settles != nil {
 			return settles, err
 		}
@@ -222,7 +222,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, nil
 		}
 	}
-	if closing && read.fold == nil {
+	if closing && read.ordinaryClose() {
 		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
 			return checks, err
 		}
@@ -248,7 +248,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, read.fold)
+	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
 		return nil, err
 	}

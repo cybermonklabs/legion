@@ -1325,7 +1325,7 @@ func routeLayerTable() []routeLayer {
 		// (approve_policy.go).
 		{applies: apiRoute.decoded, wrap: (*server).gateApproveOnlyStates, judge: (*server).judgeApproveOnlyStates},
 		{applies: apiRoute.decoded, wrap: (*server).gateCredentialCreationStates, judge: (*server).judgeCredentialCreationStates},
-		{applies: apiRoute.decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: (*server).judgesNothing},
+		{applies: apiRoute.decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: (*server).judgeOwnerlessComment},
 		{applies: apiRoute.decoded, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.readV2Body(mustV2Decoder(route), next)
 		}, judge: (*server).judgeV2Body},

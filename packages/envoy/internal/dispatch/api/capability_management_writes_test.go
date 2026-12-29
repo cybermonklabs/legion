@@ -178,7 +178,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")}},
 		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: wantDenied("ISSUE_CLOSED")}},
 		{
-			{name: "by the parent's architect", writer: architect, want: wantAllowed()},
+			{name: "by the parent's architect", writer: architect, want: wantRuleAtCallAnswering("DOCUMENT_UNLOADABLE", http.StatusOK)},
 			{name: "sent again", writer: architect, want: wantAllowed()},
 			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: wantDenied("ISSUE_CLOSED")},
 			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")},
@@ -236,5 +236,30 @@ func TestAResumeOfAParkedChildIsJudgedAsItsCall(t *testing.T) {
 				requireStepAsCall(t, architect.name, step, call, want)
 			}
 		})
+	}
+}
+
+// TestAReopenOfACancelledChildIsJudgedAsItsCall: only a person or the project's controller reopens a
+// child that a fold cancelled, also where the parent-status rule does not list the project.
+func TestAReopenOfACancelledChildIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	rig := provenSessionsRigOn(t, unlistedProject.serving)
+	architect := judgedManagementWriter{"the parent's architect", rig.provenSession(t, childStatusArchitect), nil}
+	person := judgedManagementWriter{"a person", rig.credential(t, "a personal token holding person"), sessionActor()}
+	tree := rig.managedTree(t, wholeTree)
+	requireTaken(t, "the architect folds the child", architect.as.send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{
+		"status": "done", "folded_into": tree.sibling, "fold_reason": "The sibling carries the rest of the work.",
+		"expected_sequence": issueLastSeq(t, rig.database, tree.child),
+	}), http.StatusOK)
+	for _, row := range []struct {
+		writer judgedManagementWriter
+		want   matrixWant
+	}{{architect, wantDenied("STATUS_WRITE_NOT_PERMITTED")}, {person, wantAllowed()}} {
+		reopen := map[string]any{"status": "in_progress"}
+		step, call := judgedIssueUpdate(t, row.writer, tree.child, reopen, reopen)
+		if step.Verdict != row.want.verdict || step.Code != row.want.code {
+			t.Fatalf("%s: the step is %+v, want %s; its call answered %d %s", row.writer.name, step, row.want, call.status, call.body)
+		}
+		requireStepAsCall(t, row.writer.name, step, call, row.want)
 	}
 }

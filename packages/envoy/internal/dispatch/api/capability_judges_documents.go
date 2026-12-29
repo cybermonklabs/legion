@@ -36,8 +36,8 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	if err := openOwnerRefusal(ctx, q, ownerForArtifact(artifact), refusedWhenClosed); err != nil {
 		return nil, err
 	}
-	if plan, err := judgePlanDocumentWrite(ctx, q, writer, artifact); err != nil || plan != nil {
-		return plan, err
+	if _, err := planDocumentWriteRefusal(ctx, q, writer, artifact); err != nil {
+		return nil, err
 	}
 	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
 		return nil, err

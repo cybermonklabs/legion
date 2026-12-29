@@ -74,28 +74,18 @@ func managedPlanDocument(ctx context.Context, q store.Queryer, artifact model.Ar
 	return plan != nil && plan.Document != nil && plan.Document.ArtifactID == artifact.ID, nil
 }
 
-func judgePlanDocumentWrite(ctx context.Context, q queryer, writer issueWriter, artifact model.Artifact) (*ruleAtCall, error) {
-	protected, err := managedPlanDocument(ctx, q, artifact)
-	if err != nil || !protected {
-		return nil, err
+func planDocumentWriteRefusal(ctx context.Context, q queryer, writer issueWriter, artifact model.Artifact) (managed bool, err error) {
+	if managed, err = managedPlanDocument(ctx, q, artifact); err != nil || !managed {
+		return false, err
 	}
-	issue := *artifact.IssueKey
-	if err := requireTaskPlanWrite(ctx, q, writer, issue, artifact.Project, ""); err != nil {
-		return nil, err
-	}
-	held, err := readTaskPlanHolder(ctx, q, issue)
-	if err != nil || held.TeamIssue == issue {
-		return nil, err
-	}
-	return ruleAtCallOf(apicode.StateStale,
-		"a team of another issue holds the plan, and the write waits for the lock of that issue, which only the call itself takes"), nil
+	return true, requireTaskPlanWrite(ctx, q, writer, *artifact.IssueKey, artifact.Project, "")
 }
 
 func judgePlanSuggestionRemoval(ctx context.Context, q queryer, writer issueWriter, artifact model.Artifact) (*ruleAtCall, error) {
-	atCall, err := judgePlanDocumentWrite(ctx, q, writer, artifact)
+	_, err := planDocumentWriteRefusal(ctx, q, writer, artifact)
 	var refusal *apiError
 	if !errors.As(err, &refusal) {
-		return atCall, err
+		return nil, err
 	}
 	return ruleAtCallOf(refusal.code,
 		"the live document says whether the suggestion inserts text, and only the plan's own writer takes such text out of a plan: "+refusal.message), nil
@@ -103,10 +93,6 @@ func judgePlanSuggestionRemoval(ctx context.Context, q queryer, writer issueWrit
 
 func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
 	ctx := r.Context()
-	protected, err := managedPlanDocument(ctx, tx, artifact)
-	if err != nil || !protected {
-		return err
-	}
 	caller, _, ok := admittedCallerOf(r)
 	if !ok {
 		return errNoAdmittedCaller
@@ -116,8 +102,11 @@ func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 		return err
 	}
 	writer := issueWriter{actor: author, caller: caller, credential: caller.Credential, callerProject: project}
+	managed, err := planDocumentWriteRefusal(ctx, tx, writer, artifact)
+	if !managed {
+		return err
+	}
 	issue := *artifact.IssueKey
-	err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 	if err == nil {
 		held, readErr := readTaskPlanHolder(ctx, tx, issue)
 		if readErr != nil {

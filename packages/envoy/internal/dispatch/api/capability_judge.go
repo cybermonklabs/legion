@@ -314,6 +314,11 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 		holdListedProject(ctx, caller.viewer, caller.project)
 		return layerJudgement{marked: ctx}, nil
 	}
+	if route.IDs != nil && route.IDs.Kind == "comment" {
+		if err := s.ownerlessRefusal(ctx, q, step.path.PathValue("id")); err != nil {
+			return layerJudgement{refusal: err}, nil
+		}
+	}
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}

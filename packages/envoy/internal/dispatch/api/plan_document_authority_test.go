@@ -138,8 +138,8 @@ func (rig taskWorkflowRig) judgedStep(t *testing.T, as credentialClass, route, t
 }
 
 // TestAWriteOfAHeldPlanIsJudgedAsItsCall: once a team holds an issue's plan, the check of a write
-// to its plan documents answers each writer as the call does. A team of another issue holds the
-// source's plan, so its writes wait for the lock of that issue; the plan of its own issue needs none.
+// to its plan documents answers each writer as the call does, for the plan of the team's own issue
+// and for the plan of another issue that it took.
 func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	source := newTaskWorkflowRig(t)
@@ -193,26 +193,26 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		deleteRoute, stateRoute = "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"
 	)
 	addition := map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One more paragraph."}}}
-	forbidden, waits := wantDenied("RUN_REPORT_FORBIDDEN"), wantRuleAtCall("STATE_STALE")
+	forbidden := wantDenied("RUN_REPORT_FORBIDDEN")
 	forbiddenAtCall := wantRuleAtCallAnswering("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
 
-	judged("a deleted insertion in the plan", person, deleteRoute, suggestions["plan "+inserted[0]], nil, forbiddenAtCall, false)
-	judged("a deleted insertion in the notes", person, deleteRoute, suggestions["notes "+inserted[0]], nil, wantRuleAtCall("INVALID_OP"), true)
+	judged("a deleted insertion in the plan", person, deleteRoute, suggestions[official.Slug+" "+inserted[0]], nil, forbiddenAtCall, false)
+	judged("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, wantRuleAtCall("INVALID_OP"), true)
 	rejected, accepted := map[string]any{"state": "rejected"}, map[string]any{"state": "accepted"}
-	judged("a rejected insertion in the plan", person, stateRoute, suggestions["plan "+inserted[1]], rejected, forbiddenAtCall, false)
-	judged("a rejected insertion in the notes", person, stateRoute, suggestions["notes "+inserted[1]], rejected, wantRuleAtCall("ANCHOR_ORPHANED"), true)
-	judged("an accepted suggestion in the plan", person, stateRoute, suggestions["plan "+inserted[2]], accepted, forbidden, false)
-	judged("an accepted suggestion in the notes", person, stateRoute, suggestions["notes "+inserted[2]], accepted, wantRuleAtCall("ANCHOR_ORPHANED"), true)
-	judged("an accepted suggestion in the plan", architect, stateRoute, suggestions["plan "+inserted[3]], accepted, waits, true)
+	judged("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbiddenAtCall, false)
+	judged("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, wantRuleAtCall("ANCHOR_ORPHANED"), true)
+	judged("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden, false)
+	judged("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, wantRuleAtCall("ANCHOR_ORPHANED"), true)
+	judged("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, wantRuleAtCall("ANCHOR_ORPHANED"), true)
 
 	judged("an edit of the plan", person, editRoute, official.ID, addition, forbidden, false)
 	judged("an edit of the selected document", person, editRoute, selected.ID, addition, forbidden, false)
 	judged("an edit of the notes", person, editRoute, notes.ID, addition, wantRuleAtCall("TARGET_NOT_FOUND"), true)
-	judged("an edit of the plan", architect, editRoute, official.ID, addition, waits, true)
+	judged("an edit of the plan", architect, editRoute, official.ID, addition, wantRuleAtCall("TARGET_NOT_FOUND"), true)
 
 	replacement := map[string]any{"name": "plan.md", "content": "A replaced plan.\n", "precondition": uploadBase(t, source.handler, official.ID)}
 	judged("a replaced plan", person, uploadRoute, source.issue.Key, replacement, forbidden, false)
-	judged("a replaced plan", architect, uploadRoute, source.issue.Key, replacement, waits, true)
+	judged("a replaced plan", architect, uploadRoute, source.issue.Key, replacement, wantRuleAtCall("PRECONDITION_FAILED"), true)
 
 	empty, written := map[string]any{"name": "plan.md", "content": ""}, map[string]any{"name": "plan.md", "content": "The holder's own plan.\n"}
 	judged("a new empty plan", person, uploadRoute, holder.issue.Key, empty, wantDenied("ARTIFACT_ROLE_NAME"), false)

@@ -171,6 +171,13 @@ func (*server) judgeV2Body(_ context.Context, _ queryer, _ ruleCaller, step *rul
 	return layerJudgement{}, nil
 }
 
+func (s *server) judgeOwnerlessComment(ctx context.Context, q queryer, _ ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	if !writesAComment(*step.route) {
+		return layerJudgement{}, nil
+	}
+	return layerJudgement{refusal: s.ownerlessRefusal(ctx, q, step.path.PathValue("id"))}, nil
+}
+
 func (*server) judgeCredentialCreationStates(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	return layerJudgement{refusal: credentialCreationStateRefusal(caller.credential, step.route, step.decoded)}, nil
 }

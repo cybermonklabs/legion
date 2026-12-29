@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const matrixComments = "MXCOM"
@@ -42,6 +44,7 @@ const (
 	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
 	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
+	matrixOwnerlessComment     = "c0aa0000-0000-4000-8000-00000000000f"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
 	matrixTwinPrefix           = "c0aa0001"
@@ -111,6 +114,79 @@ func TestCapabilityMatrixComments3(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
 	runCapabilityMatrix(t, "comments")
+}
+
+func TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	family := capabilityMatrixFamilies["comments"]
+	rig := newCapabilityMatrixRig(t, family, "browser")
+	leaveNoPrivateProject(t, rig.capabilityRig)
+	for _, class := range rig.classes {
+		t.Run(class.name, func(t *testing.T) {
+			for _, each := range family.cases {
+				if each.targets["comment"] == matrixOwnerlessComment {
+					capabilityMatrixRig{capabilityRig: rig.capabilityRig, class: class}.run(t, each)
+				}
+			}
+		})
+	}
+}
+
+func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "browser")
+	served := rig.check.served
+	actor := model.Actor{Kind: "user", ID: brokerTestPerson, Credential: personCredential, Proven: true}
+	caller := ruleCaller{actor: actor, human: true, credential: actor.Credential, viewer: *model.ServerViewer}
+	for _, name := range []string{"PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
+		route := tableRoute(t, name)
+		for _, wrap := range []func(*server, apiRoute, http.HandlerFunc) http.HandlerFunc{
+			(*server).holdToSight, (*server).refuseOwnerlessCommentAfterDecoder,
+		} {
+			found := false
+			for index, layer := range routeLayerTable() {
+				if reflect.ValueOf(layer.wrap).Pointer() != reflect.ValueOf(wrap).Pointer() {
+					continue
+				}
+				found = true
+				if !layer.applies(route) {
+					t.Fatalf("%s: layer %d does not apply", name, index)
+				}
+				for _, row := range []struct {
+					id     string
+					passes bool
+				}{
+					{matrixOwnerlessComment, false},
+					{matrixPersonsComment, true},
+					{capabilityMissingID, true},
+					{"not-a-comment-id", true},
+				} {
+					t.Run(fmt.Sprintf("%s/layer-%d/%s", name, index, row.id), func(t *testing.T) {
+						path := strings.Replace(route.Pattern, "{id}", row.id, 1)
+						request := httptest.NewRequest(route.Method, path, nil)
+						request.SetPathValue("id", row.id)
+						request = admitCaller(request, resolvedCaller{actor: actor, human: true})
+						request = versionedRequest(route, request.WithContext(withHeldViewer(request.Context(), caller.viewer)))
+						gate := gateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
+							return layer.wrap(served, route, next)
+						}, request)
+						judged, err := layer.judge(served, request.Context(), rig.check.database.Pool, caller,
+							&ruleStep{route: &route, path: stepPath{"id": row.id}}, nil)
+						judge := judgeVerdict(t, served, request, judged, err)
+						if gate != judge || gate.passed != row.passes ||
+							!gate.passed && (gate.refusal.status != http.StatusForbidden || gate.refusal.code != "THREAD_FORBIDDEN") {
+							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
+						}
+					})
+				}
+			}
+			if !found {
+				t.Fatalf("%s: no layer wraps the comment gate", name)
+			}
+		}
+	}
 }
 
 func TestTheCheckOfACommentThatMentionsASessionAsksNoListener(t *testing.T) {
@@ -434,6 +510,15 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 	}
+	if err := fill.exec("the drop of comments_one_owner", `alter table comments drop constraint if exists comments_one_owner`); err != nil {
+		return err
+	}
+	if err := fill.exec("a later build's resolved comment", `
+		insert into comments (id, author, body, resolved, resolved_by, resolved_at)
+		values ($1::uuid, $2::jsonb, 'A comment of a later build.', true, $2::jsonb, now())`,
+		matrixOwnerlessComment, person); err != nil {
+		return err
+	}
 	for _, each := range capabilityMatrixCommentsCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -462,6 +547,9 @@ var (
 var matrixWithheldBody = map[string]any{"body": "The prose the client never sends to a check."}
 
 var matrixGoneAnchorAtCall = wantRuleAtCallAnswering("NOT_FOUND", http.StatusNotFound)
+
+var matrixOwnerlessCommentWant = matrixIssuesWant(wantDenied("THREAD_FORBIDDEN"),
+	map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})
 
 var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "on-an-issue",
@@ -640,6 +728,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_edit_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment}, withheld: matrixWithheldBody,
+		want: matrixOwnerlessCommentWant},
 
 	{tool: "dispatch_delete_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment},
@@ -672,6 +763,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_comment", state: "private-comment",
 		targets: map[string]string{"comment": capabilityPrivateComment},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_delete_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment},
+		want:    matrixOwnerlessCommentWant},
 
 	{tool: "dispatch_resolve_comment", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
@@ -704,6 +798,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_resolve_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment},
+		want:    matrixOwnerlessCommentWant},
 }
 
 func matrixWithProvingSession(byClass map[string]matrixWant) map[string]matrixWant {

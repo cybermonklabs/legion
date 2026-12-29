@@ -26,7 +26,11 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if refusal := s.ownerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
+		var q queryer
+		if s.deps.Store != nil {
+			q = s.deps.Store.Pool
+		}
+		if refusal := s.ownerlessRefusal(r.Context(), q, r.PathValue("id")); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
@@ -61,13 +65,13 @@ func writesAComment(route apiRoute) bool {
 	return route.IDs != nil && route.IDs.Kind == "comment" && route.Method != http.MethodGet
 }
 
-func (s *server) ownerlessRefusal(ctx context.Context, requested string) error {
+func (*server) ownerlessRefusal(ctx context.Context, q queryer, requested string) error {
 	id, ok := postgresUUID(requested)
 	if !ok {
 		return nil
 	}
 	var ownerless bool
-	err := s.deps.Store.Pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`, id).Scan(&ownerless)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:
@@ -147,7 +151,11 @@ func actsAsSession(r *http.Request, supplied *model.Actor) bool {
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
-	return s.ownerlessRefusal(ctx, requested)
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	return s.ownerlessRefusal(ctx, q, requested)
 }
 
 type commentBodyCheckKey struct{}
