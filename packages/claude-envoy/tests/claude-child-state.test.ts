@@ -266,6 +266,43 @@ describe("a Claude Code subagent's own transcript", () => {
       ],
       ["running", "completed", "completed", "running"],
     ],
+    [
+      "rows that Claude Code writes to close, skip or summarise do not run it",
+      [
+        ["main", launch(1)],
+        ["main", [notice(2.1, "completed", true)]],
+        [
+          "own",
+          [
+            own("assistant", 3, {
+              content: [{ text: "No response requested.", type: "text" }],
+              model: "<synthetic>",
+              role: "assistant",
+              stop_reason: "stop_sequence",
+            }),
+          ],
+        ],
+        ["own", [says(3.5, "[Tool call skipped: the turn ended before this call ran.]")]],
+        ["own", [result(3.6, "[Tool call not completed: an approval request expired.]")]],
+        ["own", [result(3.7, "[Tool call result not in this copy: copied before the result.]")]],
+        ["own", [result(3.8, "The user doesn't want to take this action right now. STOP.")]],
+        ["own", [{ ...says(4, "This session is being continued."), isCompactSummary: true }]],
+        ["own", [{ ...says(4.5, "Summary."), isVisibleInTranscriptOnly: true }]],
+        ["own", [says(5, "please check once more")]],
+      ],
+      [
+        "running",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "running",
+      ],
+    ],
   ])("%s", (_case, steps, expected, startedAt = HOST_STARTED) => {
     expect(shownStates(steps, startedAt)).toEqual(expected)
   })

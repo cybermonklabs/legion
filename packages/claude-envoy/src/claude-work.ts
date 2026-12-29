@@ -51,7 +51,9 @@ const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
-const CLOSED_BY_CLAUDE = /^\[(Request interrupted|Tool call interrupted|Tool call did not complete)/
+const CLOSED_BY_CLAUDE =
+  /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
+const SYNTHETIC_MODEL = "<synthetic>"
 const COMMAND_OPEN = "<command-name>"
 
 function taskStatus(value: unknown): TaskStatus | undefined {
@@ -89,8 +91,13 @@ function rowTexts(content: unknown): string[] {
 function childRuns(row: Fields): boolean {
   const message = fields(row["message"])
   if (row["type"] === "assistant") {
-    return message?.["stop_reason"] !== "end_turn" && row["isApiErrorMessage"] !== true
+    return (
+      message?.["stop_reason"] !== "end_turn" &&
+      message?.["model"] !== SYNTHETIC_MODEL &&
+      row["isApiErrorMessage"] !== true
+    )
   }
+  if (row["isCompactSummary"] === true || row["isVisibleInTranscriptOnly"] === true) return false
   const texts = row["type"] === "user" ? rowTexts(message?.["content"]) : undefined
   return texts !== undefined && !texts.every((words) => CLOSED_BY_CLAUDE.test(words.trim()))
 }
