@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
@@ -108,7 +109,13 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	}
 
 	updateTypedPlan(r, artifact, 2, a+waitingB+c, http.StatusOK)
-	before := readTypedPlan(t, client, r.key)
+	var before dispatch.WorkflowSnapshot
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to publish the current check set for B at "+head, func() bool {
+		before = readTypedPlan(t, client, r.key)
+		return slices.ContainsFunc(before.Checks, func(set dispatch.WorkflowCheckSet) bool {
+			return set.Repository == pull.Repository && set.Head == head && set.Current && set.Serial > 0
+		})
+	})
 	assertHeldWork(before, 2)
 	neverStarted := typedPlanSlot(t, before, "c")
 	if neverStarted.Ready || neverStarted.LaunchReady || neverStarted.Attempt != "" {
