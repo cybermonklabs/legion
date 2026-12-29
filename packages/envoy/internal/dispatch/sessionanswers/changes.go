@@ -218,7 +218,7 @@ var touchedQuery = `
 		select 'message', payload->>'in_reply_to' from logged where type in ('message.created', 'message.answered')
 		union all
 		select 'message', payload->>'message_id' from logged
-		where type in ('message.delivery', 'message.accepted', 'message.withdrawn', 'message.written')
+		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'message', p.in_reply_to::text
 		from own o join messages p on p.id::text = o.payload->>'in_reply_to'

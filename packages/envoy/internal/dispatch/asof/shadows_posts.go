@@ -378,9 +378,6 @@ func PostsAttemptedTo(deliveries, post, session, since string) string {
 //   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
 //     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
-//   - write_receipt and write_receipt_at: the row's when write_receipt_at is at or before the cut,
-//     else null. The row keeps only its newest receipt, so a receipt pending at the cut and
-//     written after it reads null there, which claims neither.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;

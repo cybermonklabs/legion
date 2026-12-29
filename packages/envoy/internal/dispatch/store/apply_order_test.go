@@ -891,9 +891,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"message_deliveries": {
 		meets: "message_deliveries_accepted_as_check and message_deliveries_accepted_check, an accepted delivery and one not accepted; " +
 			"message_deliveries_urgency_check and message_deliveries_connected_only_check; " +
-			"message_deliveries_command_outcome_check",
+			"message_deliveries_command_outcome_check and message_deliveries_write_receipt_check",
 		rows: []map[string]string{
-			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'"},
+			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'", "write_receipt": "'written'"},
 			{},
 		},
 	},

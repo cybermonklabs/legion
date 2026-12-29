@@ -186,12 +186,15 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 		name, code                       string
 		status, reads                    int
 		fresh, connectedOnly, v2, quoted bool
+		promise                          bool
 		receiptAge                       time.Duration
 		change                           string
 	}{
 		{name: "fresh bypasses the bus", status: http.StatusOK, fresh: true},
 		{name: "stale with first handling", status: http.StatusOK, reads: 1},
 		{name: "v2 stale with first handling", status: http.StatusOK, reads: 1, v2: true},
+		{name: "stale with a receipt promised", status: http.StatusOK, reads: 1, promise: true},
+		{name: "v2 stale with a receipt promised", status: http.StatusOK, reads: 1, v2: true, promise: true},
 		{name: "stale with a quoted request key", status: http.StatusOK, reads: 1, quoted: true},
 		{name: "v2 stale with a quoted request key", status: http.StatusOK, reads: 1, v2: true, quoted: true},
 		{name: "old receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: 61 * time.Second},
@@ -254,6 +257,9 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 				method, path = http.MethodPut, "/api/v2/messages/"+root.ID+"/deliveries/1/state"
 				body["state"] = "accepted"
 			}
+			if row.promise {
+				body["write_receipt"] = writeReceiptRequired
+			}
 			raw, err := json.Marshal(body)
 			if err != nil {
 				t.Fatal(err)
@@ -274,6 +280,12 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			}
 			if row.status != http.StatusOK {
 				assertNothingAccepted(t, database, root.ID, 1, 0)
+			}
+			if row.promise {
+				var receipt *string
+				if err := database.Pool.QueryRow(t.Context(), `select write_receipt from message_deliveries where message_id = $1 and attempt = 1`, root.ID).Scan(&receipt); err != nil || deref(receipt) != model.WriteReceiptPending {
+					t.Fatalf("the late accept that promised a receipt stored %v (%v), want pending", deref(receipt), err)
+				}
 			}
 		})
 	}

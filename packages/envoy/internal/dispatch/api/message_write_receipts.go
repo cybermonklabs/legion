@@ -18,21 +18,21 @@ type writtenDeliveryStateInput struct {
 
 const writeReceiptRequired = "required"
 
-func writeReceiptPromise(member string) (bool, error) {
-	switch member {
-	case "":
+func writeReceiptPromise(member *string) (bool, error) {
+	switch {
+	case member == nil:
 		return false, nil
-	case writeReceiptRequired:
+	case *member == writeReceiptRequired:
 		return true, nil
 	}
-	return false, errorf(apicode.WriteReceiptInput, "write_receipt is %q, and an accept promises a receipt with required or leaves the member out", member)
+	return false, errorf(apicode.WriteReceiptInput, "write_receipt is %q, and an accept promises a receipt with required or leaves the member out", *member)
 }
 
-func promisedAs(attempt model.MessageDelivery) string {
-	if attempt.WriteReceipt == nil {
-		return ""
+func promisedAs(attempt model.MessageDelivery, asked *string) *string {
+	if asked == nil || attempt.WriteReceipt != nil {
+		return asked
 	}
-	return writeReceiptRequired
+	return nil
 }
 
 func deliveryStateActor(r *http.Request) *model.Actor {
