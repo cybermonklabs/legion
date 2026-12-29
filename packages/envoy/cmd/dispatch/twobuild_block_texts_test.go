@@ -97,6 +97,7 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 	previous.createProject(t, project, "Blocks saved in turn")
 	var before blockHistory
 	before.save(t, previous, builds.database, project, "Saved before the range migration.")
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
 	for _, reader := range []*dispatchProcess{previous, current} {
 		before.requireRead(t, reader, builds.buildName(reader), 1)
@@ -151,6 +152,7 @@ func TestTheBlockTextRollbackRestoresThePreviousBuildsReadsAndWrites(t *testing.
 	var history blockHistory
 	history.save(t, previous, builds.database, project, "Before the range migration.")
 	history.save(t, previous, builds.database, project, strings.Repeat("écrit before migration.\n", 250))
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
 	history.save(t, current, builds.database, project, strings.Repeat("二番目 after migration.\n", 250))
 	history.save(t, previous, builds.database, project, "The head stays whole.")

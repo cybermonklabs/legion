@@ -11,9 +11,40 @@ The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their clie
 They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
-## rollback-block-texts.sh
+## Block text compaction
 
-Run this script before rolling Dispatch back past the release that writes through `document_block_text_store`.
+### Start and pause the pass
+
+The pass starts paused and reads `public.document_block_text_compaction.paused` before each batch.
+Start or resume it with:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 -c \
+  'update public.document_block_text_compaction set paused = false where singleton'
+```
+
+Pause it at a batch boundary with:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 -c \
+  'update public.document_block_text_compaction set paused = true where singleton'
+```
+
+While idle, the pass checks the pause flag and advisory lock about once a minute.
+It keeps its scan position across a pause in the same process.
+A server restart starts the scan from the beginning.
+After a complete pass, it waits six hours before scanning again.
+
+The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152`) with the existing fill workers.
+Dispatch reads these settings at startup.
+Restart Dispatch to apply a setting change.
+
+Every 30 seconds and at the end of a pass, the progress log reports `shortened`, `rows_skipped`, `versions_skipped`, `artifact`, `block` and `version`.
+Each document timeout logs its UUID as `skipped_document` and its version.
+
+### Roll back to the earlier schema
+
+Run `packages/envoy/scripts/rollback-block-texts.sh` before rolling Dispatch back past the release that writes through `document_block_text_store`.
 It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the three range-migration records.
 A later upgrade applies those migrations again.
 
