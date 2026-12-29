@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A role message that the listener sends again, because its first copy was stored too late and withdrawn, reaches the role's holder once. Before, the sender's next retry could store another copy, and a session that had just taken over the role could receive a message its former holder already had.
-
-  Such a message now shows the time it was sent again, 55 minutes or more after it was first sent.
-time: 2026-12-28T09:36:00Z
-custom:
-  Issue: INFRA-9932

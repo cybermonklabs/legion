@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -104,28 +103,47 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if readmission == nil {
 		return nil
 	}
-	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
-	reader, ok := w.taskIssues.client.(interface {
-		OpenLegionRoot(context.Context, string, string) (dispatch.IssueSummary, bool, error)
-	})
-	if !ok {
+	if w.taskIssues == nil || w.taskIssues.client == nil || w.dispatch == nil {
 		return fmt.Errorf("the Dispatch client cannot confirm the open root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
-	root, found, err := reader.OpenLegionRoot(ctx, w.dispatchProject, c.Issue)
+	root, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if !found || root.LastSeq < readmission.Seq || !root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
+	if root.Issue != issue.Key || root.Project != issue.Project || !root.Open || !root.Labeled ||
+		root.Parent != nil && root.Parent.TaskKey != "" ||
+		root.Revision < issue.LastDispatchSeq || root.Revision < readmission.Seq ||
+		(root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
-	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
+	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, issue.Key, readmission.Seq, root.Revision)
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)
 	}
 	if superseded {
 		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	}
+	if _, err := store.ReadOnly(ctx, w.pool, "confirm the independent root still holds its readmission before launch",
+		func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
+			current, err := w.records.Issue(ctx, tx, issue.Key)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if current == nil || current.Project != issue.Project || current.Tree != issue.Tree ||
+				current.Generation != issue.Generation || current.ReadmittedGeneration != issue.ReadmittedGeneration ||
+				current.ReadmittedSeq != issue.ReadmittedSeq || current.StoppedBy != "" ||
+				current.ClosedOnChecksAt == nil || !current.ClosedOnChecksAt.Equal(*issue.ClosedOnChecksAt) {
+				return struct{}{}, fmt.Errorf("readmission changed for root %s before launch: %w", c.Issue, supervise.ErrLaunchWaits)
+			}
+			return struct{}{}, nil
+		}); err != nil {
+		if errors.Is(err, supervise.ErrLaunchWaits) {
+			return err
+		}
+		return fmt.Errorf("read root %s before launch: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
 	return nil
 }

@@ -41,11 +41,13 @@ type heldChildRig struct {
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	snaps *heldChildSnapshots
+	logs  *syncBuffer
 }
 
 func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed func(context.Context, pgx.Tx, *record.Postgres) error) heldChildRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", 7, log, nil)
+	w, _, logs := writeBoard(t, "todo", 7, log, nil)
+	w.dispatch = listedProofHistory{w.dispatch.(*eventLogDispatch)}
 	parent := writeRoot
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
 		Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "B",
@@ -65,7 +67,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps}
+	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps, logs: logs}
 }
 
 func (r heldChildRig) event(status string, seq int64) {
