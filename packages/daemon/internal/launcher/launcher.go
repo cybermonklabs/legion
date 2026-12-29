@@ -701,6 +701,7 @@ type child struct {
 	agent        string
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
+	login        *AgentLogin
 	agentStarted chan struct{}
 	agentSpawned chan struct{}
 	agentOpened  bool
