@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""Changes of what a build rests on beside the text of the project's modules, each held against a build from nothing.
+
+    surroundings.py --work DIR --toolchain DIR --program NAME=COMMAND [--control NAME=COMMAND] [--lake lake] [CASE...]
+
+These are files that a compile looks for, the environment, the libraries and packages of the lakefile, files of the build
+directory that somebody else changed, a build that is killed, and sources that change while they compile. `run_edits.py` has the
+edits of sources, and `toolchain.py` what happens to files of the toolchain.
+
+After each change every program builds once more. A program is right when
+
+- each module that it says it has is, in every file and message, what a build from nothing gives now,
+- it has no module that a build from nothing does not give,
+- and it has all that one gives, and ends well where that one does, or says why not. Where that is the case's `says`, it is a
+  project of which `leanplug` does not build all, and that is listed by itself.
+
+A case can also name modules that must compile in each build, since nobody can tell whether what they read is the same.
+"""
+
+import argparse
+import concurrent.futures
+import dataclasses
+import os
+import pathlib
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from run_edits import LAKE, Lane, Program, built, by_module, named
+
+TOML = 'name = "garden"\ndefaultTargets = ["Garden"]\n'
+LIB = '\n[[lean_lib]]\nname = "Garden"\n'
+NOTES = '[[input_file]]\nname = "paper"\npath = "notes.txt"\n'
+A, B = "def Garden.a : Nat := 1\n", "import Garden.A\n\ndef Garden.b : Nat := Garden.a + 1\n\ntheorem Garden.b_eq : Garden.b = Garden.a + 1 := rfl\n"
+WITH = "import Lean.Elab.Command\n\nrun_cmd do\n  "
+SAY = 'Lean.logInfo m!"{{{}}}"\n'.format
+MANY = "import {}\n".format
+
+
+def files(**more):
+    """The sources of a small project: `Garden`, which imports `Garden.B`, which imports `Garden.A`, and what a case adds."""
+    given = {name.replace("__", "/"): text for name, text in more.items()}
+    looks = [name[: -len(".lean")].replace("/", ".") for name in given if name.startswith("Garden/") and name not in ("Garden/A.lean", "Garden/B.lean")]
+    return {"lakefile.toml": TOML + LIB, "Garden.lean": "import Garden.B\n" + "".join(map(MANY, looks)), "Garden/A.lean": A, "Garden/B.lean": B} | given
+
+
+def look(act):
+    return {"Garden/Look.lean": WITH + act}
+
+
+def write(path, text):
+    def step(one):
+        file = one.tree / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    return step
+
+
+def remove(path):
+    return lambda one: (one.tree / path).unlink(missing_ok=True)
+
+
+def link(path, to):
+    def step(one):
+        (one.tree / path).unlink(missing_ok=True)
+        (one.tree / path).symlink_to(to)
+
+    return step
+
+
+def also(*steps):
+    return lambda one: [step(one) for step in steps]
+
+
+def setting(name, value):
+    return lambda one: one.set.__setitem__(name, value)
+
+
+def nothing(one):
+    pass
+
+
+def same_time(path, old, new):
+    """Another text of the same size, with the times that the file had."""
+
+    def step(one):
+        file = one.tree / path
+        stamp, text = file.stat(), file.read_text()
+        assert old in text and len(old) == len(new)
+        file.write_text(text.replace(old, new))
+        os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    return step
+
+
+def in_build(change, *parts, module="Garden/A"):
+    """Changes files of a module that a build made. A build from nothing has none that somebody changed."""
+
+    def step(one):
+        if one.name == "nothing":
+            return
+        build = one.tree / ".lake/build"
+        found = [file for part in parts for file in build.glob(f"*/**/{module}{part}") if file.relative_to(build).parts[0] in ("lib", "ir")]
+        assert found, f"no file {module} with {parts}"
+        for file in found:
+            whole = file.read_bytes()
+            file.unlink()
+            if change == "half":
+                file.write_bytes(whole[: len(whole) // 2])
+            elif change == "other":
+                file.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+
+    return step
+
+
+def begin(one):
+    """Starts the program, for a case that does something while it runs."""
+    fields = {"root": one.tree, "store": one.store, "cache": one.cache, "jobs": one.jobs}
+    env = one.builds.env | {"LAKE_CACHE_DIR": str(one.cache)} | one.set
+    return subprocess.Popen([*one.builds.wrap, *(word.format(**fields) for word in one.words)], cwd=one.tree, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stages(one, module):
+    """The directories in which `leanplug` compiles this module. One that was killed leaves them."""
+    return set((one.tree / ".lake/build").glob(f"*/{module}.*"))
+
+
+def wait_for(one, module, before, seconds=60):
+    """Until the compile of this module has begun."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if stages(one, module) - before:
+            time.sleep(1)
+            return
+        time.sleep(0.02)
+    raise RuntimeError(f"{module} did not begin to compile")
+
+
+def during(module, *steps, kill=False):
+    """Builds, and does these steps, or kills the program, while this module compiles. Then what a compile left is gone too."""
+
+    def step(one):
+        if one.name == "nothing":
+            for each in steps:
+                each(one)
+            return
+        before = stages(one, module)
+        running = begin(one)
+        try:
+            wait_for(one, module, before)
+            if kill:
+                running.send_signal(signal.SIGKILL)
+            for each in steps:
+                each(one)
+        finally:
+            running.wait()
+
+    return step
+
+
+def twice(one):
+    if one.name != "nothing":
+        for running in [begin(one), begin(one)]:
+            running.wait()
+
+
+@dataclasses.dataclass
+class Case:
+    """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
+    time, and `packages` are the directories of others whose modules are compared too."""
+
+    what: str
+    files: dict
+    changes: list
+    outside: dict = dataclasses.field(default_factory=dict)
+    first: list = dataclasses.field(default_factory=list)
+    says: str | None = None
+    never: tuple = ()
+    lake: bool = True
+    packages: tuple = ()
+
+
+OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
+# what no question stands for: who holds a lock, what a process finds under its own name, what a device gives, what a program did,
+# and where a file went
+UNASKED = {
+    "Gate": OPENED("notes.txt", "tryLock"),
+    "Self": 'discard <| IO.FS.readFile "/proc/self/cwd/notes.txt"\n',
+    "Twice": 'discard <| IO.FS.readFile "//proc/self/cwd/notes.txt"\n',
+    "Beside": 'discard <| IO.FS.readFile "/dev/fd/../cwd/notes.txt"\n',
+    "Dice": OPENED("/dev/urandom", "read 4"),
+    "Helper": 'discard <| IO.Process.output {cmd := (← IO.appPath).toString, args := #["--version"]}\n',
+    "Mover": 'let d ← IO.FS.createTempDir\n  IO.FS.writeFile (d / "a") ""\n  IO.FS.rename (d / "a") (d / "b")\n  IO.FS.removeDirAll d\n',
+    "Path": 'discard <| IO.getEnv "PATH"\n',
+}
+# what a compile is given beside its source, as far as it is the same in each directory
+GIVEN = """for name in ["LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LEAN", "LEAN_AR", "LEAN_CC", "LEAN_GITHASH", "LAKE", "LAKE_HOME", "LEAN_NUM_THREADS"] do
+    Lean.logInfo m!"{name}: {(← IO.getEnv name).isSome}"
+  Lean.logInfo m!"in {(← IO.currentDir).fileName}, and there is to read: {(← (← IO.getStdin).getLine).length}"
+"""
+SLOW = "import Garden.A\nimport Lean.Elab.Command\n\nrun_cmd IO.sleep 4000\n\ndef Garden.slow : Nat := Garden.a + 1\n#eval Garden.slow\n"
+TOOLS = {"lakefile.toml": 'name = "tools"\n\n[[lean_lib]]\nname = "Tools"\n', "Tools.lean": "def hammer : Nat := 1\n"}
+HAMMER = "import Tools\n\ndef Garden.a : Nat := hammer\n#eval Garden.a\n"
+LAKEFILE = 'import Lake\nopen Lake DSL\n\npackage garden where\n  version := v!"0.1.0"\n\n@[default_target]\nlean_lib Garden\n'
+two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
+
+CASES = {
+    "file-absent": Case(
+        "a module looks for a file that is not there",
+        files(**{"Garden/Look.lean": WITH + SAY('← System.FilePath.pathExists "nowhere.txt"')}),
+        [("the file comes", write("nowhere.txt", "here\n")), ("and goes", remove("nowhere.txt"))],
+    ),
+    "file-read": Case("a module reads a file", files(**look(SAY('← IO.FS.readFile "notes.txt"'))) | {"notes.txt": "one\n"}, two_changes("notes.txt", "one\n", "two\n")),
+    "file-gone": Case(
+        "a module reads a file, which goes",
+        files(**look(SAY('← IO.FS.readFile "notes.txt"'))) | {"notes.txt": "one\n"},
+        [("it goes", remove("notes.txt")), ("and comes", write("notes.txt", "one\n"))],
+    ),
+    "directory": Case(
+        "a module counts the files of a directory",
+        files(**look(SAY('(← System.FilePath.readDir "seeds").size'))) | {"seeds/bean": ""},
+        [("one more comes", write("seeds/pea", "")), ("one gets another text", write("seeds/pea", "green\n")), ("one goes", remove("seeds/bean"))],
+    ),
+    "outside": Case(
+        "a module reads a file above the project",
+        files(**look(SAY('← IO.FS.readFile "../outside/note.txt"'))),
+        two_changes("../outside/note.txt", "one\n", "two\n"),
+        outside={"note.txt": "one\n"},
+    ),
+    "link": Case(
+        "a module reads a file by a link, and `..` after it leads elsewhere than it seems to",
+        files(**look(SAY('← IO.FS.readFile "turn/../note.txt"'))) | {"note.txt": "wrong\n"},
+        [
+            *two_changes("../outside/note.txt", "one\n", "two\n"),
+            ("the file where it seems to lead changes", write("note.txt", "nobody\n")),
+            ("the link leads elsewhere", link("turn", "../outside/other/deep")),
+        ],
+        outside={"note.txt": "one\n", "deep/x": "", "other/note.txt": "three\n", "other/deep/x": ""},
+        first=[link("turn", "../outside/deep")],
+    ),
+    "around": Case(
+        "a module reads a file by a way that goes through the toolchain and out of it",
+        files(**look(SAY('← IO.FS.readFile "{toolchain}/lib/lean/{up}/../outside/note.txt"'))),
+        two_changes("../outside/note.txt", "one\n", "two\n"),
+        outside={"note.txt": "one\n"},
+    ),
+    "source-link": Case(
+        "a source is a link, and leads elsewhere",
+        files(),
+        [("it leads elsewhere", link("Garden/A.lean", "../../outside/two.lean")), ("what it leads to changes", write("../outside/two.lean", "def Garden.a : Nat := 3\n"))],
+        outside={"one.lean": A, "two.lean": "def Garden.a : Nat := 2\n"},
+        first=[link("Garden/A.lean", "../../outside/one.lean")],
+    ),
+    "variable": Case(
+        "a module reads a variable of the environment",
+        files(**look(SAY('(← IO.getEnv "GARDEN_WORD").getD "none"'))),
+        [("it is set", setting("GARDEN_WORD", "one")), ("it is another one", setting("GARDEN_WORD", "two"))],
+    ),
+    "given": Case("a module says what it is given beside its source", files(**look(GIVEN)), [("nothing changes", nothing)]),
+    "variable-declared": Case(
+        "a module reads a variable that Lake is told to pass on",
+        files(**look(SAY('(← IO.getEnv "GARDEN_WORD").getD "none"'))),
+        [("it is another one", setting("GARDEN_WORD", "two")), ("and as it was", setting("GARDEN_WORD", "one"))],
+        first=[setting("GARDEN_WORD", "one"), setting("LAKE_LEAN_ENV", "GARDEN_WORD")],
+    ),
+    "unasked": Case(
+        "modules that read what no question stands for",
+        files(**{f"Garden/{name}.lean": WITH + act for name, act in UNASKED.items()}) | {"notes.txt": "one\n"},
+        [("nothing changes", nothing), ("nor now", nothing)],
+        never=tuple(f"Garden.{name}" for name in UNASKED),
+    ),
+    "same-time": Case(
+        "a source of the same size and times",
+        files(),
+        [("another definition", same_time("Garden/A.lean", ":= 1", ":= 2")), ("and one more", same_time("Garden/A.lean", ":= 2", ":= 3"))],
+    ),
+    "no-text": Case("a source is no text for a while", files(), [("it is none", write("Garden/A.lean", b"\xff" + A.encode())), ("and as it was", write("Garden/A.lean", A))]),
+    "half-source": Case(
+        "a source is half written for a while",
+        files(),
+        [("half of an import", write("Garden/B.lean", "import Gard")), ("half of a definition", write("Garden/B.lean", B[: len(B) // 2])), ("whole", write("Garden/B.lean", B))],
+    ),
+    "library-file": Case(
+        "a library that needs a file",
+        files() | {"lakefile.toml": TOML + LIB + 'needs = ["paper"]\n\n' + NOTES, "notes.txt": "one\n"},
+        [("it has another text", write("notes.txt", "two\n")), ("it goes", remove("notes.txt")), ("and comes", write("notes.txt", "two\n"))],
+    ),
+    "library-library": Case(
+        "a library that needs another one",
+        files() | {"lakefile.toml": TOML + LIB + 'needs = ["Other"]\n\n[[lean_lib]]\nname = "Other"\n', "Other.lean": "def other : Nat := 1\n"},
+        two_changes("Other.lean", "def other : Nat := 1\n", "def other : Nat := 2\n"),
+        says="its library needs targets that `lake build` builds first",
+    ),
+    "package-beside": Case(
+        "a package above the project",
+        files() | {"lakefile.toml": TOML + '\n[[require]]\nname = "tools"\npath = "../outside/tools"\n' + LIB, "Garden/A.lean": HAMMER},
+        two_changes("../outside/tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
+        outside={f"tools/{path}": text for path, text in TOOLS.items()},
+        says="the engine keeps only files below the project",
+    ),
+    "package-files-beside": Case(
+        "a package that puts its C code above the project",
+        files()
+        | {"lakefile.toml": TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n' + LIB, "Garden/A.lean": HAMMER}
+        | {"tools/lakefile.toml": TOOLS["lakefile.toml"].replace("\n\n", '\nirDir = "../../outside/ir"\n\n', 1), "tools/Tools.lean": TOOLS["Tools.lean"]},
+        two_changes("tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
+        says="is no path below the project",
+    ),
+    "package-inside": Case(
+        "a package in a directory of the project",
+        files() | {"lakefile.toml": TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n' + LIB, "Garden/A.lean": HAMMER} | {f"tools/{path}": text for path, text in TOOLS.items()},
+        [
+            *two_changes("tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
+            ("its settings change", write("tools/lakefile.toml", TOOLS["lakefile.toml"].replace("\n\n", "\nleanOptions = {pp.explicit = true}\n\n", 1))),
+        ],
+        packages=("tools",),
+    ),
+    "two-packages": Case(
+        "a module that two packages have",
+        files() | {"lakefile.toml": TOML + LIB, "shed/lakefile.toml": 'name = "shed"\n\n[[lean_lib]]\nname = "Shed"\nroots = ["Garden.A"]\n', "shed/Garden/A.lean": "def Garden.a : Nat := 5\n"},
+        [
+            ("the other package comes along", also(write("lakefile.toml", TOML + '\n[[require]]\nname = "shed"\npath = "shed"\n' + LIB), remove("lake-manifest.json"))),
+            ("its module changes", write("shed/Garden/A.lean", "def Garden.a : Nat := 6\n")),
+            ("it goes", write("lakefile.toml", TOML + LIB)),
+        ],
+    ),
+    "two-libraries": Case(
+        "two libraries that have a module, with other settings",
+        files() | {"lakefile.toml": TOML + LIB + 'globs = ["Garden", "Garden.+"]\n\n[[lean_lib]]\nname = "Strict"\nroots = ["Garden.A"]\nleanOptions = {maxRecDepth = 1000}\n'},
+        two_changes("Garden/A.lean", A, "def Garden.a : Nat := 2\n"),
+        says="depends on the names of the modules that import it",
+    ),
+    "two-libraries-alike": Case(
+        "two libraries that have a module, with the same settings",
+        files() | {"lakefile.toml": TOML + LIB + 'globs = ["Garden", "Garden.+"]\n\n[[lean_lib]]\nname = "Strict"\nroots = ["Garden.A"]\n'},
+        two_changes("Garden/A.lean", A, "def Garden.a : Nat := 2\n"),
+    ),
+    "glob": Case(
+        "a library that has all modules of a directory",
+        files() | {"lakefile.toml": TOML + LIB + 'globs = ["Garden", "Garden.+"]\n'},
+        [
+            ("one more comes", write("Garden/More.lean", "import Garden.A\ndef Garden.more : Nat := Garden.a\n")),
+            ("another one uses it", write("Garden/Last.lean", "import Garden.More\ndef Garden.last : Nat := Garden.more\n")),
+            ("the first one goes, and the other one stays", remove("Garden/More.lean")),
+            ("both are gone", remove("Garden/Last.lean")),
+        ],
+    ),
+    "program-imported": Case(
+        "a module imports the root of a program",
+        files() | {"lakefile.toml": TOML + LIB + '\n[[lean_exe]]\nname = "tool"\nroot = "Tool"\n', "Tool.lean": "def main : IO Unit := pure ()\n"},
+        [("it imports it", write("Garden/A.lean", "import Tool\n" + A)), ("and no longer", write("Garden/A.lean", A))],
+    ),
+    "program": Case(
+        "the project builds a program",
+        files()
+        | {
+            "lakefile.toml": 'name = "garden"\ndefaultTargets = ["tool"]\n' + LIB + '\n[[lean_exe]]\nname = "tool"\nroot = "Tool"\n',
+            "Tool.lean": "import Garden.B\n\ndef main : IO Unit := IO.println Garden.b\n",
+        },
+        two_changes("Garden/A.lean", A, "def Garden.a : Nat := 2\n"),
+        says="and this program does not",
+    ),
+    "target-gone": Case(
+        "the project builds something that is not there, for a while",
+        files(),
+        [("it names it", write("lakefile.toml", TOML.replace('["Garden"]', '["Garden", "nobody"]') + LIB)), ("and no longer", write("lakefile.toml", TOML + LIB))],
+    ),
+    "targets": Case(
+        "the project builds something else",
+        files() | {"lakefile.toml": TOML.replace('["Garden"]', '["Small"]') + LIB + '\n[[lean_lib]]\nname = "Small"\nroots = ["Garden.A"]\n'},
+        [
+            ("a definition changes", write("Garden/A.lean", "def Garden.a : Nat := 2\n")),
+            ("all is built", write("lakefile.toml", TOML + LIB + '\n[[lean_lib]]\nname = "Small"\nroots = ["Garden.A"]\n')),
+        ],
+    ),
+    "imports-in-a-circle": Case(
+        "two modules import each other for a while, and one imports itself",
+        files(),
+        [
+            ("each other", write("Garden/A.lean", "import Garden.B\n" + A)),
+            ("itself", write("Garden/A.lean", "import Garden.A\n" + A)),
+            ("and no longer", write("Garden/A.lean", A)),
+        ],
+    ),
+    "line-ends": Case(
+        "the lines of a source end in another way",
+        files() | {"Garden/A.lean": A + '/-- one\ntwo -/\ndef Garden.text : String := "one\ntwo"\n#print Garden.text\n'},
+        [
+            ("as on Windows", write("Garden/A.lean", (A + '/-- one\ntwo -/\ndef Garden.text : String := "one\ntwo"\n#print Garden.text\n').replace("\n", "\r\n"))),
+            ("no last one", write("Garden/A.lean", A.rstrip())),
+        ],
+    ),
+    "target-module": Case(
+        "the project builds one module, and then another one",
+        files() | {"lakefile.toml": TOML.replace('["Garden"]', '["Garden.A"]') + LIB},
+        [
+            ("a definition changes", write("Garden/A.lean", "def Garden.a : Nat := 2\n")),
+            ("the module above it", write("lakefile.toml", TOML.replace('["Garden"]', '["Garden.B"]') + LIB)),
+        ],
+    ),
+    "lakefile-in-lean": Case(
+        "the project's own file is one in Lean",
+        {name: text for name, text in files(**{"Garden/Look.lean": "import Garden.B\n#print Garden.b_eq\n"}).items() if name != "lakefile.toml"} | {"lakefile.lean": LAKEFILE},
+        [
+            ("a definition changes", write("Garden/A.lean", "def Garden.a : Nat := 2\n")),
+            ("an option", write("lakefile.lean", LAKEFILE.replace("where\n", "where\n  leanOptions := #[⟨`pp.explicit, true⟩]\n", 1))),
+            ("something that no build sees", write("lakefile.lean", LAKEFILE + "\nscript nothing do return 0\n")),
+            ("an error", write("lakefile.lean", LAKEFILE + "\nlean_lib\n")),
+            ("and none", write("lakefile.lean", LAKEFILE)),
+        ],
+    ),
+    "options-of-all": Case(
+        "the settings of all libraries change",
+        files(**{"Garden/Look.lean": "import Garden.B\n#print Garden.b_eq\n"}),
+        [
+            ("an option", write("lakefile.toml", TOML + "leanOptions = {pp.explicit = true}\n" + LIB)),
+            ("how the C code is made", write("lakefile.toml", TOML + 'buildType = "debug"\n' + LIB)),
+            ("none again", write("lakefile.toml", TOML + LIB)),
+        ],
+    ),
+    "options": Case(
+        "the settings of a library change",
+        files(**{"Garden/Look.lean": "import Garden.B\n#print Garden.b_eq\n"}),
+        [
+            ("an option", write("lakefile.toml", TOML + LIB + "leanOptions = {pp.explicit = true}\n")),
+            ("an argument", write("lakefile.toml", TOML + LIB + 'moreLeanArgs = ["-Dpp.all=true"]\n')),
+            ("none again", write("lakefile.toml", TOML + LIB)),
+        ],
+    ),
+    # Lake says of these that they do not count, so a module keeps the messages that it had with others
+    "options-weak": Case(
+        "the settings of a library that Lake calls weak change",
+        files(**{"Garden/Look.lean": "import Garden.B\ndef Garden.look : Nat := 1\n"}),
+        [("an option", write("lakefile.toml", TOML + LIB + 'weakLeanArgs = ["-Dpp.explicit=true"]\n')), ("none again", write("lakefile.toml", TOML + LIB))],
+    ),
+    "source-directory": Case(
+        "the sources are looked for in another directory",
+        files() | {"src/Garden.lean": "import Garden.B\n", "src/Garden/A.lean": "def Garden.a : Nat := 7\n", "src/Garden/B.lean": B},
+        [("another directory", write("lakefile.toml", TOML + LIB + 'srcDir = "src"\n')), ("the old one", write("lakefile.toml", TOML + LIB))],
+    ),
+    "opened": Case(
+        "a module can read what Lean stores, past all records",
+        files(
+            **{
+                "Garden/A.lean": "module\n\npublic def Garden.a : Nat := 1\ndef hidden : Nat := 1\n",
+                "Garden/Open.lean": "module\n\nimport all Lean.Environment\nimport all Garden.A\n\npublic def Garden.open : Nat := 1\n",
+            }
+        ),
+        [("what it imports changes", write("Garden/A.lean", "module\n\npublic def Garden.a : Nat := 1\ndef hidden : Nat := 2\n"))],
+    ),
+    "build-files-half": Case(
+        "files of the build directory are half written",
+        files(),
+        [(f"{part} of Garden.A", in_build("half", part)) for part in (".olean", ".ilean", ".qcontrib", ".c")]
+        + [("and a definition changes with it", lambda one: (in_build("half", ".qcontrib")(one), write("Garden/A.lean", "def Garden.a : Nat := 2\n")(one)))],
+        lake=False,
+    ),
+    "build-files-other": Case(
+        "files of the build directory have another byte",
+        files(),
+        [(f"{part} of Garden.A", in_build("other", part)) for part in (".olean", ".ilean", ".qcontrib", ".c")]
+        + [("and a definition changes with it", lambda one: (in_build("other", ".olean")(one), write("Garden/A.lean", "def Garden.a : Nat := 2\n")(one)))],
+        lake=False,
+    ),
+    "build-files-gone": Case(
+        "files of the build directory are gone",
+        files(),
+        [(f"{part} of Garden.A", in_build("gone", part)) for part in (".olean", ".ilean", ".qcontrib", ".c")] + [("all of Garden.A", in_build("gone", ".olean", ".ilean", ".qcontrib", ".c"))],
+        lake=False,
+    ),
+    "killed": Case(
+        "the program is killed while a module compiles",
+        files(**{"Garden/Slow.lean": SLOW}),
+        [
+            ("a definition changes, and it is killed", lambda one: (write("Garden/A.lean", "def Garden.a : Nat := 2\n")(one), during("Garden.Slow", kill=True)(one))),
+            (
+                "another one, and it is killed twice",
+                lambda one: (write("Garden/A.lean", "def Garden.a : Nat := 3\n")(one), during("Garden.Slow", kill=True)(one), during("Garden.Slow", kill=True)(one)),
+            ),
+        ],
+        lake=False,
+    ),
+    "twice-at-once": Case(
+        "the program runs twice at once in one directory",
+        files(**{"Garden/Slow.lean": SLOW}),
+        [("a definition changes", lambda one: (write("Garden/A.lean", "def Garden.a : Nat := 2\n")(one), twice(one))), ("nothing changes", twice)],
+        lake=False,
+    ),
+    "changed-meanwhile": Case(
+        "a source changes while it compiles",
+        files(**{"Garden/Slow.lean": SLOW}),
+        [
+            ("its own", lambda one: (write("Garden/Slow.lean", SLOW + "-- one\n")(one), during("Garden.Slow", write("Garden/Slow.lean", SLOW.replace("+ 1", "+ 2")))(one))),
+            ("that of its import", lambda one: (write("Garden/Slow.lean", SLOW + "-- two\n")(one), during("Garden.Slow", write("Garden/A.lean", "def Garden.a : Nat := 2\n"))(one))),
+            (
+                "that of its import, and as it was before it ends",
+                lambda one: (write("Garden/Slow.lean", SLOW + "-- three\n")(one), during("Garden.Slow", write("Garden/A.lean", A), write("Garden/A.lean", "def Garden.a : Nat := 2\n"))(one)),
+            ),
+        ],
+        lake=False,
+    ),
+    "read-meanwhile": Case(
+        "a file changes after a compile read it, and before that ended",
+        files(**{"Garden/Look.lean": WITH + SAY('← IO.FS.readFile "notes.txt"') + "\nrun_cmd IO.sleep 4000\n"}) | {"notes.txt": "one\n"},
+        [("it changes", lambda one: (write("notes.txt", "two\n")(one), during("Garden.Look", write("notes.txt", "three\n"))(one)))],
+        lake=False,
+    ),
+}
+
+
+class World:
+    """The programs of one lane, and the build from nothing."""
+
+    def __init__(self, options, number):
+        lane = Lane(options, number)
+        self.programs, self.nothing = lane.programs, lane.nothing
+
+    def begin(self, one: Program, case):
+        one.clear()
+        outside = one.tree.parent / "outside"
+        shutil.rmtree(outside, ignore_errors=True)
+        toolchain = str(one.builds.toolchain)
+        # up from its `lib/lean` to the root, and down to the project
+        up = "/".join([".."] * (toolchain.count("/") + 2)) + str(one.tree)
+        for path, text in case.files.items():
+            write(path, text.replace("{toolchain}", toolchain).replace("{up}", up) if isinstance(text, str) else text)(one)
+        for path, text in case.outside.items():
+            write(f"../outside/{path}", text)(one)
+        for step in case.first:
+            step(one)
+
+    def fresh(self, case, count):
+        """What a build from nothing gives after so many of the changes."""
+        self.nothing.set = {}
+        self.begin(self.nothing, case)
+        for _, change in case.changes[:count]:
+            change(self.nothing)
+        for place in (self.nothing.tree / ".lake", self.nothing.store, self.nothing.cache):
+            shutil.rmtree(place, ignore_errors=True)
+        return self.build(self.nothing, case)
+
+    def build(self, one, case):
+        """One build, with what it left for the modules of the packages."""
+        done = one.build()
+        for package in case.packages:
+            tree = one.tree / package
+            done.parts |= by_module(tree, {"built": built(tree), "errors": None})
+        return done
+
+    def run(self, name, case):
+        rows = []
+        fresh = [self.fresh(case, count) for count in range(len(case.changes) + 1)]
+        for program in self.programs:
+            if program.name in LAKE and not case.lake:
+                continue
+            usual = dict(program.set)
+            self.begin(program, case)
+            for count, right in enumerate(fresh):
+                what = "before a change" if not count else case.changes[count - 1][0]
+                try:
+                    if count:
+                        case.changes[count - 1][1](program)
+                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count))))
+                except RuntimeError as why:
+                    rows.append((name, program.name, what, "NOT JUDGED", str(why), {}))
+            program.set = usual
+        return rows
+
+    def judge(self, case, ours, right, is_later):
+        """What a build came to, a reason, and what ran."""
+        gives, says = right.given(), f": {complaint(ours.said)}"
+        if ours.exit < 0:
+            return "WRONG", f"it ended by the signal {-ours.exit}{says}", ours.ran
+        # Lake does not say what it has, and leaves the older files of what failed
+        has = ours.has if ours.has is not None else ours.given() & gives if ours.exit and right.exit else ours.given()
+        told = bool(case.says) and case.says in ours.said
+        if right.exit and not ours.exit and not told:
+            return "WRONG", f"it ends well, and the one from nothing does not: {complaint(right.said)}", ours.ran
+        wrong = {
+            module: sorted(part for part in ours.parts.get(module, {}).keys() | right.parts.get(module, {}).keys() if ours.parts.get(module, {}).get(part) != right.parts.get(module, {}).get(part))
+            for module in sorted(has)
+            if ours.parts.get(module) != right.parts.get(module)
+        }
+        if wrong:
+            return "WRONG", f"{ {module: (parts, 'compiled' if module in ours.ran else 'KEPT') for module, parts in wrong.items()} }", ours.ran
+        if is_later and (kept := [module for module in case.never if module not in ours.ran]) and ours.has is not None:
+            return "WRONG", f"kept, and nobody can tell what they read: {kept}", ours.ran
+        if has != gives or bool(ours.exit) != bool(right.exit):
+            if told and has <= gives:
+                return "not built", case.says, ours.ran
+            return "LESS" if has <= gives else "WRONG", f"it has not {sorted(gives - has)}, and ends with {ours.exit}, the one from nothing with {right.exit}{says}", ours.ran
+        return "equal" if not right.exit else "fails too", "" if not right.exit else says[2:], ours.ran
+
+
+def complaint(said):
+    lines = [line for line in said.splitlines() if line.startswith(("error", "failed", "leanplug: ", "no run"))]
+    return " | ".join(lines)[:500] or said[-300:]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("work", "toolchain"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--lake", nargs="+", choices=[*LAKE, "none"], default=["lake"])
+    for name in ("program", "control"):
+        parser.add_argument(f"--{name}", type=named, action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument("--wrap", default="")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--lanes", type=int, default=1)
+    parser.add_argument("cases", nargs="*", metavar="CASE")
+    options = parser.parse_args()
+    controls = dict(options.control)
+    options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | controls
+    work = pathlib.Path(options.work).resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    if unknown := set(options.cases) - CASES.keys():
+        sys.exit(f"there is no case {sorted(unknown)}")
+    lanes = queue.SimpleQueue()
+    for number in range(options.lanes):
+        lanes.put(World(options, number))
+    rows, lock = [], threading.Lock()
+
+    def run(name):
+        case, world = CASES[name], lanes.get()
+        try:
+            found = world.run(name, case)
+        finally:
+            lanes.put(world)
+        with lock:
+            rows.extend(found)
+            print(f"{name} ({case.what})", flush=True)
+            for _, program, what, came, why, ran in found:
+                print(f"    {program}, {what}: {came}{', ' + why if why else ''}; compiled {sorted(ran)}"[:1100], flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(options.lanes) as pool:
+        for done in [pool.submit(run, name) for name in options.cases or CASES]:
+            done.result()
+    good = bool(rows)
+    for program in options.programs:
+        mine = [row for row in rows if row[1] == program]
+        of = lambda came, mine=mine: [(name, what) for name, _, what, one, _, _ in mine if one == came]
+        print(
+            f"{program}: {len(mine)} builds, equal {len(of('equal'))}, fails as from nothing {len(of('fails too'))}, WRONG {of('WRONG')}, not judged {of('NOT JUDGED')}, has less {of('LESS')}, not built, as it says {of('not built')}"
+            + ("; a control" if program in controls else "")
+        )
+        good &= bool(of("WRONG")) if program in controls else not (of("WRONG") or of("NOT JUDGED") or of("LESS")) and bool(mine)
+    return 0 if good else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

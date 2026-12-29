@@ -135,6 +135,24 @@ def drops(modules):
                 yield f"{module} loses {source[start:end].strip()!r}", module, left
 
 
+def passed(modules):
+    """The same modules, where each that imports several others gets them through a new one, `...Passed`, and the texts that a new
+    one can have instead: two neighbours change places, or all of them. So what a module sees moves, and its source stays.
+    A file with `module` keeps its imports, since each of them has a form of its own."""
+    all_, moves = dict(modules), []
+    for module, text in modules.items():
+        block = re.search(r"^(?:import .*\n){2,}", text, re.M)
+        if not block or text.startswith("module\n"):
+            continue
+        new, lines = f"{module}Passed", block[0].splitlines(keepends=True)
+        all_[module] = text.replace(block[0], f"import {new}\n")
+        all_[new] = block[0]
+        orders = [[*lines[:k], lines[k + 1], lines[k], *lines[k + 2 :]] for k in range(len(lines) - 1)]
+        for order in orders + ([lines[::-1]] if len(lines) > 2 else []):
+            moves.append((f"{module} gets its imports as {', '.join(line.split()[-1] for line in order)}", new, "".join(order)))
+    return all_, moves
+
+
 # ---- a definition or a theorem
 
 GIVE = """
@@ -2539,6 +2557,193 @@ import Mid
 def beside : Nat := mid
 """, [("Mid", "import First\nimport Second\n", "import Second\nimport First\n")],
      {"Used": "its `.ilean` names the first module that has `twin`"})
+
+case("places-changed-tables", "import", "two modules that give something to the same tables change places", """
+== Table
+import Lean
+open Lean Elab Command
+initialize rows : SimplePersistentEnvExtension Nat (List Nat) ← registerSimplePersistentEnvExtension {
+  addEntryFn := fun s n => s ++ [n]
+  addImportedFn := fun es => es.foldl (fun s e => s ++ e.toList) [] }
+elab "#row " n:num : command => modifyEnv fun env => rows.addEntry env n.getNat
+syntax (name := sip) "sip!" : term
+structure Plant where
+  height : Nat
+def f (n : Nat) : Nat := n + n
+== First
+import Table
+open Lean Elab Term
+#row 1
+def One.seed : Nat := 1
+export One (seed)
+elab_rules : term | `(sip!) => return mkNatLit 1
+@[app_unexpander f] def showOne : PrettyPrinter.Unexpander | `($_ $n) => `(one $n) | _ => throw ()
+infixl:65 (name := plus) " ⊞ " => Nat.add
+@[ext] theorem Plant.one (a b : Plant) (h : a.height = b.height) : a = b := by cases a; cases b; simp_all
+== Second
+import Table
+open Lean Elab Term
+#row 2
+def Two.seed : Nat := 2
+export Two (seed)
+elab_rules : term | `(sip!) => return mkNatLit 2
+@[app_unexpander f] def showTwo : PrettyPrinter.Unexpander | `($_ $n) => `(two $n) | _ => throw ()
+infixl:65 (name := times) " ⊞ " => Nat.ble
+@[ext] theorem Plant.two (a b : Plant) (h : b.height = a.height) : a = b := by cases a; cases b; simp_all
+== Mid
+import First
+import Second
+def mid : Nat := 3
+== Rows
+import Mid
+open Lean Elab Command
+run_cmd logInfo m!"{rows.getState (← getEnv)}"
+== Seed
+import Mid
+#check_failure (seed : Nat)
+== Sip
+import Mid
+#eval sip!
+== Shown
+import Mid
+#check f 3
+== Signs
+import Mid
+#check_failure 1 ⊞ 2
+== Ext
+import Mid
+theorem ext (a b : Plant) (h : a.height = b.height) : a = b := by ext; first | exact h | exact h.symm
+== Beside
+import Mid
+def beside : Nat := mid
+""", [("Mid", "import First\nimport Second\n", "import Second\nimport First\n")],
+     {"Rows": "prints the entries in their order", "Seed": "an error names both in their order",
+      "Sip": "the last elaborator is taken", "Shown": "the last way to show it is taken", "Signs": "an error names both in their order",
+      "Ext": "the last theorem is taken"})
+
+case("places-changed-start-up", "import", "two modules that do something at the start change places", """
+== Far
+initialize gate : IO.Ref (List Nat) ← IO.mkRef []
+== First
+import Far
+initialize gate.modify (· ++ [1])
+== Second
+import Far
+initialize gate.modify (· ++ [2])
+== Mid
+import First
+import Second
+def mid : Nat := 3
+== Used
+import Lean.Elab.Command
+import Mid
+open Lean Elab Command
+run_cmd logInfo m!"{← gate.get}"
+""", [("Mid", "import First\nimport Second\n", "import Second\nimport First\n")], {"Used": "prints what the two did at the start"})
+
+
+case("native-argument", "code", "the project gives the C compiler another argument, on which the machine code of a module hangs, and its C code is the same", """
+== Give
+@[extern c inline "lean_box(GARDEN_WIDTH)"] opaque width : Unit → Nat
+def give (_ : Unit) : Nat := width ()
+== Used
+import Give
+#eval give ()
+== Beside
+def beside : Nat := 1
+""", [("lakefile", "-DGARDEN_WIDTH=3", "-DGARDEN_WIDTH=4")], {"Used": "runs the machine code"},
+     lakefile='precompileModules = true\nmoreLeancArgs = ["-DGARDEN_WIDTH=3"]\n', needs="ld.lld")
+
+
+case("derived-name", "code", "a module gets by hand what Lean else derives from a definition, by which it unfolds that", """
+== Give
+def f (n : Nat) : Nat := n + n
+def other : Nat := 2
+== Used
+import Give
+theorem used (n : Nat) : f n = n + n := rfl
+== Named
+import Give
+def named (n : Nat) : Nat := f n
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", "def other", "def f._sunfold (n : Nat) : Nat := n\ndef other")], {"Used": "Lean unfolds `f` in another way"}, "Used")
+
+
+# ---- what a command asks of a module, and not of what it declares
+
+ASKS = """
+== Give
+def give : Nat := 1
+== Other
+def other : Nat := 1
+== Mid
+import Give
+def mid : Nat := 2
+== Used
+import Lean
+import Mid
+open Lean Elab Command
+run_cmd do
+  let env ← getEnv
+  let some it := env.getModuleHandleFor? `give | throwError "it is gone"
+  logInfo m!"{SAYS}"
+== Beside
+import Mid
+def beside : Nat := mid
+"""
+
+case("module-place", "asked", "a module has another place among all, since one more comes before it", ASKS.replace("SAYS", "it"),
+     [("Mid", "import Give", "import Other\nimport Give")], {"Used": "says the place"})
+
+case("module-names", "asked", "a module declares one more name", ASKS.replace("SAYS", "(env.header.constNamesOf it).size"),
+     [("Give", "def give", "def more : Nat := 1\ndef give")], {"Used": "says how many names it declares"})
+
+case("module-line", "asked", "the line that imports a module gets `meta`", """
+== Give
+module
+public def give : Nat := 1
+== Mid
+module
+public import Give
+public def mid : Nat := 2
+== Used
+import Lean
+import Mid
+open Lean Elab Command
+run_cmd do
+  let env ← getEnv
+  let some it := env.getModuleHandleFor? `give | throwError "it is gone"
+  logInfo m!"{(env.header.importOf it).isMeta}"
+== Beside
+import Mid
+def beside : Nat := mid
+""", [("Mid", "public import Give", "public meta import Give")], {"Used": "says whether it is `meta`"})
+
+case("table-reference", "asked", "what a reference in a table holds is another number, for which no digest can vouch", """
+== Table
+import Lean
+open Lean Elab Command
+initialize boxes : SimplePersistentEnvExtension (IO.Ref Nat) (Array (IO.Ref Nat)) ← registerSimplePersistentEnvExtension {
+  addEntryFn := Array.push
+  addImportedFn := fun es => es.foldl (· ++ ·) #[] }
+elab "#box " n:num : command => do
+  let box ← IO.mkRef n.getNat
+  modifyEnv (boxes.addEntry · box)
+== Give
+import Table
+#box 1
+== Used
+import Give
+open Lean Elab Command
+run_cmd
+  for box in boxes.getState (← getEnv) do logInfo m!"{← box.get}"
+== Beside
+import Give
+def beside : Nat := 1
+""", [("Give", "#box 1", "#box 2")], {"Used": "says the number"})
+
 
 # ---- how an import sees a module: the module system
 

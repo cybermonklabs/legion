@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Builds a project after each of many edits with one or more programs, and holds what each leaves against a build from nothing.
 
-    run_edits.py --work DIR --toolchain DIR [--lake SETTING...] [--program NAME=COMMAND...] [--engine PROGRAM --plugin PROGRAM]
-        [--control NAME=COMMAND...] [--of garden|losses|together|dropped|back|gained|garden-dropped...] [--lanes N] [--jobs N] [--wrap COMMAND] [EDIT...]
+    run_edits.py --work DIR --toolchain DIR [--lake SETTING...] [--program NAME=COMMAND...] [--control NAME=COMMAND...]
+        [--faults COMMAND] [--of garden|losses|together|dropped|back|gained|garden-dropped|moved...] [--lanes N] [--jobs N] [--wrap COMMAND] [EDIT...]
 
 The edits are those of the garden (`edits.py`), and those after which a module loses something that its importers used
 (`losses.py`), each in a small project of its own; `together` makes one project of all of these and does all edits at once,
 which is quick, but a fault can hide behind another there. Three more sets are made from the cases of `losses.py`, where nobody
-says what has to compile (`garden-dropped` does the first of them to the garden): `dropped` takes each command, each import and each word that says how something is given out of each
-module that another one imports, one at a time; `back` builds without it and then with it again; `gained` begins without it. An
-edit of these whose project can't be built before it is left out, and said to be. The programs that build:
+says what has to compile (`garden-dropped` does the first of them to the garden): `dropped` takes each command, each import and each word that says how
+something is given out of each module that another one imports, one at a time; `back` builds without it and then with it again;
+`gained` begins without it. An edit of these whose project can't be built before it is left out, and said to be. In `moved` each
+module of the cases and of the garden gets its imports through a new one, in which they then change places, so that only the
+order of what the module sees is another one. The programs that build:
 - `--lake`: `lake build` of the toolchain in a setting of `LAKE`. Without this option it is `lake`; `--lake none` leaves it out;
 - `--program`: any other. COMMAND can begin with assignments to variables, as in a shell. {root} is the project, {store} and
   {cache} are directories of this program alone, and {jobs} is how many compiles may run at once. A program whose name ends
   with `lake` says what it compiled in the log that LAKE_USAGE_DECISIONS names, and any other one as the engine does, in lines;
-- `--engine` with `--plugin`: the engine with a plug-in of its own;
 - `--control`: as `--program`, but one with a fault. It has to leave something wrong after some edit of each kind.
 
 Every file that Lean writes for a module, every message and every error has to be the one that a build from nothing gives, which
@@ -24,8 +25,8 @@ nothing where `losses.py` says that one does.
 
 DIR/rows.json has all that was found, DIR/table.md the same for a reader, and DIR/nothing.json what the builds of the garden from
 nothing gave, for `faulty_edits.py`. It fails if a program's result is another one for any edit, if an edit was not judged or
-makes other modules compile than `losses.py` says, if the controls find no edit of some kind, and if the engine compiled a module
-that Lake kept and that is not in `NEEDLESS`.
+makes other modules compile than `losses.py` says, if the controls find no edit of some kind, and if a program compiled a module
+that Lake kept, except for the one reason that `WHOLE` stands for.
 """
 
 import argparse
@@ -45,6 +46,7 @@ import time
 import tomllib
 
 import edits
+import faults
 import losses
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -56,7 +58,7 @@ ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|a library has the module ([\w.«»-]+), and its file is not there")
 # an import that belongs to no library, or that has no file: the engine says one thing of both, Lake and Lean one of each
 NOBODYS = re.compile(r"failed\s+([\w.«»-]+): unknown module prefix or module: ((?:Garden|Losses)[\w.«»-]*)")
-FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
+FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed)\s+((?:Garden|Losses)[\w.«»-]*)")
 ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 # where a program lies in memory, another place in each run: Lean prints it where it panics and goes on
@@ -71,15 +73,12 @@ LAKE = {
     "lake-full": ["LAKE_USAGE_FIRST_QUESTIONS=1", "LAKE_USAGE_FULL_TRACE=1"],
     "lake-artifacts": ["LAKE_ARTIFACT_CACHE=true", "LAKE_RESTORE_ARTIFACTS=true"],
 }
-ENGINE = "{engine} run --store {{store}} --root {{root}} --jobs {{jobs}} -- {plugin} {{cache}}"
 
 
 class Builds:
-    def __init__(self, options, work=None, plugin=None):
+    def __init__(self, options, work=None):
         self.work = pathlib.Path(work or options.work).resolve()
         self.toolchain = pathlib.Path(options.toolchain).resolve()
-        self.engine, self.plugin = options.engine, plugin or options.plugin
-        self.cache = self.work / "engine-cache"
         self.wrap = options.wrap.split() if options.wrap else []
         self.jobs = str(options.jobs)
         keep = ("TMPDIR", "LANG", "USER")
@@ -97,24 +96,6 @@ class Builds:
         done = subprocess.run([*self.wrap, *command], cwd=cwd, env=self.env | env, capture_output=True, text=True, check=False)
         return done, time.monotonic() - began
 
-    def with_engine(self, tree):
-        """The units that ran, with why, and the whole output."""
-        store = self.work / "engine-store"
-        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", *self.plugin.split(), str(self.cache)]
-        done, took = self.run(command, tree, {"LEANPLUG_COUNTS": str(self.work / "counts.jsonl")})
-        ran = {}
-        for line in done.stdout.splitlines():
-            found = UNIT.match(line)
-            if found and found[1] not in ("kept", "restored", "no run"):
-                ran[found[2]] = f"{found[1]}: {found[3]}"
-        return ran, done, took
-
-    def with_lake(self, tree, cache):
-        log = self.work / "decisions.jsonl"
-        log.unlink(missing_ok=True)
-        done, took = self.run(["lake", "build", "-v"], tree, {"LAKE_CACHE_DIR": str(cache), "LAKE_USAGE_DECISIONS": str(log)})
-        return decided(log), done, took
-
 
 def decided(log):
     """What Lake compiled, with why, as its log says."""
@@ -128,8 +109,9 @@ def decided(log):
 
 
 def places(tree):
-    """Where a build puts the files that importers load, and the C files, as the lakefile says."""
-    config = tomllib.loads((tree / "lakefile.toml").read_text())
+    """Where a build puts the files that importers load, and the C files, as the lakefile says. One in Lean says nothing of it here."""
+    lakefile = tree / "lakefile.toml"
+    config = tomllib.loads(lakefile.read_text()) if lakefile.exists() else {}
     build = tree / config.get("buildDir", ".lake/build")
     return build / "lib/lean", build / config.get("irDir", "ir")
 
@@ -184,33 +166,11 @@ def has(done):
     return {found[2].replace("«", "").replace("»", "") for found in lines if found and found[1] in ("kept", "restored", "ran")}
 
 
-def verdict(ours, our_errors, theirs, their_errors, our_modules=None):
-    """What a build came to, beside the one from nothing. `errors` gives the errors, and `has` the modules that the engine says
-    it has: they must be the ones that could be built from nothing. Where both fail in the same way, a module that failed has
-    no outputs, and our tree keeps older ones, so there all that could be built from nothing must be the same."""
-    if our_errors != their_errors:
-        return {"errors": our_errors, "from nothing": their_errors}
-    if their_errors == []:
-        return "unknown: neither build says what failed"
-    their_modules = {name.partition("lib/lean/")[2][: -len(".olean")].replace("/", ".") for name in theirs if name.endswith(".olean")}
-    if our_modules is not None and our_modules != their_modules:
-        return {"only the engine has": sorted(our_modules - their_modules), "only from nothing": sorted(their_modules - our_modules)}
-    if their_errors is not None:
-        ours = {name: one for name, one in ours.items() if name in theirs}
-    return compare(ours, theirs) or ("equal" if their_errors is None else "fails the same")
-
-
-# Lean asks about the header of a module as a whole, with its imports and the names of all that it declares. So a module that
-# prints the imports of another compiles for a new name there too. Lake keeps it if only the code of the other is loaded.
-NEEDLESS = {edit: {"Garden.Veil.Imports"} for edit in ("private-name", "private-seen", "private-other")}
-# Two modules that declare one name count as something else for the engine when they change places.
-NEEDLESS["places-changed-twin"] = {"Losses.PlacesChangedTwin.Beside"}
-# What a module that begins with `module` sees of an import hangs on what is public there. The engine has no key for that yet, so
-# all that the import gives is one key, and such a module compiles whenever it changes. Lake looks at each name there too.
+# What a module that begins with `module` sees of an import hangs on what is public there, and on how each import line is written.
+# The engine has no key for that yet, so all that the import gives is one key, and such a module compiles whenever it changes.
+# Lake looks at each name there too.
 HEADED = re.compile(r"\s*(?:/-.*?-/\s*|--[^\n]*\n\s*)*module\b", re.DOTALL)
-WHOLE = re.compile(r'"qcontrib"\]\} was \S+ and is \S+ and gives something else$')
-# what the engine's Lean program refuses to build, and says so
-REFUSED = {"run-precompiled": "its library is compiled to native code that Lean loads"}
+WHOLE = re.compile(r'\{"(?:output":\["[^"]*","qcontrib|own":\["line","[^"]*)"\]\} was \S+ and is \S+ and gives something else$')
 # where r27's Lake is wrong itself: it leaves the files of a module that is no longer one of the project where Lean looks for
 # imports, so a compile finds them there
 LAKE_IS_WRONG = {"no-module-of-the-project", "import-by-hand-gone"}
@@ -218,6 +178,19 @@ TOGETHER = " (together)"
 
 
 INDEX = pathlib.Path("usage/v1/tci")
+
+
+def of_now(said):
+    """What the engine or Lake said, without why each module ran: that can hold the errors of an earlier build, in many lines."""
+    older = False
+    for line in said.splitlines():
+        # a message can have a line such as "failed to synthesize"
+        if (unit := UNIT.match(line)) and unit[3].startswith(":"):
+            older = unit[1] not in ("failed", "no run")
+        if not older:
+            line, found, _ = line.partition("; it ran, because ")
+            older = bool(found)
+            yield line
 
 
 def errors(done, tree):
@@ -229,18 +202,19 @@ def errors(done, tree):
         return None
     if done.returncode == 2:
         return ["it stopped: " + done.stderr[-300:]]
-    said = done.stdout + done.stderr
+    said = [*of_now(done.stdout), *of_now(done.stderr)]
     each, crashed, module, placed, ours = [], set(), None, False, False
-    for line in said.splitlines():
+    for line in said:
         # the engine's line of a module goes on wherever a message has lines of its own
         ours = line.startswith("failed ") or (ours and not UNIT.match(line))
         if ours or line.startswith("error: "):
-            each += re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line.partition("; it ran, because ")[0])
+            each += re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line)
         if found := FAILED.match(line):
             module, placed = found[1], False
         placed |= bool(ERROR.search(line))
         if module and not placed and (found := ENDED.search(line)):
             crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
+    said = "\n".join(said)
     absent = {f"there is no {(found[1] or found[2] or found[3]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
     for module, wanted in NOBODYS.findall(said):
         there = (pathlib.Path(tree) / (wanted.replace(".", "/") + ".lean")).exists()
@@ -320,7 +294,7 @@ class Program:
         self.tree, self.store, self.cache = (self.dir / part for part in ("tree", "store", "cache"))
         self.jobs = options.jobs
         # `Builds` only for the environment and the command that wraps all others
-        self.builds = Builds(argparse.Namespace(**vars(options) | {"engine": "", "plugin": ""}), self.dir)
+        self.builds = Builds(options, self.dir)
         self.builds.env.pop("LAKE_USAGE_FIRST_QUESTIONS")
         self.dir.mkdir(parents=True, exist_ok=True)
 
@@ -407,7 +381,7 @@ def loss_edit(case):
 def projects(options):
     """What is to be built, in the order in which the lanes take it."""
     known = {"garden": ["none", *edits.EDITS, *edits.THERE_AND_BACK], "losses": list(losses.CASES)}
-    unknown = {name for name in options.edits if not re.fullmatch(r"garden-\d+", name)} - set(known["garden"]) - set(known["losses"])
+    unknown = {name for name in options.edits if not re.fullmatch(r"garden-(moved-)?\d+", name)} - set(known["garden"]) - set(known["losses"])
     if unknown:
         sys.exit(f"there is no edit {sorted(unknown)}")
     chosen = {which: [name for name in names if not options.edits or name in options.edits] for which, names in known.items()}
@@ -443,9 +417,29 @@ def projects(options):
             poorer = dataclasses.replace(case, modules=case.modules | {module: left}, steps=[(module, left, case.modules[module])])
             edit = Edit(f"{name}-gained", "gained", what.replace(" loses ", " gets "), losses.steps(poorer), library=case.library)
             yield Project(edit.name, alone(poorer), [[edit]])
-    if "garden-dropped" in options.of:
+    for case in cases if "moved" in options.of else []:
+        modules, moves = losses.passed(case.modules)
+        through = dataclasses.replace(case, modules=modules)
+        steps = lambda module, text: losses.steps(dataclasses.replace(through, steps=[(module, modules[module], text)]))
+        group = [[Edit(f"{case.name}-moved-{k}", "moved", what, steps(module, text), library=case.library)] for k, (what, module, text) in enumerate(moves, 1)]
+        if group:
+            yield Project(f"{case.name}, moved", alone(through), group)
+    if options.of & {"garden-dropped", "moved"}:
         garden = {str(path.relative_to(HERE / "garden").with_suffix("")).replace("/", "."): path.read_text() for path in sorted((HERE / "garden").rglob("*.lean"))}
         put = lambda module, left: lambda root: (root / f"{module.replace('.', '/')}.lean").write_text(left)
+    if "moved" in options.of:
+        modules, moves = losses.passed({module: text for module, text in garden.items() if module != "Garden"})
+        each = [Edit(f"garden-moved-{k}", "moved", what, [put(module, text)]) for k, (what, module, text) in enumerate(moves, 1)]
+        each = [edit for edit in each if not options.edits or edit.name in options.edits]
+
+        def through(root):
+            garden_tree(root)
+            for module, text in modules.items():
+                put(module, text)(root)
+
+        for k in range(min(options.lanes, len(each))):
+            yield Project(f"garden, moved {k}", through, [[edit] for edit in each[k :: options.lanes]])
+    if "garden-dropped" in options.of:
         each = [Edit(f"garden-{k}", "dropped", what, [put(module, left)]) for k, (what, module, left) in enumerate(losses.drops(garden), 1)]
         each = [edit for edit in each if not options.edits or edit.name in options.edits]
         for k in range(min(options.lanes, len(each))):
@@ -503,9 +497,6 @@ def judge(edit, base, ours, fresh, sound, changed):
     for reason in (sound, ours.stopped(), fresh.stopped()):
         if reason:
             row["not judged"].append(reason)
-    refused = REFUSED.get(re.sub(r"-\d+(-back)?$", "", edit.name.removesuffix(TOGETHER)))
-    if refused and ours.has == set() and "failed " in ours.said and refused in ours.said:
-        return row | {"refused": refused, "differs": {}, "kept wrongly": [], "needless": [], "not judged": []}
     if not row["compared"]:
         row["not judged"].append("nothing was compared")
     for module in sorted(differs):
@@ -628,8 +619,6 @@ def table(rows, options):
 
 
 def outcome(one):
-    if one.get("refused"):
-        return f"refused: {one['refused']}"
     if one["not judged"]:
         return "NOT JUDGED"
     if one["kept wrongly"]:
@@ -692,13 +681,13 @@ def summary(rows, options):
                 extra = {module for module, why in ran.items() if not why.startswith("failed")} - theirs["ran"].keys() - set(theirs["kept wrongly"])
                 all_of = {module for module in extra & set(row["headed"]) if WHOLE.search(ran[module])}
                 whole |= {row["edit"]: sorted(all_of)} if all_of else {}
-                if left := extra - all_of - NEEDLESS.get(row["edit"].removesuffix(TOGETHER), set()):
+                if left := extra - all_of:
                     more[row["edit"]] = {module: ran[module][:300] for module in sorted(left)}
             print(f"    compiled and kept by {lakes[0]}, since they begin with `module`: {sum(map(len, whole.values()))} modules after {len(whole)} edits: {whole}")
             print(f"    compiled and kept by {lakes[0]}, and not known to be: {more}")
             good &= not more
     if controls:
-        finds = lambda one: not one.get("refused") and (one["wrong between"] or (one["differs"] and not one["not judged"]))
+        finds = lambda one: one["wrong between"] or (one["differs"] and not one["not judged"])
         found = {row["edit"]: [name for name in controls if finds(row["by"][name])] for row in judged}
         kinds = collections.defaultdict(list)
         for row in judged:
@@ -706,6 +695,10 @@ def summary(rows, options):
         for kind, names in kinds.items():
             print(f"{kind}: the controls find {sum(bool(found[name]) for name in names)} of {len(names)}")
             good &= any(found[name] for name in names)
+        for name in controls:
+            finds_it = [edit for edit, by in found.items() if name in by]
+            print(f"{name}: found by {len(finds_it)} edits, such as {finds_it[:6]}" if finds_it else f"{name}: NOT FOUND BY ANY EDIT")
+            good &= bool(finds_it)
         print(f"no control finds: {[name for name, by in found.items() if not by]}")
         print(f"of these, nothing else has to compile after: {[row['edit'] for row in judged if not row['must'] and not found[row['edit']]]}")
         print(f"of these, all that change can't be made, since what they import fails: {[row['edit'] for row in judged if row['must'] and set(row['must']) == set(row['unmade']) and not found[row['edit']]]}")
@@ -726,17 +719,15 @@ def main():
     parser.add_argument("--lake", nargs="+", choices=[*LAKE, "none"], default=["lake"])
     for name in ("program", "control"):
         parser.add_argument(f"--{name}", type=named, action="append", default=[], metavar="NAME=COMMAND")
-    parser.add_argument("--engine")
-    parser.add_argument("--plugin")
-    parser.add_argument("--of", nargs="+", choices=["garden", "losses", "together", "dropped", "back", "gained", "garden-dropped"], default=["garden", "losses"])
+    parser.add_argument("--faults", metavar="COMMAND", help="the program of faults.py, which gets each of its faults as a control")
+    parser.add_argument("--of", nargs="+", choices=["garden", "losses", "together", "dropped", "back", "gained", "garden-dropped", "moved"], default=["garden", "losses"])
     parser.add_argument("--wrap", default="")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--lanes", type=int, default=1)
     parser.add_argument("edits", nargs="*")
     options = parser.parse_args()
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"}
-    if options.engine:
-        options.programs["engine"] = ENGINE.format(engine=options.engine, plugin=options.plugin)
+    options.control += faults.controls(options.faults)
     options.programs |= dict(options.program) | dict(options.control)
     options.controls = [name for name, _ in options.control]
     if not options.programs:
