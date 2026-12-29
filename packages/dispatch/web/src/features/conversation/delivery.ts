@@ -198,8 +198,9 @@ export function acceptedAttemptFailure(row: {
   readonly envelope_id: string | null;
   readonly error: string | null;
   readonly state: string;
+  readonly withdrawn_at?: string | null;
 }): string | undefined {
-  if (row.state !== "failed") return undefined;
+  if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
   if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
   if (row.accepted_as !== "user_turn") return undefined;
   return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
