@@ -794,6 +794,69 @@ for (const { by, scrolls, status } of [
   });
 }
 
+// SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+test("the Retry of the delivery settings gives its focus to no button of another section, when the sections above it fill in first", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
+  const above = Promise.withResolvers<void>();
+  const deleted: string[] = [];
+  let saved = false;
+  let down = true;
+  page.on("request", (request) => {
+    if (request.method() === "DELETE") deleted.push(request.url());
+  });
+  await page.route(
+    ({ pathname }) => pathname.startsWith("/api/v1/") && !SETTINGS_FRAME.test(pathname),
+    async (route) => {
+      await above.promise;
+      return route.fallback();
+    }
+  );
+  await page.route("**/api/v1/me/github-account", async (route) => {
+    await above.promise;
+    return route.fulfill({
+      json: {
+        connection_generation: "1",
+        github_login: "octocat",
+        github_user_id: "42",
+        state: "connected",
+      },
+    });
+  });
+  await page.route("**/api/v1/settings/delivery", async (route) => {
+    const reads = route.request().method() === "GET";
+    if (reads && saved && down) {
+      return route.fulfill({ json: { code: "NO_SETTINGS", error: "no settings" }, status: 403 });
+    }
+    saved ||= !reads;
+    return route.fulfill({ json: DELIVERY_SETTINGS });
+  });
+  await page.goto("/settings");
+  await page.getByLabel("Deploy workflow").focus();
+  await page.keyboard.press("Enter");
+  const error = page.getByRole("alert").filter({ hasText: "Couldn't load the delivery settings." });
+  const retry = error.getByRole("button", { exact: true, name: "Retry" });
+  await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
+  above.resolve();
+  await expect(page.getByRole("button", { name: "Disconnect GitHub" })).toBeAttached();
+  await expect(retry).toBeFocused();
+
+  down = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(error).toHaveCount(0);
+  const inPlace = () =>
+    page.evaluate(() => {
+      const part = document.getElementById("delivery-timeline-heading")?.closest("section");
+      const { activeElement } = document;
+      return activeElement?.matches("main") || part?.contains(activeElement);
+    });
+  await expect.poll(inPlace, { message: "the focus is in the section or on the page" }).toBe(true);
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(deleted).toEqual([]);
+});
+
 // SLOW(>=2s): Open the issue page, save, scroll through a long spec, and wait for the refused read.
 test("a reader who saved an issue's title and scrolled on gets the focus on the error's Back to inbox when Dispatch refuses the read after the save", async ({
   page,

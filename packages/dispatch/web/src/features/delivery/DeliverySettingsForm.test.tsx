@@ -62,8 +62,10 @@ function renderForm({
     <QueryClientProvider client={queryClient}>
       {inMain ? (
         <main>
-          {outside ? <button type="button">Outside</button> : null}
-          <DeliverySettingsForm />
+          <section>{outside ? <button type="button">Outside</button> : null}</section>
+          <section>
+            <DeliverySettingsForm />
+          </section>
         </main>
       ) : (
         <DeliverySettingsForm />
@@ -1271,6 +1273,7 @@ const SCROLLED_AWAY = {
   },
   "a later read failed after it": { fails: "later", scrolls: "before" },
   "a later read failed, and Retry had the focus before it": { fails: "later", scrolls: "after" },
+  "no scroll, but the page above it grew": { fails: "own", scrolls: "after, by the page" },
   "the reader had pressed Retry before it": { fails: "own", scrolls: "after a press" },
   "the reader pressed Retry where it stood out of sight": {
     fails: "own",
@@ -1290,7 +1293,7 @@ test.each(
     )
   )
 )(
-  "an error of the form gives the focus to no button, and scrolls nothing, where the reader scrolled the form away: %s",
+  "an error of the form out of sight gives the focus to no button, so the space bar presses none, and scrolls nothing: %s",
   async (_order, beside, { fails, scrolls }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -1306,16 +1309,19 @@ test.each(
     const stopWatching = watchScrolls(() => {
       scrolled = true;
     });
+    const byThePage = scrolls === "after, by the page";
     const scrollAway = () => {
       boxOf.mockImplementation(function (this: Element) {
         const away = this.matches("button, input, textarea, form");
         return away && !(beside && this.textContent === "Outside")
-          ? new DOMRect(0, -900, 100, 40)
+          ? new DOMRect(0, byThePage ? 1_400 : -900, 100, 40)
           : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
       });
+      if (byThePage) return;
       Object.defineProperty(window, "scrollY", { configurable: true, value: 900, writable: true });
       act(() => void document.dispatchEvent(new Event("scroll")));
     };
+    const click = jest.fn();
     try {
       const client = renderForm({ inMain: true, outside: true });
       await screen.findByDisplayValue("acme/widgets");
@@ -1348,7 +1354,11 @@ test.each(
       await afterFrameAndTasks();
       expect(document.activeElement?.tagName).toBe(scrolls === "after a press" ? "BODY" : "MAIN");
       expect(scrolled).toBe(false);
+      document.addEventListener("click", click, true);
+      await user.keyboard(" ");
+      expect(click).not.toHaveBeenCalled();
     } finally {
+      document.removeEventListener("click", click, true);
       stopWatching();
       boxOf.mockRestore();
       if (ownScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
