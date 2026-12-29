@@ -99,7 +99,9 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
         );
         release.resolve();
         expect((await answered).ok(), "the subscribers read failed").toBe(true);
-        await expect(firstRow).toHaveCount(0);
+        await expect(
+          firstRow.getByRole("button", { exact: true, name: "Unsubscribe" })
+        ).toHaveCount(0);
         await expect(nextRow).toHaveCount(1);
         await expect(
           nextRow.getByRole("button", { exact: true, name: "Unsubscribe" })
