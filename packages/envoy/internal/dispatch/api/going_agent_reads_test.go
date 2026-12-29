@@ -185,6 +185,57 @@ func TestAWebReadOpensOnlyAnAddressFromTheWordsOrDispatch(t *testing.T) {
 	})
 }
 
+// TestAWebReadOpensOnlyAWholeAddressItsSourcesHold: an address passes only where a source holds
+// that whole address, never where it is a piece of a longer one. A piece of an address names
+// another place - a shorter host is a different host, and a shorter path or query a different
+// page - so the words "see https://example.com/x" must not open https://example.co. The
+// addresses a source holds are read as a reader reads them: a sentence's full stop, the brackets
+// around an address and a Markdown link's brackets are not part of it, and an address a record
+// holds with its slashes written as an escape is the same address.
+func TestAWebReadOpensOnlyAWholeAddressItsSourcesHold(t *testing.T) {
+	t.Parallel()
+	rig := newGoingReadsRig(t)
+	const (
+		alpha = "https://example.com/alpha?page=12"
+		beta  = "https://example.com/beta"
+		gamma = "https://example.com/gamma"
+		delta = "https://example.com/delta"
+	)
+	run, token := rig.working(t, "alice", "read "+alpha+". Then read ("+beta+") and [the notes]("+gamma+").")
+	rig.saveToolStep(t, run, token, 1, "dispatch_read", `{"body":"{\"notes\":\"https:\/\/example.com\/delta\"}"}`)
+
+	for _, row := range []struct {
+		name, address string
+		want          bool
+	}{
+		{"the address the words hold, before a full stop", alpha, true},
+		{"the address the words hold in brackets", beta, true},
+		{"the address of a Markdown link in the words", gamma, true},
+		{"the address a record holds with its slashes escaped", delta, true},
+		{"a host that is the start of the host the words hold", "https://example.co", false},
+		{"a host the words hold with another after it", "https://example.com.notes.test/alpha?page=12", false},
+		{"a path that is the start of the path the words hold", "https://example.com/bet", false},
+		{"a query that is the start of the query the words hold", "https://example.com/alpha?page=1", false},
+		{"a path of a record's address cut short", "https://example.com/delt", false},
+		{"the address of a Markdown link with its closing bracket", gamma + ")", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seen, err := rig.served.goingAddressSeen(t.Context(), run, row.address, goingOutsideReadTools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen != row.want {
+				t.Errorf("%s is seen = %v, want %v", row.address, seen, row.want)
+			}
+		})
+	}
+
+	t.Run("the server refuses the read of a host cut short and opens nothing", func(t *testing.T) {
+		_, err := rig.webRead(t, run, token, 2, "https://example.co")
+		requireAgentCode(t, err, agentwire.CodeAddressUnseen)
+	})
+}
+
 // TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds holds a web read to R12's bounds: a
 // public address only, judged on the address each connection reaches, after the name's DNS answer
 // and on every redirect; at most 1 MB; and at most 10 s.

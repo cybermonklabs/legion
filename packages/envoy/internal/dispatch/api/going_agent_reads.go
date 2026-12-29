@@ -12,6 +12,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -161,25 +162,178 @@ func (a *AgentListener) webRead(ctx context.Context, request agentwire.CallReque
 // step keeps for a block in its column whole, or the answer a write of the run landed with. A
 // step whose call names a tool of outside is no such record: an address a run saw only in a web
 // page, or only in text from GitHub, is left out, so a page cannot name the next address the
-// server opens.
+// server opens. A source holds address only where it holds that whole address
+// (goingAddressesIn): a piece of a longer one names another host or another page.
 func (s *server) goingAddressSeen(ctx context.Context, run, address string, outside []string) (bool, error) {
-	var seen bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (
-			select 1 from going_runs r
-			where r.id = $1::uuid and (
-				strpos(r.words, $2) > 0
-				or exists (select 1 from going_runs c
-				           where c.conversation_id = coalesce(r.conversation_id, r.id) and c.created_at <= r.created_at
-				             and strpos(c.words, $2) > 0)
-				or exists (select 1 from going_run_steps st where st.run_id = r.id and st.kind = $3
-				             and coalesce(st.body->'call'->>'tool', '') <> all(coalesce($4::text[], '{}'::text[]))
-				             and strpos(st.body::text, $2) > 0)
-				or exists (select 1 from going_plan_landings l where l.run_id = r.id and strpos(l.answer::text, $2) > 0)
-			)
-		)
-	`, run, address, agentwire.StepTool, outside).Scan(&seen)
-	return seen, err
+	want, ok := goingAddressKey(address)
+	if !ok {
+		return false, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select coalesce(r.words, '') from going_runs r where r.id = $1::uuid
+		union all
+		select coalesce(c.words, '') from going_runs r
+		join going_runs c on c.conversation_id = coalesce(r.conversation_id, r.id) and c.created_at <= r.created_at
+		where r.id = $1::uuid
+		union all
+		select st.body::text from going_run_steps st where st.run_id = $1::uuid and st.kind = $2
+		  and coalesce(st.body->'call'->>'tool', '') <> all(coalesce($3::text[], '{}'::text[]))
+		union all
+		select coalesce(l.answer::text, '') from going_plan_landings l where l.run_id = $1::uuid
+	`, run, agentwire.StepTool, outside)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return false, err
+		}
+		if goingSourceHolds(source, want) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// goingSourceHolds reports whether source holds the address whose key is want. A source that is
+// JSON - a saved step, a landing's answer - is read value by value, and a value that is itself
+// JSON, as a read's answer saved in a step is, is read the same way, so an address a record holds
+// is the address its reader sees and not its escaped form.
+func goingSourceHolds(source, want string) bool {
+	if json.Valid([]byte(source)) {
+		var value any
+		if json.Unmarshal([]byte(source), &value) == nil {
+			return goingValueHolds(value, want, goingJSONDepth)
+		}
+	}
+	return goingTextHolds(source, want) || goingTextHolds(strings.ReplaceAll(source, `\/`, "/"), want)
+}
+
+const goingJSONDepth = 8
+
+func goingValueHolds(value any, want string, depth int) bool {
+	switch value := value.(type) {
+	case string:
+		if goingTextHolds(value, want) {
+			return true
+		}
+		trimmed := strings.TrimSpace(value)
+		if depth > 0 && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+			var inner any
+			return json.Unmarshal([]byte(trimmed), &inner) == nil && goingValueHolds(inner, want, depth-1)
+		}
+	case []any:
+		for _, item := range value {
+			if goingValueHolds(item, want, depth) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, item := range value {
+			if goingTextHolds(key, want) || goingValueHolds(item, want, depth) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func goingTextHolds(text, want string) bool {
+	for _, address := range goingAddressesIn(text) {
+		if key, ok := goingAddressKey(address); ok && key == want {
+			return true
+		}
+	}
+	return false
+}
+
+// goingAddressesIn is every web address text writes, each whole, as a reader reads it: it starts at
+// a scheme of http or https and runs to a space, a control character, an angle bracket, a double
+// quote, a backtick or the "](" that ends a Markdown link's text; then a full stop, comma or other
+// punctuation that ends it is dropped, with a closing bracket that opens nowhere in it, so the
+// brackets around an address and those of a Markdown link are not part of it.
+func goingAddressesIn(text string) []string {
+	var addresses []string
+	for at := range len(text) {
+		if !goingSchemeAt(text, at) {
+			continue
+		}
+		end := at
+		for end < len(text) && !goingAddressEnds(text, end) {
+			end++
+		}
+		if address := goingTrimAddress(text[at:end]); address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
+}
+
+func goingSchemeAt(text string, at int) bool {
+	for _, scheme := range []string{"https://", "http://"} {
+		if len(text)-at >= len(scheme) && strings.EqualFold(text[at:at+len(scheme)], scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+func goingAddressEnds(text string, at int) bool {
+	switch c := text[at]; {
+	case c <= ' ' || c == 0x7f || c == '<' || c == '>' || c == '"' || c == '`':
+		return true
+	case c == ']':
+		return at+1 < len(text) && text[at+1] == '('
+	}
+	return false
+}
+
+func goingTrimAddress(address string) string {
+	for address != "" {
+		last := address[len(address)-1]
+		switch {
+		case strings.IndexByte(".,;:!?'*_~", last) >= 0:
+			address = address[:len(address)-1]
+		case last == ')' && strings.Count(address, ")") > strings.Count(address, "("),
+			last == ']' && strings.Count(address, "]") > strings.Count(address, "["),
+			last == '}' && strings.Count(address, "}") > strings.Count(address, "{"):
+			address = address[:len(address)-1]
+		default:
+			return address
+		}
+	}
+	return address
+}
+
+// goingAddressKey is the form two addresses are compared in: an http or https address with a
+// host, its scheme and host in lower case, an empty path written as "/", and no fragment, which
+// a read never sends. Everything else stays as written, so a host, path or query cut short is a
+// different key.
+func goingAddressKey(address string) (string, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	key := scheme + "://"
+	if parsed.User != nil {
+		key += parsed.User.String() + "@"
+	}
+	key += strings.ToLower(parsed.Host)
+	if path := parsed.EscapedPath(); path != "" {
+		key += path
+	} else {
+		key += "/"
+	}
+	if parsed.ForceQuery || parsed.RawQuery != "" {
+		key += "?" + parsed.RawQuery
+	}
+	return key, true
 }
 
 // goingWebAdmit says whether a web read may connect to an address: goingPublicAddress, which a
