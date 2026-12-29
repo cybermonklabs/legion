@@ -11,12 +11,17 @@ import {
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 
+interface ListedTab {
+  readonly element: Element;
+  readonly value: string;
+}
+
 interface TabsState {
   readonly selected: string;
   readonly select: (value: string) => void;
   readonly stop: string;
   readonly setStop: (value: string) => void;
-  readonly leaveStop: (value: string) => void;
+  readonly join: (tab: ListedTab) => () => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
   readonly panelId: string | undefined;
@@ -39,6 +44,14 @@ function useShownId(id: string, shown: boolean, setId: (id: string | undefined) 
   }, [id, setId, shown]);
 }
 
+function firstOf(tabs: readonly ListedTab[]): string {
+  return tabs.reduce((first, tab) =>
+    first.element.compareDocumentPosition(tab.element) & Node.DOCUMENT_POSITION_PRECEDING
+      ? tab
+      : first
+  ).value;
+}
+
 export type TabsProps<Value extends string = string> = Omit<
   ComponentPropsWithRef<"div">,
   "defaultValue"
@@ -59,19 +72,39 @@ export function Tabs<Value extends string>({
   const [tabId, setTabId] = useState<string>();
   const [panelId, setPanelId] = useState<string>();
   const selected = value ?? chosen;
-  const [last, setLast] = useState({ selected, stop: selected });
-  const stop = last.selected === selected ? last.stop : selected;
-  const setStop = (next: string) => setLast({ selected, stop: next });
-  const leaveStop = useCallback((gone: string) => {
-    setLast((now) => (now.stop === gone ? { ...now, stop: now.selected } : now));
+  const [tabs, setTabs] = useState<readonly ListedTab[]>([]);
+  const [focused, setFocused] = useState<string>();
+  const [under, setUnder] = useState(selected);
+  if (under !== selected) {
+    setUnder(selected);
+    setFocused(undefined);
+  }
+  const join = useCallback((tab: ListedTab) => {
+    setTabs((now) => [...now, tab]);
+    return () => {
+      setTabs((now) => now.filter((each) => each !== tab));
+      setFocused((now) => (now === tab.value ? undefined : now));
+    };
   }, []);
+  const listed = tabs.length === 0 || tabs.some((tab) => tab.value === selected);
+  const stop = focused ?? (listed ? selected : firstOf(tabs));
   const select = (next: string) => {
     setChosen(next);
     onValueChange?.(next as Value);
   };
   return (
     <TabsContext
-      value={{ selected, select, stop, setStop, leaveStop, tabId, setTabId, panelId, setPanelId }}
+      value={{
+        selected,
+        select,
+        stop,
+        setStop: setFocused,
+        join,
+        tabId,
+        setTabId,
+        panelId,
+        setPanelId,
+      }}
     >
       <div {...props} />
     </TabsContext>
@@ -117,12 +150,15 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
 };
 
 export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...props }: TabProps) {
-  const { leaveStop, panelId, select, selected, setStop, setTabId, stop } = useTabs();
+  const { join, panelId, select, selected, setStop, setTabId, stop } = useTabs();
   const ownId = useId();
   const tabId = id ?? ownId;
   const active = value === selected;
   useShownId(tabId, active, setTabId);
-  useLayoutEffect(() => () => leaveStop(value), [leaveStop, value]);
+  useLayoutEffect(() => {
+    const element = document.getElementById(tabId);
+    return element === null ? undefined : join({ element, value });
+  }, [join, tabId, value]);
   return (
     <button
       aria-controls={active ? panelId : undefined}
@@ -158,6 +194,7 @@ export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: str
 
 export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
   const { selected, setPanelId, tabId } = useTabs();
+  const paletteMark = usePaletteMark();
   const ownId = useId();
   const panelId = id ?? ownId;
   const shown = value === selected;
@@ -167,7 +204,7 @@ export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
     <div
       aria-labelledby={tabId}
       {...props}
-      {...usePaletteMark()}
+      {...paletteMark}
       className={`text-sm text-text ${className ?? ""}`}
       data-design-focus=""
       id={panelId}

@@ -377,8 +377,11 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
 }
 
 export function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(`[data-inbox-row="${id}"] [role="checkbox"]`);
-  if (mark === null) throw new Error(`${id} mark missing`);
+  const marks = document.querySelectorAll<HTMLElement>(
+    `[data-inbox-row="${id}"] [role="checkbox"]`
+  );
+  const [mark] = marks;
+  if (mark === undefined || marks.length > 1) throw new Error(`${id} has ${marks.length} marks`);
   return mark;
 }
 

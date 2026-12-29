@@ -37,7 +37,7 @@ export function Checkbox({
       onKeyDown={passSendKey(onKeyDown)}
       render={<button type="button" />}
     >
-      <BaseCheckbox.Indicator className="inline-flex">
+      <BaseCheckbox.Indicator className="absolute">
         <svg
           aria-hidden="true"
           className="size-3"
