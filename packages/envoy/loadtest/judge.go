@@ -319,7 +319,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	for _, path := range events.DeliveryPaths {
 		out = append(out, liveDeliveryMeasures(in.Window, path)...)
 	}
-	out = append(out, liveClientMeasures(in.LiveClient)...)
+	out = append(out, liveClientMeasures(in.LiveClient, in.Window.Served)...)
 	if in.OutboxOldestUnsentMax != nil {
 		out = append(out, diagnostic("outbox.oldest_unsent.max", *in.OutboxOldestUnsentMax, unitSeconds))
 	}
@@ -499,7 +499,7 @@ func ungated(measures []measure) []measure {
 	return measures
 }
 
-func liveClientMeasures(c *liveClientFrames) []measure {
+func liveClientMeasures(c *liveClientFrames, served *servedSeries) []measure {
 	if c == nil {
 		return nil
 	}
@@ -519,6 +519,14 @@ func liveClientMeasures(c *liveClientFrames) []measure {
 			out[i].Value, out[i].State = nil, measureUnmeasured
 		}
 		out[i].Reason = reason
+	}
+	if p99 := &out[2]; p99.State == measurePass && served.lacks(liveDeliveryMetric) {
+		why := "no scrape of a Dispatch process holds"
+		if served.Declared {
+			why = "this build does not serve"
+		}
+		p99.State = measureUnmeasured
+		p99.Reason = "the client's time is within the limit, and it is not yet compared with the server's own time, which " + why + "; " + reason
 	}
 	return out
 }
@@ -921,6 +929,7 @@ func renderReportMarkdown(r report) string {
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	renderDBReadingsMarkdown(&b, r.DBReadings)
+	renderUnservedSeriesMarkdown(&b, r.UnservedSeries)
 	return b.String()
 }
 

@@ -22,6 +22,17 @@ import (
 
 const metricsPrefix = "dispatch_"
 
+const (
+	poolWaitingGauge        = "dispatch_db_pool_waiting"
+	httpQueuedGauge         = "dispatch_http_queued"
+	httpInFlightGauge       = "dispatch_http_in_flight"
+	httpRefusedCounter      = "dispatch_http_refused_total"
+	docWriterQueuedGauge    = "dispatch_doc_writer_queued"
+	settlementsRunningGauge = "dispatch_settlements_running"
+	settlementsWaitingGauge = "dispatch_settlements_waiting"
+	logDroppedCounter       = "dispatch_log_dropped_total"
+)
+
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
 		return name
@@ -41,26 +52,41 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
+type metricsPage struct {
+	series   map[string]float64
+	declared []string
+}
+
 func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
-	out := map[string]float64{}
+	page, err := parseMetricsPage(r, prefixes...)
+	return page.series, err
+}
+
+func parseMetricsPage(r io.Reader, prefixes ...string) (metricsPage, error) {
+	out := metricsPage{series: map[string]float64{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
+		if declared, ok := strings.CutPrefix(line, "# TYPE "); ok {
+			name, _, _ := strings.Cut(declared, " ")
+			out.declared = append(out.declared, name)
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		name, labels, value, err := parseMetricLine(line)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
+			return metricsPage{}, fmt.Errorf("line %d: %w", n, err)
 		}
 		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
-			out[metricKey(name, labels)] = value
+			out.series[metricKey(name, labels)] = value
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return metricsPage{}, err
 	}
+	slices.Sort(out.declared)
 	return out, nil
 }
 
@@ -149,20 +175,25 @@ func splitMetricKey(key string) (string, map[string]string) {
 }
 
 func scrapeMetricsPrefix(base string, prefixes ...string) (map[string]float64, error) {
+	page, err := scrapeMetricsPage(base, prefixes...)
+	return page.series, err
+}
+
+func scrapeMetricsPage(base string, prefixes ...string) (metricsPage, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
 	if err != nil {
-		return nil, err
+		return metricsPage{}, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, prefixes...)
+	page, err := parseMetricsPage(body, prefixes...)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
+		return metricsPage{}, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
-	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(prefixes, "* or "))
+	if len(page.series) == 0 {
+		return metricsPage{}, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(prefixes, "* or "))
 	}
-	return m, nil
+	return page, nil
 }
 
 func scrapeMetrics(base string) (map[string]float64, error) {
@@ -305,7 +336,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		return nil
 	}
 
-	waiting := maxOf(by("dispatch_db_pool_waiting", "pool"))
+	waiting := maxOf(by(poolWaitingGauge, "pool"))
 	inUse := maxOf(by("dispatch_db_pool_in_use_conns", "pool"))
 	checkouts := deltaOf(by("dispatch_db_pool_acquire_seconds_count", "pool"))
 	buckets := map[string][]histBucket{}
@@ -364,16 +395,16 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		}
 		return m
 	}
-	out.HTTPQueuedMax = nonEmpty(maxOf(by("dispatch_http_queued", "class")))
-	out.HTTPInFlightMax = nonEmpty(maxOf(by("dispatch_http_in_flight", "class")))
-	out.HTTPRefused = nonEmpty(deltaOf(by("dispatch_http_refused_total", "reason")))
+	out.HTTPQueuedMax = nonEmpty(maxOf(by(httpQueuedGauge, "class")))
+	out.HTTPInFlightMax = nonEmpty(maxOf(by(httpInFlightGauge, "class")))
+	out.HTTPRefused = nonEmpty(deltaOf(by(httpRefusedCounter, "reason")))
 	single := func(metric string) func(string, map[string]string) (string, bool) {
 		return func(name string, _ map[string]string) (string, bool) { return "", name == metric }
 	}
-	out.DocWriterQueuedMax = ptr(maxOf(single("dispatch_doc_writer_queued")), "")
-	out.SettlementsRunningMax = ptr(maxOf(single("dispatch_settlements_running")), "")
-	out.SettlementsWaitingMax = ptr(maxOf(single("dispatch_settlements_waiting")), "")
-	out.LogDropped = ptr(deltaOf(single("dispatch_log_dropped_total")), "")
+	out.DocWriterQueuedMax = ptr(maxOf(single(docWriterQueuedGauge)), "")
+	out.SettlementsRunningMax = ptr(maxOf(single(settlementsRunningGauge)), "")
+	out.SettlementsWaitingMax = ptr(maxOf(single(settlementsWaitingGauge)), "")
+	out.LogDropped = ptr(deltaOf(single(logDroppedCounter)), "")
 	return out
 }
 
@@ -385,6 +416,7 @@ type processScrape struct {
 	At          time.Time
 	CompletedAt time.Time
 	Series      map[string]float64
+	Declared    []string `json:",omitempty"`
 }
 
 type finalMetrics struct {
@@ -411,7 +443,40 @@ type windowSeries struct {
 	Outside    map[string]float64
 	Edges      []windowEdge
 	ScrapeEnds []scrapeEnd
+	Served     *servedSeries `json:",omitempty"`
 }
+
+type servedSeries struct {
+	Names    []string `json:"names"`
+	Declared bool     `json:"declared"`
+}
+
+func servedSeriesOf(procs []dispatchProcess) *servedSeries {
+	names, declared := map[string]bool{}, false
+	hold := func(series map[string]float64) {
+		for key := range series {
+			name, _, _ := strings.Cut(key, "{")
+			for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+				name = strings.TrimSuffix(name, suffix)
+			}
+			names[name] = true
+		}
+	}
+	for _, p := range procs {
+		for _, s := range p.Scrapes {
+			hold(s.Series)
+			for _, name := range s.Declared {
+				names[name], declared = true, true
+			}
+		}
+		if p.Final != nil {
+			hold(p.Final.Series)
+		}
+	}
+	return &servedSeries{Names: sortedKeys(names), Declared: declared}
+}
+
+func (s *servedSeries) lacks(name string) bool { return s != nil && !slices.Contains(s.Names, name) }
 
 type windowEdge struct {
 	Address string
@@ -468,7 +533,7 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 }
 
 func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
-	out := windowSeries{Delta: map[string]float64{}, Outside: map[string]float64{}}
+	out := windowSeries{Delta: map[string]float64{}, Outside: map[string]float64{}, Served: servedSeriesOf(procs)}
 	if !windowStart.Before(windowEnd) {
 		out.Unmeasured, out.Reason = true, "the measured window has no positive duration"
 		return out
@@ -714,16 +779,19 @@ func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
 }
 
 const (
-	poolGaugePrefix = "dispatch_db_pool_"
-	poolInUseGauge  = "dispatch_db_pool_in_use_conns"
-	poolOpenGauge   = "dispatch_db_pool_open_conns"
-	poolMaxGauge    = "dispatch_db_pool_max_conns"
+	poolGaugePrefix  = "dispatch_db_pool_"
+	poolInUseGauge   = "dispatch_db_pool_in_use_conns"
+	poolOpenGauge    = "dispatch_db_pool_open_conns"
+	poolMaxGauge     = "dispatch_db_pool_max_conns"
+	poolBackendGauge = "dispatch_db_pool_backend_conns"
 )
 
-var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge, "dispatch_db_pool_backend_conns"}
+var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge, poolBackendGauge}
 
-func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
-	return scrapeMetricsPrefix(base, envoyMetricsPrefix, poolGaugePrefix)
+var processPrefixes = []string{envoyMetricsPrefix, poolGaugePrefix}
+
+func scrapeEnvoyMetrics(base string) (metricsPage, error) {
+	return scrapeMetricsPage(base, processPrefixes...)
 }
 
 const (

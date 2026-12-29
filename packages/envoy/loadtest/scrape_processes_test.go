@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -248,5 +249,53 @@ func TestScrapeProcessesKeepsTheOutboxLaneRunsOfEveryScrape(t *testing.T) {
 	single := metricKey(outboxWindowsMetric, map[string]string{"outcome": "one_at_a_time"})
 	if b, one := got[1].Series[batch], got[1].Series[single]; b != 10 || one != 2 {
 		t.Errorf("the interior scrape holds %g batch and %g one-at-a-time lane runs, want 10 and 2", b, one)
+	}
+}
+
+// TestScrapeProcessesRecordsTheSeriesEachProcessDeclares: a process's first scrape names every
+// series its /metrics declares, one with no sample and one outside the kept prefixes included, and
+// a later scrape names them again only when they change.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
+func TestScrapeProcessesRecordsTheSeriesEachProcessDeclares(t *testing.T) {
+	var scrapes atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "# HELP envoy_dispatch_live_delivery_seconds Quiet.\n# TYPE envoy_dispatch_live_delivery_seconds histogram\n"+
+			"# TYPE dispatch_http_queued gauge\ndispatch_http_queued{class=\"read\"} 1\n"+envoyMetricsBody)
+		if scrapes.Add(1) == 3 {
+			_, _ = io.WriteString(w, "# TYPE envoy_dispatch_late_total counter\n")
+		}
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now, noWindowStart)
+	for range 3 {
+		s.round()
+	}
+	out := filepath.Join(t.TempDir(), judgeProcessesFile)
+	if err := s.writeRecords(out, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec struct {
+		Scrapes []struct {
+			Declared []string
+			Series   map[string]float64
+		} `json:"scrapes"`
+	}
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	first := []string{"dispatch_http_queued", "envoy_dispatch_live_delivery_seconds"}
+	for i, want := range [][]string{first, nil, append([]string{first[0], "envoy_dispatch_late_total"}, first[1])} {
+		if got := rec.Scrapes[i].Declared; !slices.Equal(got, want) {
+			t.Errorf("scrape %d declares %q, want %q", i+1, got, want)
+		}
+		if _, kept := rec.Scrapes[i].Series[`dispatch_http_queued{class="read"}`]; kept {
+			t.Errorf("scrape %d kept the value of a series outside its prefixes", i+1)
+		}
 	}
 }
