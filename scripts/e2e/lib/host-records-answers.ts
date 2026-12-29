@@ -5,6 +5,7 @@ import type { DispatchGate, DispatchState } from "./host-records-dispatch-gate";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, Refusal, record, sideBySide, until } from "./host-records-runtime";
 
+const NOT_KNOWN = /result is (?:not known|unknown)/i;
 const MINUTE_MS = 60_000;
 const AWAY_MS = 12 * MINUTE_MS;
 const NOTICE_AFTER_MS = 10 * MINUTE_MS;
@@ -118,6 +119,30 @@ async function seen(session: AnsweringSession, { mark, id }: Post, answer: strin
     ran: session.runs(mark),
     replies: await repliesTo(session, id),
   };
+}
+
+/** After a kill Dispatch holds the stored answer alone, or for a command that it refused and nobody recorded, one word that the result is not known. */
+function assertAnswers(
+  { asked }: AnsweringSession,
+  state: "refuses" | "may-have-stored",
+  {
+    answer,
+    replies,
+    wasRecorded,
+  }: { answer: string; replies: readonly string[]; wasRecorded: boolean }
+): void {
+  if (state === "may-have-stored") {
+    assert.deepEqual(replies, [answer], "Dispatch does not hold the stored answer alone");
+    return;
+  }
+  const expected = asked === "command" && !wasRecorded ? 1 : 0;
+  assert.equal(replies.length, expected, `Dispatch holds another answer: ${replies.join(" | ")}`);
+  for (const reply of replies)
+    assert.match(
+      reply,
+      NOT_KNOWN,
+      "Dispatch says something else than that the result is not known"
+    );
 }
 
 function note(session: AnsweringSession, row: Json): void {
@@ -240,8 +265,7 @@ async function killedBeforeNotice(
     { told: 0, recorded: 1, ran: 1 },
     "After a kill before the notice the message did not go on as after any crash"
   );
-  if (asked === "command")
-    assert(replies.length > 0, "Dispatch says nothing of a command that a kill cut off");
+  assertAnswers(session, state, { answer, replies, wasRecorded: false });
 }
 
 async function killedAfterRecord(
@@ -271,6 +295,7 @@ async function killedAfterRecord(
     { told: 1, recorded: 1, ran: 1 },
     "After a kill right after the record the message did not stay as it was"
   );
+  assertAnswers(session, state, { answer, replies, wasRecorded: true });
 }
 
 async function killedBeforeRecord(
@@ -312,6 +337,7 @@ async function killedBeforeRecord(
     { told: 1, recorded: 1, ran: 1 },
     "After a kill between the notice and the record the message did not go on as after any crash"
   );
+  assertAnswers(session, state, { answer, replies, wasRecorded: false });
 }
 
 async function whileAway(session: AnsweringSession, state: Away, mark: string): Promise<void> {
