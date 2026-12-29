@@ -119,6 +119,10 @@ jobs:
         run: |
           df -h /
           df -i / || true
+          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} &&
+                ${LEGION_PLAN_RESULT:-} == success && ${LEGION_PART_RESULT:-} == success ]]; then
+            exit 0
+          fi
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \

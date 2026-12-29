@@ -19,6 +19,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -1316,5 +1318,36 @@ func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "role-pass-callers", time.Hour)
+	rig := newPassRig(t)
+	for _, row := range []struct {
+		name         string
+		caller       native.VerifiedDelegatedCaller
+		item         contracts.Envelope
+		status       int
+		class, named string
+	}{
+		{"a session", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "counted-"+id.New(), "from a session"), http.StatusAccepted, "session", passSender},
+		{"the daemon", passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "counted-"+id.New(), "from the daemon"), http.StatusNotFound, "daemon", ciphertoken.LegionDaemonSessionPrefix + "INFRA"},
+		{"Dispatch", passDispatch(), passEvent(passRole), http.StatusAccepted, "dispatch", "dispatch"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(lines.Entries(t))
+			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", row.status)
+			var sent []string
+			for _, entry := range lines.Entries(t)[before:] {
+				if entry["event"] == "envoy.role_send" {
+					sent = append(sent, fmt.Sprint(entry["path"], " ", entry["role"], " ", entry["caller_class"], " ", entry["caller"]))
+				}
+			}
+			if want := []string{"role_service " + passRole + " " + row.class + " " + row.named}; !slices.Equal(sent, want) {
+				t.Fatalf("the hand-over wrote the role sends %q, want %q", sent, want)
+			}
+		})
 	}
 }
