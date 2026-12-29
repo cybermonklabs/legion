@@ -21,5 +21,5 @@ The rig reads the binary's embedded natives (`testbin.OMPHome`), which a script 
 The nats-server is `require_nats_server`'s, in `lib/nats-server.sh` (described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)): `LEGION_E2E_NATS_BIN` where the caller set it, else the one `packages/envoy` links, built for the run;
 an empty `PREBUILT` changes nothing.
 
-`controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, with no `.git`, no `.jj` (a second working copy of a jj workspace) and no `node_modules`;
+`controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, omitting Git and Jujutsu metadata, installed dependencies and the local CodeGraph index;
 the caller installs the copy's packages where it needs them and lays its mutation over the copy.

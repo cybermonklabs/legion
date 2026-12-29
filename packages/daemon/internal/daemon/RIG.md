@@ -307,6 +307,21 @@ The listener control's is the same once the driver ends of itself, after every l
 Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, the run ends `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)` when processes the driver left are still running 10 s after it exited (a driver that `-test.timeout` ends runs none of its cleanups), which the teardown names and ends.
 With none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 
+## Controller inputs
+
+[`controller-inbound-rig.sh`](../../../../scripts/e2e/docs/controller-inbound-rig.md) runs the addressed-message and project pause/resume proofs in separate scratch stacks.
+Use `--case messages` or `--case pause-resume` to run one.
+Use `--control pause` or `--control resume` to restore the corresponding automatic notice in a private copy.
+
+[`controller-feeds.sh`](../../../../scripts/e2e/docs/controller-feeds.md) runs two daemon projects against one scratch Dispatch and Envoy listener.
+The daemons keep separate state and each starts its own project controller.
+
+These proofs set `LIVE_RIG_LISTENER=checkout` and `LIVE_RIG_DISPATCH=checkout` to build the two services from the tested tree.
+The launcher records the revision and each executable's Go build information in `listener.txt` and `dispatch.txt`.
+It still renders the pinned NATS grants.
+For a source copy without Git metadata, `LIVE_RIG_SOURCE_REVISION` names the revision the copy was made from and `LIVE_RIG_CHECKOUT_GIT` points at the checkout that holds the pinned commits.
+Each control saves the mutation it applied to that source.
+
 ## The teardown
 
 Every process of a run carries its mark.

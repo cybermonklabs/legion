@@ -23,5 +23,6 @@ controller_rig_scratch_copy() {
   local dir=$1
   shift
   mkdir -p "$dir" &&
-    tar -C "$root" --exclude=./.git --exclude=./.jj --exclude=node_modules -cf - "${@:-.}" | tar -C "$dir" -xf -
+    tar -C "$root" --exclude=./.git --exclude=./.jj --exclude=node_modules \
+      --exclude='./.codegraph' --exclude='./.codegraph-worktree-*' -cf - "${@:-.}" | tar -C "$dir" -xf -
 }
