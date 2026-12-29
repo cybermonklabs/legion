@@ -1,0 +1,14 @@
+# nats-hub-link-crossings-unseen: a file that holds the crossings of the link alone passes as open.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_crossings_of_the_link_alone
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -259,7 +259,7 @@
+ 		hubFilePart{"the tag " + ClosedHubTag, ClosedFromTags(h.tags())},
+ 		hubFilePart{"the listener of the link", h.holdsAny("leafnodes", "leaf")},
+ 		hubFilePart{"the account " + HubLinkAccount, account},
+-		hubFilePart{"the crossings of the link", crossings},
++		hubFilePart{"the crossings of the link", crossings && account},
+ 	)
+ }
+ 
