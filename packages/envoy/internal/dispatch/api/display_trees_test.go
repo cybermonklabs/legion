@@ -348,8 +348,11 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 	reason := "The **rollback** step is missing." + agentFooter
 	quoted := "\uFEFF_a_ b" + agentFooter
 	const item = "/11111111-1111-4111-8111-111111111111#b1"
-	latest := func(text string) json.RawMessage { return pmdoc.DisplayJSON(text, pmdoc.DisplayLatest) }
-	body := func(text string) json.RawMessage { return pmdoc.DisplayJSON(text, pmdoc.DisplayBody) }
+	paragraph := func(content string) json.RawMessage {
+		return json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` + content + `]}]}`)
+	}
+	reasonTree := paragraph(`{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing."}`)
+	quotedTree := paragraph(`{"type":"text","text":"a","marks":[{"type":"emphasis","attrs":{"marker":"_"}}]},{"type":"text","text":" b"}`)
 	review := model.ArtifactReviewEventPayload{Reason: &reason}
 	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
 	for _, event := range []struct {
@@ -357,39 +360,39 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 		payload    any
 		want       map[string]json.RawMessage
 	}{
-		{"an approval", "artifact.approved", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
-		{"a request for changes", "artifact.changes_requested", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
+		{"an approval", "artifact.approved", review, map[string]json.RawMessage{"payload.reason": reasonTree}},
+		{"a request for changes", "artifact.changes_requested", review, map[string]json.RawMessage{"payload.reason": reasonTree}},
 		{"a rename of a reviewed document", "artifact.renamed",
 			map[string]any{"artifact": model.Artifact{Approval: &model.ArtifactApproval{State: "approved", Reason: &reason}}},
-			map[string]json.RawMessage{"payload.artifact.approval.reason": latest(reason)}},
-		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
-		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
-		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
+			map[string]json.RawMessage{"payload.artifact.approval.reason": reasonTree}},
+		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
 		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
 		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
-			map[string]json.RawMessage{"payload.reply_body": body(quoted)}},
+			map[string]json.RawMessage{"payload.reply_body": quotedTree}},
 		{"a reply to one block of a message", "message.answered",
 			model.MessageEventPayload{
 				Message:   model.Message{ReplyBlock: &model.ReplyBlock{Node: "message" + item, Text: quoted}},
 				ReplyBody: quoted,
 			},
 			map[string]json.RawMessage{
-				"payload.reply_body":       body(pmdoc.PieceMarkdown(quoted)),
-				"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted)),
+				"payload.reply_body":       quotedTree,
+				"payload.reply_block.text": quotedTree,
 			}},
 		{"a reply to one block of a comment", "comment.created",
 			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "comment" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted))}},
+			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
 		{"a comment on one block of an ask", "comment.edited",
 			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": latest(quoted)}},
+			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
 		{"an answer that chose labels", "ask.answered",
 			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
 				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},
 			}}},
 			map[string]json.RawMessage{
-				"payload.answer.selected.0": latest("Yes, `keep it`"),
-				"payload.answer.selected.2": latest("**No**"),
+				"payload.answer.selected.0": paragraph(`{"type":"text","text":"Yes, "},{"type":"text","text":"keep it","marks":[{"type":"inlineCode"}]}`),
+				"payload.answer.selected.2": paragraph(`{"type":"text","text":"No","marks":[{"type":"strong","attrs":{"marker":"*"}}]}`),
 			}},
 	} {
 		trees := eventDisplayTrees(model.Event{Type: event.kind, Payload: event.payload})
