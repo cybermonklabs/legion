@@ -38,7 +38,6 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
-  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -69,6 +68,7 @@ import {
   LegionProjectP0BoundRequest,
   LegionProjectPauseRequest,
   LegionProjectPauseResponse,
+  type LegionProjectRelease,
   LegionProjectReleaseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
@@ -80,7 +80,6 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTaskTakeResponse,
@@ -451,7 +450,7 @@ function droppedFromState(state: unknown): string | undefined {
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
 for (const name of goWrittenFixtures) {
-  test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
+  test(`the Go-written fixture has the expected parsed value: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
     const file = readContractFixture(name);
@@ -459,6 +458,20 @@ for (const name of goWrittenFixtures) {
     expect(parsed?.error?.issues ?? [], `${name} failed the schema`).toEqual([]);
     const dropped = firstDroppedKey(file, parsed?.data);
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
+    if (name === "project-release.json") {
+      const release = file as LegionProjectRelease;
+      const sandboxes = release.result?.sandboxes ?? [];
+      expect(sandboxes.map(({ outcome }) => outcome)).toEqual([
+        "left",
+        "deleted",
+        "deleted_clean",
+        "deleted_lost",
+        "deleted_read_refused",
+        "deleted_unread",
+        "left",
+      ]);
+      for (const sandbox of sandboxes.slice(2, 6)) sandbox.outcome = "deleted";
+    }
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   });
 }
@@ -1648,20 +1661,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
-    ],
-    [
-      "escalate",
-      LegionEscalateRequest,
-      {
-        grantId: "grant-208",
-        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-        reason: "needs controller triage",
-      },
-    ],
-    [
-      "stall stopped",
-      LegionStallStoppedRequest,
-      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [

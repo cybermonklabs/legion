@@ -175,10 +175,20 @@ type TurnOutcomeResponse struct {
 }
 
 type ActivityRequest struct {
-	ClaimToken Token           `json:"claimToken"`
-	SessionID  string          `json:"sessionId"`
-	Secret     string          `json:"secret"`
-	Activity   SessionActivity `json:"activity"`
+	ClaimToken    Token           `json:"claimToken"`
+	SessionID     string          `json:"sessionId"`
+	Secret        string          `json:"secret"`
+	Activity      SessionActivity `json:"activity"`
+	StallRecovery *StallRecovery  `json:"stallRecovery,omitempty"`
+}
+
+type StallRecovery struct {
+	Generation uint64 `json:"generation"`
+	ToolCallID string `json:"toolCallId"`
+	Tool       string `json:"tool"`
+	DeadlineMS int64  `json:"deadlineMs"`
+	GraceMS    int64  `json:"graceMs"`
+	OpenMS     int64  `json:"openMs"`
 }
 
 type SessionActivity struct {

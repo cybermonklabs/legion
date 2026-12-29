@@ -595,9 +595,11 @@ func (s *server) recordResultUnderOwnerLocks(
 }
 
 type issueCheckResults struct {
-	Checks                 []displaymodel.CheckBlock `json:"checks"`
-	Issue                  string                    `json:"issue"`
-	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                      []displaymodel.CheckBlock `json:"checks"`
+	Issue                       string                    `json:"issue"`
+	VerificationArtifactID      string                    `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int                       `json:"approved_verification_version,omitempty"`
+	LiveVerificationVersion     int                       `json:"live_verification_version,omitempty"`
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -610,6 +612,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	at := query.Get("at")
+	verification := query["verification"]
+	if len(verification) > 1 || len(verification) == 1 && verification[0] != "approved" {
+		writeError(w, r, apicode.InvalidQuery, "verification must be approved")
+		return
+	}
+	if refuseParameterAtCut(w, r, "verification", "a read at a cut cannot select today's standing approved Verification") {
+		return
+	}
 	standing, check := query["results"], query["check"]
 	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
 		len(check) > 1 || (len(check) == 1 && check[0] == "") ||
@@ -626,6 +636,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		approvedOnly:  len(verification) == 1,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -658,6 +669,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	approvedOnly  bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -695,13 +707,20 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+	case view.approvedOnly:
+		checks, body.ApprovedVerificationVersion, body.LiveVerificationVersion, err =
+			readApprovedVerificationChecks(ctx, s.deps.Store.Pool, artifact, trees)
+	default:
+		checks, body.ApprovedVerificationVersion, err = readVerificationChecks(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
+	}
+	if view.approvedOnly && len(checks) == 0 {
+		return body, nil, nil
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {

@@ -84,6 +84,8 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 		"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "done", LastSeq: 7},
 	}}
 	w := tickRuntime(t, pool, client)
+	registerProjectController(t, pool, "CAPTURE")
+	w.taskIssues = &taskIssueQueue{roster: make(chan struct{}, 1)}
 
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
@@ -94,6 +96,20 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}
 
 	w.applyControllerTick(context.Background(), time.Now())
+
+	select {
+	case <-w.taskIssues.roster:
+	default:
+		t.Fatal("the hourly tick did not request a task roster reconciliation")
+	}
+	var controllerRows int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox
+		where kind = 'controller_notice' or (kind = 'role_message' and payload->>'role' = 'controller')`).Scan(&controllerRows); err != nil {
+		t.Fatal(err)
+	}
+	if controllerRows != 0 {
+		t.Fatalf("the tick queued %d messages for the registered controller, want zero", controllerRows)
+	}
 
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)

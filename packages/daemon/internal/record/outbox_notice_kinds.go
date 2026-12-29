@@ -61,6 +61,18 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
+const EventGivenUpNotice NoticeKind = "event-given-up"
+
+const PostMergeCheckOverdueNotice NoticeKind = "post-merge-check-overdue"
+
+// PostMergeCheckReceipt identifies the issue and the distinct merge an overdue notice serves.
+func PostMergeCheckReceipt(issue, repository string, number int, pullID int64, merge string) string {
+	if pullID > 0 {
+		return fmt.Sprintf("%s:pull:%d:%s", issue, pullID, strings.ToLower(merge))
+	}
+	return fmt.Sprintf("%s:%s#%d:%s", issue, strings.ToLower(repository), number, strings.ToLower(merge))
+}
+
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 const OwnerStepNotice NoticeKind = "owner-step"

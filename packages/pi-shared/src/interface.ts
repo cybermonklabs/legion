@@ -2,11 +2,16 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { SessionUserTurns } from "./injected-user-turns";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
 
-export const ENVOY_PLUGIN_INTERFACE_VERSION = 12;
+export const ENVOY_PLUGIN_INTERFACE_VERSION = 13;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 export const LEGION_PLUGIN_LOADED_KEY = Symbol.for("legion.pi-legion.loaded");
 export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loaded");
 export { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
+
+export interface ControllerNoticeReader {
+  readonly role: string;
+  readonly read: (key: string) => Promise<{ issue: string; notice: Record<string, unknown> }>;
+}
 
 export interface EnvoyPluginInterface {
   readonly version: number;
@@ -14,7 +19,7 @@ export interface EnvoyPluginInterface {
   readonly roleClaim: LegionRoleClaimBridge;
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
   readonly bootstrappedSession: { file: string | undefined };
-  startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
+  readonly controllerNotices: Map<string, ControllerNoticeReader>;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -49,7 +54,7 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
-    startupTurn: undefined,
+    controllerNotices: new Map(),
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;

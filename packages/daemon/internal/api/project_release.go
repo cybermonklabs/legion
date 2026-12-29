@@ -214,7 +214,7 @@ func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	view := pauseViewOf(refused.Pause)
 	return PauseFailure{
 		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
-			"). A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
+			"). For this request, nothing was recorded, stopped or deleted. Resume the project first (legion project resume) so its running roles can receive the request to push, then run the release again"},
 		Pause: &view,
 	}
 }

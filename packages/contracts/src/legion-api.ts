@@ -966,12 +966,17 @@ const legionReleasedAsk = /* @__PURE__ */ lazySchema("legionReleasedAsk", () =>
   })
 );
 
-export const LEGION_RELEASE_OUTCOMES = [
-  "waiting",
+const releaseReadOutcomes = [
   "deleted_clean",
   "deleted_unread",
   "deleted_lost",
   "deleted_read_refused",
+] as const;
+const historicalReleaseOutcomes = new Set<string>(releaseReadOutcomes);
+
+export const LEGION_RELEASE_OUTCOMES = [
+  "waiting",
+  ...releaseReadOutcomes,
   "deleted",
   "left",
 ] as const;
@@ -1004,7 +1009,10 @@ const legionReleasedSandbox = /* @__PURE__ */ lazySchema("legionReleasedSandbox"
     name: nonEmptyString.optional(),
     kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
     issue: issueKey.optional(),
-    outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+    outcome: z
+      .enum(LEGION_RELEASE_OUTCOMES)
+      .overwrite((value) => (historicalReleaseOutcomes.has(value) ? "deleted" : value))
+      .optional(),
     reason: nonEmptyString.optional(),
     commits: z.number().int().nonnegative().optional(),
     workingCopyChanged: z.boolean().optional(),
@@ -1549,6 +1557,16 @@ export const LegionActivityRequest = /* @__PURE__ */ lazySchema("LegionActivityR
     sessionId: nonEmptyString,
     secret: nonEmptyString,
     activity: LegionSessionActivity,
+    stallRecovery: z
+      .strictObject({
+        generation: z.number().int().positive(),
+        toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
+        tool: z.literal("bash"),
+        deadlineMs: z.number().int().positive().max(3_600_000),
+        graceMs: z.number().int().nonnegative(),
+        openMs: z.number().int().positive(),
+      })
+      .optional(),
   })
 );
 
@@ -2221,31 +2239,6 @@ export const LegionPhaseBackwardRequest = /* @__PURE__ */ lazySchema(
       issue: nonEmptyString.optional(),
       returnTo: z.number().int().positive().optional(),
       task: nonEmptyString.optional(),
-    })
-);
-
-export const LegionEscalateRequest = /* @__PURE__ */ lazySchema("LegionEscalateRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    requestId: z.uuid(),
-    reason: nonEmptyString,
-  })
-);
-
-export const LegionStallStoppedRequest = /* @__PURE__ */ lazySchema(
-  "LegionStallStoppedRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
-      tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
-      stop: z.enum([
-        "evidence-unwritten",
-        "exit-count-unreadable",
-        "exit-count-unwritable",
-        "exit-cap",
-      ]),
-      exits: z.number().int().positive().optional(),
     })
 );
 

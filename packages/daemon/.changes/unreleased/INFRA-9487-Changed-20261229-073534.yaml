@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  Remove the architect escalation and stopped stall-watch routes. Architects message the parent architect in Envoy when it owns the remedy and open a Dispatch ask when a person must decide or act.
+time: 2026-12-29T07:35:34Z
+custom:
+  Issue: INFRA-9487

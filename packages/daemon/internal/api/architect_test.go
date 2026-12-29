@@ -534,6 +534,11 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+
+func (r *statusRecorder) ApprovedIssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {
+	return r.IssueResults(ctx, key)
+}
+
 func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }

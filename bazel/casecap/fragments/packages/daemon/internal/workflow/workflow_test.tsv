@@ -12,7 +12,6 @@
 ["TestABackwardMovesTaskNamesThePullRequestAndTheReason"]	300
 ["TestABootPassesOverAParentThatWaitsOnItsChildren"]	300
 ["TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists"]	300
-["TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued"]	300
 ["TestACarriedPlanKeepsNoWaitForAnAgent"]	300
 ["TestACarriedWaitIsHeldOnItsOwnersScope"]	300
 ["TestACatchUpMarksAHandedOverRootInEveryPhase"]	300
@@ -118,7 +117,6 @@
 ["TestAHandBackRecordsWhenTheWaitBegins"]	300
 ["TestAHandOverCatchUpTellsTheOwnersUntoldStep"]	300
 ["TestAHandoffCompletionsResultNamesTheStartItQueued"]	300
-["TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas"]	300
 ["TestAHeldChildDoesNotStartWhileItsHandedOverRootWaitsOnAPerson"]	300
 ["TestAHeldChildDoesNotStartWhileItsRootWaitsOnAPerson"]	300
 ["TestAHeldChildStartsWhenItsLastBlockerCloses"]	300
@@ -154,7 +152,6 @@
 ["TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused"]	300
 ["TestALateHandBackAtOrBelowTheHandoutDeclaresNothing"]	300
 ["TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord"]	300
-["TestALatePersonsApprovalQueuesNoRootAPersonParkedSince"]	300
 ["TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld"]	300
 ["TestALateReportOfTheCurrentLookIsRecorded"]	300
 ["TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent"]	300
@@ -214,19 +211,14 @@
 ["TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent"]	300
 ["TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses"]	300
 ["TestAPendingBasisOpensBesideARowAnEarlierReleaseMoved"]	300
-["TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog"]	300
 ["TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion"]	300
 ["TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody"]	300
-["TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot"]	300
 ["TestAPendingReportKeepsTheTesterLiveBetweenLooks"]	300
 ["TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase"]	300
 ["TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier"]	300
 ["TestAPersonsActIsRecordedWhereverItWouldAnswer"]	300
 ["TestAPersonsActThroughTheirTokenAnswersTheWait"]	300
-["TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly"]	300
-["TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon"]	300
 ["TestAPersonsApprovalOfTheRootsOwnDocumentEndsAPendingBasisWithBothNotices"]	300
-["TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject"]	300
 ["TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters"]	300
 ["TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline"]	300
 ["TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce"]	300
@@ -267,7 +259,6 @@
 ["TestARedeliveredPlanGiveWritesNothingASecondTime"]	300
 ["TestAReenteredChildEndsItsOldRun"]	300
 ["TestAReenteredChildKeepsItsOwnPriority"]	300
-["TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce"]	300
 ["TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop"]	300
 ["TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval"]	300
 ["TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion"]	300
@@ -646,7 +637,6 @@
 ["TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim"]	300
 ["TestOnlyALiveTreesArchitectsAreToldTheirIssues"]	300
 ["TestOnlyAPersonsActAfterTheWaitBeganAnswersIt"]	300
-["TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt"]	300
 ["TestOnlyAPersonsApprovalOrItsCarryOpensAGate"]	300
 ["TestOnlyARootsAsksAreMirrored"]	300
 ["TestOnlyAStartedStepOfThisRunCanReportALeftPhase"]	300

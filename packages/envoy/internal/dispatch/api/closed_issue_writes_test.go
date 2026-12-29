@@ -106,6 +106,69 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 	}
 }
 
+func TestClosedIssueMessageReachesOnlyItsAuthorizedAssigneeOrDefault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, assignee, defaultAssignee, want string
+	}{
+		{name: "issue assignee", assignee: mentionBob, defaultAssignee: mentionCarol, want: mentionBob},
+		{name: "unassigned issue", defaultAssignee: mentionCarol, want: mentionCarol},
+		{name: "unreachable assignee", assignee: mentionGhost, defaultAssignee: mentionCarol, want: mentionCarol},
+		{name: "neither recipient reachable", assignee: mentionGhost, defaultAssignee: mentionGhost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newLegionStatusRig(t)
+			seedPeople(t, rig.database, mentionBob, mentionCarol)
+			key := rig.issue(t, nil, "", "done")
+			seedExec(t, rig.database, "set the issue assignee and project default",
+				`update issues set assignee = nullif($1, '') where key = $2`, tc.assignee, key)
+			seedExec(t, rig.database, "set the project default",
+				`update projects set default_assignee = $1 where key = $2`, tc.defaultAssignee, brokerTestProject)
+			path := "/api/v1/issues/" + key
+			sender := rig.credential(t, legionDaemonToken)
+			plain := sender.send(t, http.MethodPost, path+"/messages", map[string]any{"body": "Ordinary unaddressed message."})
+			assertCreatedOnClosedIssue(t, "an ordinary message", plain)
+			normal := decodeBody[model.Message](t, plain)
+			if normal.Target != nil || len(normal.Deliveries) != 0 {
+				t.Fatalf("the ordinary message unexpectedly targets a recipient: %+v", normal)
+			}
+			read := mentionFixture{handler: rig.handler, database: rig.database, issue: key}
+			for _, person := range []string{mentionBob, mentionCarol} {
+				read.threadRowCount(t, person, normal.ID, 0)
+			}
+			const text = "Who can repair the failed check on this closed issue?"
+			sent := sender.send(t, http.MethodPost, path+"/messages", map[string]any{"body": text, "notify_assignee": true})
+			if tc.want == "" {
+				if sent.Code != http.StatusBadRequest || !strings.Contains(sent.Body.String(), "neither the issue assignee nor the project default is reachable") {
+					t.Fatalf("the unaddressable message answered %d, want a refusal explaining the missing recipient: %s", sent.Code, sent.Body.String())
+				}
+				var messages int
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from messages where issue_key = $1 and body = $2`, key, text).
+					Scan(&messages); err != nil || messages != 0 {
+					t.Fatalf("the refused message left %d writes, want none: %v", messages, err)
+				}
+				return
+			}
+			assertCreatedOnClosedIssue(t, "a message for the accountable person", sent)
+			message := decodeBody[model.Message](t, sent)
+			for _, person := range []string{mentionBob, mentionCarol} {
+				if person != tc.want {
+					read.threadRowCount(t, person, message.ID, 0)
+					continue
+				}
+				read.threadRowCount(t, person, message.ID, 1)
+				rows := read.v2Threads(t, person, "unread")
+				if len(rows) != 1 || rows[0].ThreadID != message.ID || !rows[0].Unread || rows[0].Reply.FirstLine != text {
+					t.Fatalf("the accountable person %s's Inbox returned %+v, want the exact unread message %s", person, rows, message.ID)
+				}
+			}
+			if strings.Contains(sent.Body.String(), tc.want) {
+				t.Fatalf("the daemon's response disclosed the private recipient: %s", sent.Body.String())
+			}
+		})
+	}
+}
+
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()

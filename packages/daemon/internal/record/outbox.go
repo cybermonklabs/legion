@@ -215,7 +215,9 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
 	HookPromptUndeliveredNotice,
-	ClosedCheckFailedNotice,
+	ClosedCheckFailedNotice, PostMergeCheckOverdueNotice,
+	CoreObligationControllerNotice, ProductionCheckHeldNotice, PodWaitHeldNotice, UpdateStalledNotice,
+	EventGivenUpNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 

@@ -697,6 +697,10 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 		Type: "issue.updated", Status: "todo", Title: "An unlabelled todo", ResolvedRepo: "acme/widgets"}, admission); err != nil {
 		t.Fatalf("commit the todo event: %v", err)
 	}
+	if rows := outboxRowsOf(t, pool, issue); rows != 0 {
+		t.Fatalf("the current todo event created %d outbox rows, want none before seeding the legacy placeholder", rows)
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt))
 	heldWait := record.TodoHeldAt.Sub(clock.Now())
 	testwait.Eventually(t, "the todo lane armed its held-row timer", func() bool {
 		live, total := clock.armed(heldWait)
