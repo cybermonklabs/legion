@@ -20,6 +20,8 @@ const todos = rows("work-2.1.311-todowrite.jsonl")
 const interrupted = rows("work-2.1.311-interrupted.jsonl")
 const resumed = rows("work-2.1.311-resumed.jsonl")
 const localCommand = rows("work-2.1.311-local-command.jsonl")
+const resumeRace = rows("work-2.1.311-resume-race.jsonl")
+const twoIdle = rows("work-2.1.311-two-idle.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -562,6 +564,70 @@ test("a subagent that SendMessage resumes runs again, and the notification of it
   expect(view.last().subagents).toEqual([
     { ...row, endedAt: at("22:08:06.697"), state: "completed", toolCount: 2 },
   ])
+})
+
+test("a notice Claude Code delivers after SendMessage resumed its subagent does not end the new run", () => {
+  const view = watching(BEFORE_ROWS)
+  const at29 = (time: string): number => Date.parse(`2026-12-29T${time}Z`)
+  const kid = {
+    agent: "general-purpose",
+    id: "toolu_msg_thinking_1_0",
+    title: "Kid",
+  }
+  const absorbed = resumeRace.findIndex(
+    (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
+  )
+  view.feed(resultOf(resumeRace, "toolu_msg_thinking_3_0"))
+  expect(view.last().subagents).toEqual([
+    { ...kid, startedAt: at29("03:57:08.538"), state: "running", toolCount: 0 },
+  ])
+  view.feed(resumeRace.slice(resultOf(resumeRace, "toolu_msg_thinking_3_0").length, absorbed + 1))
+  expect(view.last().subagents).toEqual([
+    { ...kid, startedAt: at29("03:57:08.538"), state: "running", toolCount: 0 },
+  ])
+  view.feed(resumeRace.slice(absorbed + 1))
+  expect(view.last().subagents).toEqual([])
+  const shown = view.shown.map(({ subagents }) => subagents.map(({ state }) => state).join())
+  expect(shown.filter((states, index) => states !== shown[index - 1])).toEqual([
+    "running",
+    "completed",
+    "running",
+    "completed",
+    "",
+  ])
+})
+
+test("two subagents whose notices Claude Code queues together both show completed, and each stays through the turn its delivery starts", () => {
+  const view = watching(BEFORE_ROWS)
+  const at29 = (time: string): number => Date.parse(`2026-12-29T${time}Z`)
+  const ann = {
+    agent: "general-purpose",
+    endedAt: at29("03:57:26.112"),
+    id: "toolu_msg_twoidle_1_0",
+    startedAt: at29("03:57:23.972"),
+    state: "completed",
+    title: "Ann",
+    toolCount: 0,
+  } as const
+  const bob = {
+    ...ann,
+    endedAt: at29("03:57:26.124"),
+    id: "toolu_msg_twoidle_1_1",
+    startedAt: at29("03:57:24.032"),
+    title: "Bob",
+  } as const
+  const delivered = twoIdle.flatMap((row, index) =>
+    says(row, "<task-notification>") ? [index] : [],
+  )
+  expect(delivered).toHaveLength(2)
+  view.feed(twoIdle.slice(0, delivered[0]))
+  expect(view.last().subagents).toEqual([ann, bob])
+  view.feed(twoIdle.slice(delivered[0], (delivered[1] ?? 0) - 1))
+  expect(view.last().subagents).toEqual([ann, bob])
+  view.feed(twoIdle.slice((delivered[1] ?? 0) - 1, (delivered[1] ?? 0) + 1))
+  expect(view.last().subagents).toEqual([bob])
+  view.feed(twoIdle.slice((delivered[1] ?? 0) + 1))
+  expect(view.last().subagents).toEqual([])
 })
 
 test("a failed notification ends its subagent as failed", () => {

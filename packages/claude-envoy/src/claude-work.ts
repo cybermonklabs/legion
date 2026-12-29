@@ -10,7 +10,7 @@ import {
   WORK_ROWS_MAX,
   type WorkDeps,
 } from "./agent-work"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeResponseRow } from "./claude-transcript-events"
 
 type TaskStatus = "pending" | "in_progress" | "completed"
@@ -107,6 +107,7 @@ export class ClaudeWork {
   readonly #calls = new Map<string, Call>()
   readonly #agents = new Map<string, string>()
   readonly #resumes = new Map<string, string>()
+  readonly #notices = new Set<string>()
   readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
@@ -133,7 +134,7 @@ export class ClaudeWork {
         this.#attachment(row, at)
         break
       case "queue-operation":
-        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at)
+        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
         break
     }
     if (!this.#changed) return
@@ -151,6 +152,7 @@ export class ClaudeWork {
 
   reset(): void {
     this.#calls.clear()
+    this.#notices.clear()
     this.#agents.clear()
     this.#resumes.clear()
     this.#launches.clear()
@@ -295,7 +297,7 @@ export class ClaudeWork {
     )
   }
 
-  #notified(prompt: string, at: number | undefined): void {
+  #notified(prompt: string, at: number | undefined, queued = false): void {
     if (!prompt.includes(NOTIFICATION_OPEN)) return
     for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
       const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
@@ -303,13 +305,18 @@ export class ClaudeWork {
         named === undefined || this.#subagents.has(named) ? named : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-      this.#mark(
-        this.#subagents.end(id, state, at, {
-          toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
-        }),
-      )
-      this.#subagents.delivered(id)
+      const notice = `${named} ${state}`
+      if (!this.#notices.has(notice)) {
+        rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
+        const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+        this.#mark(
+          this.#subagents.end(id, state, at, {
+            toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
+          }),
+        )
+      }
+      if (queued) this.#subagents.queued(id)
+      else this.#subagents.delivered(id)
     }
   }
 

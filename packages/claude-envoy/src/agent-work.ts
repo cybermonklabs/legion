@@ -177,6 +177,10 @@ export class Subagents {
     return true
   }
 
+  queued(id: string): void {
+    if (this.ended(id)) this.#endedIn.set(id, Number.POSITIVE_INFINITY)
+  }
+
   delivered(id: string): void {
     if (this.ended(id)) this.#endedNow(id)
   }
