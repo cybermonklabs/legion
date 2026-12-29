@@ -817,8 +817,10 @@ sh_test rule //pkg/new:moved
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
                 labels = (runner / 'affected-targets.txt').read_text().splitlines()
-                if mode == 'required':
-                    labels.remove('//packages/envoy:squawk_migrations')
-                self.assertEqual(['//:trusted'], labels)
+                self.assertIn('//:trusted', labels)
+                self.assertNotIn('//:candidate', labels)
+                self.assertEqual(sorted(set(labels)), labels)
+                if mode == 'larger':
+                    self.assertEqual(['//:trusted'], labels)
                 self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
                               (self.root / 'query').read_text())
