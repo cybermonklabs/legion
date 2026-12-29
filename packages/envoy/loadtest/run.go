@@ -2174,6 +2174,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Replay = st.replay.record(ss, durS)
 	}
 	if st.mix != nil {
+		busCtx, busCancel := context.WithTimeout(context.Background(), time.Minute)
+		sum.Live.Bus = readBusDeliveries(busCtx, cfg.ep.pg, st.winStart, st.winEnd)
+		busCancel()
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
 		if st.mix.phaseReceipts != nil {

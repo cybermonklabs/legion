@@ -363,6 +363,59 @@ func TestAFallbackReplyFailurePreservesItsTransportTimestamp(t *testing.T) {
 	}
 }
 
+// TestAnEditItsDocumentCannotTakeGoesToAnother: an edit drawn for a document that no edit can be made
+// for, here one whose stored tree is gone, is sent to another prepared document, once for each
+// draw, and the counts say why; the document is not read again. With no other document prepared it
+// is not sent.
+func TestAnEditItsDocumentCannotTakeGoesToAnother(t *testing.T) {
+	t.Parallel()
+	h := fallbackEditHistory(t, false)
+	ctx := context.Background()
+	editTestOK(t, h.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": "Fill the queue", "spec": "# Spec\n\nThe service fills the queue.\n"})
+	var other string
+	if err := h.database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'ED-3' and is_primary`).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	editTestOK(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+other+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "fills", "with": "loads"}}})
+	if _, err := h.database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1::uuid`, h.doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, alone := range []bool{true, false} {
+		s := &mixSetup{edits: newMixEditWalks(h.url)}
+		t.Cleanup(s.edits.close)
+		ids := []string{h.doc}
+		if !alone {
+			ids = append(ids, other)
+		}
+		if err := s.edits.prepare(ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+		s.edits.movesAmong(ids)
+		drawnBefore, _ := newestVersion(t, h.database.Pool, h.doc)
+		otherBefore, _ := newestVersion(t, h.database.Pool, other)
+		answered := 0
+		for i := range 2 {
+			for _, r := range h.sent(t, ctx, s, h.replayed(t, s, uint64(i+1))) {
+				if r.status/100 != 2 {
+					t.Fatalf("edit %d was answered %d", i+1, r.status)
+				}
+				answered++
+			}
+		}
+		drawnAfter, _ := newestVersion(t, h.database.Pool, h.doc)
+		otherAfter, _ := newestVersion(t, h.database.Pool, other)
+		want := 2
+		if alone {
+			want = 0
+		}
+		c := s.edits.counts()
+		if answered != want || drawnAfter != drawnBefore || otherAfter != otherBefore+want || c.Moved != int64(want) || c.Unread != 1 || len(c.NoEditBy) != 1 {
+			t.Errorf("with the document alone %t, 2 draws gave %d answers, versions %d to %d and the other's %d to %d, counts %+v; want %d edits, each the other's, and one read of the document",
+				alone, answered, drawnBefore, drawnAfter, otherBefore, otherAfter, c, want)
+		}
+	}
+}
+
 func TestAFallbackCopyHoldsOnlyTheChangedBlocks(t *testing.T) {
 	t.Parallel()
 	head := "::::decision{#queue}\nWe keep one queue.\n\n:::reading{#why}\nIt is enough.\n:::\n::::\n\n"

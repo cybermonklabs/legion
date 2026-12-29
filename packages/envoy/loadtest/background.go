@@ -182,7 +182,8 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "parts is raised part by part, each by its own M × max(B, R) − R. A loop that runs in one CI lane mode alone")
 		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, with no class, and neither drained nor judged.")
 		_, _ = fmt.Fprintln(fs.Output(), "A stream or durable consumer the server binds for a loop it runs that the copy's NATS lacks leaves the loop unmeasured,")
-		_, _ = fmt.Fprintln(fs.Output(), "naming it, and stops the drains of steps 0 and 1 naming it. With -phase start,")
+		_, _ = fmt.Fprintln(fs.Output(), "naming it, and stops the drains of steps 0 and 1 naming it. So does a NATS that gives no read of the loop's work")
+		_, _ = fmt.Fprintf(fs.Output(), "within %s, naming the error; the other loops are counted. With -phase start,\n", backgroundNATSWait)
 		_, _ = fmt.Fprintln(fs.Output(), "-before, -held and -phase-record it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
 		_, _ = fmt.Fprintln(fs.Output(), "again (the check states settler's: each issue no mark names that a trigger of check_states_owed can mark, by issue")
 		_, _ = fmt.Fprintln(fs.Output(), "key), and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
@@ -302,14 +303,12 @@ func runBackground(args []string) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 	var js nats.JetStreamContext
 	if *natsURL != "" {
-		nc, err := nats.Connect(*natsURL, nats.Name("loadgen-background"), nats.Timeout(5*time.Second))
+		nc, stream, err := openBackgroundNATS(*natsURL)
 		if err != nil {
-			return fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+			return err
 		}
 		defer nc.Close()
-		if js, err = nc.JetStream(); err != nil {
-			return fmt.Errorf("jetstream: %w", err)
-		}
+		js = stream
 	}
 	var file backgroundFile
 	var drainErr error
@@ -357,6 +356,19 @@ func runBackground(args []string) error {
 	}
 	lg.Printf("wrote %s: %d loops counted, %d drained and %d out of R20, at phase %s, multiple %g", *out, len(file.Loops), len(file.Drained), len(file.Out), *phase, *multiple)
 	return nil
+}
+
+func openBackgroundNATS(url string) (*nats.Conn, nats.JetStreamContext, error) {
+	nc, err := nats.Connect(url, nats.Name("loadgen-background"), nats.Timeout(5*time.Second), nats.RetryOnFailedConnect(true))
+	if err != nil {
+		return nil, nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+	}
+	js, err := nc.JetStream(nats.MaxWait(backgroundNATSWait))
+	if err != nil {
+		nc.Close()
+		return nil, nil, fmt.Errorf("jetstream: %w", err)
+	}
+	return nc, js, nil
 }
 
 func backgroundPhase(phase string) bool {
@@ -472,11 +484,9 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			case errors.As(err, &absent):
 				loop.Unmeasured = string(absent)
 				loop.How = "unmeasured: " + loop.Unmeasured
-			case err != nil && def.keys != nil && def.keys.owes != nil:
-				loop.Unmeasured = "the copy's NATS gave no read of bucket " + def.keys.bucket + ", whose records hold its owed work: " + err.Error()
-				loop.How = "unmeasured: " + loop.Unmeasured
 			case err != nil:
-				return backgroundFile{}, fmt.Errorf("%s: count its owed %s: %w", def.name, def.unit, err)
+				loop.Unmeasured = unreadNATS(err)
+				loop.How = "unmeasured: " + loop.Unmeasured
 			default:
 				loop.Owed, loop.How = n, loop.How+"; "+where
 			}
@@ -538,6 +548,10 @@ func (f *backgroundFile) partOwed(loop, part string) (int64, error) {
 		}
 	}
 	return 0, fmt.Errorf("the %s file holds no count of %s's %s", f.Phase, loop, part)
+}
+
+func unreadNATS(err error) string {
+	return "the copy's NATS, which holds its owed work, gave no read of it: " + err.Error()
 }
 
 type consumerMissing string

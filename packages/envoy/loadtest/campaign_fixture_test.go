@@ -2183,3 +2183,12 @@ func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string
 	}
 	return append(dropFlags(start, flag), flag, path)
 }
+
+func testGraphQLCosts(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "graphql-costs.json")
+	if err := os.WriteFile(path, []byte(`[{"kind":"SYNTHETIC.repository","query_sha256":"`+strings.Repeat("a", 64)+`","cost":2,"source":"SYNTHETIC test fixture, not a GitHub measurement"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

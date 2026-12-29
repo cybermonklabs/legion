@@ -158,6 +158,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 			planned.edits.close()
 			return err
 		}
+		if planned.opt.phaseCopies == 0 {
+			planned.edits.movesAmong(ids)
+		}
 	}
 	st.mix = newMixRun(planned, st.lg)
 	st.mix.windowAgent = mixWindowAgent(formatNonce(st.nonce))
@@ -263,6 +266,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		opts.userAgent = mr.windowAgent
 	}
 	var begin uint64
+	path := req.path
 	call := func(body any) callResult {
 		contentType, payload, err := requestPayload(body)
 		if err != nil {
@@ -271,12 +275,16 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		if mr.phaseReceipts != nil {
 			begin = phaseEvent()
 		}
-		return a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
+		return a.send(ctx, req.method, path, req.who, contentType, payload, "", opts)
 	}
 	var res callResult
 	if edit, ok := req.body.(*mixEdit); ok {
+		drawn := edit.id
 		var sent bool
-		if res, sent = edit.write(ctx, call); !sent {
+		if res, sent = edit.write(ctx, func(body any) callResult {
+			path = strings.Replace(req.path, drawn, edit.id, 1)
+			return call(body)
+		}); !sent {
 			return
 		}
 	} else {

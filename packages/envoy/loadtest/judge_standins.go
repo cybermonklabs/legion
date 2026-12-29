@@ -65,6 +65,10 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	}
 	if served.Answered == 0 {
 		m.Reason = "it served nothing in the window, so no answered call measured the replacement service"
+		if key == stubChatKey || key == stubGatewayKey {
+			m.Gated = false
+			m.Reason = "no call reached it in the window, and it answered at both ends, so no reading holds a time or an error of it"
+		}
 		return m
 	}
 	answered := float64(served.Answered)
