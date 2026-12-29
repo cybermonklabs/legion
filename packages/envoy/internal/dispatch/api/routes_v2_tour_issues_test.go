@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -662,4 +663,17 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 			t.Fatalf("the refused retractions appended %d events, want none", after-events)
 		}
 	})
+}
+
+const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The tour records a result against [the link text](https://example.com) of a check.\n" +
+	":::\n"
+
+func decodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
 }
