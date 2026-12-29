@@ -311,6 +311,8 @@ interface Agent {
   sessions?: string[];
   setModel: string;
   responseWindows?: Array<[bigint, bigint]>;
+  issue?: string;
+  agentKey?: string;
 }
 
 export interface Receipt {
@@ -480,6 +482,8 @@ function agentsOf(path: string): Map<string, Agent> {
       sessions,
       setModel: agent.setModel,
       responseWindows,
+      issue: typeof agent.issue === "string" && agent.issue !== "" ? agent.issue : undefined,
+      agentKey: typeof agent.agentKey === "string" && agent.agentKey !== "" ? agent.agentKey : undefined,
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -1116,19 +1120,24 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));
   const agents = agentsOf(inputs.agents);
   if (inputs.receipts !== "") {
+    const named = new Map<string, string>();
+    for (const [claim, agent] of agents) {
+      if (agent.issue !== undefined && agent.agentKey !== undefined) named.set(`${agent.issue} ${agent.agentKey}`, claim);
+    }
+    const resolved = steps.map((step) => ({ ...step, agent: named.get(`${step.issue} ${step.agent}`) ?? step.agent }));
     const missingNative = [
-      ...new Set(steps.flatMap((step) => (agents.has(step.agent) ? [] : [step.agent]))),
+      ...new Set(resolved.flatMap((step) => (agents.has(step.agent) ? [] : [step.agent]))),
     ];
     if (missingNative.length > 0) {
       throw new Unknown(missingNative.map((claim) => `no transcript of ${claim}`));
     }
-    const counted = steps.filter((step) => step.answers !== null);
+    const counted = resolved.filter((step) => step.answers !== null);
     if (counted.length > 0) {
       throw new Unknown(
         counted.map((step) => `${stepName(step)} carries counts, and a task run judges records without them`)
       );
     }
-    return nativeCheck(steps, agents, inputs);
+    return nativeCheck(resolved, agents, inputs);
   }
   const reads = readLines(inputs.daemonLog);
   const missing = [

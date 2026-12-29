@@ -1725,8 +1725,9 @@ func (r *stepModelsLive) keepEvidence() {
 	}
 	agents := map[string]stepModelsAgent{}
 	for _, issue := range r.issues {
-		for _, token := range []claim.Token{issue.implementer, issue.tester} {
+		for n, token := range []claim.Token{issue.implementer, issue.tester} {
 			pane := r.panes[token]
+			agentKey := []claim.Role{claim.RoleImplementer, claim.RoleTester}[n]
 			kept := r.sessions[token]
 			if len(kept) == 0 {
 				r.t.Errorf("the run saw no session file of %s, so the evidence holds no transcript of it", token)
@@ -1750,7 +1751,7 @@ func (r *stepModelsLive) keepEvidence() {
 				first = transcripts[0]
 			}
 			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: first, Transcripts: transcripts,
-				Sessions: sessions, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows}
+				Sessions: sessions, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows, Issue: issue.key, AgentKey: string(agentKey)}
 		}
 	}
 	r.writeEvidenceJSON("agents.json", agents)
@@ -1764,6 +1765,8 @@ type stepModelsAgent struct {
 	Sessions        []string        `json:"sessions,omitempty"`
 	SetModel        string          `json:"setModel"`
 	ResponseWindows [][2]time.Time  `json:"responseWindows,omitempty"`
+	Issue           string          `json:"issue,omitempty"`
+	AgentKey        string          `json:"agentKey,omitempty"`
 }
 
 func copyEvidenceFile(from, to string) error {
@@ -1823,8 +1826,10 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 		r.fails("the task identity", "the record of %s's %s attempt %d names task %s, kind %s and place %d, want task %s, kind step and place 1",
 			issue.key, role, attempt, line.task, line.kind, line.step, task)
 	}
-	if line.agent != string(token) {
-		r.fails("the record's agent", "the record of %s's %s attempt %d names the agent %s, want the claim %s", issue.key, role, attempt, line.agent, token)
+	named, err := claim.AgentToken(r.project, issue.key, claim.Agent(line.agent))
+	if line.agent != string(role) || err != nil || named != token {
+		r.fails("the record's agent", "the record of %s's %s attempt %d names the agent %s, the claim %s (%v), want the plan's agent %s, the claim %s",
+			issue.key, role, attempt, line.agent, named, err, role, token)
 	}
 	wantResult := stepModelsResultOf(endedBy, role)
 	if line.ended == "" || line.result != wantResult {
