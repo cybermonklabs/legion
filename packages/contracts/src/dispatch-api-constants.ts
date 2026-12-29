@@ -600,8 +600,8 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's
- * promise that a same-mode Retry "won't deliver it twice". This comment is where that promise is
- * stated; every other place that relies on it points here.
+ * promise that a same-mode Retry of a message "won't deliver it twice". This comment is where that
+ * promise is stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
  * mention's by comment, target, the mode the comment recorded on that mention and, from the
@@ -638,8 +638,9 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * Retry through. Older plugins still forget, and the dashboard cannot tell which one a session
  * runs. The stream stores a re-send of an attempt the session answered with an error no more than
  * any other repeat, so the session never receives it, and its attempt reads as a duplicate. The
- * dashboard therefore offers no same-mode Retry for such an attempt and points at a mode change,
- * which is a new key for a person's or an agent's targeted message. A Retry of a comment's mention
+ * dashboard therefore offers no same-mode Retry for such an attempt. For a targeted message it
+ * points at a mode change, which is a new key for a person's or an agent's message, and for a
+ * mention at a new comment. A Retry of a comment's mention
  * is an attempt with a key of its own in every mode, so it reaches the session again. And a host
  * keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a
  * key it was handed before that many later ones reaches the agent again. The limit is two and a
