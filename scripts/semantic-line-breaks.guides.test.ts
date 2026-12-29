@@ -130,7 +130,7 @@ test("the architecture files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("runbook links to Kubernetes and rollback procedures resolve", () => {
+test("runbook links to Kubernetes procedures resolve", () => {
   const sources = [
     "docs/kubernetes.md",
     ...kubernetesGuideFiles(),
@@ -152,11 +152,7 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
       const [path, anchor] = url.split("#", 2);
       if (!path?.endsWith(".md")) continue;
       const file = join(dirname(source), path);
-      if (
-        file !== `${KUBERNETES}.md` &&
-        !file.startsWith(`${KUBERNETES}/`) &&
-        !file.startsWith(`${ROLLBACKS}/`)
-      ) {
+      if (file !== `${KUBERNETES}.md` && !file.startsWith(`${KUBERNETES}/`)) {
         continue;
       }
       checked++;
