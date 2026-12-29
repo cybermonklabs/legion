@@ -1279,6 +1279,7 @@ connection_memory_ship() {
 }
 
 shape_prewarm() {
+  PREWARM_LIST=("${PREWARM_LIST[0]}" "${PREWARM_LIST[2]}" "${PREWARM_LIST[1]}")
   local id duration skip=""
   for id in "${PREWARM_LIST[@]}"; do
     [ -n "$skip" ] || [ "$id" = "$SHAPE_PAST_60" ] || skip=$(shape_store_short "$id") || skip=""
