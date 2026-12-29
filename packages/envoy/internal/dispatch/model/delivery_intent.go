@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -113,6 +114,9 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 // this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
 // message for a running session, which the relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
+		return intent.FirstTriedAt.Add(RolePostMaxTryAge)
+	}
 	window := intent.WindowBound(attemptCreatedAt)
 	firstTried := now
 	if intent.FirstTriedAt != nil {
@@ -136,6 +140,13 @@ const IntentMaxRetryAge = 24 * time.Hour
 // can wait untried for longer than that, while a process of this build relays or after a rollback
 // to it, and that release bounds its own sends by this rule.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
+
+// RolePostMaxTryAge and RoleEventMaxTryAge bound retries from a role copy's first try.
+// Envoy drops duplicate keys for this long; a later retry could deliver a second copy.
+const (
+	RolePostMaxTryAge  = contracts.DeliveryDuplicateWindow
+	RoleEventMaxTryAge = contracts.DeliveryDuplicateWindow
+)
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
