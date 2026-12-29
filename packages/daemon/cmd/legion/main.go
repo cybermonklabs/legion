@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
@@ -66,7 +67,7 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		if *contracts {
 			versioninfo.Contracts(stdout)
 		} else if *roleRules {
-			fmt.Fprintln(stdout, supervise.RoleRules)
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
 			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
