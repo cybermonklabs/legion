@@ -71,8 +71,8 @@ func readCopiedAskSources(
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
-		if ledger := queueFor(ctx, tx); ledger != nil && ask.BlockArtifactID != nil {
-			if pending, queued := ledger.askBlocks[*ask.BlockArtifactID][*ask.BlockID]; queued && pending.ID == ask.ID {
+		if ask.BlockArtifactID != nil {
+			if pending, queued := unsentAsks(ctx, tx).Blocks(*ask.BlockArtifactID)[*ask.BlockID]; queued && pending.ID == ask.ID {
 				ask = pending
 			}
 		}

@@ -29,12 +29,17 @@ export function buttonLook(variant: StandardButtonVariant, square: boolean): str
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }
 
+interface ShownReason {
+  readonly id: string;
+  readonly words: string;
+}
+
 export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly variant?: StandardButtonVariant;
-  readonly refused?: string;
+  readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
 };
@@ -56,12 +61,11 @@ export function PressButton({
     | { readonly square: false; readonly variant?: ButtonVariant }
   ) & { readonly children: ReactNode }) {
   const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
-  const reasonId = useId();
+  const ownReasonId = useId();
+  const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
-  const held = pending || refused !== undefined;
-  const description = [describedBy, refused === undefined ? undefined : reasonId]
-    .filter((id) => id !== undefined)
-    .join(" ");
+  const held = pending || reason !== undefined;
+  const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
@@ -78,16 +82,16 @@ export function PressButton({
           }
           onClick?.(event);
         }}
-        title={tooltips ? (refused ?? title) : title}
+        title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
         {children}
       </button>
-      {refused === undefined ? null : (
-        <span className="sr-only" id={reasonId}>
+      {typeof refused === "string" ? (
+        <span className="sr-only" id={ownReasonId}>
           {refused}
         </span>
-      )}
+      ) : null}
     </>
   );
 }

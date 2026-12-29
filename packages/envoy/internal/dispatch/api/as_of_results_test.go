@@ -292,7 +292,7 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 	}
 
 	checks, named := readChecksAtTheCut(t, past.handler, past.target, past.cut)
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
+	const absent = "/checks/*/ci,/checks/*/ci_unread,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency,/checks/*/results/*/not_counted," +
 		"/checks/*/sha256,/checks/*/version"
 	if named != absent {
@@ -302,7 +302,7 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1, c2, c3 and c4: %+v", len(checks), checks)
 	}
 	for id, check := range checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "ci_unread", "version", "sha256", "repo"} {
 			if value, given := check.members[member]; given {
 				t.Errorf("check %s gives %s %v at the cut, want it left out", id, member, value)
 			}

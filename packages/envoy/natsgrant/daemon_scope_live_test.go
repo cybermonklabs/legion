@@ -191,14 +191,31 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
 				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications"} {
+				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"envoy.roles.v1.send.daemon.peer", "envoy.roles.v1.read.daemon.peer", "envoy.roles.v1.send.daemon",
+				"envoy.roles.v1.send.session.ses_a.ctx_a", "envoy.roles.v1.send.dispatch.dispatch-a", "envoy.roles.v1.read.dispatch.dispatch-a",
+				"_INBOX_envoy.daemon.acme.roles.answer"} {
 				publish(conn, subject, "{}")
 				refused(subject)
 			}
-			_, err = conn.SubscribeSync(foreignInbox)
+			for _, subject := range []string{foreignInbox, "_INBOX_envoy.daemon.peer.roles.>", "_INBOX_envoy.daemon.*.roles.>",
+				"_INBOX_envoy.dispatch.dispatch-a.roles.>", "envoy.roles.v1.send.daemon.acme"} {
+				_, err = conn.SubscribeSync(subject)
+				require.NoError(t, err)
+				require.NoError(t, conn.FlushWithContext(ctx))
+				refused(subject)
+			}
+			_, err = peer.Subscribe("envoy.roles.v1.*.daemon.acme", func(call *nats.Msg) { _ = call.Respond([]byte("answer to " + call.Subject)) })
 			require.NoError(t, err)
-			require.NoError(t, conn.FlushWithContext(ctx))
-			refused(foreignInbox)
+			require.NoError(t, peer.FlushWithContext(ctx))
+			answers, err := conn.SubscribeSync("_INBOX_envoy.daemon.acme.roles.>")
+			require.NoError(t, err)
+			for _, subject := range []string{"envoy.roles.v1.send.daemon.acme", "envoy.roles.v1.read.daemon.acme"} {
+				require.NoError(t, conn.PublishRequest(subject, "_INBOX_envoy.daemon.acme.roles.answer", nil))
+				answer, err := answers.NextMsg(10 * time.Second)
+				require.NoError(t, err)
+				require.Equal(t, "answer to "+subject, string(answer.Data))
+			}
 			ownJS, err := jetstream.New(conn)
 			require.NoError(t, err)
 			const own = "private.ACME.notifications.legion.acme.wake"
