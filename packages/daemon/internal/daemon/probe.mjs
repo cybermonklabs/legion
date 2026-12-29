@@ -72,6 +72,8 @@ async function resolve(variable, discover) {
 
 async function agentModels(agents, ctx) {
   try {
+    const keys = await import("@oh-my-pi/pi-coding-agent/config/resolve-config-value");
+    keys.setCommandConfigValuesEnabled?.(true);
     const resolver = await import("@oh-my-pi/pi-coding-agent/config/model-resolver");
     const { isAuthenticated, kNoAuth } = await import(
       "@oh-my-pi/pi-coding-agent/config/model-registry"
