@@ -914,13 +914,6 @@ func shareCommitRead[K comparable](ctx context.Context, mu *sync.Mutex, reads *m
 		mu.Unlock()
 		if !found {
 			held.list, held.err = fetch()
-			if errors.Is(held.err, ErrCommitPullPaced) {
-				mu.Lock()
-				if (*reads)[key] == held {
-					delete(*reads, key)
-				}
-				mu.Unlock()
-			}
 			close(held.done)
 			return held.answer()
 		}
@@ -929,9 +922,7 @@ func shareCommitRead[K comparable](ctx context.Context, mu *sync.Mutex, reads *m
 		case <-ctx.Done():
 			return githubapp.CommitList{}, ctx.Err()
 		}
-		if !errors.Is(held.err, ErrCommitPullPaced) {
-			return held.answer()
-		}
+		return held.answer()
 	}
 }
 
