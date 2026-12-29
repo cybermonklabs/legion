@@ -47,6 +47,7 @@ type taskwayRuns struct {
 	authority taskwayLaunchAuthority
 	shorten   func(claim.Token)
 	waiting   map[claim.Token]agentStateOfPod
+	refusals  *taskCustodyRefusals
 }
 
 type agentStateOfPod struct {
@@ -54,7 +55,37 @@ type agentStateOfPod struct {
 	state  taskway.AgentState
 }
 
-func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{} }
+func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyRefusals{}} }
+
+type taskCustodyRefusals struct {
+	mu   sync.Mutex
+	seen map[claim.TaskLaunch]map[string]bool
+}
+
+func (r *taskCustodyRefusals) note(log *slog.Logger, launch claim.TaskLaunch, err error) {
+	if log == nil {
+		return
+	}
+	var refused *dispatch.Error
+	if !errors.As(err, &refused) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen[launch][refused.Message] {
+		return
+	}
+	if r.seen == nil {
+		r.seen = make(map[claim.TaskLaunch]map[string]bool)
+	}
+	if r.seen[launch] == nil {
+		r.seen[launch] = make(map[string]bool)
+	}
+	r.seen[launch][refused.Message] = true
+	log.Warn("Dispatch refused a task launch", "issue", launch.Issue, "task", launch.Task,
+		"attempt", launch.Attempt, "launch", launch.Launch, "status", refused.Status,
+		"code", refused.Code, "reason", refused.Message)
+}
 
 type taskwayRunRecorder interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
@@ -166,6 +197,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	t.mu.RLock()
 	runs, launches := t.runs, t.launches
 	claimOf, hold, authority := t.claimOf, t.hold, t.authority
+	refusals := t.refusals
 	t.mu.RUnlock()
 	wait := func(reason string) shimwire.LauncherStartTaskAnswer {
 		return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: reason}
@@ -203,6 +235,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
 		case taskCustodyRefusal(err):
+			refusals.note(t.logger(), row.TaskLaunch, err)
 			continue
 		case err != nil:
 			return wait("Dispatch did not answer about this task. Ask again.")
@@ -391,6 +424,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
+	p.agentRuns.mu.Lock()
+	p.agentRuns.refusals = &w.custodyRefusals
+	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
 	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
@@ -399,6 +435,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	}
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)
+	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellAgain(notices.shorten)
 	go notices.run(ctx)
 	return nil

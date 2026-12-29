@@ -145,6 +145,7 @@ func TestEachOpenLaunchOfARunIsToldOnItsOwn(t *testing.T) {
 	second := first
 	second.Launch, second.BindingID = 2, "binding-2"
 	rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{first, second})
+	rig.authority.current = []store.SavedTaskLaunch{first, second}
 	rig.pass()
 	if len(rig.sent) != 2 {
 		t.Fatalf("the daemon sent %d notices for two open launches, want one for each: %+v", len(rig.sent), rig.sent)

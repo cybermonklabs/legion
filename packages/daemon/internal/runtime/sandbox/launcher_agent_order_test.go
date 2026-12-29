@@ -20,7 +20,6 @@ func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	spec.Backend = runtime.BackendClaude
 	spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	spec.Model = "the-model"
-	spec.RoleType = "implementer"
 	return spec
 }
 
@@ -45,7 +44,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "program", got: order.Program, want: shimwire.AgentProgramClaudeCode},
 		{name: "issue", got: order.Issue, want: spec.Issue},
 		{name: "role", got: order.Role, want: string(spec.Role)},
-		{name: "role type", got: order.RoleType, want: spec.RoleType},
+		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
 		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
@@ -69,6 +68,9 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	}
 	if order.ProviderEnvDir != "" && !r.mountsProviders() {
 		t.Errorf("a pod that mounts no provider keys is told the provider directory %q", order.ProviderEnvDir)
+	}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("the built-in implementer's start order was refused: %v", err)
 	}
 }
 

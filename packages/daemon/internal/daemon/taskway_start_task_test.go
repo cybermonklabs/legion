@@ -42,15 +42,31 @@ type startTaskAuthority struct {
 	errOf    map[string]error
 	asked    int
 	session  string
+	current  []store.SavedTaskLaunch
 }
 
 func dispatchStatus(status int) error {
 	return &dispatch.Error{Status: status, Message: "Dispatch refused the launch"}
 }
 
-func (a *startTaskAuthority) TaskLaunchText(_ context.Context, _ claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
+func (a *startTaskAuthority) TaskLaunchText(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
 	a.asked++
 	a.session = session
+	current := a.current
+	if current == nil {
+		current = []store.SavedTaskLaunch{startTaskLaunchRow("", startTaskSession, startTaskGeneration)}
+	}
+	exact := false
+	for _, row := range current {
+		if row.TaskLaunch == launch && row.Session == session && row.TaskLaunchProof == proof {
+			exact = true
+			break
+		}
+	}
+	if !exact {
+		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusConflict,
+			Code: "RUN_REPORT_CONFLICT", Message: "the task, launch, session, team or binding is not current"}
+	}
 	if err, named := a.errOf[proof.BindingID]; named {
 		return dispatch.TaskLaunchWord{}, err
 	}
@@ -315,9 +331,10 @@ func TestMoreThanOneCurrentLaunchOfARunAnswersWait(t *testing.T) {
 	}
 	second := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
 	second.Attempt, second.BindingID = "attempt-2", "binding-2"
+	first := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
 	rig := newStartTaskRig(t, workingClaim(), true,
-		startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration), second}},
-		&startTaskAuthority{eligible: true})
+		startTaskLaunches{rows: []store.SavedTaskLaunch{first, second}},
+		&startTaskAuthority{eligible: true, current: []store.SavedTaskLaunch{first, second}})
 	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskWait {
 		t.Fatalf("two current launches = %+v, want wait", answer)
 	}

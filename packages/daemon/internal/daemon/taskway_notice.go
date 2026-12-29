@@ -59,6 +59,7 @@ type taskwayNotices struct {
 	project   string
 	now       func() time.Time
 	log       *slog.Logger
+	refusals  *taskCustodyRefusals
 
 	mu    sync.Mutex
 	told  map[claim.Token]map[claim.TaskLaunch]*taskNoticeState
@@ -72,7 +73,8 @@ func newTaskwayNotices(registry *taskway.Registry, launches taskwayLaunchReader,
 ) *taskwayNotices {
 	return &taskwayNotices{registry: registry, launches: launches, authority: authority, hold: hold, send: send,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
-		pace: taskNoticePace, taken: make(chan struct{}, 1)}
+		refusals: &taskCustodyRefusals{},
+		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
 }
 
 // run says it again while the daemon lives. A pass reads the claim's launches, and asks Dispatch
@@ -143,6 +145,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
 		switch {
 		case taskCustodyRefusal(err):
+			n.refusals.note(n.log, row.TaskLaunch, err)
 			continue
 		case err != nil:
 			return err

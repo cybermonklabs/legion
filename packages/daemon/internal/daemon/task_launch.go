@@ -146,9 +146,15 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 // a command reads it there, so a launch without a saved text starts nothing. The text is written
 // after the first confirmation, because it is written out of what that confirmation answered.
 func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.TaskWorkflowClient,
-	launch store.SavedTaskLaunch, binding report.Binding, text string,
+	launch store.SavedTaskLaunch, binding report.Binding, snapshot dispatch.WorkflowSnapshot, confirmed report.Confirmation, text string,
 ) (report.Confirmation, error) {
-	binding.TaskText = &report.TaskText{Text: text}
+	binding.TaskText = &report.TaskText{Text: text, ReviewBase: confirmed.ReviewBase, ReviewComparison: confirmed.ReviewComparison}
+	if snapshot.Plan != nil {
+		binding.TaskText.PlanID = snapshot.Plan.ID
+		if snapshot.Plan.Version != nil {
+			binding.TaskText.PlanVersion = *snapshot.Plan.Version
+		}
+	}
 	bound, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	if err != nil {
 		return report.Confirmation{}, err
@@ -637,6 +643,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	if taskCustodyRefusal(err) {
+		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 		return nil
 	}
 	if err != nil {
@@ -663,8 +670,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	if byCommand {
-		bound, err := w.bindTaskText(ctx, client, launch, binding, text)
+		bound, err := w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
 		if taskCustodyRefusal(err) {
+			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
+			var refused *dispatch.Error
+			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
+				return fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err)
+			}
 			return nil
 		}
 		if err != nil {
