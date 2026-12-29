@@ -54,7 +54,7 @@ func settleSequences() []sequence {
 		return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 	}
 	standings := with(reviewing, func(s *State) {
-		s.Tasks[0].Wait = WaitAttestation
+		s.Tasks[0].Wait = WaitAgent
 		s.Tasks = append(s.Tasks,
 			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskAwaitingChildren},
 			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskRunning})

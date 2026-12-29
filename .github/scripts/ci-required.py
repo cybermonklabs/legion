@@ -46,7 +46,6 @@ KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test_codex_working_copy',
     '//packages/contracts:check_go',
     '//packages/daemon/cmd/legion:codex_child_shell_test',
-    '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/daemon/internal/intake:intake_source_walk_test',
     '//packages/daemon/internal/runtime/sandbox:sandbox_retained_role_init_test',
     '//packages/daemon/internal/runtime/sandbox:sandbox_test',
