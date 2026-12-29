@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,15 +19,17 @@ import (
 
 // WithCICopies enables the dedicated CI copy and receipt streams. epoch returns
 // the cached identity of the copy stream, bus.StreamEpoch of its creation time,
-// or 0 when none is known. read asks the server for the identity of the stream
-// that exists when it answers (0 when there is none) and caches the answer; it
-// must send its request even while another read is in progress, since each copy
-// calls it after the copy's acknowledgement.
+// or 0 when none is known. read asks the stream's leader for the identity of
+// the stream that exists when it answers (0 when there is none). It must send
+// its own request even while another read is in progress, since each copy calls
+// it after the copy's acknowledgement. read may update the cache that epoch
+// returns: the listener's read does so only when no other read holds the
+// cache's lock, so the cache can lag the answer of a concurrent read.
 func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
-		o.ciCopyEpoch, o.readCICopyEpoch = nil, nil
+		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil
 		if on {
-			o.ciCopyEpoch, o.readCICopyEpoch = epoch, read
+			o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = epoch, read, new(atomic.Bool)
 		}
 	}
 }
@@ -107,9 +110,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
 	if err != nil {
-		// A failed publish can follow a replacement: cache the current epoch, also
-		// where the publish used up the request's time.
-		_, _ = o.readCICopyEpoch(context.WithoutCancel(ctx))
+		// A failed publish can follow a replacement, so read the epoch again.
+		o.refreshAfterFailedCopy(ctx)
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
@@ -152,6 +154,19 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	return true, true
+}
+
+// refreshAfterFailedCopy reads the copy stream's epoch after a copy publish
+// failed, since the failure can follow a replacement of the stream. The 503
+// waits for the read, so the read keeps to the request's deadline. While NATS
+// is unreachable every publish fails and every read waits its whole timeout,
+// so at most one of these reads runs at a time; a failure during it sends none.
+func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
+	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer o.ciCopyRefreshing.Store(false)
+	_, _ = o.readCICopyEpoch(ctx)
 }
 
 func ciWebhookStoreKey(secret, key string) string {
