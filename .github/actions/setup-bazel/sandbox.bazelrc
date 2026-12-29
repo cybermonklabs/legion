@@ -1,8 +1,11 @@
 # The options setup-bazel adds to ~/.bazelrc in a job that builds or tests, once the job has the
 # unprivileged user namespaces linux-sandbox needs.
-# setup-bazel runs sandbox-rc.sh to add the mounts for /etc/hosts and /etc/resolv.conf and put the
-# digest of the resulting options in every test's key. The plain option lines also work with older
-# checkouts because they require no named config in the checkout's .bazelrc.
+# setup-bazel runs sandbox-rc.sh to mount /etc/hosts and put the digest of the resulting options in
+# every test's key. The plain option lines also work with older checkouts because they require no
+# named config in the checkout's .bazelrc.
+#
+# Network-isolated actions cannot reach a nameserver. Actions that need the network, such as
+# module downloads, use the runner's /etc/resolv.conf.
 #
 # Every sandboxed action runs under linux-sandbox, which gives an action tagged block-network,
 # every target with services among them, a network namespace of its own. With the strategy named,

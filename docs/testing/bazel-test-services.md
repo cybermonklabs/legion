@@ -35,7 +35,7 @@ Its `size=50%` is a ceiling, not reserved memory: both tmpfs mounts, the tests a
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
 On Linux with unprivileged user namespaces, the manual canary command also requires that mount.
 If `setup-bazel` has not mounted it, create it before running the canaries.
-Generate the Bazel options with `sandbox-rc.sh` so the sandbox mounts the committed hosts and resolver files and their bytes contribute to the test cache key.
+Generate the Bazel options with `sandbox-rc.sh` so the sandbox mounts the committed `/etc/hosts` file and its bytes contribute to the test cache key.
 
 ```sh
 sudo mkdir -p /mnt/legion-bazel-sandbox

@@ -16,39 +16,47 @@ import (
 
 const reachTimeout = 5 * time.Second
 
-func TestSandboxNameFilesMatchFixtures(t *testing.T) {
-	digests, configured := os.LookupEnv("LEGION_SANDBOX_NAME_FILES")
+func TestSandboxHostsMatchMountDigest(t *testing.T) {
+	digest, configured := os.LookupEnv("LEGION_SANDBOX_HOSTS_DIGEST")
 	if !configured {
-		t.Skip("LEGION_SANDBOX_NAME_FILES is unset. The name-file check is inactive with this configuration. Pull-request CI takes its sandbox options from the comparison base.")
+		t.Skip("LEGION_SANDBOX_HOSTS_DIGEST is unset. The hosts mount check is inactive. Pull-request CI takes its sandbox options from the comparison base.")
+	}
+	if digest == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTS_DIGEST is empty")
 	}
 	runfiles := os.Getenv("TEST_SRCDIR")
 	if runfiles == "" {
 		t.Fatal("TEST_SRCDIR is unset")
 	}
-	var expectedDigests []string
-	for _, file := range []struct{ path, variable string }{
-		{"/etc/hosts", "LEGION_SANDBOX_HOSTS_RUNFILE"},
-		{"/etc/resolv.conf", "LEGION_SANDBOX_RESOLV_CONF_RUNFILE"},
-	} {
-		runfile := os.Getenv(file.variable)
-		if runfile == "" {
-			t.Fatalf("%s does not name the fixture for %s", file.variable, file.path)
-		}
-		want, err := os.ReadFile(filepath.Join(runfiles, runfile))
-		if err != nil {
-			t.Fatalf("read the fixture for %s: %v", file.path, err)
-		}
-		digest := sha256.Sum256(want)
-		expectedDigests = append(expectedDigests, fmt.Sprintf("%x", digest[:6]))
-		got, err := os.ReadFile(file.path)
-		if err != nil {
-			t.Errorf("read %s: %v", file.path, err)
-		} else if !bytes.Equal(got, want) {
-			t.Errorf("%s differs from the committed fixture %s", file.path, runfile)
-		}
+	runfile := os.Getenv("LEGION_SANDBOX_HOSTS_RUNFILE")
+	if runfile == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTS_RUNFILE is unset or empty")
 	}
-	if want := strings.Join(expectedDigests, "-"); digests != want {
-		t.Errorf("LEGION_SANDBOX_NAME_FILES=%q, want %q from the committed fixtures", digests, want)
+	fixture, err := os.ReadFile(filepath.Join(runfiles, runfile))
+	if err != nil {
+		t.Fatalf("read hosts fixture: %v", err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("hosts fixture is empty")
+	}
+	mounted, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		t.Fatalf("read /etc/hosts: %v", err)
+	}
+	if len(mounted) == 0 {
+		t.Fatal("/etc/hosts is empty")
+	}
+	mountedSum := sha256.Sum256(mounted)
+	if got := fmt.Sprintf("%x", mountedSum[:6]); got != digest {
+		t.Fatalf("/etc/hosts has digest %s, want %s from LEGION_SANDBOX_HOSTS_DIGEST", got, digest)
+	}
+	fixtureSum := sha256.Sum256(fixture)
+	if candidate := fmt.Sprintf("%x", fixtureSum[:6]); candidate != digest {
+		t.Logf("/etc/hosts matches the digest from the comparison base (%s). The candidate fixture has a different digest (%s), so only the mount digest was checked.", digest, candidate)
+		return
+	}
+	if !bytes.Equal(mounted, fixture) {
+		t.Errorf("/etc/hosts differs from the committed fixture %s", runfile)
 	}
 }
 

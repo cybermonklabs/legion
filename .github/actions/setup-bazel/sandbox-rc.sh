@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Prints the sandbox options that setup-bazel adds to ~/.bazelrc. The /etc/hosts and
-# /etc/resolv.conf mount paths include digests of the files' bytes. LEGION_TEST_SANDBOX
-# includes a digest of all the printed options above it and goes in every test's cache
-# key. Changing either file's bytes changes that key.
+# Prints the sandbox options that setup-bazel adds to ~/.bazelrc. The /etc/hosts
+# mount path includes a digest of the file's bytes. LEGION_TEST_SANDBOX includes
+# a digest of all the printed options above it and goes in every test's cache
+# key. Changing the hosts file's bytes changes that key.
 #
 # The script reads FILE (sandbox.bazelrc beside this script by default), drops comments
 # and surrounding space, and keeps the option order. It refuses quotes in options and
@@ -40,23 +40,16 @@ if [[ $mount_dir == *[[:space:]:#\"\'\\]* ]]; then
   exit 1
 fi
 mkdir -p -- "$mount_dir"
-tmp=''
-trap 'if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi' EXIT
-name_digests=()
-for name in hosts resolv.conf; do
-  tmp=$(mktemp -- "$mount_dir/.$name.XXXXXXXX")
-  cp -- "$script_dir/name-files/$name" "$tmp"
-  chmod 0444 -- "$tmp"
-  file_digest=$(sha256sum < "$tmp" | cut -c1-12)
-  installed=$mount_dir/$name-$file_digest
-  mv -fT -- "$tmp" "$installed"
-  tmp=''
-  name_digests+=("$file_digest")
-  mount_line=$(printf 'build --sandbox_add_mount_pair=%s:/etc/%s\n' "$installed" "$name")
-  options+=$'\n'"$mount_line"
-done
-name_files_line=$(printf 'build --test_env=LEGION_SANDBOX_NAME_FILES=%s-%s\n' "${name_digests[@]}")
-options+=$'\n'"$name_files_line"
+tmp=$(mktemp -- "$mount_dir/.hosts.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cp -- "$script_dir/name-files/hosts" "$tmp"
+chmod 0444 -- "$tmp"
+hosts_digest=$(sha256sum < "$tmp" | cut -c1-12)
+installed=$mount_dir/hosts-$hosts_digest
+mv -fT -- "$tmp" "$installed"
+mount_line=$(printf 'build --sandbox_add_mount_pair=%s:/etc/hosts\n' "$installed")
+hosts_line=$(printf 'build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=%s\n' "$hosts_digest")
+options+=$'\n'"$mount_line"$'\n'"$hosts_line"
 
 digest=$(printf '%s\n' "$options" | sha256sum | cut -c1-12)
 if [[ ! $digest =~ ^[0-9a-f]{12}$ ]]; then
