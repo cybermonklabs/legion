@@ -116,8 +116,6 @@ async function expectAt(page: Page, path: string): Promise<void> {
 }
 
 interface Fit {
-  readonly barBottom: number;
-  readonly barTop: number;
   readonly headingBottom: number;
   readonly paneBottom: number;
   readonly paneScrolls: boolean;
@@ -140,12 +138,9 @@ async function fit(page: Page): Promise<Fit> {
     );
     const scroller = shown?.querySelector<HTMLElement>("[data-testid='inbox-pane-scroller']");
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
-    const bar = document.querySelector<HTMLElement>("[data-shell-bar]")?.getBoundingClientRect();
     const heading = document.querySelector("h1")?.getBoundingClientRect();
     const box = tab?.getBoundingClientRect();
     return {
-      barBottom: bar?.bottom ?? 0,
-      barTop: bar?.top ?? 0,
       headingBottom: heading?.bottom ?? Number.POSITIVE_INFINITY,
       paneBottom: shown === null ? Number.POSITIVE_INFINITY : shown.getBoundingClientRect().bottom,
       pageScrolls:
@@ -172,13 +167,18 @@ async function picture(page: Page, testInfo: TestInfo, name: string): Promise<vo
   await page.screenshot({ path: testInfo.outputPath(name) });
 }
 
-async function expectBelowBar(page: Page, width: number): Promise<void> {
+async function expectFillsWindow(page: Page, width: number): Promise<void> {
   await expect
     .poll(async () => {
       const opened = await fit(page);
-      return Math.abs(opened.tabTop - opened.barBottom);
-    }, `the tab opens below the app bar at ${width} px`)
+      return Math.max(Math.abs(opened.tabTop), Math.abs(opened.tabBottom - opened.viewportHeight));
+    }, `the open thread fills the window at ${width} px`)
     .toBeLessThanOrEqual(1);
+}
+
+async function rowTop(page: Page, threadId: string): Promise<number> {
+  const box = await row(page, threadId).boundingBox();
+  return Math.round(box?.y ?? Number.NaN);
 }
 
 // SLOW(>=2s): it seeds a thread of twelve turns and three other threads, and opens the tab at four widths.
@@ -260,15 +260,27 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         expect((await fit(page)).scrollY, `the list opens at the page's top at ${width} px`).toBe(
           0
         );
+        await page.evaluate(() => window.scrollTo({ top: 150 }));
+        await expect.poll(async () => (await fit(page)).scrollY).toBe(150);
+        const rowBefore = await rowTop(page, seeded.comment);
         await row(page, seeded.comment).locator("time").first().click();
         await expectAt(page, threadsAt(seeded.key, seeded.comment));
         await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
-        await expectBelowBar(page, width);
+        await expectFillsWindow(page, width);
+        await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+        await expectAt(page, threadsAt(seeded.key));
+        await expect
+          .poll(async () => (await fit(page)).scrollY, `the page's place after Back at ${width} px`)
+          .toBe(150);
+        expect(
+          await rowTop(page, seeded.comment),
+          `the row's place after Back at ${width} px`
+        ).toBe(rowBefore);
       }
 
       await page.goto(threadsAt(seeded.key, seeded.long));
       await expect(pane(page).getByText(LAST_TURN, { exact: true })).toBeVisible();
-      if (phone) await expectBelowBar(page, width);
+      if (phone) await expectFillsWindow(page, width);
       await pane(page)
         .getByRole("button", { name: /^Show \d+ earlier replies$/ })
         .click();
@@ -298,10 +310,9 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         placed.viewportHeight + 1
       );
       if (phone) {
-        expect(placed.barTop, `the app bar stays on top at ${width} px`).toBe(0);
         expect(
-          Math.abs(placed.tabTop - placed.barBottom),
-          `the tab starts below the app bar at ${width} px`
+          Math.abs(placed.tabTop),
+          `the tab starts at the window's top at ${width} px`
         ).toBeLessThanOrEqual(1);
         expect(
           Math.abs(placed.tabBottom - placed.viewportHeight),
@@ -310,7 +321,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         expect(
           placed.headingBottom,
           `the issue's header is one scroll up at ${width} px`
-        ).toBeLessThanOrEqual(placed.barBottom);
+        ).toBeLessThanOrEqual(0);
       } else {
         expect(placed.pageScrolls, `the page scrolls at ${width} px`).toBe(false);
         expect(placed.scrollY, `the page's own scroll at ${width} px`).toBe(0);

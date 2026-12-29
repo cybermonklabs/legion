@@ -18,7 +18,6 @@ import {
   useListWidth,
 } from "../inbox/useInboxLayout";
 import { buildIssuePath } from "../refs/page-routes";
-import { useShellBarHeight } from "../shell/shell-bar";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { IssueOfThreads } from "./issue-thread-rows";
 import { useIssueThread, useIssueThreads } from "./useIssueThreads";
@@ -45,20 +44,43 @@ function useBox(): [
   return [box, setBox, width];
 }
 
-function usePlaceOnOpen(
+const LIST_SCROLLER = "[data-issue-threads-scroller]";
+
+interface ListPlace {
+  readonly list: number;
+  readonly page: number;
+}
+
+function usePhonePlaces(
   box: HTMLDivElement | null,
-  bar: number | undefined,
   phone: boolean,
   record: string | undefined
-): void {
+): () => void {
+  const listPlace = useRef<ListPlace | undefined>(undefined);
   const placed = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (record === undefined) placed.current = undefined;
-    if (!phone || box === null || bar === undefined || record === undefined) return;
+    if (!phone || box === null) return;
+    if (record === undefined) {
+      placed.current = undefined;
+      const back = listPlace.current;
+      listPlace.current = undefined;
+      if (back === undefined) return;
+      const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
+      if (scroller !== null) scroller.scrollTop = back.list;
+      window.scrollTo({ top: back.page });
+      return;
+    }
     if (placed.current === record) return;
     placed.current = record;
     box.scrollIntoView({ block: "start" });
-  }, [bar, box, phone, record]);
+  }, [box, phone, record]);
+  return () => {
+    if (!phone || box === null) return;
+    listPlace.current = {
+      list: box.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTop ?? 0,
+      page: window.scrollY,
+    };
+  };
 }
 
 function threadRow(thread: MyReplyRow): InboxListRow {
@@ -82,20 +104,34 @@ export default function ThreadsTab({
   const [box, boxRef, width] = useBox();
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const bar = useShellBarHeight(phone);
-  usePlaceOnOpen(box, bar, phone, record);
+  const rememberList = usePhonePlaces(box, phone, record);
   const [listWidth, setListWidth] = useListWidth();
   const more = useRef<PhoneMore | null>(null);
   const navigate = useNavigate();
-  const open = (threadId: string | undefined) =>
-    navigate(buildIssuePath({ key: issueKey, kind: "threads", record: threadId }), {
-      replace: columns,
-    });
+  const fromList = useRef(false);
+  useLayoutEffect(() => {
+    if (record === undefined) fromList.current = false;
+  }, [record]);
+  const open = (threadId: string | undefined, replace = columns) => {
+    if (threadId !== undefined && record === undefined && !replace) {
+      rememberList();
+      fromList.current = true;
+    }
+    navigate(buildIssuePath({ key: issueKey, kind: "threads", record: threadId }), { replace });
+  };
+  const back = () => {
+    if (fromList.current) {
+      fromList.current = false;
+      navigate(-1);
+    } else {
+      open(undefined, true);
+    }
+  };
   const byRow = new Map(list.rows.map((row) => [rowId(threadRow(row)), row]));
   const place = opened.row === undefined ? -1 : list.rows.indexOf(opened.row);
   const step = (delta: 1 | -1) => {
     const next = place < 0 ? undefined : list.rows[place + delta];
-    return next === undefined ? undefined : () => open(next.thread_id);
+    return next === undefined ? undefined : () => open(next.thread_id, true);
   };
   const rows = (
     <ul aria-label="Threads" className="flex flex-col gap-0.5" data-issue-threads-list="">
@@ -153,14 +189,9 @@ export default function ThreadsTab({
   return (
     <InboxAskWrites>
       <div
-        className={`flex min-w-0 flex-col pt-3 ${phone ? "" : "min-h-0 flex-1"}`}
+        className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && record !== undefined ? "" : "pt-3"}`}
         data-issue-threads={columns ? "columns" : "single"}
         ref={boxRef}
-        style={
-          phone
-            ? { height: `calc(100dvh - ${bar ?? 0}px)`, scrollMarginTop: `${bar ?? 0}px` }
-            : undefined
-        }
       >
         {columns ? (
           <div
@@ -189,7 +220,7 @@ export default function ThreadsTab({
             backLabel="Back to the issue's threads"
             itemControlsHost={null}
             more={more}
-            onBack={() => open(undefined)}
+            onBack={back}
             row={threadRow(opened.row)}
             selectionShown={false}
             steps={{ next: step(1), previous: step(-1) }}
