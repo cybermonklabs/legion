@@ -97,10 +97,12 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
+	broker := events.NewBroker()
 	env := releasePassEnv{
 		Database: database, Build: build,
 		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
 	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
@@ -108,7 +110,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})

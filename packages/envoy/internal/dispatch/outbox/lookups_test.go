@@ -193,6 +193,7 @@ func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
 		{"statement timeout", live, canceled, false},
 		{"query canceled after caller left", ended, canceled, false},
 		{"admin shutdown", live, statement(pgerrcode.AdminShutdown), false},
+		{"session ended for sitting idle in a transaction", live, statement(pgerrcode.IdleInTransactionSessionTimeout), false},
 		{"I/O error", live, statement(pgerrcode.IOError), false},
 		{"file name too long", live, statement(pgerrcode.SystemError[:2] + "P03"), false},
 		{"unique violation", live, statement(pgerrcode.UniqueViolation), true},

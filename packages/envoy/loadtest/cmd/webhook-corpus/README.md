@@ -576,7 +576,7 @@ It holds no secret or private text.
 Run one named test at a time from `packages/envoy`:
 
 ```bash
-GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARealHost$' ./loadtest/cmd/webhook-corpus
+GOMAXPROCS=2 go test -tags testhooks -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARealHost$' ./loadtest/cmd/webhook-corpus
 ```
 
 Use the same flags with each name below.

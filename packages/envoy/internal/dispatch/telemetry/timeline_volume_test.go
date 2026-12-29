@@ -574,7 +574,7 @@ FROM (SELECT p, k, number, issue_no * 60 + number AS n FROM ` + volumeLoadKeys +
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 8700000 + issue_no, 'issue.pull_request_attribution_changed', p, k, '', 'session', 'legion-daemon',
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC'),
-    concat('{"repo":"theorem-labs/machcsl-riscv-proofs-', toString(issue_no % 50), '","number":',
+    concat('{"repo":"example/proofs-', toString(issue_no % 50), '","number":',
         toString(1 + intDiv(issue_no, 50)), ',"to":"', k, '"}'), '', p, '', [], now64(3)
 FROM ` + volumeChangedKeys + ` WHERE k != 'TL-9000'`,
 	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
@@ -602,7 +602,7 @@ SELECT 'ZZ', concat('ZZ-', toString(number + 1)), now64(3, 'UTC') FROM numbers(8
 }
 
 const timelineRawDeliveryNoise = `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
-SELECT concat('github.', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number %% 50)),
+SELECT concat('github.', toString(number)), toString(number), '', concat('example/proofs-', toString(number %% 50)),
     if(number %% 3 = 0, 'review', 'pr'), if(number %% 3 = 0, 'submitted', ['opened', 'synchronize', 'labeled', 'enqueued', 'dequeued', 'closed'][number %% 6 + 1]),
     1 + intDiv(number, 50) %% 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),

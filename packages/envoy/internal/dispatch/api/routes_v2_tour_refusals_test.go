@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -22,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
 type tourRefusal struct {
 	Name             string
@@ -481,8 +485,6 @@ func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	})
 }
 
-const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-
 func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 		t.Helper()
@@ -493,3 +495,9 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		return request
 	}
 }
+
+const (
+	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
+	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
+	tourMarkdownRefused = "<details>x</details>"
+)

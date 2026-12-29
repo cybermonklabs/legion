@@ -66,14 +66,17 @@ A change of a cap is a change of the app's environment, so the next update rolls
 The component renders the names in input order as a comma-separated `DISPATCH_MERGE_WINDOW_CI_GATE` value. Each name must be a unique member of `mergeWindowRepos`, ignoring case. The component rejects this setting with `clusterOnly`.
 Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each listed repository at startup. If an operator removes a repository from the list, Dispatch clears the labels it last added to its open pull requests.
 
-`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `drain` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
+`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `land` or `drain:<id>`, a drain with a drain id of its own of 1 to 64 letters, digits, `.`, `_` or `-`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
 Stage also builds, pushes and reads staging groups.
-Stage's push of each staging ref starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/` branches, and the bot judges the push run on the staging's own branch by its `ci-ok`.
+Stage records the results of the repository's configured staging CI for each pushed staging ref.
 Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
-Drain merges nothing new: it waits for a stack merge GitHub is running, posts `merge-bot` failure on each head where the bot posted success and did not merge, and writes a `drained` row to the merge journal only after a read shows no such success standing; move a repository from land to drain, and wait until no staging is in flight and the latest action in `GET /api/v2/merge-bot/journal` is `drained`, before moving it to off or print (the server configuration reference describes it).
+A stack merge with no recorded request can still run at GitHub. Land holds new stagings where the repository's rules allow landing. The bot leaves the unit's checks alone until every layer merges at its tested head or a recorded push proves the top moved after the possible send window.
+Drain sends no new merge call. It waits for pending merges to settle, posts `merge-bot` failure on the unmerged heads where its success stands, and keeps the success of heads that merged. Landing and drain can wait two minutes from an unanswered failure POST while the bot looks for the existing check before retrying.
+Move a repository from land to drain with an ID the repository's journal has never used. Wait until no staging is in flight and the newest row of `GET /api/v2/merge-bot/journal?drain_ids=true` is a `drained` row with that ID and an `intended_at` at or after the start of this drain. Then move the repository to off or print.
+If the row for that ID predates this drain or a later row has superseded it, apply a fresh ID and record the start of the new drain.
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
-Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, a `drain` with no drain id, and the map with `clusterOnly`.
 Production stays in off or print mode until the owner's cutover approval.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
@@ -583,7 +586,7 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`) and checks at preview that Dispatch fits the database instance.
+`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ([Configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)) and checks at preview that Dispatch fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.
@@ -725,7 +728,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
 If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,

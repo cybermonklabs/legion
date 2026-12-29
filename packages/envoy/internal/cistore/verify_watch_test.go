@@ -188,7 +188,7 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())

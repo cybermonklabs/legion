@@ -74,7 +74,7 @@ codex_start_standins() {
       exec env -i PATH="$PATH" HOME="$base/home" TMPDIR="$scratch" CODEX_HOME="$base/codex-home" \
         ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${told_env[@]}" \
         "$work/codex-bin/codex" --plugin "$installed" --cwd "$base/cwd" \
-        --stderr "$work/logs/$label-server.err" --hook-log "$work/logs/$label-hooks.jsonl" "${flags[@]}") \
+        --stderr "$work/logs/$label-server.err" --hook-log "$base/hooks.jsonl" "${flags[@]}") \
       <"$work/$label.stdin" >"${client_out[$label]}" 2>"$work/logs/$label.err" &
     scenario_pids+=($!)
   done
@@ -288,9 +288,12 @@ codex_reap() {
 }
 
 codex_clean() {
-  local transcript
+  local transcript hooks
   for transcript in "$work"/codex-*/codex-home/sessions/*/*/*/rollout-*.jsonl; do
     [ -f "$transcript" ] && cp "$transcript" "$evidence/client-logs/"
+  done
+  for hooks in "$work"/codex-*/hooks.jsonl; do
+    [ -f "$hooks" ] && cp "$hooks" "$evidence/client-logs/$(basename "$(dirname "$hooks")")-hooks.jsonl"
   done
   case ${codex_root:-} in
     */ncs-codex.??????) rm -rf -- "$codex_root" ;;
