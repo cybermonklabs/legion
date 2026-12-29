@@ -383,3 +383,63 @@ func TestAFixedClaimTakesNoNameALiveBindingHoldsForAnother(t *testing.T) {
 		})
 	}
 }
+
+// TestAFixedClaimWaitingOnARegistrationTakesNoNameItRegistered holds a registration open after it
+// has written its binding and taken the name, so a claim the settings fix for another principal
+// reads no binding, waits on the hold the registration locked, and runs on once it commits. The
+// claim must be refused: it reads the binding again in the write itself, which starts after the
+// wait and so sees the registration. One read before the wait takes a snapshot that cannot hold
+// the binding. The second row is the same race over a name whose hold the sweep deleted, where
+// the claim waits on the registration's insert of the hold.
+func TestAFixedClaimWaitingOnARegistrationTakesNoNameItRegistered(t *testing.T) {
+	ctx := context.Background()
+	const pilot, claiming = accountPrincipal, "account:system:serviceaccount:example-ns:example-claiming"
+	for _, row := range []struct {
+		name    string
+		lapsed  bool
+		session string
+	}{
+		{name: "the name has a lapsed hold", lapsed: true, session: "raced-lapsed"},
+		{name: "the sweep left the name no hold", session: "raced-swept"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, pool := newStore(t)
+			if row.lapsed {
+				if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() - interval '1 second')`,
+					row.session, pilot); err != nil {
+					t.Fatalf("write the lapsed hold of %s: %v", row.session, err)
+				}
+			}
+			registering, err := s.BeginTX(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Rollback(registering) }()
+			if _, _, err := s.RegisterActorBinding(registering, oauthstore.ActorBinding{
+				Session: row.session, ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
+				Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
+			}, pilot); err != nil {
+				t.Fatalf("register the binding of %s: %v", row.session, err)
+			}
+			claimed := make(chan error, 1)
+			go func() {
+				_, err := s.BindSession(ctx, row.session, claiming, true, time.Now().Add(time.Hour))
+				claimed <- err
+			}()
+			holder, _ := oauthstore.TxFrom(registering)
+			storetest.AwaitLockWaiters(t, pool, holder, 1)
+			if err := s.Commit(registering); err != nil {
+				t.Fatalf("commit the registration: %v", err)
+			}
+			if err := <-claimed; !errors.Is(err, oauthstore.ErrSessionHeld) {
+				t.Fatalf("the claim that waited on the registration = %v; want ErrSessionHeld", err)
+			}
+			var principal string
+			var forever bool
+			if err := pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
+				row.session).Scan(&principal, &forever); err != nil || principal != pilot || !forever {
+				t.Fatalf("after the claim %s is held by %q with no expiry = %t (%v); want %s with no expiry", row.session, principal, forever, err, pilot)
+			}
+		})
+	}
+}

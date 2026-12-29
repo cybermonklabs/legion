@@ -1074,8 +1074,8 @@ func TestAnotherAccountsFixedTradeTakesNoNameALiveBindingHolds(t *testing.T) {
 	form := exchangeForm(f.machineToken(t, secondMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
 	form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
 	status, _, body := replica.post(t, "/token", form, newKey(t))
-	if status == http.StatusOK || body["access_token"] != nil {
-		t.Errorf("the different account's fixed-name token exchange succeeded (status %d); want refusal while the pilot is live", status)
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Errorf("the other account's trade of the name its settings fix = %d %v; want 400 invalid_grant while the pilot's binding is live", status, body)
 	}
 	if live, err := f.store.ActorBindingForSession(t.Context(), pilotSession); err != nil || live.ID != actor.ID {
 		t.Fatalf("the original actor binding is no longer live: %+v, %v", live, err)
