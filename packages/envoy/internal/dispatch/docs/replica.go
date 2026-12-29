@@ -107,6 +107,8 @@ type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	totalsCause string
+	indexHeld bool
 }
 
 func layoutRenderingWith(schema pmdoc.Schema, markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {

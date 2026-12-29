@@ -50,6 +50,24 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
+	scope              *blockWorkScope
+	wholeWork          int
+	wholeCauses        []string
+	forkTreeReads      uint64
+	loadWhole          bool
+	loadCounted        bool
+	owedIndex          bool
+	totalsMeasured     bool
+	totalsCause        string
+	indexHeld          bool
+	totals             *heldTotals
+	batchLayout        *pmdoc.Layout
+	pointRendering     *layoutRendering
+	layout             *pmdoc.Layout
+	versionState       *versionState
+	writesFragment     bool
+	parked             []byte
+	replayed           int
 }
 
 type forkReadMark struct {
@@ -104,6 +122,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
 	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	write.scope = &blockWorkScope{service: s, write: write}
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -462,6 +481,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.finishLiveWrite(write)
 	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
 	defer s.closeShadow(write)
+	defer s.measureWindow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
 	}

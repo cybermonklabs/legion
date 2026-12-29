@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,25 +32,26 @@ type admissionRendering struct {
 type preloadedDocument struct {
 	loaded   guardedLoadResult
 	rendered admissionRendering
+	doc      *crdt.Doc
 }
 
-func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering) {
-	loaded, rendered := p.loaded, p.rendered
-	p.loaded, p.rendered = guardedLoadResult{}, admissionRendering{}
-	return loaded, rendered
+func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering, *crdt.Doc) {
+	loaded, rendered, doc := p.loaded, p.rendered, p.doc
+	p.loaded, p.rendered, p.doc = guardedLoadResult{}, admissionRendering{}, nil
+	return loaded, rendered, doc
 }
 
-func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, bool) {
+func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, *crdt.Doc, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
-		return guardedLoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
-	loaded, rendered := value.(*preloadedDocument).release()
+	loaded, rendered, doc := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
-		return guardedLoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
-	return loaded, rendered, true
+	return loaded, rendered, doc, true
 }
 
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
@@ -364,6 +366,7 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 type admittedDocument struct {
 	rendered      admissionRendering
 	loaded        *guardedLoadResult
+	doc           *crdt.Doc
 	documentSince int
 }
 
@@ -377,7 +380,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if admitted.loaded == nil {
 		return func() {}, admitted.documentSince, nil
 	}
-	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.documentSince, nil
+	return s.offerPreload(room, admitted.loaded, admitted.rendered, admitted.doc), admitted.documentSince, nil
 }
 
 func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
@@ -388,7 +391,7 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 	if verdict == verdictOutsideSchema {
 		return admittedDocument{}, ErrDocOutsideSchema
 	}
-	tree, loaded, err := s.loadTree(ctx, room)
+	tree, loaded, doc, err := s.loadDecodedTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
 		if s.admissionRendered != nil {
@@ -407,15 +410,15 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 		return admittedDocument{}, err
 	}
 	if loaded != nil && len(loaded.guarded) > 0 {
-		rendered = admissionRendering{}
+		rendered, doc = admissionRendering{}, nil
 	}
-	return admittedDocument{rendered: rendered, loaded: loaded, documentSince: pmdoc.DocumentSince(tree)}, nil
+	return admittedDocument{rendered: rendered, loaded: loaded, doc: doc, documentSince: pmdoc.DocumentSince(tree)}, nil
 }
 
-func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
-	preload := &preloadedDocument{loaded: *loaded, rendered: rendered}
+func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering, doc *crdt.Doc) (withdraw func()) {
+	preload := &preloadedDocument{loaded: *loaded, rendered: rendered, doc: doc}
 	state := s.lockState(room)
-	resident := s.roomLoadedHere(room)
+	resident := s.srv.GetDoc(room) != nil
 	var lost bool
 	if !resident {
 		_, lost = s.preloads.LoadOrStore(room, preload)

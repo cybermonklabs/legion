@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // NarrowedVerbatimBlocks returns the blocks whose verbatim bytes do not read back in context.
@@ -98,27 +100,43 @@ func blocksAlone(blocks []*Node) *Node {
 }
 
 func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node, []int, []string, error) {
+	nodes, starts, labels, _, err := readBlockAtItsPlaceBudget(markdown, first, standIns, readBackBudget())
+	return nodes, starts, labels, err
+}
+
+func readBlockAtItsPlaceBudget(markdown string, first bool, standIns string, budget *WriteBudget) ([]*Node, []int, []string, bool, error) {
 	if markdown == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, true, nil
 	}
 	source := nulAsReplacement(markdown)
 	leading := keepLeadingMark
+	unmarked := source
+	rest := 0
 	if first {
 		leading = dropLeadingMark
+		unmarked, _ = text.WithoutLeadingMark(source)
+		_, rest, _ = parseFrontmatterBlock([]byte(unmarked + standIns))
+	}
+	full := source
+	if standIns != "" && len(unmarked) > rest {
+		full += standIns
+		budget.elements.standIn = len(unmarked) - rest
 	}
 	var starts []int
 	var labels []string
-	doc, err := parseMarkdown(blockReader, source+standIns, fromStart, leading, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	noBlock := false
+	doc, err := parseMarkdown(blockReader, full, fromStart, leading, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
+		noBlock = root.FirstChild() == nil && rest == 0
 		if standIns == "" {
 			labels = sourceFootnoteLabels(root)
 		}
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	nodes := nodesBefore(doc.Children, starts, len(source))
-	return nodes, starts[:len(nodes)], labels, nil
+	return nodes, starts[:len(nodes)], labels, noBlock, nil
 }
 
 func nodesBefore(nodes []*Node, starts []int, boundary int) []*Node {
