@@ -1573,18 +1573,9 @@ func TestTheTestDaemonsStateReadTakesAgainAReadAWriteCut(t *testing.T) {
 
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	var body []byte
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		var status int
-		status, body = d.request(http.MethodGet, "/legion/v1/state", nil, true)
-		if status == http.StatusOK {
-			break
-		}
-		if status != http.StatusServiceUnavailable || !bytes.Equal(bytes.TrimSpace(body), []byte(`{"error":"state changed while reading"}`)) ||
-			time.Now().After(deadline) {
-			d.t.Fatalf("GET the state = %d; body %s", status, body)
-		}
-		time.Sleep(50 * time.Millisecond)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("GET the state = %d; body %s", status, body)
 	}
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
