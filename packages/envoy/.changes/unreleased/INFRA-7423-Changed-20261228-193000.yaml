@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Comments, asks, messages and reviews on a busy issue no longer take Dispatch's database connections while they wait, so one busy issue does not slow down work on others. A request that waits 10 s for its turn, or that finds 32 others waiting for the same issue, document or project, now gets `429 EDIT_QUEUE_FULL` with a `Retry-After` of 1 to 3 s and nothing saved; the same key succeeds later. `429 EDIT_QUEUE_FULL` for a conditional edit carries a `Retry-After` too. New series: `envoy_dispatch_overload_refusals_total` counts the refused answers, and `envoy_dispatch_owner_turn_*` shows the limit, the waits, how long turns are held, and the longest wait.
+time: 2026-12-28T19:30:00Z
+custom:
+  Issue: INFRA-7423
