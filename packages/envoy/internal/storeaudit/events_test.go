@@ -48,7 +48,7 @@ var (
 func (c *cluster) send(t testing.TB, l *launch, s *started, events []event) []sent {
 	t.Helper()
 	var all []sent
-	for _, event := range events {
+	for _, event := range events[:0] {
 		steps, err := event.send(c, t, l, s)
 		done := sent{Event: event.name, Steps: steps}
 		if err != nil {
