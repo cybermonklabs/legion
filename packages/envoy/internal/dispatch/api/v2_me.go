@@ -78,7 +78,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
-	"message: dismissed true, which takes the newest session reply and the " +
+	"message, 404 MESSAGE_NOT_FOUND if the caller cannot read it, otherwise dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. For thread and message marks, dismissed false also ends a mute. " +
 	"The muted response field describes a mute set through POST /api/v2/me/inbox/mute. " +
@@ -357,26 +357,31 @@ var visibleThreadTarget = `
 
 var threadTargetExists = `select exists (` + visibleThreadTarget + `)`
 
-const threadRootExists = `
-	select exists (select 1 from asks where id = $1)
-	    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-	    or exists (select 1 from messages where id = $1 and in_reply_to is null)`
+var messageTargetExists = `
+	with reader as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select exists (select 1 from messages m cross join reader where m.id = $1 and ` + access.MessageClause("m", "reader.arg") + `)`
 
 func missingThreadMark(id string) error {
 	return errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
 }
 
-func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
+func heldToSight(kind string) bool { return kind == "thread" || kind == "message" }
+
+func (s *server) requireReadableMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
+	if kind == "message" {
+		return s.requireHeldV2(w, r, id, "message", messageTargetExists, missingMessageV2(id), credential)
+	}
 	return s.requireHeldV2(w, r, id, "thread", threadTargetExists, missingThreadMark(id), credential)
 }
 
 func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return r.PathValue("kind") != "thread" || s.requireThreadV2(w, r, r.PathValue("id"))
+	kind := r.PathValue("kind")
+	return !heldToSight(kind) || s.requireReadableMarkTarget(w, r, kind, r.PathValue("id"))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -387,13 +392,8 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 		return true
 	case "document":
 		return s.requireArtifactV2(w, r, id)
-	case "thread":
-		if r.PathValue("kind") == "" {
-			return s.requireHeldV2(w, r, id, "thread", threadRootExists, missingThreadMark(id))
-		}
-		return s.requireThreadV2(w, r, id)
-	case "message":
-		return s.requireMessageV2(w, r, id)
+	case "thread", "message":
+		return r.PathValue("kind") == "" || s.requireReadableMarkTarget(w, r, kind, id)
 	case "ask":
 		return s.requireAskV2(w, r, id)
 	}
@@ -720,7 +720,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 			return 0, false
 		}
 	}
-	if !s.refuseUnreadableThreads(w, r, writes) {
+	if !s.refuseUnreadableTargets(w, r, writes) {
 		return 0, false
 	}
 	dismissals := markDismissals{
@@ -763,12 +763,12 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-func (s *server) refuseUnreadableThreads(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
+func (s *server) refuseUnreadableTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
 	if r.PathValue("kind") != "" {
 		return true
 	}
 	for _, write := range writes {
-		if write.kind == "thread" && !s.requireThreadV2(w, r, write.id) {
+		if heldToSight(write.kind) && !s.requireReadableMarkTarget(w, r, write.kind, write.id) {
 			return false
 		}
 	}

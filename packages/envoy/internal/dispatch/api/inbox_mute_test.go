@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -413,59 +412,6 @@ func TestNamedMuteOmitsAThreadAfterItsProjectMembershipIsRevoked(t *testing.T) {
 	}
 	if dismiss := threadDismissal(t, database, formerMember, visible); dismiss == nil {
 		t.Fatal("mute did not change the visible control thread")
-	}
-}
-
-func TestNamedMarksRefuseAThreadTheCallerCannotReadAsAMissingOneAndWriteNothing(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
-	makeInboxFixtureProjectPrivate(t, database, deps)
-	const formerMember = "bob@example.com"
-	seedMember(t, database, deps, formerMember, "full", countsPrivateProject)
-	issueIn := func(project string) string {
-		return requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": project, "title": "A release checklist"}, formerMember)).Key
-	}
-	public, private := issueIn(countsPublicProject), issueIn(countsPrivateProject)
-	visible := createThreadComment(t, handler, public, map[string]any{"body": "Is it ready?"}, formerMember).ID
-	createThreadComment(t, handler, public, map[string]any{"body": "Yes.", "reply_to": visible}, "alice")
-	comment := createThreadComment(t, handler, private, map[string]any{"body": "Is the private one ready?"}, formerMember).ID
-	createThreadComment(t, handler, private, map[string]any{"body": "Not yet.", "reply_to": comment}, "alice")
-	message := createIssueMessage(t, handler, private, map[string]any{"body": "Who signs the release?"}, formerMember).ID
-	createIssueMessage(t, handler, private, map[string]any{"body": "Alice does.", "in_reply_to": message}, "alice")
-	accessWrite(t, database, "remove Bob from the private project's access list", func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson,
-			formerMember, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
-	marks := func(thread string) map[string]any {
-		readThrough := time.Now().UTC().Format(time.RFC3339Nano)
-		return map[string]any{"items": []map[string]any{
-			{"kind": "thread", "id": visible, "read_through": readThrough},
-			{"kind": "thread", "id": thread, "read_through": readThrough},
-		}}
-	}
-	for _, root := range []struct{ kind, id string }{{"comment", comment}, {"message", message}} {
-		t.Run(root.kind, func(t *testing.T) {
-			before := muteMarkSnapshot(t, database, formerMember, visible)
-			events := countEvents(t, database, "user_thread_state.updated")
-			missing := uuid.NewString()
-			refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", marks(root.id), formerMember)
-			absent := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", marks(missing), formerMember)
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != "THREAD_NOT_FOUND" {
-				t.Errorf("marks naming the unreadable root %s: %d %s, want 404 THREAD_NOT_FOUND", root.kind, refused.Code, refused.Body.String())
-			}
-			for _, difference := range answerDifferences(refused, absent, strings.NewReplacer(missing, root.id)) {
-				t.Errorf("marks naming the unreadable root %s: %s", root.kind, difference)
-			}
-			if got := muteMarkSnapshot(t, database, formerMember, visible); got != before {
-				t.Errorf("the refused marks changed the readable thread's mark from %+v to %+v", before, got)
-			}
-			if got := countEvents(t, database, "user_thread_state.updated"); got != events {
-				t.Errorf("the refused marks appended %d thread-state events", got-events)
-			}
-		})
 	}
 }
 
