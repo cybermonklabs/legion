@@ -187,7 +187,13 @@ export function BroadcastSends({
                 <StopTrying onStop={() => onStop(row)} stopping={row.stopping} />
               ) : null}
               {row.status === "queued" ? (
-                <Button onClick={() => onDiscard(row)} variant="secondary-compact">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onDiscard(row);
+                  }}
+                  variant="secondary-compact"
+                >
                   {DISCARD_LABEL}
                 </Button>
               ) : null}
@@ -217,7 +223,13 @@ export function BroadcastSends({
                     Restore draft
                   </Button>
                   {row.error instanceof SendStoppedError ? (
-                    <Button onClick={() => onDiscard(row)} variant="secondary-compact">
+                    <Button
+                      onClick={(event) => {
+                        armHeldClick(event);
+                        onDiscard(row);
+                      }}
+                      variant="secondary-compact"
+                    >
                       {DISCARD_LABEL}
                     </Button>
                   ) : null}

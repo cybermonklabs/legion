@@ -1,8 +1,11 @@
 import { expect, mock, test } from "bun:test";
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { BroadcastSends } from "./BroadcastSends";
@@ -49,6 +52,53 @@ test.each([
       expect(discard.mock.calls).toEqual([[row]]);
       expect(retry).not.toHaveBeenCalled();
     } finally {
+      view.unmount();
+    }
+  }
+);
+
+function SendsBelowBack({ row }: { row: BroadcastSendRow }): ReactNode {
+  const [rows, setRows] = useState<readonly BroadcastSendRow[]>([row]);
+  return (
+    <main>
+      <button type="button">Back</button>
+      <BroadcastSends
+        onDiscard={() => setRows([])}
+        onRestore={() => {}}
+        onRetry={() => {}}
+        onStop={() => {}}
+        restoreRefusal={null}
+        rows={rows}
+      />
+    </main>
+  );
+}
+
+test.each([
+  ["waits", "a mouse", QUEUED, "mouse"],
+  ["waits", "the keyboard", QUEUED, "keyboard"],
+  ["was stopped", "a mouse", STOPPED, "mouse"],
+  ["was stopped", "the keyboard", STOPPED, "keyboard"],
+] as const)(
+  "Discard of a broadcast that %s, pressed with %s, hands the focus to the control before it when its row goes",
+  async (_status, _how, row, press) => {
+    const user = userEvent.setup();
+    const view = renderWithQueries(
+      <MemoryRouter>
+        <SendsBelowBack row={row} />
+      </MemoryRouter>
+    );
+    try {
+      const back = screen.getByRole("button", { name: "Back" });
+      const discard = screen.getByRole("button", { name: "Discard" });
+      act(() => discard.focus());
+      if (press === "mouse") await user.click(discard);
+      else await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(discard).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(back);
+    } finally {
+      disarm();
       view.unmount();
     }
   }
