@@ -531,8 +531,11 @@ func buildRacedEntry(t *testing.T, victim, sub string, at time.Time) {
 	}
 }
 
-func raceTheSwap(sub, target string, deadline time.Time, swapped chan<- bool) {
-	for time.Now().Before(deadline) {
+// raceTheSwap swaps sub for a link to target once a removal has taken a child out of it, and sends
+// whether the link stood inside the removal (swapGate.swapInRemoval). It swaps nothing once gate
+// is shut.
+func raceTheSwap(sub, target string, deadline time.Time, gate *swapGate, swapped chan<- bool) {
+	for time.Now().Before(deadline) && !gate.closed() {
 		held, err := os.Open(sub)
 		if err != nil {
 			break
@@ -542,10 +545,11 @@ func raceTheSwap(sub, target string, deadline time.Time, swapped chan<- bool) {
 		if err != nil || len(names) >= racedChildren {
 			continue
 		}
-		if err := os.Rename(sub, sub+".real"); err != nil {
+		linked := false
+		if !gate.swap(func() { linked = gate.swapInRemoval(racedSub{path: sub, target: target}) }) {
 			break
 		}
-		swapped <- os.Symlink(target, sub) == nil
+		swapped <- linked
 		return
 	}
 	swapped <- false
@@ -560,7 +564,7 @@ func swapLanded(sub string) bool {
 	return err == nil && len(left) > 0
 }
 
-func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.Time, trial func(trial int, swapped <-chan bool) (landed bool)) {
+func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.Time, trial func(trial int, gate *swapGate, swapped <-chan bool) (landed bool)) {
 	t.Helper()
 	sub := filepath.Join(victim, "sub")
 	landed, trials := 0, 0
@@ -570,9 +574,9 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 	for landed < enough && trials < tries && time.Now().Before(deadline) {
 		trials++
 		buildRacedEntry(t, victim, sub, at)
-		swapped := make(chan bool, 1)
-		go raceTheSwap(sub, target, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), swapped)
-		if trial(trials, swapped) {
+		gate, swapped := &swapGate{}, make(chan bool, 1)
+		go raceTheSwap(sub, target, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), gate, swapped)
+		if trial(trials, gate, swapped) {
 			landed++
 		}
 		for _, left := range []string{victim, sub + ".real"} {
@@ -598,18 +602,26 @@ func racedVictim(f *trimFixture) string {
 	return filepath.Join(f.roots[3].Path, "racer-victim")
 }
 
+// sweepTrial returns the trial raceSwaps runs: a sweep whose deleter ends the swap as it closes,
+// before the sweep returns, and the bait read back after it.
 func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target string, planted map[string][]baitFile, deletions *int,
-	microVM bool) func(int, <-chan bool) bool {
+	microVM bool) func(int, *swapGate, <-chan bool) bool {
 	sub := filepath.Join(racedVictim(f), "sub")
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
-	return func(_ int, swapped <-chan bool) bool {
+	return func(_ int, gate *swapGate, swapped <-chan bool) bool {
+		got := false
+		endSwap := sync.OnceFunc(func() {
+			gate.close()
+			got = <-swapped
+		})
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM, launch)
+		tr.removals = gatedRemovals(startRemover(&pidGuard{}, microVM, launch), gate, endSwap)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
+		endSwap()
 		*deletions += out.deletions
 
-		landed := <-swapped && swapLanded(sub)
+		landed := got && swapLanded(sub)
 		for under, bait := range planted {
 			assertBaitHeld(t, bait, fmt.Sprintf("a removal recursed through a link to %s, which a role left where a subdirectory of the entry stood, into %s", target, under))
 		}
@@ -662,12 +674,14 @@ type raceOutcome struct {
 }
 
 // swapGate ends the swaps at a moment the case chooses: once shut returns, no swap is under way
-// and none starts, since a swap holds the gate from its decision to its last step. It also names
-// the entry whose removal the sweep's deleter has under way, so a swap can tell whether its link
-// stood inside its victim's removal.
+// and none starts, since a swap holds the gate from its decision to its last step. Once the
+// sweep's deleter is a gatedRemover, the gate also knows the deleter's process and the entry it is
+// removing, so a swap can stop the deleter and tell whether its victim's removal is under way.
 type swapGate struct {
 	mu       sync.Mutex
 	shut     bool
+	sees     atomic.Bool
+	deleter  atomic.Int64
 	removing atomic.Pointer[string]
 }
 
@@ -700,6 +714,38 @@ func (g *swapGate) inRemovalOf(name string) bool {
 	return removing != nil && *removing == name
 }
 
+// freeze stops the sweep's deleter and waits until it has stopped, so the deleter takes no step
+// between the steps of a swap; thaw lets it run on. The deleter is a child of this process, so
+// waitid sees it stop, and WNOWAIT leaves its end to the remover's own wait. It stops nothing when
+// the deleter is this process or is not known.
+func (g *swapGate) freeze() (thaw func()) {
+	pid := int(g.deleter.Load())
+	if pid <= 0 || pid == os.Getpid() || unix.Kill(pid, unix.SIGSTOP) != nil {
+		return func() {}
+	}
+	var info unix.Siginfo
+	for unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+	}
+	return func() { _ = unix.Kill(pid, unix.SIGCONT) }
+}
+
+// swapInRemoval swaps sub for a link to its target, and says whether the link stood inside its
+// victim's removal. Once the gate sees the deleter, the swap is made with the deleter stopped and
+// only while it is removing the victim: the deleter could not have ended that removal between the
+// two steps, nor before the link stood. Without a gatedRemover it swaps at once, as the poller
+// always did.
+func (g *swapGate) swapInRemoval(sub racedSub) bool {
+	thaw := g.freeze()
+	defer thaw()
+	if g.sees.Load() && !g.inRemovalOf(filepath.Base(filepath.Dir(sub.path))) {
+		return false
+	}
+	if os.Rename(sub.path, sub.path+".real") != nil {
+		return false
+	}
+	return os.Symlink(sub.target, sub.path) == nil
+}
+
 // gatedRemover is the sweep's deleter as the race sees it: it names each entry on the gate while
 // that entry's removal is under way, and as it closes, after the sweep's last removal and before
 // the sweep returns, it ends the swaps.
@@ -720,13 +766,16 @@ func (r gatedRemover) close() {
 	r.entryRemover.close()
 }
 
-// gatedRemovals starts the sweep's deleter by removals, as a gatedRemover.
+// gatedRemovals starts the sweep's deleter by removals, as a gatedRemover, and tells the gate its
+// process.
 func gatedRemovals(removals func(RoleCover, []*sweepDir) (entryRemover, error), gate *swapGate, end func()) func(RoleCover, []*sweepDir) (entryRemover, error) {
 	return func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
 		remover, err := removals(cover, dirs)
 		if err != nil {
 			return nil, err
 		}
+		gate.deleter.Store(int64(remover.process()))
+		gate.sees.Store(true)
 		return gatedRemover{entryRemover: remover, gate: gate, end: end}, nil
 	}
 }
@@ -735,9 +784,9 @@ func gatedRemovals(removals func(RoleCover, []*sweepDir) (entryRemover, error), 
 // child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
 // removal rather than polling: a poller that spins is what a loaded machine takes the processor
 // from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
-// of a 45 ms window. A swap counts only if its link stood while the deleter was still removing
-// the subdirectory's victim. It swaps nothing once gate is shut, which the sweep's deleter does
-// as it closes. It closes the watch's descriptor.
+// of a 45 ms window. Each swap is made with the deleter stopped, and counts only if the deleter
+// was still removing the subdirectory's victim (swapInRemoval). It swaps nothing once gate is
+// shut, which the sweep's deleter does as it closes. It closes the watch's descriptor.
 func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *swapGate, done chan<- raceOutcome) {
 	out := raceOutcome{swapped: map[string]bool{}}
 	defer func() { done <- out }()
@@ -775,10 +824,7 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *
 			}
 			delete(watched, wd)
 			if !gate.swap(func() {
-				if os.Rename(sub.path, sub.path+".real") == nil {
-					linked := os.Symlink(sub.target, sub.path) == nil
-					out.swapped[sub.path] = linked && gate.inRemovalOf(filepath.Base(filepath.Dir(sub.path)))
-				}
+				out.swapped[sub.path] = gate.swapInRemoval(sub)
 			}) {
 				return
 			}

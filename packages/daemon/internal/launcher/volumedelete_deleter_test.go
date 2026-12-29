@@ -43,7 +43,7 @@ func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 
 	names := make([]byte, volumeRemovalNamesBytes)
 	const enough, tries = 8, 16
-	raceSwaps(t, victim, bait, enough, tries, at, func(trial int, swapped <-chan bool) bool {
+	raceSwaps(t, victim, bait, enough, tries, at, func(trial int, _ *swapGate, swapped <-chan bool) bool {
 		raced := false
 		removal := removeEntryAt(held, filepath.Base(victim), names)
 		if <-swapped {

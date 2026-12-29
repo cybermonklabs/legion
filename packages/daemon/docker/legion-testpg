@@ -154,6 +154,29 @@ ours() {
 	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
 }
 
+# The shell xargs runs for each batch of links: $0 is the -lname pattern and the rest the links.
+# It says "scanned N" only when it read all N links of its batch.
+# - Each argument must be a whole /proc/<pid>/cwd: a writer cut short can hand xargs a part of one,
+#   which find would read without error and without reading any cwd.
+# - find exits 1 when it could not read a link: the process ended, or its cwd is closed to this
+#   user, as readlink's was. A process that made itself undumpable closes its cwd to every reader
+#   without ptrace rights, so neither readlink nor find can tell where it works. Such a link counts
+#   as read, as it did before: a scan that took each one as a holder would refuse every reset
+#   while any undumpable process of the same user runs anywhere on the machine, such as another
+#   test's helper beside this one.
+# shellcheck disable=SC2016 # the batch's shell expands its own arguments
+holders_batch='
+for link; do
+	pid=${link#/proc/}
+	pid=${pid%/cwd}
+	case $pid in "" | *[!0-9]*) exit 255 ;; esac
+	[ "$link" = "/proc/$pid/cwd" ] || exit 255
+done
+find "$@" -maxdepth 0 -lname "$0" 2> /dev/null
+[ $? -le 1 ] || exit 255
+echo "scanned $#"
+'
+
 # A process works in $1 when its cwd, read through /proc, is $1. find reads the /proc/<pid>/cwd
 # links, so a scan starts a few processes, not one per /proc entry: a readlink per entry made a
 # scan cost one process start for every process in the pod. find only reads each link, as
@@ -168,14 +191,11 @@ holders() {
 	pattern=${pattern%??}
 	# The links are listed here, before the scan's subshells start: they share this shell's cwd,
 	# and listed after they started they could read as holders of it. xargs hands them to as few
-	# finds as the limit on a command's arguments allows, however many processes there are.
+	# batches as the limit on a command's arguments allows, however many processes there are.
 	set -- /proc/[0-9]*/cwd
-	# Each find that ran says how many links it was given. find exits 1 when a process ended
-	# before it read the link, which is a link read; over 1 it did not run. The scan counts only
-	# when those counts add up to every link listed, so a find, a shell or a writer that failed or
-	# died, whatever status reaches this shell, leaves the count short.
-	# shellcheck disable=SC2016 # the inner shell expands its own arguments
-	listed=$(printf '%s\n' "$@" | xargs sh -c 'find "$@" -maxdepth 0 -lname "$0" 2> /dev/null; [ $? -le 1 ] || exit 255; echo "scanned $#"' "$pattern" || :)
+	# The scan counts only when the batches' counts add up to every link listed, so a batch, a
+	# shell or a writer that failed or died, whatever status reaches this shell, leaves it short.
+	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$pattern" || :)
 	scanned=0
 	found=
 	while IFS= read -r entry; do
