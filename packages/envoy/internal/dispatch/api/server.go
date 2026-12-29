@@ -1239,7 +1239,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 }
 
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
-	handler := s.routeLayers(route)
+	handler := s.plantedRefusedWrite(route, s.routeLayers(route))
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))

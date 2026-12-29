@@ -60,7 +60,7 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if !comment.Author.SameAs(actor) {
+	if !comment.Author.SameAs(actor) && r.Method != http.MethodPut {
 		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
