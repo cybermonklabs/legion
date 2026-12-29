@@ -31,6 +31,7 @@ Nothing names these:
 
 - a file of the system or of what is installed: `open("/etc/hosts")`;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- a module of the project that comes to stand before one of Python's own: a new `json.py`;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - a look past `os`: `posix.stat("maybe.txt")`;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;

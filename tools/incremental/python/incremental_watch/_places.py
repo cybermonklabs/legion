@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import errno
 import functools
+import importlib.machinery
 import os
 import posix
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from stat import S_ISDIR
 
 _SYSTEM = (
     "/usr",
@@ -22,6 +24,9 @@ _SYSTEM = (
     "/var/cache",
 )
 STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
+COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+# In the order in which Python tries them.
+_OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
 
 
 class Places:
@@ -120,6 +125,42 @@ def on_path(program: str) -> str | None:
         if posix.access(path, os.X_OK) and not os.path.isdir(path):
             return path
     return None
+
+
+def places_of_modules(looks: Iterable[tuple[str, str]]) -> Iterator[str]:
+    """Where Python looks for modules, each given as a directory and its whole name, up to the
+    place where it is. None for a module of Python itself."""
+    names = functools.cache(_names)
+    for folder, module in looks:
+        if module in sys.stdlib_module_names:
+            continue
+        name = module.rpartition(".")[2]
+        yield f"{folder}/{name}"
+        if (
+            name in names(folder)
+            and (found := there(f"{folder}/{name}"))
+            and S_ISDIR(found.st_mode)
+        ):
+            inside = names(f"{folder}/{name}")
+            forms = _forms("__init__", inside)
+            yield from (f"{folder}/{name}/{form}" for form in forms)
+            if forms[-1] in inside:
+                continue
+        yield from (f"{folder}/{form}" for form in _forms(name, names(folder)))
+
+
+def _forms(name: str, names: frozenset[str]) -> list[str]:
+    """The names of a file with this module, up to the one that is there."""
+    forms = [name + suffix for suffix in _OF_MODULES]
+    at = next((at for at, form in enumerate(forms) if form in names), len(forms))
+    return forms[: at + 1]
+
+
+def _names(folder: str) -> frozenset[str]:
+    try:
+        return frozenset(posix.listdir(folder))
+    except OSError:
+        return frozenset()
 
 
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import pathlib
 import struct
+import types
 from collections.abc import Iterable
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _library, _places, _stage
+from incremental_watch import _library, _load, _places, _stage
 
 FIRST = 64
 
@@ -28,7 +29,8 @@ def notes(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
 
 @pytest.fixture
 def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
-    monkeypatch.setattr(_stage, "_places", _places.places(str(tmp_path), [str(tmp_path / ".host")]))
+    found = _places.places(str(tmp_path), [str(tmp_path / ".host")])
+    monkeypatch.setattr(_stage, "_places", found, raising=False)  # nothing is there before a begin
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
@@ -42,6 +44,7 @@ def record(root: pathlib.Path, *lines: str | None, lost: int = 0) -> watch.Recor
     seen = _stage.Seen()
     _stage._merge(seen, str(path))
     _stage._find_searches(seen)
+    _stage._find_modules(seen)
     assert not path.exists()
     return _stage._record(seen, ())
 
@@ -50,6 +53,15 @@ def test_the_reader_steps_over_a_line_whose_writer_was_killed(tmp_path: pathlib.
     path = tmp_path / "notes"
     path.write_bytes(notes(["r/a", None, "s/b"], lost=2))
     assert _library.read(str(path)) == ([("r", "/a"), ("s", "/b")], 3)
+
+
+def test_a_note_whose_writer_was_killed_before_it_counted_is_lost(tmp_path: pathlib.Path) -> None:
+    """A writer takes the place of its note first, and then says that there is one more."""
+    whole, half = notes(["r/a"]), notes(["r/a", None])
+    (tmp_path / "notes").write_bytes(whole[:16] + half[16:])
+    assert _library.read(str(tmp_path / "notes")) == ([("r", "/a")], 1)
+    (tmp_path / "notes").write_bytes(whole)
+    assert _library.read(str(tmp_path / "notes")) == ([("r", "/a")], 0)
 
 
 def test_the_reader_refuses_another_file(tmp_path: pathlib.Path) -> None:
@@ -192,6 +204,44 @@ def test_a_new_file_beside_a_program_that_nobody_heard_counts_as_it_was_left(
     (root / "made").write_text("x")
     assert record(root, "r~/made")["files"] == ["made"]
     assert record(root, "U/opt/tool: why", "r~/made")["left"] == ["made"]
+
+
+def test_a_module_that_a_started_python_looked_for(root: pathlib.Path) -> None:
+    for name in ("pack/__init__.py", "pack/json.py", "words.py"):
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text("")
+    looks = ["i~/words", "i~/json", "i~/pack/pack.json", "i~/pack", "i/usr/lib/python3/plugin"]
+    found = record(root, *looks)
+    assert {"words", "words.so", "words.py", "pack/json.py", "pack/__init__.py"} <= {
+        *found["links"]
+    }
+    assert not [one for one in found["links"] if one.startswith(("json", "/")) or "pyc" in one]
+    assert record(root, "i~/plugin")["links"][-1] == "plugin.so" and found["missed"] == []
+
+
+def test_a_python_whose_looks_for_modules_nobody_hears_is_named(root: pathlib.Path) -> None:
+    (root / "words.txt").write_text("x")
+    found = record(root, "r~/words.txt", "I/opt/python3.11")
+    assert found["missed"] == [_library.MODULES.format("/opt/python3.11")]
+    assert found["files"] == ["words.txt"]
+
+
+def test_the_modules_that_a_program_of_the_load_looked_for(
+    root: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load = _load._Load(str(root), "", ())
+    load.notes = str(root.parent / f"{root.name}.notes")
+    pathlib.Path(load.notes).write_bytes(notes([f"i{root}/plugin", "I/opt/python3.11"]))
+    monkeypatch.setattr(_load, "_held", types.SimpleNamespace(end=lambda: None))
+    monkeypatch.setattr(_load, "_missed", {})
+    _load._end_notes(load)
+    assert {f"{root}/plugin", f"{root}/plugin.py"} <= load.found["link"].keys()
+    assert [*_load._missed] == [_library.MODULES.format("/opt/python3.11")]
+
+
+def test_what_a_program_removed_is_as_it_left_it(root: pathlib.Path) -> None:
+    found = record(root, "r~/words.txt", "g~/words.txt", "g~/unread.txt", "r/usr/x", "g/usr/x")
+    assert found["left"] == ["words.txt"] and found["files"] == found["links"] == []
 
 
 def test_what_a_forked_process_told_of_its_variables_and_connections(root: pathlib.Path) -> None:

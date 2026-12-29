@@ -8,6 +8,7 @@ import ctypes
 import enum
 import importlib.util
 import inspect
+import json
 import logging
 import marshal
 import os
@@ -356,6 +357,116 @@ def test_an_import_does_not_count_but_a_read_of_the_source_does(root: pathlib.Pa
             print(watch.finish_stage()["files"])
     """
     assert in_a_new_process(program, root) == "[]\n['helpers.py']\n"
+
+
+TRIES = """
+try:
+    import plugin
+    found = True
+except ImportError:
+    found = False
+"""
+FINDS = "import importlib.util; found = importlib.util.find_spec('plugin') is not None"
+GETS = TRIES.replace("import plugin", "import importlib; importlib.import_module('plugin')")
+
+
+@pytest.mark.parametrize("asks", [TRIES, FINDS, GETS])
+@pytest.mark.parametrize("is_known", [True, False])
+@pytest.mark.parametrize("appears", ["plugin.py", "plugin.so", "plugin/__init__.py"])
+def test_a_module_that_is_not_there_counts(
+    root: pathlib.Path, asks: str, is_known: bool, appears: str
+) -> None:
+    """Also where the import system knows the names in the directory from an earlier import."""
+    (root / "helpers.py").write_text("X = 1\n")
+    (root / "plugin.txt").write_text("not a module\n")
+    program = f"""
+        import json, os
+        import incremental_watch as watch
+        watch.install(own=[])
+        if {is_known}:
+            import helpers
+        watch.begin(os.getcwd(), "/tmp")
+        exec({asks!r})
+        record = watch.finish_stage()
+        assert not found
+        print(json.dumps(record))
+    """
+    record = json.loads(in_a_new_process(program, root))
+    assert record["dirs"] == [] and "plugin.txt" not in [*record["files"], *record["links"]]
+    before = [os.path.lexists(root / path) for path in record["links"]]
+    (root / "other.py").write_text("")
+    assert [os.path.lexists(root / path) for path in record["links"]] == before
+    (root / appears).parent.mkdir(exist_ok=True)
+    (root / appears).write_text("")
+    assert [os.path.lexists(root / path) for path in record["links"]] != before
+
+
+def modules_of(root: pathlib.Path, imports: str, **later: str) -> list[str]:
+    program = f"""
+        import json, os, sys
+        import incremental_watch as watch
+        watch.install(own=[os.getcwd() + "/host"])
+        sys.path += [{", ".join(map(repr, later.values()))}]
+        watch.begin(os.getcwd(), "/tmp")
+        exec({imports!r})
+        print(json.dumps(watch.finish_stage()["links"]))
+    """
+    return json.loads(in_a_new_process(program, root))
+
+
+def test_a_module_that_is_there_counts_in_each_place_before_its_own(root: pathlib.Path) -> None:
+    for name in ("later/words.py", "later/pack/__init__.py", "later/pack/json.py", "last/words.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("")
+    links = modules_of(root, "import words, pack.json, json, colorsys", a="later", b="last")
+    assert {"words", "words.py", "words.so", "later/words", "later/words.so"} <= {*links}
+    assert "later/words.pyc" not in links and not [one for one in links if "last" in one]
+    assert {"pack.py", "later/pack", "later/pack/__init__.py", "later/pack/json.so"} <= {*links}
+    assert "later/pack.py" not in links
+    assert not [one for one in links if one.startswith(("json", "colorsys"))]
+
+
+def test_a_directory_of_modules_that_is_not_there_counts(root: pathlib.Path) -> None:
+    assert "later" in modules_of(root, TRIES, a="later")
+    assert "later" not in modules_of(root, "import json, colorsys", a="later")
+
+
+def test_a_directory_without_a_module_can_become_one(root: pathlib.Path) -> None:
+    (root / "plugin").mkdir()
+    assert {"plugin/__init__.py", "plugin.py"} <= {*modules_of(root, TRIES)}
+
+
+def test_the_modules_that_the_host_asks_for_do_not_count(root: pathlib.Path) -> None:
+    (root / "host").mkdir()
+    (root / "host/late.py").write_text(TRIES)
+    imports = "sys.path.append('host'); __import__('late')"
+    assert not [one for one in modules_of(root, imports) if "plugin" in one]
+
+
+def test_a_module_kept_as_missing_counts_for_a_later_stage(root: pathlib.Path) -> None:
+    (root / "helpers.py").write_text(TRIES)
+    program = """
+        import json, os
+        import incremental_watch as watch
+        watch.install(own=[])
+        for work in ("import helpers", "", "import json"):
+            watch.begin(os.getcwd(), "/tmp")
+            exec(work)
+            print(json.dumps(watch.finish_stage()["links"]))
+    """
+    for links in map(json.loads, in_a_new_process(program, root).splitlines()):
+        assert "plugin.py" in links
+
+
+def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:
+    (root / "words.txt").write_text("old")
+
+    def work() -> None:
+        (root / "words.txt").read_text()
+        (root / "words.txt").unlink()
+
+    record = stage(work)
+    assert record["left"] == ["words.txt"] and record["files"] == []
 
 
 def test_the_line_beside_a_warning_does_not_count(root: pathlib.Path, stage: Finish) -> None:
@@ -728,6 +839,23 @@ def test_whoever_asks_for_the_path_itself_gets_all_of_it(stage: Finish) -> None:
     assert "PATH" in stage(lambda: os.environ["PATH"])["variables"]
 
 
+def test_an_import_system_that_somebody_changed_is_said(root: pathlib.Path) -> None:
+    program = """
+        import importlib._bootstrap_external as system, os, sys
+        import incremental_watch as watch
+        watch.install(own=[])
+        watch.begin(os.getcwd(), "/tmp")
+        sys.path.insert(0, None)
+        import colorsys
+        print(watch.finish_stage()["missed"])
+        watch.begin(os.getcwd(), "/tmp")
+        system._path_stat = lambda path, real=system._path_stat: real(path)
+        print(watch.finish_stage()["missed"])
+    """
+    first, second = in_a_new_process(program, root).splitlines()
+    assert first == "[]" and "the import system's look at a directory" in second
+
+
 def test_a_connection_is_said(stage: Finish) -> None:
     import socket
 
@@ -836,6 +964,15 @@ def test_a_record_that_lacks_something_is_explained_with_what_it_has():
         "config.txt: it read; pipeline.input('config.txt') declares it"
     ]
     assert watch.explain({"earlier": ["config.txt"], "dirs": []}) == []
+
+
+def test_a_module_has_no_line_for_each_form_of_its_file() -> None:
+    forms = ["plugin", "plugin.abi3.so", "plugin.py", "plugin.pyc", "plugin.so", "lone.so"]
+    assert watch.explain({"links": forms}) == [
+        "plugin: it looked whether this is there",
+        "plugin.py: it looked whether this is there",
+        "lone.so: it looked whether this is there",
+    ]
 
 
 def test_the_hooks_leave_what_they_stand_before_as_it_is(root: pathlib.Path) -> None:

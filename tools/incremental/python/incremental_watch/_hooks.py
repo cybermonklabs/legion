@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import _collections_abc
 import functools
+import importlib._bootstrap_external
+import importlib.machinery
 import os
 import pathlib
 import posix
@@ -22,7 +24,7 @@ from incremental_watch._places import STANDARD_LIBRARY, normal, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
-_IMPORTS = "<frozen importlib"
+IMPORTS = "<frozen importlib"
 _SOURCES = (".py", ".pyc", ".so")
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
@@ -59,6 +61,7 @@ class Listener(Protocol):
     def write(self, path: str, *, anew: bool) -> None: ...
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
+    def look_for(self, folder: str, module: str) -> None: ...
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -81,6 +84,9 @@ _is_installed = False
 _asks = False
 _looks: dict[str, Callable[..., Any]] = {}
 _kind_of_environment = type(os.environ)
+_import_system: Any = importlib._bootstrap_external
+_FINDS = importlib.machinery.FileFinder.find_spec.__code__
+_path_time: Callable[[str], os.stat_result] | None = None
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -96,6 +102,7 @@ def install(host: tuple[str, ...]) -> None:
     sys.addaudithook(_hear)
     for name in ("stat", "lstat", "access", "readlink"):
         _put_before(name)
+    _put_before_modules()
     _put_before_variables()
 
 
@@ -166,7 +173,7 @@ def _is_for_a_line() -> bool:
 
 
 def _is_import(depth: int = 2) -> bool:
-    return caller(depth).f_code.co_filename.startswith(_IMPORTS)
+    return caller(depth).f_code.co_filename.startswith(IMPORTS)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
@@ -276,6 +283,8 @@ def replaced() -> str | None:
     for name, look in _looks.items():
         if getattr(os, name) is not look:
             return f"os.{name}"
+    if _path_time is None or _import_system._path_stat is not _path_time:
+        return "the import system's look at a directory"
     return None if type(os.environ) is _kind_of_environment else "os.environ"
 
 
@@ -304,6 +313,29 @@ def _put_before(name: str) -> None:
             getattr(os, group).add(look)
     if real in os.supports_effective_ids:
         os.supports_effective_ids.add(look)
+
+
+def _put_before_modules() -> None:
+    """The import system lists a directory once and keeps the names, so a later question for a
+    module that is not there makes no call. But it asks for the time of each directory in which it
+    looks for one."""
+    global _path_time
+    real = getattr(_import_system, "_path_stat", None)
+    if real is None or {"_path_stat", "fullname"} - {*_FINDS.co_names, *_FINDS.co_varnames}:
+        return  # and `replaced` says it
+
+    @functools.wraps(real)
+    def _path_stat(path: str) -> os.stat_result:
+        told = listener
+        if told is not None and not told.hears_all:
+            frame = caller(1)
+            if frame.f_code is _FINDS:
+                module = frame.f_locals["fullname"]
+                if module not in sys.stdlib_module_names and not _asker(3).startswith(own):
+                    told.look_for(whole(path), module)
+        return real(path)
+
+    _import_system._path_stat = _path_time = _path_stat
 
 
 def _is_passed(key: str | bytes) -> bool:

@@ -11,6 +11,7 @@ import collections
 import itertools
 import os
 import posix
+import sys
 import tempfile
 import time
 from collections.abc import Iterable
@@ -19,7 +20,15 @@ from typing import TypedDict
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
 from incremental_watch._kept import Kept
-from incremental_watch._places import Places, normal, on_path, places, there
+from incremental_watch._places import (
+    Places,
+    normal,
+    on_path,
+    places,
+    places_of_modules,
+    there,
+    whole,
+)
 
 
 class Record(TypedDict):
@@ -133,6 +142,7 @@ class Seen:
         self.unseen: dict[str, None] = {}  # what no module shows, for earlier ones
         self.began = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
+        self.modules: dict[tuple[str, str], None] = {}  # that it looked for, and where
 
     def read(self, path: str) -> None:
         if path in self.wrote:
@@ -163,6 +173,13 @@ class Seen:
         if path not in self.links:
             self.links[path] = None
             _find_askers(path)
+
+    def look_for(self, folder: str, module: str) -> None:
+        if _places.is_installed(folder + "/"):
+            return
+        if (folder, module) not in self.modules:
+            self.modules[folder, module] = None
+            _find_askers(folder)
 
     def make(self, path: str) -> None:
         if there(path, follow=False) is None:
@@ -268,10 +285,14 @@ class _Forked:
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
 
+    def look_for(self, folder: str, module: str) -> None:
+        self._tell(b"i", f"{folder}/{module}")
+
     def make(self, path: str) -> None:
         self._tell(b"m", path)
 
-    def remove(self, path: str) -> None: ...
+    def remove(self, path: str) -> None:
+        self._tell(b"g", path)
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self._tell(b"f" if by_project else b"v", name)
@@ -431,6 +452,7 @@ def _settle() -> Seen | None:
         if _notes is not None:
             _merge(seen, _notes)
         _find_searches(seen)
+        _find_modules(seen)
         if replaced := _hooks.replaced():
             seen.missed[
                 f"something else stands for {replaced}; what was asked there is unknown"
@@ -450,6 +472,14 @@ def _find_searches(seen: Seen) -> None:
             del seen.links[path]
 
 
+def _find_modules(seen: Seen) -> None:
+    seen.links.update(dict.fromkeys(places_of_modules(seen.modules)))
+    if seen.modules:
+        # Python asks once in a process whether a place for modules is there.
+        places = [whole(entry or ".") for entry in sys.path if isinstance(entry, str)]
+        seen.links.update(dict.fromkeys(path for path in places if there(path) is None))
+
+
 # -- the notes of the library ---------------------------------------------------------------------
 
 
@@ -465,6 +495,8 @@ def _merge(seen: Seen, path: str) -> None:
             programs.hear(kind, text)
         elif kind == "L":
             seen.missed[_library.OWN_CALLS.format(text)] = None
+        elif kind == "I":
+            seen.missed[_library.MODULES.format(text)] = None
         elif kind in "vf":
             if kind == "f" or not text.startswith(_OF_THE_SYSTEM):
                 seen.variable(text, by_project=kind == "f")
@@ -500,6 +532,10 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.list(path)
     elif kind == "m":
         seen.folders.add(path)
+    elif kind == "g":
+        seen.remove(path)
+    elif kind == "i":
+        seen.look_for(_folder(path), path.rpartition("/")[2])
     else:
         seen.ask(path)
 
@@ -611,7 +647,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     files, left = list[str](), list[str]()
     for path in {**seen.reads, **before.reads}:
         if counts(path):
-            is_changed = path in seen.wrote or (seen.is_deaf and _is_newer(path, seen.began))
+            is_changed = (
+                path in seen.wrote
+                or path in seen.removed
+                or (seen.is_deaf and _is_newer(path, seen.began))
+            )
             (left if is_changed else files).append(path)
     for path in seen.again:
         # A cache that it made is read in its next run too, and a temporary file is not.

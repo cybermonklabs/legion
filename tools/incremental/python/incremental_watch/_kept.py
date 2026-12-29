@@ -20,6 +20,8 @@ import zlib
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from incremental_watch._hooks import IMPORTS
+
 type _Space = Mapping[Any, Any]
 
 # From so many objects on, or for so many bytes in one, nobody compares: it counts as changed.
@@ -31,6 +33,7 @@ _address: Callable[[object], int] = object.__hash__
 _module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 _names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
 _CACHED = type(functools.lru_cache(lambda: None))
+_KEEP_NOTHING = (linecache.__file__, IMPORTS)
 _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
@@ -69,10 +72,11 @@ class Kept:
 
     def asked_by(self, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
-        `linecache` does not: who takes a line from there looks first whether the file changed."""
+        `linecache` does not: who takes a line from there looks first whether the file changed. And
+        what the import system gives is in the modules."""
         while frame is not None and not (name := frame.f_code.co_filename).startswith(own):
             space = frame.f_globals
-            is_known = _address(space) in self._libraries or name == linecache.__file__
+            is_known = _address(space) in self._libraries or name.startswith(_KEEP_NOTHING)
             if not is_known and not self._is_of_project(name):
                 self._libraries[_address(space)] = space, _state(space, set())
             frame = frame.f_back
