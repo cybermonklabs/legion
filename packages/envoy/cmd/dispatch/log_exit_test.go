@@ -292,6 +292,8 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 	}
 }
 
+const undialledHost = "127.0.0.2"
+
 func startDispatchWithHeldStandardError(t *testing.T, databaseURL, natsURL string, command cmdtest.Command) (*dispatchProcess, *os.File) {
 	t.Helper()
 	read, write, err := eventlinetest.FullPipe()
@@ -311,6 +313,8 @@ func startDispatchWithHeldStandardError(t *testing.T, databaseURL, natsURL strin
 		SkipProvision: true,
 		Binary:        cmdtest.BuildCommand(t, command),
 		HeldStderr:    write,
+		BindPort:      cmdtest.HoldPort(t).Port,
+		Env:           map[string]string{"DISPATCH_LISTEN_HOST": undialledHost},
 	})
 	return p, read
 }

@@ -511,15 +511,31 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        args = ["-test.parallel=1"],
-        cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
+        args = ["-test.parallel=2"],
+        cases = [
+            "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+            "TestMigrateExitsNonZeroWhenARequiredPassFails",
+        ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_migrate_bounds_test.tsv",
             deadline = 120,
             services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheBackfillStep"],
+        rule = dict(
+            name = "dispatch_backfill_step_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
