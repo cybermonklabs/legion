@@ -25,8 +25,8 @@ func holdsIssueRole(c supervise.Claim) bool {
 	return c.Issue != "" && c.Role != claim.RoleController
 }
 
-func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session string) string {
-	if !supervise.HoldsRole(state, by) {
+func roleHolder(state supervise.ClaimState, session string) string {
+	if !supervise.HoldsRole(state) {
 		return ""
 	}
 	return session

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
@@ -55,8 +54,8 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 	}
 	var answered OperatorClaim
 	decodeInto(t, recorder, &answered)
-	if answered.State != string(supervise.StateLaunching) || answered.Pending == nil || answered.Pending.Task != task {
-		t.Fatalf("the spawn answered the %s %s holding %+v, want it launching and holding the spawn's task", role, answered.State, answered.Pending)
+	if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
+		t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
 	}
 	token := answered.Token
 	m, ok := h.supervisor.Machine(token)
@@ -97,6 +96,7 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 // agent, at its ready, is sent the task the spawn carried. The control is the decision that
 // answered GitHub's answer as its error: the route answered 500 and returned before the task.
 func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T) {
+	t.Parallel()
 	for name, refusal := range map[string]error{
 		"refused": &runtime.CredentialRefused{Err: errors.New("the implement App's github_apps.implement.token_command released no installation on acme")},
 		"waits":   &runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: time.Minute},
@@ -130,8 +130,8 @@ func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T)
 			}
 			var answered OperatorClaim
 			decodeInto(t, recorder, &answered)
-			if answered.State != string(supervise.StateLaunching) || answered.Pending == nil || answered.Pending.Task != task {
-				t.Fatalf("the spawn answered the %s %s holding %+v, want it launching and holding the spawn's task", role, answered.State, answered.Pending)
+			if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
+				t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
 			}
 			m, ok := h.supervisor.Machine(answered.Token)
 			if !ok {

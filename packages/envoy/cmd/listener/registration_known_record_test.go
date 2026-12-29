@@ -370,7 +370,7 @@ func TestAKnownRecordWriteThatStallsPastItsBoundLandsOnARetryInTheWindow(t *test
 	const sessionID = "ses_record_retry_lands"
 	var attempts atomic.Int32
 	stalled := make(chan struct{}, 1)
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID || attempts.Add(1) > 1 {
 			return nil
 		}
@@ -422,7 +422,7 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 	refuse := make(chan struct{})
 	var refused sync.Once
 	t.Cleanup(func() { refused.Do(func() { close(refuse) }) })
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID {
 			return nil
 		}
@@ -475,7 +475,7 @@ func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *tes
 	var attempts atomic.Int32
 	var landing atomic.Bool
 	var firstRevision atomic.Uint64
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID || landing.Load() || attempts.Add(1) > 1 {
 			return nil
 		}

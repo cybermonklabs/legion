@@ -49,7 +49,7 @@ func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	}
 	email, refused := i.Rule.Person(claims)
 	if refused != nil {
-		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", refused)...)
+		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", RefusalReason(refused))...)
 		return "", oidc.Claims{}, ErrNoIdentity
 	}
 	if expired != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,20 +60,24 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
+const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+
 func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
 	if ctx.Err() != nil {
 		return true
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
+	refused := false
 	switch {
 	case errors.Is(cause, errMergedHeadCINotKept):
 		handBack = mergedHeadHandBackLine
 	case errors.Is(cause, ErrHeadNotStored):
-		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+		handBack = headRowHandBackLine
+	default:
+		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
+			errors.Is(cause, errUnclassifiedPullRequest)
 	}
 	_, limited := githubapp.AsRateLimit(cause)
-	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
-		errors.Is(cause, errUnclassifiedPullRequest)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
 		handBack) {
@@ -229,7 +234,7 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	case "pr":
 		writer := pullRequestWriter{
 			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+			clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
 		}
 		applied := settings
 		if !timeline {

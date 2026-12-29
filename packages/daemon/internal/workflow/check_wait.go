@@ -11,15 +11,12 @@ import (
 )
 
 func CheckWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, openedAt time.Time) (*record.ProductionCheck, error) {
-	if record.RunsAgain(issue) {
-		return nil, nil
-	}
 	checks, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil || len(checks) == 0 {
 		return nil, err
 	}
 	for _, check := range checks {
-		if check.LookOpen || ranAgain(issue, check) || !openedAt.IsZero() && !check.OpenedAt.Equal(openedAt) {
+		if check.LookOpen || !check.CanRunIn(issue) || !openedAt.IsZero() && !check.OpenedAt.Equal(openedAt) {
 			continue
 		}
 		worker, err := checkWorker(ctx, records, tx, issue, check)

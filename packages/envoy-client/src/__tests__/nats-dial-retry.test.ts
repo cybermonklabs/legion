@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { type ConnectionOptions, connect, type NatsConnection } from "nats";
+import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { LoggableError } from "../errors";
 import {
   connectNats,
@@ -17,6 +18,8 @@ import {
   noAuthService,
 } from "../nats-credential";
 import {
+  CLOSED_DIAL_REASONS,
+  closedWith,
   type DrivenDial,
   dialOnDrivenClock,
   heldBound,
@@ -149,7 +152,7 @@ describe("connectNats", () => {
   test("doubles each wait up to the plan's cap", async () => {
     const server = fake(() => "refuse");
     const dial = await dialWith(server, { firstDelayMs: 20, maxDelayMs: 80, budgetMs: 1_000 });
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(dial.delays.slice(0, 4)).toEqual([20, 40, 80, 80]);
     expect(Math.max(...dial.delays)).toBe(80);
     expect(dial.delays).toEqual([20, 40, 80, 80, 80, 80, 80]);
@@ -171,7 +174,7 @@ describe("connectNats", () => {
   test("ends with the last dial's own error", async () => {
     const server = fake((n) => (n === 0 ? "refuse" : "close"));
     const dial = await dialWith(server, { firstDelayMs: 10, maxDelayMs: 10, budgetMs: 600 });
-    expect(["DISCONNECT", "EPIPE", "ECONNRESET"]).toContain(String(dial.error?.code));
+    expect(CLOSED_DIAL_REASONS).toContain(closedWith(dial.error));
     expect(server.connections()).toBeGreaterThanOrEqual(2);
   });
 
@@ -183,7 +186,7 @@ describe("connectNats", () => {
       { blockOnRetryMs: 700 }
     );
     expect(dial.delays).toEqual([100]);
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(server.connections()).toBe(1);
   });
 
@@ -202,14 +205,14 @@ describe("connectNats", () => {
       { stopAfterFirstFailure: true }
     );
     expect(dial.delays).toEqual([200]);
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(server.connections()).toBe(1);
   });
 
   test("does not dial again after an authorization refusal", async () => {
     const server = fake(() => "refuse-authorization");
     const dial = await dialWith(server, NATS_DIAL_PLAN);
-    expect(dial.error?.code).toBe("AUTHORIZATION_VIOLATION");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authorization Violation"]);
     expect(dial.delays).toEqual([]);
     expect(server.connections()).toBe(1);
   });
@@ -310,12 +313,16 @@ describe("natsDialBudget", () => {
   });
 });
 
-function brokerCredential(drops: readonly boolean[] = []) {
+function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0) {
   const seen = { refused: [] as string[], admitted: [] as (number | undefined)[], trades: 0 };
   const broker = {
-    refused: (code: string): BrokerTokenRefusal => {
-      seen.refused.push(code);
-      return { droppedBefore: false, dropped: drops[seen.refused.length - 1] === true };
+    refused: (error: unknown): BrokerTokenRefusal => {
+      seen.refused.push(error instanceof Error ? error.message : String(error));
+      return {
+        droppedBefore: false,
+        dropped: drops[seen.refused.length - 1] === true,
+        ...(seen.refused.length <= asksAgain ? { asksAgain: true } : {}),
+      };
     },
     admitted: (dialedAt?: number) => {
       seen.admitted.push(dialedAt);
@@ -327,12 +334,12 @@ function brokerCredential(drops: readonly boolean[] = []) {
   return { credential: { kind: "broker", broker } as const, seen };
 }
 
-function coded(code: string): Error {
-  return Object.assign(new Error(code), { code });
+function refusalOf(error: Outcome<unknown>["error"]): [unknown, string | undefined] {
+  return [error?.name, error?.message];
 }
 
 async function scriptedDials(
-  codes: readonly string[],
+  refusals: readonly string[],
   hooks: Pick<NatsDialHooks, "credential" | "random"> = {},
   budgetMs = Number.POSITIVE_INFINITY
 ) {
@@ -341,9 +348,9 @@ async function scriptedDials(
   let dials = 0;
   const run = dialOnDrivenClock(
     async () => {
-      const code = codes[dials];
+      const refusal = refusals[dials];
       dials += 1;
-      if (code !== undefined) throw coded(code);
+      if (refusal !== undefined) throw new errors.AuthorizationError(refusal);
       return { close: async () => {} } as unknown as NatsConnection;
     },
     { servers: ["nats://127.0.0.1:4222"], ignoreAuthErrorAbort: true },
@@ -358,8 +365,9 @@ async function scriptedDials(
   return { opened: ended.error === undefined, dials, delays, dropsAt, steps: run.steps };
 }
 
-const REFUSED = "AUTHORIZATION_VIOLATION";
-const TIMED_OUT = "AUTHENTICATION_TIMEOUT";
+const REFUSED = "Authorization Violation";
+const TIMED_OUT = "Authentication Timeout";
+const ACCOUNT_EXPIRED = "Account Authentication Expired";
 
 describe("connectNats with a broker token", () => {
   test("waits 2-4 s, 4-8 s, 8-16 s, then 10-20 s after each refusal, its lowest at the lowest draw", async () => {
@@ -410,13 +418,42 @@ describe("connectNats with a broker token", () => {
     expect(seen.admitted[0]).toBeLessThanOrEqual(Date.now());
   });
 
+  test("a drop in the round that is admitted is told too, and the round's end ends its count", async () => {
+    const { credential, seen } = brokerCredential([true, true]);
+    const dropsAt: number[] = [];
+    let serverRefuses = () => {};
+    await connectNats(
+      async (dialed: ConnectionOptions & { readonly dialFailed?: (error: unknown) => void }) => {
+        serverRefuses = () => dialed.dialFailed?.(new errors.AuthorizationError(REFUSED));
+        serverRefuses();
+        return { close: async () => {} } as unknown as NatsConnection;
+      },
+      { servers: ["nats://127.0.0.1:4222", "nats://127.0.0.1:4223"] },
+      NATS_DIAL_PLAN,
+      { credential, onTokenDropped: (_error, attempt) => dropsAt.push(attempt) }
+    );
+    serverRefuses();
+    expect(dropsAt).toEqual([1]);
+    expect(seen.refused).toEqual([REFUSED]);
+    expect(seen.trades).toBe(1);
+  });
+
+  test("a refusal of a token to try again takes the token anew before the next dial, and drops none", async () => {
+    const { credential, seen } = brokerCredential([], 2);
+    const run = await scriptedDials([REFUSED, REFUSED, REFUSED], { credential, random: () => 0 });
+    expect(run.opened).toBe(true);
+    expect(run.delays).toEqual([2_000, 4_000, 8_000]);
+    expect(run.dropsAt).toEqual([]);
+    expect(seen.trades).toBe(2);
+  });
+
   test("asks the credential only of an authorization refusal, and waits on the backoff for the account's lapse too", async () => {
     const { credential, seen } = brokerCredential();
-    const run = await scriptedDials([TIMED_OUT, "ACCOUNT_EXPIRED", REFUSED], {
+    const run = await scriptedDials([TIMED_OUT, ACCOUNT_EXPIRED, REFUSED], {
       credential,
       random: () => 0,
     });
-    expect(seen.refused).toEqual(["ACCOUNT_EXPIRED", REFUSED]);
+    expect(seen.refused).toEqual([ACCOUNT_EXPIRED, REFUSED]);
     expect(run.delays).toEqual([250, 2_000, 4_000]);
   });
 

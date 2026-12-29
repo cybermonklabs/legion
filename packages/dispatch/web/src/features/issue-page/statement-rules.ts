@@ -51,6 +51,14 @@ export function coverageStatements(
   };
 }
 
+function couldNotRead({ ci_unread, pass_stands }: CheckStateReads): boolean {
+  return (
+    pass_stands?.answer === "unknown" &&
+    pass_stands.reason !== "pass_and_fail" &&
+    (ci_unread === true || pass_stands.reason === "read_failed")
+  );
+}
+
 function checkState(check: CheckStateReads, standing: readonly CheckResult[]): CheckState {
   if (!(check.results ?? []).some(countsForSomething)) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
@@ -62,7 +70,7 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -73,6 +81,7 @@ export interface CheckStanding {
 }
 
 export function checkStanding(check: CheckStateReads): CheckStanding {
+  if (couldNotRead(check)) return { state: "unreadable" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }

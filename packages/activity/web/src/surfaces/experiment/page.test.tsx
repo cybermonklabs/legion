@@ -404,6 +404,274 @@ test("an answer that still carries a grade from an earlier saved read shows none
   });
 });
 
+test("the grade section shows the recorded counts and reasons from a scoped publication", () => {
+  const experiment = fixture();
+  const pushedAt = "2026-12-22T10:00:00.000Z";
+  const gradedAt = "2026-12-22T11:00:00.000Z";
+  const missing = "The fixture run is still awaiting a decision.";
+  experiment.sources.grades = { observedAt: gradedAt, reason: null };
+  experiment.graded = {
+    scoped: true,
+    coversWindow: true,
+    functionsAdded: null,
+    pointsAdded: null,
+    reason: null,
+    repositories: [
+      {
+        repo: "acme/oak-three",
+        before: null,
+        added: null,
+        grades: [
+          {
+            commit: "f0e1d2c3b4",
+            pushedAt,
+            gradedAt,
+            functions: 13,
+            proofs: 27,
+            links: 31,
+            points: 43,
+            reason: null,
+          },
+          {
+            commit: "a1b2c3d4e5",
+            pushedAt,
+            gradedAt: null,
+            functions: null,
+            proofs: null,
+            links: null,
+            points: null,
+            reason: missing,
+          },
+        ],
+      },
+    ],
+  };
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
+  const [known, unknown] = [...(section?.querySelectorAll("tbody tr") ?? [])].map((row) =>
+    [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim())
+  );
+  view.unmount();
+  expect(known?.slice(3, 7)).toEqual(["13", "27", "31", "43"]);
+  expect(unknown?.slice(3)).toEqual(["Unknown", "Unknown", "Unknown", "Unknown", missing]);
+});
+
+const gradeRun = {
+  repositoryId: String(repositoryId),
+  repo,
+  branch: "main",
+  commit: "f0e1d2c3b4",
+  releaseSlug: null,
+  releaseCommit: null,
+  runId: "grade-41",
+  runAttempt: 2,
+  pushedAt: "2026-12-22T10:00:00.000Z",
+  gradedAt: "2026-12-22T11:00:00.000Z",
+  loadedAt: "2026-12-22T11:30:00.000Z",
+  state: "graded",
+  decisionUrl: null,
+  functions: 13,
+  proofs: 5,
+  links: 9,
+  points: 3,
+  totals: { functions: 83, proofs: 59, links: 97, points: 41 },
+  reason: null,
+} satisfies NonNullable<NonNullable<Experiment["graded"]["measures"]>[number]["runs"]>[number];
+
+test("each grade measure shows all its runs in order, with tied retries and its own explanation", () => {
+  const experiment = fixture();
+  const baselineReason = "The fixture denied access to the prior listing.";
+  const refreshReason = "The fixture failed to refresh the published grades.";
+  const retry = { ...gradeRun, runAttempt: 3, functions: 17, proofs: 6, links: 12, points: 8 };
+  const otherRun = { ...gradeRun, runId: "grade-43", functions: 19, points: 9 };
+  const safetyRun = {
+    ...gradeRun,
+    runId: "grade-46",
+    runAttempt: 1,
+    functions: 37,
+    proofs: 22,
+    links: 29,
+    points: 11,
+  };
+  const before = {
+    ...gradeRun,
+    runId: "grade-26",
+    commit: "c3b2a1d0e9",
+    pushedAt: "2026-12-19T10:00:00.000Z",
+    gradedAt: "2026-12-19T11:00:00.000Z",
+    loadedAt: "2026-12-19T11:30:00.000Z",
+    functions: 7,
+    points: 2,
+  };
+  const publishedAt = "2026-12-22T12:00:00.000Z";
+  const coverage = [
+    {
+      coveredFrom: experiment.receipt.window.from,
+      coveredUntil: experiment.receipt.window.to,
+      listedAt: publishedAt,
+      state: "complete",
+      reason: null,
+    },
+  ];
+  experiment.sources.grades = {
+    observedAt: ago(2),
+    publishedAt,
+    reason: `${refreshReason} ${baselineReason}`,
+    refreshReason,
+  };
+  const boot = {
+    measure: "boot",
+    coverage,
+    before,
+    runs: [gradeRun, retry, otherRun],
+    added: {
+      functions: otherRun.functions - before.functions,
+      points: otherRun.points - before.points,
+      from: before.pushedAt,
+      through: otherRun.pushedAt,
+      coversWindow: true,
+    },
+    reason: null,
+  };
+  const safety = {
+    measure: "safety",
+    coverage,
+    before: null,
+    runs: [safetyRun],
+    added: null,
+    reason: baselineReason,
+  };
+  experiment.graded = {
+    scoped: true,
+    functionsAdded: null,
+    pointsAdded: null,
+    coversWindow: false,
+    repositories: [],
+    reason: "Grades are available separately for each measure.",
+    measures: [boot, safety],
+  };
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  const section = within(view.container).getByRole("region", { name: "Graded output" });
+  const initialBootRows = [...section.querySelectorAll("tbody tr")].slice(0, boot.runs.length);
+  const headers = [
+    "Commit",
+    "Pushed (UTC)",
+    "Graded (UTC)",
+    "Built functions",
+    "Built proofs",
+    "Built links",
+    "Points",
+    "Reason",
+  ];
+  const expectedRow = (run: typeof gradeRun) => [
+    `${run.commit.slice(0, 8)}\nRun ${run.runId}, attempt ${run.runAttempt}`,
+    "22 Dec, 10:00",
+    "22 Dec, 11:00",
+    ...[run.functions, run.proofs, run.links, run.points].map(String),
+    "",
+  ];
+  for (const runs of [boot.runs, [...boot.runs].reverse()]) {
+    experiment.graded.measures = [{ ...boot, runs }, safety];
+    view.rerender(
+      createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+    );
+    expect(section.querySelectorAll("table")).toHaveLength(2);
+    expect(
+      [...section.querySelectorAll("h4")].map((heading) => {
+        const group = heading.parentElement;
+        return {
+          measure: heading.textContent,
+          reasons: [...(group?.querySelectorAll(":scope > p") ?? [])].map(linesOf),
+          repository: group?.querySelector("caption")?.textContent,
+          headers: [...(group?.querySelectorAll("th") ?? [])].map(linesOf),
+          rows: [...(group?.querySelectorAll("tbody tr") ?? [])].map((row) =>
+            [...row.querySelectorAll("td")].map(linesOf)
+          ),
+        };
+      })
+    ).toEqual([
+      {
+        measure: boot.measure,
+        reasons: [],
+        repository: gradeRun.repo,
+        headers,
+        rows: runs.map(expectedRow),
+      },
+      {
+        measure: safety.measure,
+        reasons: [safety.reason],
+        repository: safetyRun.repo,
+        headers,
+        rows: [expectedRow(safetyRun)],
+      },
+    ]);
+    const renderedRows = section.querySelectorAll("tbody tr");
+    for (const [index, run] of runs.entries()) {
+      expect(renderedRows[index]).toBe(initialBootRows[boot.runs.indexOf(run)]);
+    }
+    const sourceNotes = [...section.querySelectorAll(":scope > p")].map((note) => linesOf(note));
+    expect(sourceNotes).toHaveLength(1);
+    expect(sourceNotes[0]).toContain("22 Dec, 12:00 UTC");
+    expect(sourceNotes[0]?.endsWith(refreshReason)).toBe(true);
+    const text = view.container.textContent ?? "";
+    expect([baselineReason, refreshReason].map((reason) => text.split(reason).length - 1)).toEqual([
+      1, 1,
+    ]);
+  }
+  view.unmount();
+});
+
+test("a sole grade measure supplies its own runs and distinguishes an unread window from an empty one", () => {
+  const experiment = fixture();
+  const coverageReason = "The fixture could not read the current listing.";
+  const refreshReason = "The fixture could not refresh its grade source.";
+  const { commit, pushedAt, gradedAt, functions, proofs, links, points } = gradeRun;
+  experiment.sources.grades = {
+    observedAt: ago(2),
+    publishedAt: ago(3),
+    reason: `${refreshReason} ${coverageReason}`,
+    refreshReason,
+  };
+  experiment.graded = {
+    ...experiment.graded,
+    scoped: true,
+    repositories: [
+      {
+        repo,
+        before: null,
+        added: null,
+        grades: [{ commit, pushedAt, gradedAt, functions, proofs, links, points, reason: null }],
+      },
+    ],
+    reason: `${refreshReason} ${coverageReason}`,
+  };
+  const measure = { measure: "boot", coverage: [], before: null, added: null };
+  const cases = [
+    { runs: [{ ...gradeRun, runId: "grade-52" }], reason: null, notes: [] },
+    { runs: null, reason: coverageReason, notes: [coverageReason] },
+    { runs: [], reason: null, notes: ["No graded runs were pushed in this window."] },
+  ];
+  for (const { runs, reason, notes } of cases) {
+    experiment.graded.measures = [{ ...measure, runs, reason }];
+    const view = render(
+      createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+    );
+    const section = within(view.container).getByRole("region", { name: "Graded output" });
+    const group = within(section).getByRole("heading", { name: measure.measure }).parentElement;
+    expect([...section.querySelectorAll(":scope > p")].map(linesOf)).toEqual([
+      `Grades: ${refreshReason}`,
+    ]);
+    expect(section.querySelectorAll("tbody tr")).toHaveLength(runs?.length ?? 0);
+    if (runs?.[0]) {
+      expect(group?.textContent).toContain(`Run ${runs[0].runId}, attempt ${runs[0].runAttempt}`);
+    }
+    expect([...(group?.querySelectorAll(":scope > p") ?? [])].map(linesOf)).toEqual(notes);
+    view.unmount();
+  }
+});
+
 test("the grade section shows the server's reason once, also when the grade source repeats it", () => {
   const reasons = ["No scoped grade read yet", "the grades were not read: fixture batch 81 failed"];
   for (const reason of reasons) {
@@ -443,6 +711,7 @@ test('each merge shows its kind in the words of framework-md v13, "Which merges 
     mergedAt: "2026-12-21T09:00:00.000Z",
     kind,
     changedPaths: null,
+    changedPathsReason: "no_proof_paths",
   }));
   const view = render(
     createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
@@ -671,6 +940,47 @@ test("each pull and direct push file shows only its own reason, after its path",
     readFile
   );
   view.unmount();
+});
+
+test("merge and direct push rows display their respective reasons for withheld paths", () => {
+  const push = {
+    repo,
+    repositoryId,
+    runKey,
+    committedAt: "2026-12-22T08:30:00.000Z",
+    kind: "unknown",
+    changedPaths: null,
+  } as const;
+  const experiment = fixture({
+    kindsUnknown: true,
+    commits: [
+      { ...push, sha: sha("c"), changedPathsReason: "saved" },
+      { ...push, sha: sha("d"), changedPathsReason: "fit" },
+    ],
+  });
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  try {
+    const reasons = (selector: string) =>
+      [...view.container.querySelectorAll(`${selector} [data-changed-paths-reason]`)].map(
+        (element) => [
+          element.getAttribute("data-changed-paths-reason"),
+          Boolean(element.textContent?.trim()),
+        ]
+      );
+    expect(reasons("[aria-labelledby='experiment-delivered'] details ol")).toEqual([
+      ["comparison_unavailable", true],
+      ["comparison_unavailable", true],
+      ["comparison_unavailable", true],
+    ]);
+    expect(reasons("#experiment-direct-pushes ~ ol")).toEqual([
+      ["saved", true],
+      ["fit", true],
+    ]);
+  } finally {
+    view.unmount();
+  }
 });
 
 test("fresh sources show no age", () => {

@@ -33,8 +33,12 @@ export const proofDrop = [
     before_count: 1,
     after_count: 0,
     complete: 1,
+    declarations: [
+      { side: "before", kind: "theorem", name: "Sample.proof", count: 1 },
+      { side: "after", kind: "theorem", name: "Sample.proof", count: 0 },
+    ],
   },
-];
+] as const;
 
 export type Raw = Record<string, unknown>;
 export const coverage = (fields: Raw = {}): Raw => ({
@@ -79,7 +83,7 @@ export const mergeRow = (
     firstParent: `${sha}^`,
     pr,
     mergedAt,
-    evidence: "complete",
+    evidence: "declarations_complete",
     files: proofDrop,
     ...fields,
   });

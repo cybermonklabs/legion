@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { canonicalCost, microDollars } from "../../../shared/canonical-cost";
 import { type Coverage, sessionsBeingAddedSource } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
@@ -161,10 +162,17 @@ function workSessionGapText(gap: WorkGap): string {
 type CallGap = {
   unpriced: number;
   uncosted: number;
+  negative: number;
   unrecorded: number;
   messagesWithoutCalls: number;
 };
-const noGap = (): CallGap => ({ unpriced: 0, uncosted: 0, unrecorded: 0, messagesWithoutCalls: 0 });
+const noGap = (): CallGap => ({
+  unpriced: 0,
+  uncosted: 0,
+  negative: 0,
+  unrecorded: 0,
+  messagesWithoutCalls: 0,
+});
 
 /** The cause for a member left without a model call by the call search. */
 export function callGapKind({
@@ -221,11 +229,12 @@ export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindin
 }
 
 function costGap(
-  { unpriced, uncosted, unrecorded, messagesWithoutCalls }: CallGap,
+  { unpriced, uncosted, negative, unrecorded, messagesWithoutCalls }: CallGap,
   scope: "window" | "role" | "session" | "others"
 ): string | null {
   const session = scope === "session";
   const causes = [
+    ...(negative > 0 ? ["a negative model cost in the source"] : []),
     ...(unpriced > 0 ? [unpricedText(unpriced)] : []),
     ...(uncosted > 0
       ? [
@@ -267,7 +276,8 @@ function callCoverage(costed: Extract<CostedHours, { state: "partial" }>, read?:
 
 function callsReadReason(
   costed: Exclude<CostedHours, { state: "costed" }>,
-  read?: ExperimentRead
+  read?: ExperimentRead,
+  held?: ReadonlySet<string>
 ): string {
   if (costed.state === "partial") {
     const { from, through } = callCoverage(costed, read);
@@ -277,6 +287,12 @@ function callsReadReason(
   }
   if (costed.needsTimes)
     return "The saved calls read has only whole-hour totals. It needs a refresh to give tool time and model cost for this window.";
+  const heldHosts = costed.hosts.filter((host) => held?.has(host));
+  if (heldHosts.length > 0) {
+    const other = costed.hosts.filter((host) => !held?.has(host));
+    const missed = other.length > 0 ? ` The read also misses ${missingHosts(other)}.` : "";
+    return `Tool time and model cost are not shown because a transcript load was open or started during the read on ${hostList.format(heldHosts)}.${missed}`;
+  }
   return costed.hosts.length > 0
     ? `Tool time and model cost are not shown: they miss ${missingHosts(costed.hosts)}.`
     : "Tool time and model cost are not read yet for this window.";
@@ -285,32 +301,46 @@ function callsReadReason(
 /** A total that a figure for each proof divides: its value, or null and why. */
 export type Total = { value: number; reason: null } | { value: null; reason: string };
 
+type CostForProof = { micros: bigint; reason: null } | { micros: null; reason: string };
+
+function shownCost(usd: number, reason: string | null): Total {
+  if (reason !== null) return { value: null, reason };
+  const cost = canonicalCost(usd);
+  return cost.micros === null
+    ? { value: null, reason: cost.reason }
+    : { value: cost.displayed, reason: null };
+}
+
 /**
  * Agent work over the window and the model cost of the window, each divided by the delivered
- * proofs merged in the window, `delivered.proofs`; the work's quotient is rounded down to a whole
- * millisecond. A quotient is null, with why, the count first: the merges' reason while the count
- * is unknown, "no delivered proof in the window" when it is 0, else the reason of its unknown
- * total.
+ * proofs merged in the window, `delivered.proofs`. Round work down to a whole millisecond and the
+ * cost to the nearest micro-dollar. An unknown or zero proof count takes precedence over a
+ * missing total when explaining a null quotient.
  */
 export function perProofOf(
   delivered: Experiment["delivered"],
   work: Total,
-  cost: Total
+  cost: CostForProof
 ): Experiment["perProof"] {
   const { proofs } = delivered;
-  const per = (total: Total): Total => {
-    if (proofs === null)
-      return { value: null, reason: delivered.reason ?? "the merges are unknown" };
-    if (proofs === 0) return { value: null, reason: "no delivered proof in the window" };
-    return total.value === null ? total : { value: total.value / proofs, reason: null };
-  };
-  const workPer = per(work);
-  const usdPer = per(cost);
+  if (proofs === null || proofs === 0) {
+    const reason =
+      proofs === null
+        ? (delivered.reason ?? "the merges are unknown")
+        : "no delivered proof in the window";
+    return { workMs: null, workMsReason: reason, usd: null, usdReason: reason, proofs };
+  }
+  let usd: number | null = null;
+  if (cost.micros !== null) {
+    const divisor = BigInt(proofs);
+    const rounded = (cost.micros + divisor / 2n) / divisor;
+    usd = Number(rounded) / Number(microDollars);
+  }
   return {
-    workMs: workPer.value === null ? null : Math.floor(workPer.value),
-    workMsReason: workPer.reason,
-    usd: usdPer.value,
-    usdReason: usdPer.reason,
+    workMs: work.value === null ? null : Math.floor(work.value / proofs),
+    workMsReason: work.reason,
+    usd,
+    usdReason: cost.reason,
     proofs,
   };
 }
@@ -318,13 +348,14 @@ export function perProofOf(
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
- * `configuration` gives the project of the scoped merge facts read.
+ * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
+ * the amount used by the item and the exact micro-dollars available to server consumers.
  */
-export function readExperiment(
+export function readExperimentWithCost(
   db: Database,
   read: ExperimentRead,
   configuration: ExperimentConfiguration
-): Experiment {
+) {
   const { scope } = read.receipt;
   if (scope.kind !== "experiments")
     throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
@@ -468,6 +499,12 @@ export function readExperiment(
   const preparation = surfacePreparation(db, experimentSurface);
   const unreadByRole = new Map<string, string[]>();
   const unread = new Set<string>();
+  const held = new Set(
+    db
+      .query<{ host: string }, []>("SELECT host FROM experiment_held_call_hosts")
+      .all()
+      .map(({ host }) => host)
+  );
   for (const { role, host } of db
     .query<{ role: string; host: string }, Bindings>(
       `${ids} SELECT DISTINCT role, host FROM ids
@@ -506,8 +543,7 @@ export function readExperiment(
           .all(callBindings)
       : [];
   const costs = new Map<string, number>();
-  // Each role's cost sums the same per-session cost as the total, with each session in the one
-  // role `ids` gives it, so the roles add up to the total.
+  // Each session contributes to one role. Round only after each scope's raw sum is known.
   const roleUsd = new Map<string, number>();
   const gaps = new Map<string, CallGap>();
   const roleGaps = new Map<string, CallGap>();
@@ -524,10 +560,18 @@ export function readExperiment(
   if (callsRead.state === "costed") {
     for (const row of db
       .query<
-        { host: string; sessionId: string; role: string; usd: number; unpriced: number },
+        {
+          host: string;
+          sessionId: string;
+          role: string;
+          usd: number;
+          unpriced: number;
+          negative: number;
+        },
         Bindings
       >(
-        `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
+        `${ids} SELECT i.host, i.session_id AS sessionId, i.role,
+           sum(max(c.usd, 0)) AS usd, sum(c.unpriced) AS unpriced, sum(c.usd < 0) AS negative
          FROM ids i CROSS JOIN (${costRowsSql("$from", "ids")}) c USING (host, session_id)
          GROUP BY i.host, i.session_id, i.role`
       )
@@ -535,6 +579,7 @@ export function readExperiment(
       costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
       roleUsd.set(row.role, (roleUsd.get(row.role) ?? 0) + row.usd);
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
+      if (row.negative > 0) addGap(row.host, row.sessionId, row.role, "negative", row.negative);
     }
     for (const { host, sessionId, role, gap } of readMissingCallGaps(db, ids, {
       ...callBindings,
@@ -550,11 +595,11 @@ export function readExperiment(
     const reason =
       globalRefusal ??
       (unread.has(host)
-        ? callsReadReason({ state: "notRead", hosts: [host] })
+        ? callsReadReason({ state: "notRead", hosts: [host] }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "session"));
-    return reason === null ? { value: costs.get(key) ?? 0, reason } : { value: null, reason };
+    return shownCost(costs.get(key) ?? 0, reason);
   };
   const roleCost = (role: string): Total => {
     const hosts = unreadByRole.get(role);
@@ -562,11 +607,11 @@ export function readExperiment(
     const reason =
       globalRefusal ??
       (hosts !== undefined
-        ? callsReadReason({ state: "notRead", hosts })
+        ? callsReadReason({ state: "notRead", hosts }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "role"));
-    return reason === null ? { value: roleUsd.get(role) ?? 0, reason } : { value: null, reason };
+    return shownCost(roleUsd.get(role) ?? 0, reason);
   };
 
   type Listed = { measured: number; session: Experiment["roles"][number]["top"][number] };
@@ -695,13 +740,23 @@ export function readExperiment(
             ...callCoverage(costed, read),
             reason: callsReadReason(costed, read),
           }
-        : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed) };
+        : {
+            state: "notRead",
+            hosts: [...costed.hosts],
+            reason: callsReadReason(costed, read, held),
+          };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
-  const costTotal: Total =
+  const roundedCost =
     costReason === null
-      ? { value: [...costs.values()].reduce((sum, value) => sum + value, 0), reason: null }
-      : { value: null, reason: costReason };
-  const graded = readGraded();
+      ? canonicalCost([...costs.values()].reduce((sum, value) => sum + value, 0))
+      : { displayed: null, micros: null, reason: costReason };
+
+  const { graded, source: gradeSource } = readGraded(
+    db,
+    scope.ids,
+    { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
+    configuration.project
+  );
 
   // Sessions on the same hosts that belong to no experiment, over the same window.
   let others: Experiment["others"] = null;
@@ -724,7 +779,10 @@ export function readExperiment(
       ...trims,
     };
     const spent = db
-      .query<{ sessions: number; usd: number; unpriced: number; uncosted: number }, Bindings>(
+      .query<
+        { sessions: number; usd: number; unpriced: number; uncosted: number; negative: number },
+        Bindings
+      >(
         `${members}, spent AS (
            ${outside(costRowsSql("$from"), "t.host, t.session_id, t.usd, t.unpriced")}
          ), used AS (
@@ -732,8 +790,9 @@ export function readExperiment(
          )
          SELECT
            (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
-           (SELECT coalesce(sum(usd), 0) FROM spent) AS usd,
+           (SELECT coalesce(sum(max(usd, 0)), 0) FROM spent) AS usd,
            (SELECT coalesce(sum(unpriced), 0) FROM spent) AS unpriced,
+           (SELECT coalesce(sum(usd < 0), 0) FROM spent) AS negative,
            (SELECT count(*) FROM used u WHERE NOT ${hasModelCallSql("u", "$costFrom")}) AS uncosted`
       )
       .get({ ...outsideBindings, costFrom: read.from - hourMs });
@@ -741,13 +800,14 @@ export function readExperiment(
       ...noGap(),
       unpriced: spent?.unpriced ?? 0,
       uncosted: spent?.uncosted ?? 0,
+      negative: spent?.negative ?? 0,
     };
-    const outsideReason = costGap(outsideGap, "others");
+    const outsideCost = shownCost(spent?.usd ?? 0, costGap(outsideGap, "others"));
     others = {
       hosts,
       sessions: spent?.sessions ?? 0,
-      usd: outsideReason === null ? (spent?.usd ?? 0) : null,
-      usdReason: outsideReason,
+      usd: outsideCost.value,
+      usdReason: outsideCost.reason,
       tools: db
         .query<{ class: string; ms: number }, Bindings>(
           `${members} ${outside(
@@ -761,7 +821,6 @@ export function readExperiment(
   }
 
   const notes: string[] = [];
-  if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
   const totalParts = workTimeParts(work);
   if ((totalParts?.outsideClassifier ?? 0) > 0)
     notes.push(
@@ -804,7 +863,7 @@ export function readExperiment(
       : totalParts === null
         ? { value: null, reason: staleWork ?? "no work of the window's sessions is recorded" }
         : { value: Math.round(totalParts.work), reason: null };
-  return {
+  const item: Experiment = {
     receipt: read.receipt,
     graded,
     delivered: merges.delivered,
@@ -819,13 +878,13 @@ export function readExperiment(
         ? new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size
         : null,
     },
-    perProof: perProofOf(merges.delivered, totalWork, costTotal),
+    perProof: perProofOf(merges.delivered, totalWork, roundedCost),
     tools,
     cost:
       costed.state === "costed"
         ? {
-            usd: costTotal.value,
-            usdReason: costTotal.reason,
+            usd: roundedCost.micros === null ? null : roundedCost.displayed,
+            usdReason: roundedCost.reason,
             unpriced: totalGap.unpriced,
             uncosted: totalGap.uncosted,
           }
@@ -838,10 +897,20 @@ export function readExperiment(
       },
       calls: surfaceSource(preparation, read.receipt.generation),
       merges: merges.source,
-      grades: { observedAt: null, reason: graded.reason },
+      grades: gradeSource,
     },
     notes,
   };
+  return { item, canonicalCost: roundedCost };
+}
+
+/** Read the public Experiment item. */
+export function readExperiment(
+  db: Database,
+  read: ExperimentRead,
+  configuration: ExperimentConfiguration
+): Experiment {
+  return readExperimentWithCost(db, read, configuration).item;
 }
 
 /**

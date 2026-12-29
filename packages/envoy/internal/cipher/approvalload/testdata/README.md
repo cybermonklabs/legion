@@ -76,7 +76,7 @@ SQL
 # The broker's next sweep (BROKER_SWEEP_SECONDS, 5 s by default) expires it and writes its
 # request.expired line to broker.log. Both lines, in the week's envelope:
 jq -Rnc --arg id "$request_id" --slurpfile envelope "$d/week.json" '
-  [inputs | fromjson?
+  [inputs | fromjson? | objects
    | select(.message == "broker: grant log" and .request_id == $id)
    | select(.kind == "request.created" or .kind == "request.expired")
    | . as $event

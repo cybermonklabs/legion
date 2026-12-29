@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
@@ -55,11 +55,38 @@ export interface DoneView {
 
 export const DoneViewContext = createContext<DoneView | undefined>(undefined);
 
+export function useDoneView(
+  done: boolean,
+  state: Pick<DoneView, "changeEnded" | "changeOpened" | "changeOwed" | "changing" | "marks">,
+  presses: Pick<DoneView, "changeAnswer" | "keepPlace">
+): DoneView | undefined {
+  const latest = useRef(presses);
+  useLayoutEffect(() => {
+    latest.current = presses;
+  });
+  const { changeEnded, changeOpened, changeOwed, changing, marks } = state;
+  return useMemo<DoneView | undefined>(
+    () =>
+      done
+        ? {
+            changeAnswer: (answered, pressed) => latest.current.changeAnswer(answered, pressed),
+            changeEnded,
+            changeOpened,
+            changeOwed,
+            changing,
+            keepPlace: (answered) => latest.current.keepPlace(answered),
+            marks,
+          }
+        : undefined,
+    [changeEnded, changeOpened, changeOwed, changing, done, marks]
+  );
+}
+
 export function DoneControl({ done, onPress }: { done: boolean; onPress: () => void }): ReactNode {
   return (
     <button
       aria-pressed={done}
-      className={`${ACT_CONTROL} flex items-center gap-1.5 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
+      className={`shrink-0 rounded-lg text-sm font-medium ${controlPadding.compact} ${secondaryButtonText} flex items-center gap-2 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
       data-done-control=""
       onClick={onPress}
       type="button"

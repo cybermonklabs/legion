@@ -4,7 +4,7 @@ import { identifier, param } from "../../pages";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
-import { gradeMigrations } from "./grades";
+import { gradeMigrations, gradesRefresh } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
@@ -42,17 +42,15 @@ function pageNumber(url: URL, name: keyof typeof pageRules) {
   return value;
 }
 
-/**
- * Tool time, model cost, message presence and merge facts from the store. The merge facts step
- * runs only while `ACTIVITY_EXPERIMENT_PROJECT` is set. The grades wait for their scoped read
- * (`grades.ts`).
- */
+/** Tool time, model cost, message presence and project-scoped merge and grade facts. */
 export function refresh(store: StoreReader) {
   const { project } = configuration();
   return [
     ...costAndToolsRefresh(store),
     experimentMessageRefresh(store),
-    ...(project === undefined ? [] : [mergeFactsRefresh(store, project)]),
+    ...(project === undefined
+      ? []
+      : [mergeFactsRefresh(store, project), gradesRefresh(store, project)]),
   ];
 }
 

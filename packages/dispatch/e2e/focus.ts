@@ -59,14 +59,15 @@ export async function tabTo(
   page: Page,
   target: Locator,
   what: string,
-  limit: number
+  limit: number,
+  key: "Tab" | "Shift+Tab" = "Tab"
 ): Promise<void> {
   for (let pressed = 0; pressed < limit && !(await holdsFocus(target)); pressed += 1) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(key);
   }
   expect(
     await holdsFocus(target),
-    `Tab reaches ${what}; the focus is on ${await describeFocus(page)}`
+    `${key} reaches ${what}; the focus is on ${await describeFocus(page)}`
   ).toBe(true);
 }
 

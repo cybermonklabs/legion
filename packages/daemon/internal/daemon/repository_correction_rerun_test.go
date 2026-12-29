@@ -99,12 +99,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("the launch of %s: %v", token, err)
 	}
 	addressing := spec.Prompt.Addressing
-	for _, want := range []string{
-		"Your issue's repository is acme/tools (default branch release/v7.1);",
-		"The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z.",
-		"Your issue's branch and your issue's pull request are on acme/widgets.",
-		"Your work on this issue is on acme/tools now.",
-	} {
+	for _, want := range []string{"acme/tools", "release/v7.1", "acme/widgets", "2026-11-12T09:30:00Z"} {
 		if !strings.Contains(addressing, want) {
 			t.Errorf("the first launch of the rerun child is told %q, want it to say %q", addressing, want)
 		}

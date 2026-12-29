@@ -6,7 +6,7 @@ import type { Model } from "../../model";
 import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
-import type { Experiment, ExperimentList } from "./contract";
+import { type Experiment, type ExperimentList, experimentSchema } from "./contract";
 import { routes } from "./index";
 import * as experimentRead from "./read";
 import {
@@ -76,6 +76,168 @@ describe("the Experiment routes' windows", () => {
     for (const name of ["item", "list"] as const) {
       const read = await routesByName[name](overnight, window);
       expect([name, read.status, windowOf(name, read)]).toEqual([name, 200, window]);
+    }
+  });
+
+  test("both routes give the same result for RFC 3339 offsets and lowercase separators", async () => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[999,3],[1000,7],[1001,11]]')", [
+      ...measured,
+      day.from,
+    ]);
+    mergesRead(model);
+    proofMerged(model, 7, day.from + 1_000);
+
+    const from = "2026-12-26T00:00:00.999750001Z";
+    const to = "2026-12-26T00:00:01.000250001Z";
+    for (const name of ["item", "list"] as const) {
+      const read = routesByName[name];
+      const utc = await read(model, { from, to });
+      expect([utc.status, windowOf(name, utc)]).toEqual([200, { from, to }]);
+      for (const offset of [
+        { from: from.replace("Z", "+00:00"), to: to.replace("Z", "-00:00") },
+        { from: from.replace("T", "t"), to: to.replace("Z", "z") },
+        { from: from.toLowerCase(), to: to.toLowerCase() },
+        {
+          from: "2026-12-26T05:30:00.999750001+05:30",
+          to: "2026-12-26T05:30:01.000250001+05:30",
+        },
+        {
+          from: "2026-12-26T05:30:00.999750001+05:30",
+          to: "2026-12-25T16:00:01.000250001-08:00",
+        },
+      ]) {
+        expect(await read(model, offset)).toEqual(utc);
+      }
+    }
+  });
+
+  test.each([
+    ["from", { from: "2026-02-30T00:00:00+05:30", to: "2026-03-02T00:00:00Z" }],
+    ["to", { from: "2026-04-29T00:00:00Z", to: "2026-04-31T00:00:00-08:00" }],
+  ] as const)("both routes identify an invalid calendar bound in %s", async (field, bounds) => {
+    using model = experimentModel();
+    for (const name of ["item", "list"] as const) {
+      expect(refusal(await routesByName[name](model, bounds))).toEqual({
+        status: 400,
+        code: "invalid_selection",
+        field,
+      });
+    }
+  });
+
+  test("both routes check the calendar before leap seconds and fractional precision", async () => {
+    using model = experimentModel();
+    const bounds = { from: "2026-11-16T09:00:00Z", to: "2026-11-18T09:00:00Z" };
+    for (const read of Object.values(routesByName)) {
+      for (const field of ["from", "to"] as const) {
+        const invalid = await read(model, {
+          ...bounds,
+          [field]: "2026-02-30T23:59:60.1234567891Z",
+        });
+        expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
+          status: 400,
+          code: "invalid_selection",
+          field,
+          message: "The date 2026-02-30 has an invalid day 30.",
+        });
+      }
+    }
+  });
+
+  test.each([
+    "2026-11-17T09:00:00+24:00",
+    "2026-11-17T09:00:00+00:60",
+    "2026-11-17T9:00:00Z",
+    "2026-11-17 09:00:00Z",
+    "2026-11-17T24:00:60Z",
+    "2026-11-17T23:60:60.1234567891Z",
+    "2026-11-17T23:59:60.1234567891+24:00",
+    "2026-11-17T23:59:60+00:60",
+  ])("both routes reject the malformed RFC 3339 bound %s", async (value) => {
+    const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
+    using model = experimentModel({
+      from: Date.parse("2026-11-15T00:00:00Z"),
+      to: Date.parse("2026-11-19T00:00:00Z"),
+    });
+    for (const name of ["item", "list"] as const) {
+      const read = routesByName[name];
+      const valid = await read(model, bounds);
+      expect([valid.status, windowOf(name, valid)]).toEqual([200, bounds]);
+      for (const field of ["from", "to"] as const) {
+        const invalid = await read(model, { ...bounds, [field]: value });
+        expect(refusal(invalid)).toEqual({ status: 400, code: "invalid_selection", field });
+        expect(invalid.body.error?.message).toBe(
+          "Use an RFC 3339 timestamp with seconds and an offset."
+        );
+      }
+    }
+  });
+
+  test.each(["2016-12-31T23:59:60Z", "2026-11-17T09:13:60Z", "2026-11-17t09:00:60.125+05:30"])(
+    "both routes explain why they refuse the leap second in %s",
+    async (value) => {
+      using model = experimentModel();
+      const bounds = { from: "2026-11-16T09:00:00Z", to: "2026-11-18T09:00:00Z" };
+      for (const read of Object.values(routesByName)) {
+        for (const field of ["from", "to"] as const) {
+          const invalid = await read(model, { ...bounds, [field]: value });
+          expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
+            status: 400,
+            code: "invalid_selection",
+            field,
+            message: "leap seconds are not supported",
+          });
+        }
+      }
+    }
+  );
+
+  describe("fractional seconds beyond nine digits", () => {
+    const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
+    for (const name of ["item", "list"] as const) {
+      const read = routesByName[name];
+      for (const field of ["from", "to"] as const) {
+        test.each(["2026-11-17T09:00:00.0000000010Z", "2026-11-17t09:00:00.000000001000000z"])(
+          `${name} normalizes zero padding at ${field} in %s`,
+          async (value) => {
+            using model = experimentModel({
+              from: Date.parse(bounds.from),
+              to: Date.parse(bounds.to),
+            });
+            const expected = { ...bounds, [field]: "2026-11-17T09:00:00.000000001Z" };
+            const canonical = await read(model, expected);
+            expect([canonical.status, windowOf(name, canonical)]).toEqual([200, expected]);
+            expect(await read(model, { ...bounds, [field]: value })).toEqual(canonical);
+          }
+        );
+
+        test.each([
+          ["2016-12-31T23:59:60.1234567890Z", "leap seconds are not supported"],
+          ["2016-12-31T23:59:60.1234567891Z", "leap seconds are not supported"],
+          ["2026-11-17T09:00:00.0000000001Z", "fractional seconds must be exact to a nanosecond"],
+          ["2026-11-17T09:00:00.00000000101Z", "fractional seconds must be exact to a nanosecond"],
+        ] as const)(
+          `${name} gives the timestamp error at ${field} in %s`,
+          async (value, message) => {
+            using model = experimentModel({
+              from: Date.parse(bounds.from),
+              to: Date.parse(bounds.to),
+            });
+            const invalid = await read(model, { ...bounds, [field]: value });
+            expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
+              status: 400,
+              code: "invalid_selection",
+              field,
+              message,
+            });
+          }
+        );
+      }
     }
   });
 
@@ -679,6 +841,114 @@ function measuredPair() {
   proofMerged(model, 1, day.from + 3 * hour);
   return model;
 }
+
+test.each([
+  ["positive half a micro-dollar", 0.0000005, 0, 0.000001],
+  ["one micro-dollar", 0.000001, 0, 0.000001],
+  ["two quarter micro-dollars", 0.00000025, 0.00000025, 0.000001],
+] as const)("the item canonicalizes the total for %s", async (_name, first, second, expected) => {
+  using model = measuredPair();
+  model.db.run("UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE ? END", [
+    first,
+    second,
+  ]);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  expect(body.cost).toMatchObject({ usd: expected, usdReason: null });
+  expect(body.perProof).toMatchObject({ usd: expected, usdReason: null });
+});
+
+test("the item rounds each session and role sum and the cost of other sessions", async () => {
+  using model = measuredPair();
+  model.db.run(
+    "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE ? END",
+    [0.0000005, 0.0000015]
+  );
+  costHour(model, [measured[0], "other-session"], day.from + hour, 0.0000015);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.cost).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(sessionOf(body, "measured")).toMatchObject({ usd: 0.000001, usdReason: null });
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(roleOf(body, "prover")).toMatchObject({ usd: 0.000001, usdReason: null });
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(body.others).toMatchObject({ sessions: 1, usd: 0.000002, usdReason: null });
+});
+
+test.each([
+  [0.0000205, 0.000021, 0.000002],
+  [0.0000204, 0.00002, 0.000001],
+] as const)(
+  "the item divides the displayed cost of %s and rounds the quotient",
+  async (amount, total, perProof) => {
+    using model = measuredPair();
+    model.db.run(
+      "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END",
+      [amount]
+    );
+    for (let number = 2; number <= 14; number++)
+      proofMerged(model, number, day.from + 3 * hour + number);
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    expect(body.cost).toMatchObject({ usd: total, usdReason: null });
+    expect(body.perProof).toMatchObject({ usd: perProof, usdReason: null, proofs: 14 });
+  }
+);
+
+test("the item explains a model cost beyond the precision limit", async () => {
+  using model = measuredPair();
+  const amount = 8_589_934_592;
+  model.db.run("UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END", [
+    amount,
+  ]);
+  costHour(model, [measured[0], "other-session"], day.from + hour, amount);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  expect(body.tools.state).toBe("costed");
+  expect(body.cost?.usd).toBeNull();
+  expect(body.cost?.usdReason?.trim()).toBeTruthy();
+  expect(body.perProof.usd).toBeNull();
+  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+  for (const entry of [sessionOf(body, "measured"), roleOf(body, "prover"), body.others]) {
+    expect(entry).toMatchObject({ usd: null, usdReason: body.cost?.usdReason });
+  }
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 0, usdReason: null });
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 0, usdReason: null });
+});
+
+test("a negative source cost cannot hide in a positive sum or appear on the wire", async () => {
+  using model = measuredPair();
+  const negative = -0.0000005;
+  const outside = [measured[0], "other-session"] as const;
+  costHour(model, measured, day.from + 2 * hour, negative);
+  costHour(model, outside, day.from + hour, 3);
+  costHour(model, outside, day.from + 2 * hour, negative);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  const targets = [
+    body.cost,
+    body.perProof,
+    roleOf(body, "prover"),
+    sessionOf(body, "measured"),
+    body.others,
+  ];
+  expect(targets.map((entry) => entry?.usd)).toEqual([null, null, null, null, null]);
+  expect(targets.every((entry) => Boolean(entry?.usdReason?.trim()))).toBe(true);
+  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 7, usdReason: null });
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 7, usdReason: null });
+  expect(body.tools.state).toBe("costed");
+  expect(experimentSchema.safeParse(body).success).toBe(true);
+  for (const target of targets) {
+    if (!target) throw new Error("Expected a cost field in the reply.");
+    target.usd = negative;
+    expect(experimentSchema.safeParse(body).success).toBe(false);
+    target.usd = null;
+  }
+});
 
 test("an unread host does not hide tool time for sessions on a host whose calls were read", async () => {
   using model = measuredPair();

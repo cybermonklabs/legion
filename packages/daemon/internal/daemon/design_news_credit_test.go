@@ -30,7 +30,7 @@ func newCreditRig(t *testing.T) *creditRig {
 	r.child = r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileChild, record.AudienceHolder, 3)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
-	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.store = outboxTreeStore(t, r.pool)
 	return r
 }
@@ -112,7 +112,7 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 		t.Fatalf("the start carries %+v, want version 5 since version 4: the case's premise", computed.Items)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {
@@ -156,7 +156,7 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 		t.Fatalf("the child's holder took version %d after the reconcile, want 5: the raise past an ask-only pair, the case's premise", took)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {

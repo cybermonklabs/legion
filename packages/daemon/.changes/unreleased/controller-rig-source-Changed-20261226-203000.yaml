@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `internal/api` exports `rig_plan_test.go`, and `internal/daemon` gives `rig_daemon_test.go`, `rig_daemon_live_test.go` and `rig_launch_test.go` through its filegroup `reads_pi_legion`, to `//packages/pi-legion`, whose controller scored-run tests take these four rig test sources in place of the two packages' `test_files` groups, which hold every Go file and `testdata/` file of each package.
+  `internal/prompts` exports `roles/controller.md` to `//packages/pi-legion`, whose controller tests take it in place of every Markdown file of `internal/prompts`.
+time: 2026-12-26T20:30:00Z
+custom:
+  Issue: INFRA-8747

@@ -159,7 +159,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)
@@ -173,7 +173,7 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
 			allowed := kind == config.NATSDispatch
-			grants := admittedServiceGrants(kind, operatorPhases)
+			grants := admittedServiceGrants(t, kind, operatorPhases)
 			require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			for _, grant := range grants {
 				check(t, grant, allowed)

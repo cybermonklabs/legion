@@ -1,0 +1,149 @@
+[
+  {
+    "name": "deep valid payload",
+    "payload": "{\"delivery\":{\"mode\":\"aside\"},\"extra\":[]}",
+    "nest": 9999,
+    "mode": "aside",
+    "refused": false
+  },
+  {
+    "name": "payload beyond Go nesting",
+    "payload": "{\"delivery\":{\"mode\":\"aside\"},\"extra\":[]}",
+    "nest": 10000,
+    "mode": "",
+    "refused": false
+  },
+  { "name": "no payload", "payload": null, "mode": "", "refused": false },
+  { "name": "empty text", "payload": "", "mode": "", "refused": false },
+  { "name": "plain text", "payload": "hello", "mode": "", "refused": false },
+  { "name": "invalid JSON", "payload": "{", "mode": "", "refused": false },
+  { "name": "trailing text", "payload": "{}x", "mode": "", "refused": false },
+  { "name": "JSON null", "payload": "null", "mode": "", "refused": false },
+  { "name": "JSON number", "payload": "7", "mode": "", "refused": false },
+  { "name": "JSON string", "payload": "\"delivery\"", "mode": "", "refused": false },
+  {
+    "name": "JSON array",
+    "payload": "[{\"delivery\":{\"mode\":\"aside\"}}]",
+    "mode": "",
+    "refused": false
+  },
+  { "name": "no delivery", "payload": "{}", "mode": "", "refused": false },
+  {
+    "name": "nested delivery alone",
+    "payload": "{\"payload\":{\"delivery\":{\"mode\":\"aside\"}}}",
+    "mode": "",
+    "refused": false
+  },
+  {
+    "name": "case variant alone",
+    "payload": "{\"Delivery\":{\"mode\":\"aside\"}}",
+    "mode": "",
+    "refused": false
+  },
+  {
+    "name": "aside",
+    "payload": "{\"delivery\":{\"mode\":\"aside\"}}",
+    "mode": "aside",
+    "refused": false
+  },
+  {
+    "name": "btw",
+    "payload": "{\"delivery\":{\"mode\":\"btw\"}}",
+    "mode": "btw",
+    "refused": false
+  },
+  {
+    "name": "steer",
+    "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+    "mode": "steer",
+    "refused": false
+  },
+  {
+    "name": "additive fields",
+    "payload": "{\"other\":true,\"delivery\":{\"mode\":\"aside\",\"attempt\":1}}",
+    "mode": "aside",
+    "refused": false
+  },
+  { "name": "delivery null", "payload": "{\"delivery\":null}", "mode": "", "refused": true },
+  { "name": "delivery array", "payload": "{\"delivery\":[]}", "mode": "", "refused": true },
+  { "name": "delivery string", "payload": "{\"delivery\":\"aside\"}", "mode": "", "refused": true },
+  { "name": "delivery number", "payload": "{\"delivery\":1}", "mode": "", "refused": true },
+  { "name": "delivery boolean", "payload": "{\"delivery\":true}", "mode": "", "refused": true },
+  { "name": "delivery without mode", "payload": "{\"delivery\":{}}", "mode": "", "refused": true },
+  { "name": "mode null", "payload": "{\"delivery\":{\"mode\":null}}", "mode": "", "refused": true },
+  { "name": "mode number", "payload": "{\"delivery\":{\"mode\":7}}", "mode": "", "refused": true },
+  {
+    "name": "mode boolean",
+    "payload": "{\"delivery\":{\"mode\":false}}",
+    "mode": "",
+    "refused": true
+  },
+  { "name": "mode array", "payload": "{\"delivery\":{\"mode\":[]}}", "mode": "", "refused": true },
+  { "name": "mode object", "payload": "{\"delivery\":{\"mode\":{}}}", "mode": "", "refused": true },
+  {
+    "name": "mode empty",
+    "payload": "{\"delivery\":{\"mode\":\"\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "mode unknown",
+    "payload": "{\"delivery\":{\"mode\":\"later\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "mode case variant",
+    "payload": "{\"delivery\":{\"mode\":\"ASIDE\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "mode whitespace",
+    "payload": "{\"delivery\":{\"mode\":\" aside\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "mode key variant alone",
+    "payload": "{\"delivery\":{\"Mode\":\"aside\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "delivery ambiguous sibling",
+    "payload": "{\"delivery\":{\"mode\":\"aside\"},\"Delivery\":null}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "mode ambiguous sibling",
+    "payload": "{\"delivery\":{\"mode\":\"aside\",\"MODE\":\"aside\"}}",
+    "mode": "",
+    "refused": true
+  },
+  {
+    "name": "escaped mode key",
+    "payload": "{\"delivery\":{\"mo\\u0064e\":\"aside\"}}",
+    "mode": "aside",
+    "refused": false
+  },
+  {
+    "name": "duplicate delivery last wins",
+    "payload": "{\"delivery\":null,\"delivery\":{\"mode\":\"btw\"}}",
+    "mode": "btw",
+    "refused": false
+  },
+  {
+    "name": "duplicate mode last wins",
+    "payload": "{\"delivery\":{\"mode\":\"later\",\"mode\":\"steer\"}}",
+    "mode": "steer",
+    "refused": false
+  },
+  {
+    "name": "duplicate mode last refuses",
+    "payload": "{\"delivery\":{\"mode\":\"steer\",\"mode\":false}}",
+    "mode": "",
+    "refused": true
+  }
+]

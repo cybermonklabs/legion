@@ -15,10 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -39,7 +41,7 @@ type prepushRig struct {
 	rules, check string
 	standIn      map[string]string
 	pairs        [][2]string
-	pushes       int
+	pushes       atomic.Int64
 }
 
 func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
@@ -70,14 +72,40 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	return r
 }
 
+func (r *prepushRig) destinationRig(t *testing.T) *prepushRig {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	return &prepushRig{
+		kit:     r.kit,
+		root:    root,
+		home:    home,
+		setup:   fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=git:file"),
+		daemon:  r.daemon,
+		q:       r.q,
+		qURL:    r.qURL,
+		main:    r.main,
+		rules:   r.rules,
+		check:   r.check,
+		standIn: r.standIn,
+		pairs:   r.pairs,
+	}
+}
+
+func (r *prepushRig) runner(t *testing.T) fixturegit.Runner {
+	runner := r.setup
+	runner.TB = t
+	return runner
+}
+
 func (r *prepushRig) git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	return r.setup.Run(dir, append([]string{r.kit.git}, args...)...)
+	return r.runner(t).Run(dir, append([]string{r.kit.git}, args...)...)
 }
 
 func (r *prepushRig) jj(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	return r.setup.Run(dir, append([]string{r.kit.jj}, args...)...)
+	return r.runner(t).Run(dir, append([]string{r.kit.jj}, args...)...)
 }
 
 func (r *prepushRig) pinMaintenance(t *testing.T, repos ...string) {
@@ -168,7 +196,14 @@ func (r *prepushRig) repo(t *testing.T, name, url string, head bool) string {
 
 func (r *prepushRig) branch(t *testing.T, repo, name, commit string) {
 	t.Helper()
-	r.git(t, repo, "update-ref", "refs/heads/"+name, commit)
+	r.branches(t, repo, map[string]string{name: commit})
+}
+
+func (r *prepushRig) branches(t *testing.T, repo string, commits map[string]string) {
+	t.Helper()
+	for name, commit := range commits {
+		r.git(t, repo, "update-ref", "refs/heads/"+name, commit)
+	}
 	r.jj(t, repo, "git", "import")
 }
 
@@ -188,7 +223,7 @@ func (r *prepushRig) refs(t *testing.T, dir string) string {
 
 func (r *prepushRig) holds(t *testing.T, dir, name string) string {
 	t.Helper()
-	out, err := r.setup.Try(dir, r.kit.git, "rev-parse", "-q", "--verify", "refs/heads/"+name)
+	out, err := r.runner(t).Try(dir, r.kit.git, "rev-parse", "-q", "--verify", "refs/heads/"+name)
 	var exited *exec.ExitError
 	switch {
 	case err == nil:
@@ -204,13 +239,13 @@ func (r *prepushRig) holds(t *testing.T, dir, name string) string {
 func (r *prepushRig) mergeBase(t *testing.T, repo, commit string) string {
 	t.Helper()
 	var exited *exec.ExitError
-	if out, err := r.setup.Try(repo, r.kit.git, "rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD"); err != nil {
+	if out, err := r.runner(t).Try(repo, r.kit.git, "rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD"); err != nil {
 		if errors.As(err, &exited) && exited.ExitCode() == 1 {
 			return ""
 		}
 		t.Fatalf("git rev-parse -q --verify refs/remotes/origin/HEAD in %s: %v\n%s", repo, err, out)
 	}
-	out, err := r.setup.Try(repo, r.kit.git, "merge-base", commit, "refs/remotes/origin/HEAD")
+	out, err := r.runner(t).Try(repo, r.kit.git, "merge-base", commit, "refs/remotes/origin/HEAD")
 	switch {
 	case err == nil:
 		return strings.TrimSpace(out)
@@ -292,14 +327,17 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 	}
 }
 
+func (r *prepushRig) pushDir(push int64) string {
+	return filepath.Join(r.root, "pushes", strconv.FormatInt(push, 10))
+}
+
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
 	if kit == nil {
 		kit = r.kit
 	}
-	r.pushes++
-	res := prepushResult{dir: filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes)), bound: kit.bound}
+	res := prepushResult{dir: r.pushDir(r.pushes.Add(1)), bound: kit.bound}
 	res.tmp = filepath.Join(res.dir, "tmp")
 	mark := res.dir
 	t.Cleanup(func() { killMarked(t, mark) })
@@ -477,6 +515,7 @@ func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
 }
 
 func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir change the process's PATH, recorder variable and working directory.
 	strace := func(dir string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, "strace")
@@ -504,7 +543,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unset {
-				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+				publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 			} else {
 				t.Setenv(leakguard.PrepushStraceVar, tc.value)
 			}
@@ -521,7 +560,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
 	}
 
-	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 	root := t.TempDir()
 	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
 	r.setup = fixturegit.Isolated(t, r.home)

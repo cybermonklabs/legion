@@ -66,7 +66,7 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	delivered := make(chan struct{})
 	go func() {
 		defer close(delivered)
-		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: data})
+		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: data})
 	}()
 
 	claimAnswers := start.Add(claimDelay)

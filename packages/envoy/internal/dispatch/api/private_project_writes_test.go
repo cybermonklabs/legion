@@ -26,6 +26,8 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	private := rig.issue(t, privateTestProject, "A private project's issue", nil)
+	const heldReference = "acme/widgets#4711"
+	holder := rig.issue(t, privateTestProject, "A private project's import", map[string]any{"external": heldReference})
 	rig.makePrivate(t)
 
 	t.Run("withinProjectScope: a comment on the private project's issue", func(t *testing.T) {
@@ -57,10 +59,25 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		}
 	})
 
+	t.Run("readIssueCreate: an import of a reference that the private project holds", func(t *testing.T) {
+		importInto := func(token, project string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "external": heldReference})
+			}
+		}
+		rig.refusedAsMissing(t, []string{private, holder}, http.StatusNotFound, "NOT_FOUND", privateTestProject, missingProject,
+			importInto(scopedToken, privateTestProject), importInto(scopedToken, missingProject))
+		imported := importInto(namingToken, privateTestProject)()
+		requireTaken(t, "the import of the token that names the private project", imported, http.StatusOK)
+		if issue := decodeBody[model.Issue](t, imported); issue.Key != holder {
+			t.Fatalf("the import answered %s, want %s, which holds %s", issue.Key, holder, heldReference)
+		}
+	})
+
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
 		ask := func(token, project string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.send(t, token, http.MethodPost, "/api/v1/going/requests", map[string]any{
+				return rig.send(t, token, http.MethodPost, "/api/v2/going-requests", map[string]any{
 					"words": "What is going on there?", "project": project,
 				})
 			}
@@ -68,7 +85,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
+		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{
 			"words": "What is going on there?", "project": missingProject,
 		}), http.StatusCreated)
 	})
@@ -403,7 +420,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		requireTaken(t, "the retraction of the token that names the private project", retract(namingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
 	})
 
-	t.Run("the unlisted person's token naming the private project records on k1 and retracts", func(t *testing.T) {
+	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
 		seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 		unlisted := rig.namingTokenOf(unlistedPerson)
 		recorded := rig.send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", resultBody("k1", "pass", newHeadCommit, nil))
@@ -412,9 +429,13 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		if result.CheckIssueKey != parent {
 			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
 		}
-		retracted := rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+result.ID+"/retract",
-			map[string]any{"reason": "The run was against the wrong commit."})
-		requireTaken(t, "the unlisted person's token's retraction of its result on k1", retracted, http.StatusCreated)
+		retract := func(id string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
+			}
+		}
+		rig.refusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, missingResult,
+			retract(result.ID), retract(missingResult))
 	})
 }
 

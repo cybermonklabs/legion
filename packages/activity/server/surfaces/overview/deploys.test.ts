@@ -29,6 +29,7 @@ import { githubRepository, nextPage } from "./deploys-github";
 const tempRoot = memoryRoot({ need: 8 * 1024 * 1024 });
 const mirrorRoot = temporaryDirectory("activity-overview-mirrors", { root: tempRoot });
 const temp = temporaryDirectories("activity-overview-deploys", { root: tempRoot });
+const setupTimeoutMs = 20_000;
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
@@ -49,12 +50,18 @@ type Built = {
  * One repository with two Pulumi programs in folders, `alpha/` and `nested/beta/`, and shared
  * `docs/`, mirrored bare as the Change effect mirrors hold it.
  */
-async function build(root: string, repository: string, folders: readonly string[]): Promise<Built> {
+async function build(
+  root: string,
+  repository: string,
+  folders: readonly string[],
+  setupSignal: AbortSignal
+): Promise<Built> {
   const home = join(root, "home", repository.replace("/", "-"));
   const env = { ...process.env, ...versionControlEnvironment(home) };
   const git = systemGit(env);
   const run = async (args: readonly string[], input?: string) => {
-    const result = await git(args, signal, input);
+    setupSignal.throwIfAborted();
+    const result = await git(args, setupSignal, input);
     if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };
@@ -106,11 +113,12 @@ async function build(root: string, repository: string, folders: readonly string[
 let widgetsMirror: Built;
 let oneAppMirror: Built;
 beforeAll(async () => {
+  const setupSignal = AbortSignal.timeout(setupTimeoutMs);
   [widgetsMirror, oneAppMirror] = await Promise.all([
-    build(mirrorRoot, widgets, ["alpha", "nested/beta"]),
-    build(mirrorRoot, oneApp, ["alpha"]),
+    build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
+    build(mirrorRoot, oneApp, ["alpha"], setupSignal),
   ]);
-});
+}, setupTimeoutMs);
 
 const systemMirrorRead = systemGit(process.env);
 const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();

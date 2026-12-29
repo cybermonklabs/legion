@@ -38,6 +38,14 @@ func roleReplacedBait(cover RoleCover, system string) []replacedBait {
 			filepath.Join("tester", RoleAgentSecretsDir, "ANTHROPIC_API_KEY"),
 			filepath.Join("tester", RoleLauncherDir, LauncherTokenFile),
 		}, ""},
+		{"the roles' temporary directory on the pod's volume, where each role's own /tmp and /var/tmp are", cover.TempDir, []string{
+			filepath.Join("tester", "tmp", "notes.md"),
+			filepath.Join("tester", "var-tmp", "notes.md"),
+		}, ""},
+		{"the pods' home layers directory on the pod's volume, where each role's home layer is", cover.homeLayersRoot(), []string{
+			filepath.Join(filepath.Base(cover.HomeLayers), "tester", "upper", ".bash_history"),
+			filepath.Join("another-pod", "tester", "upper", ".bash_history"),
+		}, ""},
 		{"the home mounts directory, where the pod's shared config home is mounted", cover.HomeMounts, []string{
 			filepath.Join(ConfigHomeDir, "jj", "config.toml"),
 		}, ""},
@@ -61,11 +69,11 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 	t.Parallel()
 	cover := podCover()
-	if built := roleCoverFor(cover.RolesDir, false); built != cover {
+	if built := (Config{RolesDir: cover.RolesDir, PodUID: "pod-1"}).cover(); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
 	}
-	virtual := roleCoverFor(cover.RolesDir, true)
-	if want := (RoleCover{RolesDir: cover.RolesDir, Home: cover.Home, HomeMounts: cover.HomeMounts, FixedRoot: cover.FixedRoot, AdminDir: vwsAdminDir}); virtual != want {
+	virtual := (Config{RolesDir: cover.RolesDir, PodUID: "pod-1", Workspace: filepath.Join(virtualRoot, "acme", "widgets", "issue")}).cover()
+	if want := (RoleCover{RolesDir: cover.RolesDir, Home: cover.Home, HomeMounts: cover.HomeMounts, FixedRoot: cover.FixedRoot, TempDir: cover.TempDir, HomeLayers: cover.HomeLayers, AdminDir: vwsAdminDir}); virtual != want {
 		t.Errorf("the launcher builds the cover %+v for a virtual-mode pod, want %+v", virtual, want)
 	}
 	if listed := virtual.replaced(); len(listed) != len(cover.replaced())+1 || listed[len(listed)-2].path != vwsAdminDir || listed[len(listed)-2].kind != roleAdmin {
@@ -88,7 +96,7 @@ func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 func podCover() RoleCover {
 	return RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 	}
 }
 

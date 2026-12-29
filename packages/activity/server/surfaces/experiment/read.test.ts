@@ -345,6 +345,46 @@ describe("whether the window's tool time and model cost are read", () => {
   });
 });
 
+test.each([
+  ["positive half-micro-dollar", 0.0000005, 0.000001, 1n],
+  ["one micro-dollar", 0.000001, 0.000001, 1n],
+  ["positive precision limit", 2 ** 33, 2 ** 33, null],
+] as const)("native item canonical cost for %s", (_case, usd, displayed, micros) => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  costHour(model, measured, day.from, usd);
+
+  const result = withSelection(model, selection, (selected) =>
+    experimentRead.readExperimentWithCost(model.db, selected, { project: fixtureProject })
+  );
+  expect(result.canonicalCost.displayed).toBe(displayed);
+  expect(result.canonicalCost.micros).toBe(micros);
+  const { reason } = result.canonicalCost;
+  expect(reasonKind(reason)).toBe(micros === null ? "string" : null);
+  expect(result.item.cost).toEqual({
+    usd: micros === null ? null : displayed,
+    usdReason: reason,
+    unpriced: 0,
+    uncosted: 0,
+  });
+});
+
+test("native item canonical cost without a calls read", () => {
+  using model = experimentModel();
+  const { item, canonicalCost } = withSelection(model, selection, (selected) =>
+    experimentRead.readExperimentWithCost(model.db, selected, { project: fixtureProject })
+  );
+  expect(item.cost).toBeNull();
+  if (item.tools.state !== "notRead")
+    throw new Error("Expected calls without a read to be unknown.");
+  expect(canonicalCost).toEqual({
+    displayed: null,
+    micros: null,
+    reason: item.tools.reason,
+  });
+});
+
 test("fractional comparison bounds retain the whole work hours inside them", () => {
   using model = experimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -389,10 +429,11 @@ describe("the agents' work and model cost for each delivered proof", () => {
 
   const known = (value: number) => ({ value, reason: null });
   const unknown = (reason: string) => ({ value: null, reason });
-  const noProof = "no delivered proof in the window";
+  const knownCost = { micros: 100_000_000n, reason: null };
+  const unknownCost = { micros: null, reason: "model cost is not read yet" };
 
   test("known figures divide the work and the cost by the delivered proofs merged in the window, with both reasons null", () => {
-    expect(perProofOf(delivered(4), known(8 * hour), known(100))).toEqual({
+    expect(perProofOf(delivered(4), known(8 * hour), knownCost)).toEqual({
       workMs: 2 * hour,
       workMsReason: null,
       usd: 25,
@@ -402,19 +443,17 @@ describe("the agents' work and model cost for each delivered proof", () => {
   });
 
   test("an unknown cost gives the cost per proof null with the cost's reason, and the work stays known with no reason", () => {
-    expect(
-      perProofOf(delivered(4), known(8 * hour), unknown("model cost is not read yet"))
-    ).toEqual({
+    expect(perProofOf(delivered(4), known(8 * hour), unknownCost)).toEqual({
       workMs: 2 * hour,
       workMsReason: null,
       usd: null,
-      usdReason: "model cost is not read yet",
+      usdReason: unknownCost.reason,
       proofs: 4,
     });
   });
 
   test("unknown work gives the work per proof null with the work's reason, and the cost stays known", () => {
-    expect(perProofOf(delivered(4), unknown("no work is recorded"), known(100))).toEqual({
+    expect(perProofOf(delivered(4), unknown("no work is recorded"), knownCost)).toEqual({
       workMs: null,
       workMsReason: "no work is recorded",
       usd: 25,
@@ -424,18 +463,18 @@ describe("the agents' work and model cost for each delivered proof", () => {
   });
 
   test("no delivered proof gives both figures null, each with the reason no delivered proof in the window", () => {
-    for (const cost of [known(100), unknown("model cost is not read yet")])
-      expect(perProofOf(delivered(0), known(8 * hour), cost)).toEqual({
-        workMs: null,
-        workMsReason: noProof,
-        usd: null,
-        usdReason: noProof,
-        proofs: 0,
-      });
+    for (const cost of [knownCost, unknownCost]) {
+      const result = perProofOf(delivered(0), known(8 * hour), cost);
+      expect(result).toMatchObject({ workMs: null, usd: null, proofs: 0 });
+      // The Experiment API specifies this reason for a zero divisor.
+      expect(result.workMsReason).toBe("no delivered proof in the window");
+      expect(result.usdReason).toBe(result.workMsReason);
+      expect(result.usdReason).not.toBe(cost.reason);
+    }
   });
 
   test("unknown proofs give both figures null, each with the merges' reason", () => {
-    for (const cost of [known(100), unknown("model cost is not read yet")])
+    for (const cost of [knownCost, unknownCost])
       expect(
         perProofOf(delivered(null, "the merge facts were never read"), known(8 * hour), cost)
       ).toEqual({
@@ -448,11 +487,11 @@ describe("the agents' work and model cost for each delivered proof", () => {
   });
 
   test("the work for each proof is whole milliseconds", () => {
-    expect(perProofOf(delivered(3), known(10), known(1)).workMs).toBe(3);
+    expect(perProofOf(delivered(3), known(10), knownCost).workMs).toBe(3);
   });
 
   test("the work for each proof is rounded down, not to the nearest millisecond", () => {
-    expect([2, 3, 5].map((ms) => perProofOf(delivered(2), known(ms), known(1)).workMs)).toEqual([
+    expect([2, 3, 5].map((ms) => perProofOf(delivered(2), known(ms), knownCost).workMs)).toEqual([
       1, 1, 2,
     ]);
   });

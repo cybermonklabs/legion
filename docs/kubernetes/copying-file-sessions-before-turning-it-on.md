@@ -10,11 +10,11 @@ Either marker permits the reap.
 Without a database marker, the daemon refuses when a matching claim records a session; it has no providers-Secret read permission or session-store connection, so it cannot inspect the session database.
 Its refusal names the claim, session, and volume.
 To keep the session's contents, save that claim's issue with `legion claims list --issue <ISSUE> --json --operator-token-file <file> > claims.json`, then run the import procedure below with that file and its tree.
-The issue-keyed list includes retired claims even after the tree's linger has ended.
-After the import, [clear the stopped claim's recorded session](starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
+The issue-keyed list includes over claims, queued claims of an issue out of the workflow for good, even after the tree's linger has ended.
+After the import, clear the claim's recorded session with a [fresh session](starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged) (`legion claims retry --claim <token> --fresh-session --operator-token-file <file>`), which forgets that session and starts the claim again in a new one, or leaves it with none where its start is refused.
 When `issue_close` already cleared its resume path, the importer searches `<tree-volume>/sessions/*/*_<session>.jsonl` by the retained session id; exactly one match imports, no match reports the claim and id, and several matches are refused.
 Only clearing that record permits the reap.
-The next generation starts fresh, while the imported session row remains in the database.
+The claim's next agent starts fresh, while the imported session row remains in the database.
 
 On `legion-v10.0.0`, a deployment whose sessions are files on its tree volumes copies each one into the table once, while those volumes still exist, after the last write to any of them and before any agent writes the same session under SQL storage.
 The order below is what keeps a copy current: nothing checks, at a resume, that a row still matches the file it was copied from, so a session written after its copy would resume from the older row without a word.
@@ -26,10 +26,10 @@ Copy step 6 then clears the missing sessions and retries the failed architects a
 **A daemon-launched controller is cleared first.**
 Under `controller: daemon` the earlier release resumes a suspended controller at its next look, within a minute (`keep` in `internal/daemon/controller.go` at `legion-v10.0.0`), so the controller cannot be held still for the copy.
 Clear its claim before step 1 with step 3 of the upgrade section.
-Its Sandbox goes, and its volume and session go with it, so step 6 clears the session its claim still records and the controller this release launches starts a fresh session.
+Its Sandbox goes, and its volume and session go with it, so the controller this release launches finds no row of the session its claim still records and starts a fresh session (step 6).
 
 1. **Stop every writer, keeping the linger as it is.**
-   Tell every agent to push its work, then suspend every claim (`legion claims suspend`) until each tree is at a pushed boundary: no pod running and no claim recording a locator (`legion claims list --json`, every `locator` absent).
+   Tell every agent to push its work, then suspend every claim with the earlier release's own `legion claims suspend` until each tree is at a pushed boundary: no pod running and no claim recording a locator (`legion claims list --json`, every `locator` absent).
 
 2. **Save the claims and stop the daemon at once.**
    `legion claims list --json --operator-token-file <file> > claims.json` (the daemon of any release prints the list this command reads), then scale the daemon to 0 straight away, so nothing launches, resumes, or cleans up a tree from here on.
@@ -74,10 +74,10 @@ Its Sandbox goes, and its volume and session go with it, so step 6 clears the se
      A write under a read-only default of the login or the database (`default_transaction_read_only = on`) refuses and writes nothing.
 
 4. **Copy every tree again.**
-   Each run must print only `copied before` or `recorded no session` for its tree's claims, except a `failed` line for a claim whose file or retained session the volume does not hold and you cannot fix (the run exits 1 on it), and its `missing` lines may name only claims step 6 is to clear: one whose volume was gone before step 3 (the cleared controller's, or a claim of a tree closed earlier), or that failed claim.
+   Each run must print only `copied before` or `recorded no session` for its tree's claims, except a `failed` line for a claim whose file or retained session the volume does not hold and you cannot fix (the run exits 1 on it), and its `missing` lines may name only claims that start fresh at step 6: one whose volume was gone before step 3 (the cleared controller's, or a claim of a tree closed earlier), or that failed claim.
    A `refused` for a table row with other content here means a writer was still running: the session grew on its volume after step 3 copied it, and the import never overwrites a row it already holds, so it refuses the file it now finds; a `refused` for several files of one retained session id means the volume holds several `*_<session>.jsonl` files for that id, which the import names.
    Going on would resume the agent from the older row and lose every turn after it.
-   Go back to step 1 instead: scale the earlier daemon back up, suspend whatever runs, save the list again, and scale it to 0 at once (step 2).
+   Go back to step 1 instead: scale the earlier daemon back up, stop every writer again as step 1 does, save the list again, and scale it to 0 at once (step 2).
    First read the server's version on that same database, `psql '<session database URL>' -X -At -c 'SHOW server_version'`, and select the complete write message from `packages/daemon/internal/ompsessions/open.go` by its major: `OpenWrite16` below 17, `OpenWrite17` on 17 and later.
    Then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection: `-c` with that whole message as it stands, then `-c "DELETE FROM public.omp_session_files_parts WHERE path = '<path>'"`, `-c "DELETE FROM public.omp_session_files WHERE path = '<path>'"` and `-c COMMIT`, and copy again.
    Nothing writes a row under SQL storage before the switch, so in this runbook a `refused` for a table row with other content has no cause but a writer still running.
@@ -86,18 +86,9 @@ Its Sandbox goes, and its volume and session go with it, so step 6 clears the se
    Do this only once step 4 shows every session copied and every `missing` line accounted for.
    Then complete steps 4, 5 and 6 of [Upgrading a deployment with running trees](upgrading-a-deployment-with-running-trees.md#upgrading-a-deployment-with-running-trees): the two checks, the dump, and the rollout, before going on to step 6 here.
 
-6. **After the new daemon runs, clear only sessions the import reported missing and retry the failed architects.**
-   For every `missing` line from step 4, take that claim's recorded session from `claims.json` and run:
-
-   ```sh
-   legion claims forget-session --config legion.yaml --operator-token-file <file> --claim <token> --session <recorded session id>
-   ```
-
-   The command does not read the session database.
-   It clears only the matching session record from the claim, and an old row in the session database stays there.
-   A refusal naming a different recorded session means the saved list is stale: suspend writers, save the list again, and copy again before deciding whether to clear it.
-   A live or launch-uncertain claim is refused; suspend it, or wait for it to reach queued, failed, or retired before running the command.
+6. **After the new daemon runs, retry the failed architects.**
+   A claim whose recorded session step 4 reported `missing` starts a fresh agent at its next launch: its launcher finds no row of that session, and the daemon posts the loss on the issue ([Selecting the store](selecting-the-store.md#selecting-the-store)).
 
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
-   A daemon-launched controller is retried by its keeper; a retired workflow claim starts fresh when the workflow starts it.
+   A daemon-launched controller is retried by its keeper; a workflow claim a stop left queued starts fresh when the workflow starts it.
    Each fresh launch provisions its workspace from the issue's branch.

@@ -1,0 +1,12 @@
+A slice that starts while the store of marks gives no answer knows no mark.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -332,7 +332,7 @@
+   // Until the store of marks answers, each "nothing waits" among its own answers is a standing mark to
+   // the slice.
+   pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s =>
+-    x.follows.get(f).get(s).st != "missing" or (x.isMute and x.mail.get(s).st == "none"))
++    x.follows.get(f).get(s).st != "missing")
+   // At the start of a slice, after a loss, and once a minute.
+   pure def compare(x: World, f: str): World = if (leads(x, f)) lookAt(x, f, known(x, f)) else x
+   pure def takeOver(x: World, f: str): World =

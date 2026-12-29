@@ -80,8 +80,8 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 	if after.ID != queued.ID {
 		t.Fatalf("pending id = %s after the late refusal, want the id the bound queued, %s", after.ID, queued.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the late refusal, want the bound's one", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v after the late refusal, want the bound's charge ended by the answer", budgets)
 	}
 }
 
@@ -300,8 +300,8 @@ func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	if p := h.pending(); p.ID != resent.ID {
 		t.Fatalf("pending id = %s after the old prompt's refusal, want the send in flight's %s", p.ID, resent.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d, want the one the bound charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v, want the bound's charge ended by the answer and nothing charged for it", budgets)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T)
 	if !h.armed(TimerTurn) {
 		t.Fatal("the next send's acknowledgement armed no wait for its turn")
 	}
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 }
 
 func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *testing.T) {
@@ -497,7 +497,7 @@ func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 		t.Fatal("the wait the shim's answer armed for the refused prompt is still armed")
 	}
 	h.advance(testRPC)
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 
 	h.observe(runtime.Alive)
 	if sent := h.wantPrompts(base + 3)[base+2]; sent.DeliveryID != first.DeliveryID {
@@ -514,8 +514,8 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	first, old := h.wantPrompts(base + 1)[base], h.conn.Sequence()
 	h.advance(2 * testRPC)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.DeliveredAt.IsZero() {
@@ -539,8 +539,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.advance(2 * testRPC)
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
@@ -558,8 +558,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 		Error: "the model provider refused the request", ConnSequence: old}); err != nil {
 		t.Fatal(err)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the old process's refusal, want the one the wait charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets.PromptFailures != 0 {
+		t.Fatalf("prompt failures = %d after the old process's refusal, want the wait's charge ended by the answer", budgets.PromptFailures)
 	}
 
 	gated.release <- struct{}{}
@@ -598,11 +598,10 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 			gated.release <- struct{}{}
 			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 		}},
-		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
+		{name: "a relaunch after a death, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
-			h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-			h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-			h.reach(StateReady)
+			h.observe(runtime.Gone)
+			h.relaunched()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
