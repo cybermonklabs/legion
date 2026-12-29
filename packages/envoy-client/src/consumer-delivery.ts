@@ -134,6 +134,7 @@ export const ConsumerDeliverySnapshotSchema = z.object({
     .optional(),
   gap_floor: z.number().int().nonnegative().optional(),
   gap_pending: z.boolean().optional(),
+  gap_keys: z.array(z.string()).optional(),
   follows: z.record(z.string(), z.number()).default({}),
   ended: z.record(z.string(), z.number()).optional(),
   drain: z
@@ -740,6 +741,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(resume === undefined ? {} : { resume }),
       ...(gapFloor === undefined ? {} : { gap_floor: gapFloor }),
       ...(gapPending ? { gap_pending: true } : {}),
+      ...(keyedGaps.size === 0 ? {} : { gap_keys: Array.from(keyedGaps) }),
       follows: Object.fromEntries(follows),
       ...(ended.size === 0 ? {} : { ended: Object.fromEntries(ended) }),
       ...(resume === undefined || ended.size === 0
@@ -813,7 +815,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           void tellKeyedGap(answer.gap_key);
         } else if (answer.gap_key !== undefined && keyedGaps.has(gapID(answer.gap_key))) {
           // Per-key dedup: same key already tracked in this session.
-        } else if (!replacedTold && !repeated) {
+        } else if (!replacedTold && (answer.gap_key !== undefined || !repeated)) {
           const keyId = answer.gap_key !== undefined ? gapID(answer.gap_key) : undefined;
           if (keyId !== undefined) keyedGaps.add(keyId);
           const canSetFloor = sameStream && floor >= 0;
@@ -1010,6 +1012,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       gapRestored = gapPending;
       gapDisplayQueued = false;
       pendingFloor = undefined;
+      keyedGaps.clear();
+      for (const id of restored.gap_keys ?? []) keyedGaps.add(id);
       ++gapGeneration;
       persisted = JSON.stringify(snapshot());
     },
