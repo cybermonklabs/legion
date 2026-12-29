@@ -18,6 +18,19 @@ func SetComposition(mount func(RouteMux, context.Context, Deps) Background, rout
 	composedByApp = composition{Mount: mount, Routes: routes}
 }
 
+func ScratchKeyedBindings(deps Deps) []Route {
+	for _, route := range Bindings(deps) {
+		if route.route.Method == "POST" && route.route.Pattern == "/api/v2/priorities" {
+			route.module = "keyed-scratch"
+			route.route.Pattern = "/api/v2/keyed-scratch"
+			other := route
+			other.route.Pattern = "/other/artifacts/{id}/restores"
+			return []Route{route, other}
+		}
+	}
+	panic("the scratch keyed write has no priority template")
+}
+
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }
