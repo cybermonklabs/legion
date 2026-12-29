@@ -48,6 +48,10 @@ Each new child that starts holds a slot and its own architect in the `admitted` 
 | `rerun` | T's architect parks D in backlog, then returns it to todo from the same session. The driver registers and readies the resumed architect. | D leaves the workflow and releases its slot. The daemon releases the architect's exact process once and keeps its session and file. It resumes them once after D is admitted in a later generation. Its `catch-up` names D and the new generation and launch. |
 
 The fixture uses `liveDispatch` for issue reads, admission and lifecycle history, a proof-local handler for C's selected planning task, and `noticeListener` for notice delivery.
+The planning handler answers each launch's binding, eligibility read, retirement and execution report.
+It accepts an execution report only with the team and binding of a launch that it bound.
+When the failure step ends the planner's first process, the daemon queues that launch's report.
+The outbox sends the report later, so a run that ends quickly can end before it arrives.
 The status events model writes Dispatch has accepted.
 The proof exercises how the daemon acts on those events.
 The runtime stands in for agent processes and refuses only the resumes named by the failure step.

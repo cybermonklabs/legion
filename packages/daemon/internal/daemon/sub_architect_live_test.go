@@ -1000,6 +1000,21 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			return true
 		}
 		answer = dispatch.TaskGrant{Task: subArchitectPlanKey, Attempt: subArchitectPlanRun, TeamRun: take.TeamRun}
+	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix) && strings.HasSuffix(requestPath, "/execution"):
+		launch, bound := d.plannerLaunches[strings.TrimSuffix(requestPath, "/execution")]
+		var execution report.LaunchExecution
+		if err := json.NewDecoder(req.Body).Decode(&execution); err != nil || !bound ||
+			execution.TeamRun != launch.binding.TeamRun || execution.BindingID != launch.binding.BindingID {
+			b.t.Errorf("report the execution of the planning launch %s of %s: %+v (bound %t, binding %+v), decode error %v",
+				requestPath, issue, execution, bound, launch.binding, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if execution.ScopeEnd == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
+		answer = report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd}
 	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix):
 		var binding report.Binding
 		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun == "" ||
