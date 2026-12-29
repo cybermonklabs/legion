@@ -19,7 +19,8 @@ body: |-
   gets a second task can show as completed, failed or incomplete while it works on it, and in a
   later turn it may not show at all; a Codex subagent that fails while the main agent is idle shows
   as running until the main agent's next turn; a Codex subagent that something other than the main
-  agent stops shows as running.
+  agent stops, or a multi-agent v1 subagent that finishes a send_input task the main agent does not
+  wait for, shows as running.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501
