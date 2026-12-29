@@ -67,6 +67,11 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	line := "workflow: a worker's recorded session was in no session store"
 	fields := []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "detail", fact.Detail}
 	switch fact.Cause {
+	case supervise.SessionLossTaskModelChanged:
+		told = fmt.Sprintf("%s replaced its recorded session %s: %s. %s is running a fresh agent with no earlier turns.",
+			subject, strconv.Quote(fact.Session), strconv.Quote(fact.Detail), runner)
+		line = "workflow: a worker replaced a session incompatible with its task launch"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	case supervise.SessionLossNotResumedByID:
 		kind = "session-forgotten"
 		told = fmt.Sprintf("%s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
