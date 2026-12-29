@@ -26,7 +26,7 @@ const (
 	goingBlockFrame = "block"
 )
 
-func (s *server) goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model.Actor, frames []goingrun.Frame) error {
+func (s *server) goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model.Actor, frames []goingrun.Frame, filled bool) error {
 	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return err
@@ -57,8 +57,14 @@ func (s *server) goingKeepLinkWords(ctx context.Context, q queryer, run string, 
 		fields["text"], _ = json.Marshal(kept)
 		stored[at], _ = json.Marshal(fields)
 	}
-	if len(items.unfilled) != 0 {
-		return &goingUnfilledSources{sources: items.unfilled}
+	owed := goingCopyProtection{unfilled: items.unfilled}
+	if !filled {
+		if err := owed.refuseUnfilled(); err != nil {
+			return err
+		}
+	}
+	if err := keepGoingCopyProtection(ctx, q, keepGoingRunProtection, run, owed); err != nil {
+		return err
 	}
 	for at, data := range stored {
 		frames[at].Data = data

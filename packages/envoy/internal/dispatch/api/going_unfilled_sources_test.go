@@ -335,41 +335,60 @@ func TestARunKeepsTheProjectThatAnOldWriterNotedElsewhere(t *testing.T) {
 	requireRunsOncePrivate(t, rig, []keptRun{{"a message of an old writer", run, false}})
 }
 
-// TestARunKeepsNoCopyOfASourceThatCannotBeFilled: a transaction that holds the source ends the step with an error, and
-// the same step succeeds once it has ended.
-func TestARunKeepsNoCopyOfASourceThatCannotBeFilled(t *testing.T) {
+// TestARunCopiesASourceThatCannotBeFilledOnlyWhileNothingIsHidden: a transaction holds the source, so the fill cannot reach
+// it. While everybody sees every project, the step is kept and names every project. Once somebody does not, it ends with an
+// error, and the same step succeeds after that transaction.
+func TestARunCopiesASourceThatCannotBeFilledOnlyWhileNothingIsHidden(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	runner := newSourceRunner(t, rig)
-	issue := rig.issue(t, privateTestProject, "The launch", nil)
-	comment := createThreadComment(t, rig.handler, issue, map[string]any{"body": "The launch comment."}, "alice").ID
-	emptySourceKeys(t, rig.database, "comments", comment)
-	run := runner.start(t)
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(t.Context(), `select from comments where id = $1 for update`, comment); err != nil {
-		t.Fatal(err)
-	}
-	words := "It is all described [plainly here](dispatch://" + issue + "/comment/" + comment + ")."
-	requireAgentCode(t, run.reply(t, words), agentwire.CodeCallFailed)
-	if kept := countRows(t, rig.database, `select (select count(*) from going_run_steps where run_id = $1::uuid)
-		+ (select count(*) from going_run_events where run_id = $1::uuid and name = 'reply')`, run.id); kept != 0 {
-		t.Errorf("the refused step kept %d rows, want none", kept)
-	}
-	if got := run.copied(t); len(got) != 0 {
-		t.Errorf("the refused step names the projects %v, want none", got)
-	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := run.reply(t, words); err != nil {
-		t.Fatalf("the same step after the holder ended: %v", err)
-	}
-	if got := run.copied(t); !slices.Equal(got, []string{privateTestProject}) {
-		t.Errorf("the second try names the projects %v, want the source's own", got)
+	for _, hides := range []bool{false, true} {
+		t.Run(map[bool]string{false: "everything is public", true: "a person is limited"}[hides], func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			runner := newSourceRunner(t, rig)
+			issue := rig.issue(t, privateTestProject, "The launch", nil)
+			comment := createThreadComment(t, rig.handler, issue, map[string]any{"body": "The launch comment."}, "alice").ID
+			if hides {
+				seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", brokerTestProject)
+			}
+			emptySourceKeys(t, rig.database, "comments", comment)
+			run := runner.start(t)
+			holder, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(t.Context(), `select from comments where id = $1 for update`, comment); err != nil {
+				t.Fatal(err)
+			}
+			words := "It is all described [plainly here](dispatch://" + issue + "/comment/" + comment + ")."
+			err = run.reply(t, words)
+			if !hides {
+				if err != nil {
+					t.Fatalf("the step while everything is public: %v", err)
+				}
+				if got := run.copied(t); !slices.Equal(got, []string{store.EveryProjectTarget}) {
+					t.Errorf("the step names the projects %v, want every project", got)
+				}
+				return
+			}
+			requireAgentCode(t, err, agentwire.CodeCallFailed)
+			if kept := countRows(t, rig.database, `select (select count(*) from going_run_steps where run_id = $1::uuid)
+				+ (select count(*) from going_run_events where run_id = $1::uuid and name = 'reply')`, run.id); kept != 0 {
+				t.Errorf("the refused step kept %d rows, want none", kept)
+			}
+			if got := run.copied(t); len(got) != 0 {
+				t.Errorf("the refused step names the projects %v, want none", got)
+			}
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := run.reply(t, words); err != nil {
+				t.Fatalf("the same step after the holder ended: %v", err)
+			}
+			if got := run.copied(t); !slices.Equal(got, []string{privateTestProject}) {
+				t.Errorf("the second try names the projects %v, want the source's own", got)
+			}
+		})
 	}
 }
 
@@ -440,7 +459,7 @@ func TestAPlanKeepsTheProjectOfAQuestionFromBeforeTheKeys(t *testing.T) {
 			ctx := store.WithSystemWork(t.Context())
 			proposal := agentwire.PlanProposal{Summary: "Rename the public target", Changes: []agentwire.PlanChange{e4Rename(t, shown, "The proposed title")}}
 			tries := 0
-			if err := rig.served.withGoingSources(ctx, func() error {
+			if err := rig.served.withGoingSources(ctx, func(filled bool) error {
 				tries++
 				return goingrun.WithLeasedPlan(ctx, rig.database.Pool, run.id, run.token, func(tx pgx.Tx) (int, error) {
 					held, err := goingrun.Read(ctx, tx, run.id, "bob")
@@ -463,6 +482,11 @@ func TestAPlanKeepsTheProjectOfAQuestionFromBeforeTheKeys(t *testing.T) {
 					})
 					if err != nil {
 						return 0, err
+					}
+					if !filled {
+						if err := backend.protection.refuseUnfilled(); err != nil {
+							return 0, err
+						}
 					}
 					return plan.Number, keepGoingPlanProtection(ctx, tx, run.id, plan.Number, backend.protection)
 				}, func(pgx.Tx) error { return nil })

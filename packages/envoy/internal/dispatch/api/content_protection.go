@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -85,7 +84,7 @@ func (c *contentProtection) fillListed(ctx context.Context, s *server) ([]string
 		held.unfilled = nil
 	}
 	c.mu.Unlock()
-	filled, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), owed)
+	filled, err := s.fillSources(ctx, owed)
 	if err != nil {
 		return nil, err
 	}
