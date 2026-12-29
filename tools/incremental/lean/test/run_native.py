@@ -550,14 +550,18 @@ CHECKOUTS = {
 }
 
 
-def checkouts(builds, cases, number):
+def checkouts(builds, cases, number, cache=False):
     """Each project of `CHECKOUTS` in two directories that share one store, as two checkouts of one person do: one
     directory builds, and then another one with the same sources, once with the file that the tool reads as it was and
     once with another one. With the same file every unit is kept or put back; with another one the step and the module
     that loads its code run. Each tree is held against a build from nothing of its sources at its own path. `lake
-    build` does the same beside it, with one cache for both directories, and the output says what it kept there."""
+    build` does the same beside it, with one cache for both directories, and the output says what it kept there.
+    With `cache`, Lake's artifact cache is on and warm: `lake build` ran in the first directory with the cache that the
+    second one gets, which is where `lake build` itself hands the second directory the first one's object and library.
+    Only the directory with another file is held then, the one where Lake is wrong."""
     for project, (change, must_run) in CHECKOUTS.items():
-        for differs in (False, True):
+        for differs in (True,) if cache else (False, True):
+            builds.extra = {"LAKE_ARTIFACT_CACHE": "true", "LAKE_RESTORE_ARTIFACTS": "true"} if cache else {}
             source, ours, lake = f"source-{project}", f"ours-{number}", f"lake-{number}"
             first = {who: f"first-{who}" for who in (ours, lake)}
             shutil.rmtree(builds.work / source, ignore_errors=True)
@@ -592,55 +596,91 @@ def checkouts(builds, cases, number):
                     print(f"   {unit} did not run in the second directory")
                 holds = None if same is None else same and not runs
                 title = "another directory and the same store, with another file for the tool to read"
+                if cache:
+                    title += ", and Lake's artifact cache on and warm"
             else:
                 holds = None if same is None else same and not units
                 title = "another directory and the same store, with the same files: every unit is kept or put back"
             cases.say(number, f"{project}: {title}", holds)
             number += 1
             builds.drop(ours, lake, source, *first.values())
+    builds.extra = {}
     return number
 
 
-# The projects of `reads/` whose library names a file beside the project, outside its root. For each: the files that
-# lie beside a checkout, where `{n}` is the number that the code adds, the command that each checkout runs after they
-# are written, and the units that have to run in the second checkout where that file is another one there.
+# The projects of `reads/` that reach a file beside the project, outside its root, each by another way: an argument of
+# the library names it, a header of the project includes it, a response file of the project names it, a directory of
+# the project is a link to one beside it, a directory beside the project is searched before the project's own, and the
+# lakefile names it by the whole path, once from the project's own directory and once in a place that both checkouts
+# share. For each project: the directory of `reads/` where it lies, the files that lie beside a checkout, where `{n}`
+# is the number that their code adds, the command that each checkout runs after they are written, the units that have
+# to run in the second checkout where that file is another one there, where the lakefile names that directory by its
+# whole path (`at`), whether the files lie in one directory that both checkouts share (`one`), whether they are planted
+# beside the second checkout alone (`planted`, so the first has none at all), and whether the step runs in the second
+# checkout even where the file is the same (`runs_anyway`, for a step that asks for the project's place).
+SHIM = "static inline unsigned shim_value(unsigned n) {{ return n + {n}; }}\n"
+FOO = "#include <stdint.h>\n\nuint32_t foo_next(uint32_t n) {{ return n + {n}; }}\n"
+C_O = ["D:c.o", "X"]
+SHARED = ["D:shared", "X"]
 BESIDE = {
-    "beside-include": ({"shim.h": "static inline unsigned shim_value(unsigned n) {{ return n + {n}; }}\n"}, None,
-                       ["D:c.o", "X"]),
-    "beside-link": ({"foo.c": "#include <stdint.h>\n\nuint32_t foo_next(uint32_t n) {{ return n + {n}; }}\n"},
-                    "sh setup.sh", ["D:shared", "X"]),
+    "beside-include": {"files": {"shim.h": SHIM}, "runs": C_O},
+    "beside-link": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED},
+    "beside-header": {"files": {"shim.h": SHIM}, "runs": C_O},
+    "beside-args": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED},
+    "beside-system": {"files": {"sys/shim.h": SHIM}, "runs": C_O, "runs_anyway": True},
+    "beside-first": {"files": {"first/shim.h": SHIM}, "runs": C_O, "planted": True},
+    "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@",
+                     "runs_anyway": True},
+    "beside-elsewhere": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@", "one": True},
 }
-
 
 def put_beside(where, files, number):
     """Writes the files that lie beside a checkout, with the number that their code adds."""
-    where.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
+        (where / name).parent.mkdir(parents=True, exist_ok=True)
         (where / name).write_text(text.format(n=number))
     return where
 
 
 def beside(builds, cases, number):
     """Case 46 of the engine's contract, a path that leaves the project: each project of `BESIDE` in two checkouts that
-    share one store, where an argument of the library names a file beside the project: `-include ../shared/shim.h`, or
-    `../shared/libfoo.a` among the link arguments. Each checkout has a file of its own there, once the same in both and
-    once another one. The second checkout builds at the path where all build, so its file lies beside that path, and the
-    first one in a directory of its own with its own file beside it. What the second checkout leaves has to be what a
-    build from nothing of its sources at its path leaves; where the file differs, the step that reads it and the module
-    that loads its code have to run there. The record of the first checkout asks for its own file by the whole name, so
-    an identity that holds for both checkouts keeps the first one's output in the second."""
-    for project, (files, after, must_run) in BESIDE.items():
+    share one store, where the step reaches a file beside the project. An argument of the library names it
+    (`-include ../shared/shim.h`, `../shared/libfoo.a`), a header of the project includes it, a response file of the
+    project names it, a directory of the project is a link to one beside it, it lies in a directory beside the project
+    that the compiler searches first, or the lakefile names it by its whole path. Each checkout has files of its own
+    beside it, once the same in both and once another one. The second checkout builds at the path where all build, so
+    its files lie beside that path, and the first one in a directory of its own with its own files beside it. What the
+    second checkout leaves has to be what a build from nothing of its sources at its path leaves; where the file
+    differs, the step that reads it and the module that loads its code have to run there, and where it is the same,
+    neither runs: one store serves both checkouts. A record whose question names such a file by the whole path, and not
+    from the root, is answered by the first checkout's file in the second."""
+    for project, how in BESIDE.items():
+        files, after, must_run = how["files"], how.get("after"), how["runs"]
         for differs in (False, True):
             source, ours, lake = f"source-{project}", f"ours-{number}", f"lake-{number}"
             shutil.rmtree(builds.work / source, ignore_errors=True)
-            shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True,
+            shutil.copytree(HERE / "reads" / how.get("of", project), builds.work / source, symlinks=True,
                             ignore=shutil.ignore_patterns(".lake"))
+            # where the files lie: beside each checkout, or in one directory that both share
+            one = builds.work / "elsewhere"
+            shutil.rmtree(one, ignore_errors=True)
+
+            def beside_of(tree, how=how, one=one):
+                where = one if how.get("one") else tree.parent / "shared"
+                where.mkdir(parents=True, exist_ok=True)
+                if mark := how.get("at"):
+                    lakefile = tree / "lakefile.toml"
+                    lakefile.write_text(lakefile.read_text().replace(mark, str(where)))
+                return where
+
             # the first checkout of each program: the project in a directory of its own, with its files beside it
             first = {who: f"first-{who}" for who in (ours, lake)}
             for who in (ours, lake):
                 tree = builds.work / first[who] / "p"
                 shutil.copytree(builds.work / source, tree, symlinks=True)
-                put_beside(tree.parent / "shared", files, 3)
+                where = beside_of(tree)
+                if not how.get("planted"):
+                    put_beside(where, files, 3)
                 if after:
                     subprocess.run(["sh", "-c", after], cwd=tree, env=builds.env, check=True)
             tree = builds.work / first[ours] / "p"
@@ -651,11 +691,14 @@ def beside(builds, cases, number):
             builds.run(["lake", "build", "-v"], builds.logs / f"{number}-first-lake.log", tree, lake, check=False)
             # the second checkout of each program, at the path where all build: its files lie beside that path
             shutil.rmtree(builds.work / "shared", ignore_errors=True)
-            put_beside(builds.work / "shared", files, 4 if differs else 3)
             for who in (ours, lake):
-                shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+                tree = builds.work / who
+                shutil.copytree(builds.work / source, tree, symlinks=True)
+                where = beside_of(tree)
+                if differs or not how.get("planted"):
+                    put_beside(where, files, 4 if differs else 3)
                 if after:
-                    subprocess.run(["sh", "-c", after], cwd=builds.work / who, env=builds.env, check=True)
+                    subprocess.run(["sh", "-c", after], cwd=tree, env=builds.env, check=True)
             built, _, lake_failed = builds.lake(f"{number}", lake, check=False)
             ends, _ = builds.leanplug(f"{number}", ours, check=False)
             units = lists(ends, built)
@@ -663,16 +706,22 @@ def beside(builds, cases, number):
             for unit in must_run:
                 print(f"   {builds.said.get(unit, f'nothing about {unit}')[:400]}")
             same = against_nothing(builds, cases, number, ours, lake, ends)
-            runs = [unit for unit in must_run if unit not in units] if differs else []
-            for unit in runs:
-                print(f"   {unit} did not run in the second checkout")
+            if differs:
+                wrong = [f"{unit} did not run in the second checkout" for unit in must_run if unit not in units]
+            elif how.get("runs_anyway"):
+                wrong = []
+            else:
+                wrong = [f"{unit} ran in the second checkout, where its file is the same" for unit in units]
+            for line in wrong:
+                print(f"   {line}")
             which = "another file beside it" if differs else "the same file beside it"
-            holds = None if same is None else same and not runs
+            holds = None if same is None else same and not wrong
             cases.say(number, f"{project}: a path that leaves the project (contract 46), another checkout and the same "
                               f"store, with {which}", holds)
             number += 1
             builds.drop(ours, lake, source, *first.values())
             shutil.rmtree(builds.work / "shared", ignore_errors=True)
+            shutil.rmtree(one, ignore_errors=True)
     return number
 
 
@@ -708,7 +757,11 @@ def main():
     if options.only_reads:
         builds, cases = Builds(options, None), Cases()
         builds.start()
-        last = beside(builds, cases, checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, FIRST_READ))))
+        last = reads(builds, cases, FIRST_READ)
+        last = taken_back(builds, cases, last)
+        last = checkouts(builds, cases, last)
+        last = beside(builds, cases, last)
+        last = checkouts(builds, cases, last, cache=True)
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
         return 0 if good else 1
@@ -835,7 +888,11 @@ def main():
 
     last = loads(builds, cases, 9)
     assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
-    last = beside(builds, cases, checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, last))))
+    last = reads(builds, cases, last)
+    last = taken_back(builds, cases, last)
+    last = checkouts(builds, cases, last)
+    last = beside(builds, cases, last)
+    last = checkouts(builds, cases, last, cache=True)
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1

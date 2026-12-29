@@ -1,0 +1,10 @@
+name = "beside_first"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-I../shared/first", "-Inative", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "X"
