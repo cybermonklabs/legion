@@ -444,7 +444,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 		t.Fatalf("delivered %q, want it to begin with the held message %q", delivered[0].message, h.held.message)
 	}
 	if role == claim.RoleReviewer {
-		if !strings.Contains(guidance, "`legion review-read`") || strings.Contains(guidance, "sha-1") || strings.Contains(guidance, "sha-2") {
+		if !strings.Contains(guidance, "`\"$(which legion)\" review-read`") || strings.Contains(guidance, "sha-1") || strings.Contains(guidance, "sha-2") {
 			t.Fatalf("held reviewer guidance = %q, want instructions to read the recorded head without a saved head", guidance)
 		}
 	} else if guidance != "" {

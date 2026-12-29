@@ -214,7 +214,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 		t.Fatalf("delivery after launch: %v", err)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].holder != "ses-reviewer" ||
-		!strings.HasPrefix(delivered[0].message, message+"\n\n") || !strings.Contains(delivered[0].message, "`legion review-read`") {
+		!strings.HasPrefix(delivered[0].message, message+"\n\n") || !strings.Contains(delivered[0].message, "`\"$(which legion)\" review-read`") {
 		t.Fatalf("delivered = %+v, want the held message once, followed by instructions to read the recorded head", delivered)
 	}
 }

@@ -71,7 +71,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].topic != rig.roleTopic(reviewer) ||
-				!strings.HasPrefix(delivered[0].message, held.message+"\n\n") || !strings.Contains(delivered[0].message, "`legion review-read`") {
+				!strings.HasPrefix(delivered[0].message, held.message+"\n\n") || !strings.Contains(delivered[0].message, "`\"$(which legion)\" review-read`") {
 				t.Fatalf("delivered %+v, want one message to the reviewer's topic, ending with the reviewer's contract", delivered)
 			}
 			rig.tick()
