@@ -245,7 +245,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				askBefore = time.Now()
 				go gate.Decide(t.Context(), person)
 				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
-				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout / 2)))
+				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout)))
 				defer timer.Stop()
 				<-timer.C
 			}
