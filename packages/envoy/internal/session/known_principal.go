@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
@@ -158,6 +159,20 @@ func (a Admission) WroteRow() Admission {
 	return a
 }
 
+func (a Admission) standsOn(held knownHeld) bool {
+	if !a.admitted.full || a.admitted.damaged || !held.full || held.damaged ||
+		held.epoch != a.admitted.epoch || held.revision <= a.revision || held.origin != a.admitted.origin {
+		return false
+	}
+	admitted, admittedErr := store.EncodeKeeping(a.admitted.record, a.admitted.unknown)
+	stored, storedErr := store.EncodeKeeping(held.record, held.unknown)
+	return admittedErr == nil && storedErr == nil && sameKnownSource(admitted, stored)
+}
+
+func (a Admission) writtenSince(sessionID string) error {
+	return fmt.Errorf("%w: %w (session %s, revision %d), and nothing is written over it, so register again", ErrPrincipalUnrecorded, ErrRecordWrittenSince, sessionID, a.revision)
+}
+
 func (a Admission) KeyPrincipal() string { return a.admitted.record.keyHolder() }
 
 func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
@@ -234,10 +249,11 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
 	_, streamCreated := watcher.StreamHandle()
-	held, err := s.readAdmitted(ctx, watcher, sessionID)
+	held, err := s.readHeld(ctx, watcher, sessionID)
 	switch {
 	case errors.Is(err, errKnownUndecodable):
-		held.record = KnownSession{}
+		held.record, held.found, held.damaged, held.unreadAt = KnownSession{}, true, true, held.revision
+	case errors.Is(err, kvchunk.ErrDamaged):
 	case err != nil:
 		if knownBucketGone(ctx, held.kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
@@ -249,7 +265,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	keyedUnrecorded := !held.record.PrincipalRecorded && held.record.KeyThumbprint != ""
 	othersKey := held.record.PrincipalRecorded && held.record.KeyThumbprint != "" && holder != held.record.Principal
 	if !keyedUnrecorded && !othersKey && (!held.record.PrincipalRecorded || held.record.Principal == principal) {
-		admission.holds = held.record.PrincipalRecorded
+		admission.holds = held.record.PrincipalRecorded && !held.damaged
 		return admission, nil
 	}
 	if beforeClear != nil {
@@ -258,7 +274,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 	}
 	if keyedUnrecorded || held.record.Principal == principal {
-		admission.holds, admission.clearTried = held.record.PrincipalRecorded, true
+		admission.holds, admission.clearTried = held.record.PrincipalRecorded && !held.damaged, true
 		return admission, nil
 	}
 	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, held, sent)
@@ -270,25 +286,6 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	admission.revision, admission.admitted, admission.clearTried = cleared.revision, cleared, true
 	return admission, nil
-}
-
-func (s *KnownSessions) readAdmitted(ctx context.Context, watcher *kvwatch.Watcher, sessionID string) (knownHeld, error) {
-	copied := s.cachedHeld(watcher, sessionID)
-	stored, err := copied.kv.ReadFromLeader(ctx, sessionID)
-	if err != nil {
-		return copied, err
-	}
-	if !kvchunk.IsManifest(stored.Value) {
-		return readStored(ctx, copied, sessionID, stored)
-	}
-	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, found: true}
-	if err := held.decodeHead(copied, stored.Value); err != nil {
-		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
-	}
-	if held.full {
-		held.layout = copied.layout
-	}
-	return held, nil
 }
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, admitted knownHeld, sent kvchunk.Sent) (knownHeld, error) {
@@ -310,7 +307,11 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", held.revision)
 	}
 	held.record.unrecordPrincipal()
-	held.revision, held.layout, held.damaged = written.Revision, written.Layout, false
+	if held.damaged {
+		held.record.Expiry = held.record.Expiry.replacedUnread(held.revision)
+	}
+	held.revision, held.origin, held.layout, held.damaged = written.Revision, written.Revision, written.Layout, false
+	held.full = true
 	return held, nil
 }
 

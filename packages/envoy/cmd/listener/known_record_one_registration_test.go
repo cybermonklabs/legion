@@ -114,7 +114,7 @@ func holdRegistrationRecordWrite(t *testing.T, rig *privateRig, target string) (
 
 type knownRecordRead struct{ method, path, body string }
 
-func knownRecordReads(t *testing.T, target string) []knownRecordRead {
+func knownRecordVisibilityReads(t *testing.T, target string) []knownRecordRead {
 	t.Helper()
 	steer := mustJSONString(t, `{"delivery":{"attempt":1,"mode":"steer"}}`)
 	return []knownRecordRead{
@@ -129,7 +129,7 @@ func knownRecordReads(t *testing.T, target string) []knownRecordRead {
 
 func requireNoneShown(t *testing.T, rig *privateRig, token, target, step string, secrets []string) {
 	t.Helper()
-	for _, read := range knownRecordReads(t, target) {
+	for _, read := range knownRecordVisibilityReads(t, target) {
 		got := rig.call(t, read.method, token, read.path, read.body)
 		for _, secret := range secrets {
 			if strings.Contains(got.Body.String(), secret) {
@@ -141,7 +141,7 @@ func requireNoneShown(t *testing.T, rig *privateRig, token, target, step string,
 
 func requireShown(t *testing.T, rig *privateRig, token, target, step, want string) {
 	t.Helper()
-	for _, read := range knownRecordReads(t, target) {
+	for _, read := range knownRecordVisibilityReads(t, target) {
 		if strings.Contains(rig.call(t, read.method, token, read.path, read.body).Body.String(), want) {
 			return
 		}

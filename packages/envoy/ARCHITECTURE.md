@@ -97,6 +97,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
+  Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
+  A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
+  Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
   The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` costs the same at any length.
@@ -389,6 +392,21 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
+- While its verify loop runs, a Dispatch process keeps one watch of the listener's verify requests and a separate one of its read requests, and every CI writer that the process binds shares both.
+  The verify watch owns the read watch's lifetime, not its copy or repair state.
+  Read listings bind their newest-acknowledged-revision barrier to the watch's captured storage incarnation and confirm live storage before waiting for that revision, so a replaced stream's repeated revisions cannot certify an old copy.
+  Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
+  Same-stream listings follow writes without walking the bucket again.
+  A restart rebuilds these copies from NATS; they own no request or lease.
+  Request cleanup preserves that identity too: verify requests carry their stream, claim, episode and revision through the storage delete and local removal; read requests carry their revision and server-created timestamp through the delete.
+  Local verify cleanup evicts only from a following copy, because an unfinished replacement refill can still mix entries from two stream incarnations.
+  Queue placement is refreshed from the leader under the current verify lease within one shared bound; process-local successful-refresh order preserves tail progress without treating elapsed cache age as proof that another holder wrote no hold.
+  Placement refresh and fenced read listing run together with independent bounds and errors, and both join before admission or lease release.
+  A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
+  No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
+  Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
+
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
@@ -549,6 +567,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
+- A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
+  The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
+  It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
+
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
@@ -559,7 +582,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The known-session bucket is the one the listener can serve without.
   The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
 
-- A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
+- A head's CI records are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
@@ -581,14 +604,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   An answer built from a record shows the record's fields only to a reader the record's own scope shows them to, whichever registration decides whether the session is shown, and a session's interest row, while it has one, decides which publishes count it as a recipient in place of its record.
+  The list, registry read and send authorize the same recorded snapshot that supplies their metadata or delivery capabilities, before title filters, relay probes or keyed-repeat answers.
+  A remembered heartbeat is shown only where its own registration's scope is visible, and a stored hand-off names its actual recipient only where that recipient is visible.
   A list's directory and title filters judge only a session the private-project rule shows the reader, so no answer tells whether a hidden session matches them.
 
-- A known-session record changes only through one write, which takes one registration's scope, title, capabilities, topics and time together from one read of that registration (`KnownSessions.write`), so the record shows nothing of a registration its scope would hide.
+- A known-session record's registration metadata changes only through one write, which takes one registration's scope, title, capabilities, topics and time together from one read of that registration (`KnownSessions.write`), so the record shows nothing of a registration its scope would hide.
   The record carries no stable id of the registration it describes, so the write takes two registrations as one where they record the same scope and projects and, where it read the registration's entry, that entry's own title and capabilities; two registrations alike in all of these keep the first one's topics under the second one's scope, and where neither records a scope, as after a cleared principal, the projects are not compared, so the same holds across projects for a record that stays unscoped and fails closed.
   Only a full registration adds a topic to a record it can read.
   Any other write moves the record's time only where the record's scope covers the registration it writes for (`KnownSession.covers`), a record with no scope counting as covering, since the private-project rule already holds it as a private project's the reader does not name; a write that records another registration's scope replaces every field with that registration's or clears it.
   Every other write that changes the record's topics sets them to the record's ∩ the interest row's, reading the record from the bucket's leader before the row and both again when the record moved (`KnownSessions.ReconcileTopicsWithin`): every topic on a record came from a registration that wrote its row first, so a topic the later row read lacks was removed; the write touches no other field but the time, and a record's own topics count as evidence only where a registration's full write or a verified copy of the same chunk generation wrote them.
   A write that changes the interest row moves the known record's revision, since a registration's write is fenced on that revision and the record does not mirror the row: an interest change whose removal took a topic off the row, or named one the row no longer holds, writes the record even where its topics stay as they are, and a registration whose own row write changed the row writes its record even where its bytes match the record its admission read, so a registration's write held behind either meets a new revision.
+  An expiry-only write may move that fence only with the same full registration source and an uninterrupted origin chain whose previous revision matches the stored compare-and-swap header; an interest, scope, heartbeat or registration write still breaks it.
   That removal's write, and an interest change over a record past the 10-minute refresh age, moves the record's time where the record is inside its 30-day retention and its recorded scope covers the session's entry (`KnownSession.covers`); without a recorded scope, extending its time could retain metadata whose registration no credential establishes, so it keeps its time.
   Where the scope does not cover a registration, a token that may see that registration misses only its newer details, and the record can age out of its 30-day retention.
 
@@ -600,7 +626,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires the admission revision still at the leader after the row mutation, then a read-only full leader record at a strictly newer revision in the same bucket incarnation, containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
   The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain; required maintenance still precedes response selection, and optional proof metadata shares the earlier of its own timeout and final.
 
-- Over a record whose chunks are gone, admission, principal clear and reconcile use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
+- Over a record whose chunks are gone, admission, principal clear, reconcile and a clean stop's touch use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
+  Replacing unreadable metadata owes one loss notice under that record's revision; expiry evidence, like topics and newer-build fields, comes only from a verified full copy, never the manifest's view.
   The known bucket's leader confirms its creation time before admission and before these writes.
   The gap between that check and a revision-conditional write assumes the operator does not delete and recreate the bucket while an admitted writer can still finish.
   No listener recreates a copied bucket, but operator provisioning is not an atomic write fence.

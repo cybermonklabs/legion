@@ -55,12 +55,13 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded      bool        `json:"principal_recorded,omitempty"`
-	Scope                  *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint          string      `json:"key_thumbprint,omitempty"`
-	KeyPrincipal           string      `json:"key_principal,omitempty"`
-	KeyPrincipalThumbprint string      `json:"key_principal_thumbprint,omitempty"`
-	ProofHash              string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded      bool         `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope  `json:"scope,omitempty"`
+	KeyThumbprint          string       `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string       `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string       `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string       `json:"proof_hash,omitempty"`
+	Expiry                 *KnownExpiry `json:"expiry,omitempty"`
 }
 
 type KnownScope struct {
@@ -244,6 +245,7 @@ type KnownSessions struct {
 	markers           *kvchunk.Markers
 	topics            *store.TopicMatcher
 	unknown           map[string]map[string]json.RawMessage
+	expiryWalk        kvwatch.Copy[ExpiryWalk]
 	markerPurgeFailed atomic.Bool
 
 	openMu  sync.RWMutex
@@ -303,6 +305,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 			delete(s.unknown, key)
 		},
 	})
+	s.expiryWalk = kvwatch.NewCopy(kvwatch.Rows[ExpiryWalk]{Decode: decodeExpiryWalk})
 	return s
 }
 
@@ -608,33 +611,42 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 		return nil
 	}
 	now := s.now().UnixMilli()
-	kv, epoch := watcher.Handle()
 	held := admission.admitted
-	if held.found && !held.full {
-		var err error
-		held, err = s.readHeld(ctx, watcher, record.SessionID)
-		if err != nil && !errors.Is(err, kvchunk.ErrDamaged) && !errors.Is(err, errKnownUndecodable) {
-			return err
-		}
-		if held.revision != admission.revision {
-			return fmt.Errorf("%w: %w (session %s, revision %d)", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
-		}
-		if errors.Is(err, errKnownUndecodable) {
-			held = knownHeld{kv: held.kv, epoch: held.epoch, revision: held.revision}
-		}
-	}
-	if !admission.wroteRow && held.full && storedWithinRefresh(held.record, record, held.unknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
+	held.kv, held.epoch = watcher.Handle()
+	merged := record
+	merged.keepExpiry(held.record, true, held.unreadAt)
+	confirms := record.Expiry != nil && record.Expiry.Confirming != nil
+	if !admission.wroteRow && !confirms && held.full && !held.damaged &&
+		storedWithinRefresh(held.record, merged, held.unknown, now) &&
+		admission.Holds(record.scopeProjects(), record.KeyThumbprint) &&
+		s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
 		return nil
 	}
-	at := knownHeld{kv: kv, epoch: epoch, record: held.record, found: held.found, unknown: held.unknown, layout: held.layout, revision: admission.revision}
-	written, _, err := s.write(ctx, watcher, record.SessionID, at, knownWrite{kind: knownRegistration, record: record}, sent)
-	if err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		if attempt > 1 {
+			var err error
+			held, err = s.readHeld(ctx, watcher, record.SessionID)
+			if err != nil {
+				if errors.Is(err, kvchunk.ErrDamaged) || errors.Is(err, errKnownUndecodable) {
+					return admission.writtenSince(record.SessionID)
+				}
+				return err
+			}
+			if !admission.standsOn(held) {
+				return admission.writtenSince(record.SessionID)
+			}
+		}
+		written, _, err := s.write(ctx, watcher, record.SessionID, held, knownWrite{kind: knownRegistration, record: record}, sent)
+		if err != nil {
+			return err
+		}
+		if written.Stored {
+			return nil
+		}
+		if attempt == knownKeepAttempts {
+			return admission.writtenSince(record.SessionID)
+		}
 	}
-	if !written.Stored {
-		return fmt.Errorf("%w: %w (session %s, revision %d), and nothing is written over it, so register again", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
-	}
-	return nil
 }
 
 func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
@@ -719,6 +731,7 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
 			seen := record
 			seen.Topics = topics
+			seen.Expiry = nil
 			return json.Marshal(seen)
 		})
 	}

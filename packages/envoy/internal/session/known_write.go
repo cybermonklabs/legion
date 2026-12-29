@@ -39,14 +39,23 @@ type knownWrite struct {
 	rowChanged   bool
 }
 
-func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession, bool) {
+func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
+	defer func() {
+		if write {
+			unreadAt := held.unreadAt
+			if held.damaged {
+				unreadAt = held.revision
+			}
+			next.keepExpiry(held.record, w.kind == knownRegistration, unreadAt)
+		}
+	}()
 	switch {
 	case w.kind == knownRegistration:
-		next := w.record
+		next = w.record
 		next.LastSeen = now
 		return next, true
 	case w.kind == knownUnadmitted:
-		next := held.record
+		next = held.record
 		next.unrecordPrincipal()
 		return next, true
 	case !held.found:
@@ -64,7 +73,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 	if !due {
 		return KnownSession{}, false
 	}
-	next := held.record
+	next = held.record
 	next.LastSeen = lastSeen
 	return next, true
 }
@@ -138,6 +147,8 @@ type knownHeld struct {
 	full      bool
 	rowTopics []string
 	created   time.Time
+	origin    uint64
+	unreadAt  uint64
 }
 
 var errKnownUndecodable = errors.New("decode it")
@@ -149,9 +160,9 @@ func (s *KnownSessions) cachedHeld(watcher *kvwatch.Watcher, sessionID string) k
 }
 
 func (held *knownHeld) takeFullCopy(copied knownHeld, generation string) {
-	held.record.Topics = nil
+	held.record.Topics, held.record.Expiry = nil, nil
 	if copied.found && copied.epoch == held.epoch && copied.revision == held.revision && copied.layout.Chunked() && copied.layout.Generation == generation {
-		held.record.Topics, held.unknown, held.full = copied.record.Topics, copied.unknown, true
+		held.record.Topics, held.record.Expiry, held.unknown, held.full = copied.record.Topics, copied.record.Expiry, copied.unknown, true
 	}
 }
 
@@ -169,18 +180,19 @@ func (s *KnownSessions) readHeld(ctx context.Context, watcher *kvwatch.Watcher, 
 }
 
 func readStored(ctx context.Context, copied knownHeld, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
-	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision}
+	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, origin: stored.Revision}
 	if stored.Kind != bus.LeaderPut {
 		return held, nil
 	}
-	value, head, _, revision, err := kvchunk.ReadHead(ctx, held.kv, sessionID, stored.Value, stored.Revision)
+	value, head, layout, revision, err := kvchunk.ReadHead(ctx, held.kv, sessionID, stored.Value, stored.Revision)
 	switch {
 	case errors.Is(err, kvchunk.ErrDamaged):
 		held.revision = revision
 		if held.decodeHead(copied, head) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.found, held.damaged = true, true
+		held.record.SessionID = sessionID
+		held.found, held.damaged, held.unreadAt = true, true, revision
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -189,10 +201,13 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	var record KnownSession
 	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
 	if err != nil {
+		held.damaged, held.unreadAt = true, revision
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
 	record.keepUnknownHolder(head)
-	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, copied.layout, revision
+	record.SessionID = sessionID
+	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, layout, revision
+	held.origin = knownSourceOrigin(stored, unknown, revision)
 	return held, nil
 }
 
@@ -262,7 +277,7 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 		switch {
 		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
 			return nil
-		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
+		case (w.kind == knownInterest || w.kind == knownSeen) && errors.Is(err, kvchunk.ErrDamaged):
 		case err != nil && knownBucketGone(ctx, held.kv):
 			return nil
 		case err != nil:

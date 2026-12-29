@@ -209,6 +209,29 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	}
 }
 
+func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.ses_exists"
+	owner, _ := sessionConsumersOnStream(t)
+	present, deleted := publishStored(t, owner, subject, "present"), publishStored(t, owner, subject, "deleted")
+	publishStored(t, owner, subject, "after the deleted one")
+	if err := owner.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+	ctx := testwait.Context(t)
+	for sequence, want := range map[uint64]bool{present: true, deleted: false} {
+		if exists, err := owner.StoredMessageExists(ctx, sequence); err != nil || exists != want {
+			t.Errorf("StoredMessageExists of %d = %t, %v; want %t", sequence, exists, err, want)
+		}
+	}
+	if err := owner.JS().DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	if exists, err := owner.StoredMessageExists(ctx, present); !errors.Is(err, nats.ErrStreamNotFound) || exists {
+		t.Errorf("StoredMessageExists without the stream = %t, %v; want false and nats.ErrStreamNotFound", exists, err)
+	}
+}
+
 var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {

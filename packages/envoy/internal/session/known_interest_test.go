@@ -407,6 +407,12 @@ func TestADamagedPrincipalClearRetainsTopicsOnlyFromAVerifiedFullCopy(t *testing
 			}); err != nil {
 				t.Fatalf("seed wide chunked record: %v", err)
 			}
+			if err := seeder.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+				record.Expiry = &KnownExpiry{StreamID: "stream-a", Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: ExpiryAccessFacts{Projects: []string{"PUB"}}}}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			head, err := kv.Get(sessionID)
 			if err != nil || !kvchunk.IsManifest(head.Value()) {
 				t.Fatalf("expected real chunk manifest, got %v", err)
@@ -499,6 +505,12 @@ func TestADamagedPrincipalClearRetainsTopicsOnlyFromAVerifiedFullCopy(t *testing
 			}
 			if !row.wantTopics && len(record.Topics) != 0 {
 				t.Errorf("unverified damaged clear kept %d topics (%v), want 0", len(record.Topics), record.Topics)
+			}
+			if record.Expiry == nil || !slices.Equal(record.Expiry.Notices, []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: head.Revision()}}) {
+				t.Errorf("the damaged clear kept expiry %+v; want one notice under the damaged head's revision %d", record.Expiry, head.Revision())
+			}
+			if owed := record.Expiry != nil && record.Expiry.Owes(ExpiryKey{StreamID: "stream-a", Sequence: 57}); owed != row.wantTopics {
+				t.Errorf("expiry evidence retained=%t; want %t, from the same verified full copy as the topics", owed, row.wantTopics)
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(whole, &fields); err != nil {
