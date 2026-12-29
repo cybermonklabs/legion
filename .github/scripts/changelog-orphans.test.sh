@@ -248,6 +248,40 @@ sed 's|/notes/pi-envoy-notes|/notes/pi-envoy-renamed|g' "$publisher.original" > 
 grep -Fq '/notes/pi-envoy-renamed/release-notes.md' "$publisher"
 fold_orphans
 check 'the guard accepts a notes directory renamed at both ends' "$([ "$rc|$out" = '0|' ] && echo true)"
+sed 's|/notes/pi-envoy-notes$|/notes/pi-legion-notes|' "$publisher.original" > "$publisher"
+fold_orphans
+check 'the guard refuses downloading one family’s notes over another family’s notes' \
+  "$([ "$rc" = 1 ] && names pi_envoy pi_legion 'download path' && echo true)"
+sed '/^[[:space:]]*notes="\$RUNNER_TEMP\/notes\/pi-envoy-notes\/release-notes\.md"$/a\
+          notes="$RUNNER_TEMP/notes/pi-envoy-notes/empty.md"' "$publisher.original" > "$publisher"
+grep -Fq 'pi-envoy-notes/empty.md' "$publisher"
+fold_orphans
+check 'the guard refuses a publisher that replaces its downloaded notes with an empty file' \
+  "$([ "$rc" = 1 ] && names pi_envoy 'download path' && echo true)"
+sed 's|notes="\$RUNNER_TEMP/notes/pi-envoy-notes|notes="${RUNNER_TEMP}/notes/pi-envoy-notes|' \
+  "$publisher.original" > "$publisher"
+grep -Fq 'notes="${RUNNER_TEMP}/notes/pi-envoy-notes' "$publisher"
+fold_orphans
+check 'the guard accepts an equivalent shell spelling of the runner temp path' \
+  "$([ "$rc|$out" = '0|' ] && echo true)"
+mv "$publisher.original" "$publisher"
+
+publisher=.github/workflows/release-envoy-listener.yaml
+cp "$publisher" "$publisher.original"
+sed 's|^          path: notes$|          path: ./notes|' "$publisher.original" > "$publisher"
+grep -Fq 'path: ./notes' "$publisher"
+fold_orphans
+check 'the guard accepts an equivalent relative download path' "$([ "$rc|$out" = '0|' ] && echo true)"
+mv "$publisher.original" "$publisher"
+
+publisher=.github/workflows/release-envoy-infra.yaml
+cp "$publisher" "$publisher.original"
+sed 's|if \[ "\$HAS_NOTES" = true \]; then|if [ "$HAS_NOTES" != true ]; then|' \
+  "$publisher.original" > "$publisher"
+grep -Fq 'if [ "$HAS_NOTES" != true ]; then' "$publisher"
+fold_orphans
+check 'the guard refuses a composed release whose notes-present branch discards the downloaded note' \
+  "$([ "$rc" = 1 ] && names envoy_infra 'download path' && echo true)"
 mv "$publisher.original" "$publisher"
 
 exit "$failed"
