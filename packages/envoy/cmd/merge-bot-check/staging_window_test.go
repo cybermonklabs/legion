@@ -246,6 +246,12 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.JobsTotal = new(2)
 			windowStagingOf(t, w, windowS2).Verdict = "lands"
 		}, 1, "but run 9003's ci job concluded skipped, so the run gave no verdict to land on"},
+		{"split-run-with-ci-passed-beside-a-cancelled-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: &[]string{}})
+			r.JobsTotal = new(2)
+		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
 		{"lands-run-with-ci-passed-beside-a-cancelled-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"

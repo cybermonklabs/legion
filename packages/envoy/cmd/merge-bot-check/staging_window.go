@@ -639,7 +639,16 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport), and
 	// neither its cancellation nor its time limit asks for a new push.
 	var reportRed, otherRed, reportUnread *job
+	// A name two jobs carry names no publisher: one of them may run tests of the group, and
+	// nothing tells them apart. The bot reads the job only where its name is unique
+	// (mergebot.StagingConfig.reportJobs), so the tallies below read it that way too.
 	reportNamed := 0
+	for _, j := range r.Jobs {
+		if actions.ReportJob != "" && j.Name == actions.ReportJob {
+			reportNamed++
+		}
+	}
+	publisher := actions.ReportJob != "" && reportNamed == 1
 	lost := func(j *job) bool {
 		return cievidence.Conclusion(j.Conclusion).IsExactFailure() && !slices.ContainsFunc(j.Steps, func(step runStep) bool {
 			return step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure()
@@ -649,10 +658,7 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		j := &r.Jobs[i]
 		c := conclusion(j)
 		exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
-		report := actions.ReportJob != "" && j.Name == actions.ReportJob
-		if report {
-			reportNamed++
-		}
+		report := publisher && j.Name == actions.ReportJob
 		if c.Class() != cievidence.ClassPass && c.Class() != cievidence.ClassNoResult {
 			switch {
 			case !report:
@@ -708,10 +714,14 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	}
 	// Where ci did not pass, the bot has no verdict to land on and leaves the run incomplete, so
 	// the report job's failure decides nothing.
-	reportAlone := reportRed != nil && otherRed == nil && reportUnread == nil && reportNamed == 1 &&
+	reportAlone := reportRed != nil && otherRed == nil && reportUnread == nil &&
 		ended && class == cievidence.ClassPass
 	lands := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingLands
 	switch {
+	case lands && timeout != nil:
+		// A job that reached its time limit makes the bot's cause unknown, so the staging ends
+		// unknown, not lands (mergebot.Bot.tryStagingTransition).
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which gives the bot no landing", s.ID, s.Verdict, id, timeout.Name), false
 	case lands && class == cievidence.ClassNoResult:
 		// A run whose ci gave no result gave no verdict either: the bot leaves it incomplete and
 		// lands nothing. A failed ci can still land on a cause that names no member.
