@@ -1,6 +1,11 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the non-manual tests of every size in each changed Bazel package.
+The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+Remove a label from `KNOWN_FAILURES` with its repair.
+The separate `Full CI` workflow keeps those tests in the affected selection and checks the test inventory.
+It builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 If a pull request's first build did not pass, `test-build.json` holds its records.

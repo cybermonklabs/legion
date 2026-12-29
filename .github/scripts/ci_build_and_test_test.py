@@ -17,6 +17,7 @@ HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
 BAZEL = r"""#!/usr/bin/env bash
 phase=${ci_bazel_phase:-$1} events=/dev/null
+printf '%s\n' "$@" > "$RUNNER_TEMP/$phase.args"
 for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
 exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
 status=${!exit_name:-0}
@@ -144,15 +145,31 @@ class RecorderTest(unittest.TestCase):
         return cls.bash(script, runner, **given)
 
     @classmethod
-    def build_and_test(cls, name, before="", deadline=3590, full=(), **given):
+    def build_and_test(cls, name, before="", deadline=3590, full=(), labels="//:small\n", **given):
         runner = cls.temp / name
         state = runner / "ci-build-and-test"
         state.mkdir(parents=True)
         for path in full:
             (state / path).symlink_to("/dev/full")
-        (runner / "affected-targets.txt").write_text("//:small\n")
+        (runner / "affected-targets.txt").write_text(labels)
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
+
+    def test_required_runs_only_tests_and_preserves_their_exit(self):
+        for status in (0, 1, 3, 4):
+            runner, ran = self.build_and_test(f"required-{status}", LEGION_REQUIRED="yes", BAZEL_EXIT_test=str(status))
+            self.assertEqual(ran.returncode, status, ran.stderr)
+            self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
+            self.assertIn("--test_size_filters=small,medium,large,enormous", (runner / "test.args").read_text().splitlines())
+            self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
+        self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
+
+    def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
+        for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
+            runner, ran = self.build_and_test(f"empty-{marker}", labels="", LEGION_REQUIRED="yes",
+                                              LEGION_SELECTION_COMPLETE=marker)
+            self.assertEqual(ran.returncode, expected, ran.stderr)
+            self.assertFalse(list((runner / "ci-build-and-test").glob("*.exit")))
 
     def record(self, runner):
         for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):

@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
 class RequiredTest(unittest.TestCase):
@@ -141,3 +144,39 @@ sh_test rule //pkg/promoted:child
         (self.root / 'pkg/BUILD.bazel').symlink_to('../BUILD.bazel')
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_full_pr_runs_separately_and_staging_has_only_ci(self):
+        required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        self.assertEqual(['ci'], list(required['jobs']))
+        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual('./.github/workflows/ci.yaml', full['jobs']['full']['uses'])
+        self.assertEqual({'full': True}, full['jobs']['full']['with'])
+        self.assertIn("inputs.full && 'full-'", required['concurrency']['group'])
+        job = required['jobs']['ci']
+        self.assertIn("github.event_name == 'pull_request' && !inputs.full", job['env']['LEGION_REQUIRED'])
+        inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
+        self.assertEqual("env.LEGION_REQUIRED != 'yes'", inventory['if'])
+
+    def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
+        self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        head = self.commit()
+        self.write('results', 'source file //:BUILD.bazel\nsh_test rule //:trusted\n')
+        runner = self.root / 'runner'
+        runner.mkdir()
+        for status in ('7', '0'):
+            environment = runner / 'env'
+            environment.write_text('')
+            result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
+                                    env=dict(self.env, LEGION_REQUIRED='yes', GITHUB_WORKSPACE=str(SCRIPT.parents[2]),
+                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
+                                             STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
+            if status == '7':
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual('', environment.read_text())
+            else:
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
+                self.assertEqual('//:trusted\n', (runner / 'affected-targets.txt').read_text())
