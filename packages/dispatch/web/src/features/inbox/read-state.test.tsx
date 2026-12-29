@@ -202,10 +202,18 @@ test("a row read in the column stays in the list after the selection moves off i
   renderInbox(client);
   try {
     await screen.findByTestId("inbox-pane");
-    await waitFor(() => {
+    const line = await waitFor(() => {
       expect(document.querySelector('[data-inbox-pane-body="issue"]')).not.toBeNull();
-      expect(document.querySelector('[data-inbox-thread-turn="comment-2"]')).not.toBeNull();
+      const drawn = document.querySelector<HTMLElement>(
+        '[data-foot-conversation="line"] [data-foot-line]'
+      );
+      if (drawn === null) throw new Error("the thread draws no closed conversation line");
+      return drawn;
     });
+    await user.click(line);
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-thread-turn="comment-2"]')).not.toBeNull()
+    );
 
     await onFakeClock(() => dwellOn(viewport, newestTurn("comment-2")));
     expect(mark.mock.calls).toEqual([["comment-1", { read_through: NEWEST }, keyedAttempt]]);
