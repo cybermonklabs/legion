@@ -6,6 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
@@ -88,6 +92,41 @@ var v2CreateCalls = map[string]createCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
+	"POST /api/v2/issues/{key}/close": {
+		postCall: postCall{succeeds: true, askBlock: "every-create-close"},
+		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			parent := asOfIssue(t, rig.handler, map[string]any{
+				"project": fixture.project, "title": "The parent cancelling a pending decision", "labels": []string{"legion"},
+			})
+			request, document := parentApprovalCreateRequest(t, rig.handler, parent.Key, rig.broker.Says)
+			issue := request.Path["key"]
+			edit := askBlockEdit("every-create-close", "Does the close's settlement give this ask its project?")
+			requireTaken(t, "write the close's pending ask block",
+				edit.send(t, rig.handler, "/api/v2/artifacts/"+document+"/edits"), http.StatusOK)
+			if id := findBlockAsk(t, rig.handler, issue, document, edit.askBlock); id != "" {
+				t.Fatalf("the close's pending ask block already has ask %s before the close", id)
+			}
+			path := strings.Replace(pattern, "{key}", issue, 1)
+			closeIssue := func() *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request.As.Broker.presenting(t, method, path, request.As.Token, map[string]any{
+					"request_id":        uuid.NewString(),
+					"expected_revision": readMarkedIssueState(t, rig.database, issue).lastSeq,
+					"reason":            "The parent cancels the work with its pending decision.",
+				}))
+				return response
+			}
+			wantCloseRefused(t, closeIssue(), apicode.CloseRevisionStale)
+			ask := requireBlockAsk(t, rig.handler, issue, document, edit.askBlock)
+			response := closeIssue()
+			wantClosed(t, response, closeOutcomeClosed)
+			if held := readBlockAsk(t, rig.handler, ask); held.State != "resolved" {
+				t.Fatalf("the completed close left its new ask %s in state %s, want resolved", ask, held.State)
+			}
+			return response
+		},
+	},
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
@@ -100,39 +139,43 @@ var v2CreateCalls = map[string]createCall{
 			return response
 		},
 	},
-	"POST /api/v2/artifacts/{id}/restores":             {postCall: noObject},
-	"POST /api/v2/agents/{session_id}/interrupts":      {postCall: noObject},
-	"POST /api/v2/search-records/{id}/opened-hits":     {postCall: noObject},
-	"POST /api/v2/issues/{key}/status-writes":          {postCall: noObject},
-	"POST /api/v2/artifacts/{id}/plan-reviews":         {postCall: noObject},
-	"POST /api/v2/artifacts/{id}/reviews":              {postCall: noObject},
-	"POST /api/v2/asks/{id}/instructed-rewrites":       {postCall: noObject},
-	"POST /api/v2/asks/{id}/rewrites":                  {postCall: noObject},
-	"POST /api/v2/comments/{id}/deliveries":            {postCall: noObject},
-	"POST /api/v2/definitions":                         {postCall: noObject},
-	"POST /api/v2/delivery-rank":                       {postCall: noObject},
-	"POST /api/v2/deploys":                             {postCall: noObject},
-	"POST /api/v2/going-requests":                      {postCall: noObject},
-	"POST /api/v2/issues/{key}/handoffs":               {postCall: noObject},
-	"POST /api/v2/issues/{key}/lenses":                 {postCall: noObject},
-	"POST /api/v2/issues/{key}/result-carries":         {postCall: noObject},
-	"POST /api/v2/issues/{key}/result-carries/dry-run": {postCall: noObject},
-	"POST /api/v2/issues/{key}/results":                {postCall: noObject},
-	"POST /api/v2/issues/{key}/results/dry-run":        {postCall: noObject},
-	"POST /api/v2/machine-login-lookups":               {postCall: noObject},
-	"POST /api/v2/markdown-file-round-trips":           {postCall: noObject},
-	"POST /api/v2/markdown-round-trips":                {postCall: noObject},
-	"POST /api/v2/me/agent-tokens":                     {postCall: noObject},
-	"POST /api/v2/me/push-subscriptions":               {postCall: noObject},
-	"POST /api/v2/messages/{id}/deliveries":            {postCall: noObject},
-	"POST /api/v2/priorities":                          {postCall: noObject},
-	"POST /api/v2/projects":                            {postCall: noObject},
-	"POST /api/v2/projects/{key}/architecture-syncs":   {postCall: noObject},
-	"POST /api/v2/projects/{key}/delivery-rank":        {postCall: noObject},
-	"POST /api/v2/projects/{key}/related-searches":     {postCall: noObject},
-	"POST /api/v2/session-moves":                       {postCall: noObject},
-	"POST /api/v2/session-moves/assign":                {postCall: noObject},
-	"POST /api/v2/session-moves/consume":               {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/restores":                   {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/interrupts":            {postCall: noObject},
+	"POST /api/v2/search-records/{id}/opened-hits":           {postCall: noObject},
+	"POST /api/v2/issues/{key}/status-writes":                {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/plan-reviews":               {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/reviews":                    {postCall: noObject},
+	"POST /api/v2/asks/{id}/instructed-rewrites":             {postCall: noObject},
+	"POST /api/v2/asks/{id}/rewrites":                        {postCall: noObject},
+	"POST /api/v2/comments/{id}/deliveries":                  {postCall: noObject},
+	"POST /api/v2/definitions":                               {postCall: noObject},
+	"POST /api/v2/delivery-rank":                             {postCall: noObject},
+	"POST /api/v2/deploys":                                   {postCall: noObject},
+	"POST /api/v2/going-requests":                            {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
+	"POST /api/v2/issues/{key}/lenses":                       {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries":               {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries/dry-run":       {postCall: noObject},
+	"POST /api/v2/issues/{key}/results":                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/results/dry-run":              {postCall: noObject},
+	"POST /api/v2/machine-login-lookups":                     {postCall: noObject},
+	"POST /api/v2/markdown-file-round-trips":                 {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":                      {postCall: noObject},
+	"POST /api/v2/me/agent-tokens":                           {postCall: noObject},
+	"POST /api/v2/me/push-subscriptions":                     {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries":                  {postCall: noObject},
+	"POST /api/v2/priorities":                                {postCall: noObject},
+	"POST /api/v2/projects":                                  {postCall: noObject},
+	"POST /api/v2/projects/{key}/architecture-syncs":         {postCall: noObject},
+	"POST /api/v2/projects/{key}/delivery-rank":              {postCall: noObject},
+	"POST /api/v2/projects/{key}/related-searches":           {postCall: noObject},
+	"POST /api/v2/session-moves":                             {postCall: noObject},
+	"POST /api/v2/session-moves/assign":                      {postCall: noObject},
+	"POST /api/v2/session-moves/consume":                     {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

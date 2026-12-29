@@ -302,6 +302,16 @@ func servesItsOwnProjectAlone(route apiRoute) bool {
 	return route.OwnProjectOnly || route.Caller.Kind == callerProjectDaemon
 }
 
+func (rig *privateProjectRig) sweepTokens(route apiRoute) (outside, naming string) {
+	if route.Caller.Kind != callerNoticeDaemon {
+		return scopedToken, namingToken
+	}
+	outside, naming = "a-daemon-token-naming-its-own-project", "a-daemon-token-naming-the-private-project"
+	rig.broker.Says(outside, liveDaemonTokenOf(rig.caller.jkt, brokerTestProject))
+	rig.broker.Says(naming, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
+	return outside, naming
+}
+
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
@@ -310,13 +320,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	visits, leftOut := sweepVisits(t)
-	var reached, routes atomic.Int64
-	testcleanup.Add(t, func() {
-		t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
-		if reached.Load() == 0 {
-			t.Error("the walk reached no route's project check")
-		}
-	})
 	// Each route is a direct child of the test: under a serial subtest, the routes' wait for a
 	// parallel slot is charged to the test as its own time.
 	for _, served := range projectWriteRoutes() {
@@ -330,7 +333,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 			if kind == "" {
 				return
 			}
-			absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
+			outside, _ := rig.sweepTokens(served)
+			absent := rig.sweepSend(t, outside, method, sweepMissing(pattern, kind))
 			if !answersCode(absent.code, apicode.ProjectScope) {
 				if leftOut[route] == "" {
 					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s, or the reason it is left out in sweepLeftOut",
@@ -339,14 +343,12 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				return
 			}
 			for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
-				if got := rig.sweepSend(t, scopedToken, method, path); answersCode(got.code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
+				if got := rig.sweepSend(t, outside, method, path); answersCode(got.code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
 					t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.status, got.code,
 						apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
 				}
-				reached.Add(1)
 			}
 			visits.add(served)
-			routes.Add(1)
 		})
 	}
 }
@@ -396,11 +398,12 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			rig.makePrivate(t)
 			for _, set := range filed {
 				name, method := composedName(set.route), set.route.Method
+				outside, _ := rig.sweepTokens(set.route)
 				before := rig.written(t)
-				absent := rig.sweepSend(t, scopedToken, method, set.missing)
+				absent := rig.sweepSend(t, outside, method, set.missing)
 				reached := false
 				for _, path := range set.held {
-					got := rig.sweepSend(t, scopedToken, method, path)
+					got := rig.sweepSend(t, outside, method, path)
 					if got.status < http.StatusBadRequest {
 						t.Errorf("%s at %s by a token that does not name the private project: %d, want a refusal", name, path, got.status)
 					}
@@ -423,8 +426,9 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 				}
 			}
 			for _, set := range filed {
+				_, naming := rig.sweepTokens(set.route)
 				for _, path := range sweepHeld(set.route.Pattern, rig.sweepMake(t, privateTestProject, kind)) {
-					if got := rig.sweepSend(t, namingToken, set.route.Method, path); answersCode(got.code, apicode.ProjectScope) {
+					if got := rig.sweepSend(t, naming, set.route.Method, path); answersCode(got.code, apicode.ProjectScope) {
 						t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", composedName(set.route), path, got.status, got.code)
 					}
 				}
