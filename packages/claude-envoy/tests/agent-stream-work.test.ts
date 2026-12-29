@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -354,22 +354,49 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
 
 const CODEX_SESSION = "codex-work"
 
-async function codexRollout(lines: readonly string[]) {
+function childRollouts(
+  dir: string,
+  keep: (line: string) => boolean = () => true,
+): ReadonlyMap<string, readonly string[]> {
+  return new Map(
+    readdirSync(join(FIXTURES, "codex", dir)).map((name) => [
+      name.slice(0, -".jsonl".length),
+      fixture(`codex/${dir}/${name}`).filter(keep),
+    ]),
+  )
+}
+
+async function codexRollout(
+  lines: readonly string[],
+  children?: ReadonlyMap<string, readonly string[]>,
+): Promise<{ codexHome?: string; inboxDirectory: string; path: string }> {
   const directory = temp()
   const path = join(directory, "rollout.jsonl")
   const inboxDirectory = join(directory, "inbox")
   await mkdir(inboxDirectory)
   await writeFile(path, `${lines.join("\n")}\n`)
-  return { inboxDirectory, path }
+  if (children === undefined) return { inboxDirectory, path }
+  const codexHome = join(directory, "home")
+  const day = join(codexHome, "sessions", "2026", "12", "28")
+  await mkdir(day, { recursive: true })
+  for (const [id, body] of children) {
+    await writeFile(join(day, `rollout-2026-12-28T00-00-00-${id}.jsonl`), `${body.join("\n")}\n`)
+  }
+  return { codexHome, inboxDirectory, path }
 }
 
-test("a Codex session sends the work its rollout records, and both frames again after each replay", async () => {
+test("a Codex session watched before its read sends the work its rollout and each child's own rollout record, and both frames again after each replay", async () => {
   const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
-  for (const [now, state, kept] of [
-    [BEFORE_ROWS, "completed", lines],
-    [AFTER_ROWS, "incomplete", lines.filter((line) => !line.includes('"kind":"completed"'))],
+  for (const [now, state, kept, keptChild] of [
+    [BEFORE_ROWS, "completed", lines, () => true],
+    [
+      AFTER_ROWS,
+      "incomplete",
+      lines.filter((line) => !line.includes('"kind":"completed"')),
+      (line: string) => !line.includes('"task_complete"'),
+    ],
   ] as const) {
-    const { inboxDirectory, path } = await codexRollout(kept)
+    const rollout = await codexRollout(kept, childRollouts("work-0.174.0-collaboration", keptChild))
     const nats = new FakeNats()
     const warnings: string[] = []
     const warn = (text: string): void => void warnings.push(text)
@@ -379,9 +406,15 @@ test("a Codex session sends the work its rollout records, and both frames again 
       sessionId: CODEX_SESSION,
       warn,
     })
-    const follower = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+    await until("a viewer watches", () => workFrames(nats, CODEX_SESSION).length > 0)
+    const follower = followRollout({ ...rollout, pollMs: 20, stream, warn })
     try {
       await follower.read()
+      await until(
+        "the child's own rollout read",
+        () => shown(workFrames(nats, CODEX_SESSION)).subagents?.[0]?.state === state,
+      )
       nats.emit(
         agentStreamControlSubject(CODEX_SESSION),
         JSON.stringify(replayRequest),
@@ -398,7 +431,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
             startedAt: 1_798_493_189_132,
             state,
             title: "notes_checker",
-            ...(state === "completed" && { endedAt: 1_798_493_189_484 }),
+            ...(state === "completed" && { endedAt: 1_798_493_189_481 }),
           },
         ],
       })
@@ -631,8 +664,8 @@ async function watchedCodex(nats: FakeNats): Promise<number> {
   return nats.published.length - 1
 }
 
-test("a Codex host that reads its rollout while a viewer watches sends each list once, as it stands after the read", async () => {
-  const rollout = await codexRollout(fixture(MANY_TURNS))
+test("a Codex host that reads its rollout while a viewer watches sends each list once, as it stands after its read and each child's first read", async () => {
+  const rollout = await codexRollout(fixture(MANY_TURNS), childRollouts("work-0.174.0-many-turns"))
   const nats = new FakeNats()
   const stream = startCodexAgentStream({
     connection: nats,
@@ -643,6 +676,9 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
   const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
   try {
     await follower.read()
+    await until("the lists after the read", () =>
+      workFrames(nats, CODEX_SESSION, watched).some(({ kind }) => kind === "subagents"),
+    )
     nats.emit(
       agentStreamControlSubject(CODEX_SESSION),
       JSON.stringify(replayRequest),
@@ -664,11 +700,70 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
   }
 })
 
+test("a Codex child's own rollout ends its row while the host runs, runs it again for a second task, and is read no more once the host stops", async () => {
+  const LATE = "01a2bf24-7cc2-7122-926c-ba2d17c90e7f"
+  const child = fixture(`codex/work-0.174.0-late/${LATE}.jsonl`)
+  const rollout = await codexRollout(
+    fixture("codex/work-0.174.0-late.jsonl"),
+    new Map([[LATE, child.slice(0, 4)]]),
+  )
+  const childPath = join(
+    rollout.codexHome ?? "",
+    "sessions",
+    "2026",
+    "12",
+    "28",
+    `rollout-2026-12-28T00-00-00-${LATE}.jsonl`,
+  )
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => Date.parse("2026-12-29T00:00:00.000Z"),
+    sessionId: CODEX_SESSION,
+  })
+  const watched = await watchedCodex(nats)
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  const states = (): string[] =>
+    workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+      frame.kind === "subagents" ? [frame.subagents.map(({ state }) => state).join()] : [],
+    )
+  try {
+    await until("the running child", () => states().at(-1) === "running")
+    await appendFile(childPath, `${child[4]}\n`)
+    await until("the child's error", () => states().at(-1) === "failed")
+    await appendFile(childPath, `${child.slice(5).join("\n")}\n`)
+    await until("the second task's end", () => states().at(-1) === "completed")
+    expect(states()).toEqual(["running", "failed", "running", "completed"])
+    expect(shown(workFrames(nats, CODEX_SESSION)).subagents).toEqual([
+      {
+        endedAt: Date.parse("2026-12-29T00:12:52.455Z"),
+        id: LATE,
+        startedAt: Date.parse("2026-12-29T00:12:49.227Z"),
+        state: "completed",
+        title: "notes_checker",
+      },
+    ])
+    stream.stop()
+    const third = JSON.parse(child[0] ?? "{}") as { timestamp: string }
+    third.timestamp = "2026-12-29T00:13:00.000Z"
+    await appendFile(childPath, `${JSON.stringify(third)}\n`)
+    await Bun.sleep(700)
+    expect(states()).toEqual(["running", "failed", "running", "completed"])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
 test("a Codex rollout empty at the first read, or replaced by a file without the last line read, sends its lists once, after the read from its start", async () => {
   const lines = fixture(MANY_TURNS)
   const half = Math.floor(lines.length / 2)
   for (const how of ["is empty at the first read", "is replaced"] as const) {
-    const rollout = await codexRollout(how === "is replaced" ? lines.slice(0, half) : [])
+    const rollout = await codexRollout(
+      how === "is replaced" ? lines.slice(0, half) : [],
+      childRollouts("work-0.174.0-many-turns"),
+    )
     if (how === "is empty at the first read") await writeFile(rollout.path, "")
     const nats = new FakeNats()
     const stream = startCodexAgentStream({
@@ -676,10 +771,16 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
       now: () => BEFORE_ROWS,
       sessionId: CODEX_SESSION,
     })
-    await watchedCodex(nats)
+    const watched = await watchedCodex(nats)
     const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
     try {
       await follower.read()
+      if (how === "is replaced") {
+        await until("the lists after the first read", () =>
+          workFrames(nats, CODEX_SESSION, watched).some(({ kind }) => kind === "subagents"),
+        )
+      }
+      await Bun.sleep(100)
       const before = nats.published.length - 1
       if (how === "is replaced") {
         await rm(rollout.path)
@@ -689,6 +790,10 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
         )
       } else await writeFile(rollout.path, `${lines.join("\n")}\n`)
       await follower.read()
+      await until("the lists after the read from the start", () =>
+        workFrames(nats, CODEX_SESSION, before).some(({ kind }) => kind === "subagents"),
+      )
+      await Bun.sleep(100)
       const read = workFrames(nats, CODEX_SESSION, before)
       expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
     } finally {
@@ -699,9 +804,10 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
   }
 })
 
-test("a Codex host whose first read fails, stops or moves half-way sends the lists it knows then", async () => {
-  const rollout = await codexRollout(fixture(MANY_TURNS))
-  const other = await codexRollout(fixture(MANY_TURNS))
+test("a Codex host whose first read fails, stops or moves half-way sends the lists it knows then, with each child's own end", async () => {
+  const children = childRollouts("work-0.174.0-many-turns")
+  const rollout = await codexRollout(fixture(MANY_TURNS), children)
+  const other = await codexRollout(fixture(MANY_TURNS), children)
   const moved = `${CODEX_SESSION}-moved`
   const a = ["checker_1_a", "completed"]
   const turnTwo = [
@@ -710,8 +816,16 @@ test("a Codex host whose first read fails, stops or moves half-way sends the lis
   ]
   for (const [how, at, session, known] of [
     ["fails", 3, CODEX_SESSION, [a]],
-    ["stops", 3, CODEX_SESSION, [a, ["checker_1_b", "running"]]],
-    ["host stops", 4, CODEX_SESSION, [a, ["checker_1_b", "incomplete"]]],
+    ["stops", 3, CODEX_SESSION, [a, ["checker_1_b", "completed"]]],
+    [
+      "host stops",
+      4,
+      CODEX_SESSION,
+      [
+        ["checker_1_a", "incomplete"],
+        ["checker_1_b", "incomplete"],
+      ],
+    ],
     ["moves", 3, moved, []],
     ["follows another rollout", 1, CODEX_SESSION, turnTwo],
   ] as const) {

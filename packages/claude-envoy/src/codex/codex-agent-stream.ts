@@ -3,8 +3,10 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
+import { ChildFollowers } from "../child-followers"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
+import { followCodexChild } from "./codex-child-rollouts"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
 import {
   attachmentNote,
@@ -15,7 +17,7 @@ import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): CodexRolloutReads
+  attachRollout(rollout: CodexRollout, codexHome?: string): CodexRolloutReads
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -199,6 +201,20 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publisher.setSubagents(framesSubject(), subagents)
   })
   const work = new CodexWork({ publish: hold.publish, startedAt: now() })
+  let children: ChildFollowers | undefined
+  let restoring = false
+  const followChildren = (): void => {
+    if (!restoring && !control.stopped) children?.follow(work.followed())
+  }
+  const childTurn = (id: string, event: CodexTranscriptEvent): void => {
+    if (control.stopped) return
+    try {
+      work.child(id, event)
+    } catch (error) {
+      warn(`the live view could not read a subagent's turn — ${messageFor(error)}`)
+    }
+    followChildren()
+  }
   let rollout: CodexRollout | undefined
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -371,6 +387,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       } catch (error) {
         warn(`the live view could not read a work event — ${messageFor(error)}`)
       }
+      followChildren()
       if (event.kind === "subagent") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
@@ -389,25 +406,43 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
-    attachRollout(next) {
+    attachRollout(next, codexHome) {
       if (control.stopped) return { catchingUp: () => () => undefined, caughtUp: () => undefined }
       const read = hold.restart()
+      children?.stop()
       forget()
       publisher.resetConversation()
       work.reset()
+      children =
+        codexHome === undefined
+          ? undefined
+          : new ChildFollowers((id) =>
+              followCodexChild(id, {
+                home: codexHome,
+                hold: () => hold.hold(),
+                turn: childTurn,
+                warn,
+              }),
+            )
+      restoring = true
       rollout = next
       publisher.attachHistory(session, next)
       return {
         catchingUp: () => (rollout === next ? hold.hold() : () => undefined),
         caughtUp: () => {
-          if (rollout === next) read()
+          if (rollout !== next) return
+          restoring = false
+          followChildren()
+          read()
         },
       }
     },
     rebind(next) {
       if (control.stopped || next === session) return
       work.stop(now())
+      children?.stop()
       hold.release()
+      restoring = false
       session = next
       publisher.reset()
       forget()
@@ -421,6 +456,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     stop() {
       if (!control.stopped) {
         work.stop(now())
+        children?.stop()
         hold.release()
       }
       control.stop()

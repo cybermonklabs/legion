@@ -310,6 +310,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
 
 export interface RolloutFollowing {
   readonly path: string
+  readonly codexHome?: string
   readonly inboxDirectory: string
   readonly stream: CodexAgentStream | undefined
   readonly onEvent?: (event: CodexTranscriptEvent) => void
@@ -324,7 +325,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   let reads: CodexRolloutReads | undefined
   if (stream !== undefined) {
     rollout = new CodexRollout(path, options.inboxDirectory, warn, (use) => follower.withFile(use))
-    reads = stream.attachRollout(rollout)
+    reads = stream.attachRollout(rollout, options.codexHome)
   }
   const follower = followTranscript(
     path,
