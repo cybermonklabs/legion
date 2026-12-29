@@ -806,7 +806,10 @@ export function writeIndex(request: IndexRequest, root: string): void {
       program: shared.programOf(path),
       direct: names(direct),
       touched: names(trace.touched),
-      probes: names(trace.probes),
+      // A package import looks for node_modules in every directory up to /, so the probes above the
+      // root count how deep the sandbox sits. No spec is there, and a group action whose index
+      // differs between sandboxes misses its cache: keep only the probes under the root.
+      probes: names(trace.probes).filter((probe) => probe !== ".." && !probe.startsWith("../")),
     };
   }
   const index: ClosureIndex = {

@@ -246,6 +246,18 @@ bun_test(
 )
 
 bun_test(
+    name = "browser_imports_test",
+    size = "small",
+    srcs = [
+        "e2e/browser-imports.test.ts",
+        "e2e/browser-imports.ts",
+        "e2e/web-unit-reads.ts",
+    ],
+    bun_args = ["e2e/browser-imports.test.ts"],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
