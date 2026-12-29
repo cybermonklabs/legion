@@ -132,10 +132,10 @@ func TestSamplerUsesTheCapturedProductWindows(t *testing.T) {
 				t.Fatalf("configuration check returned %d: %s", code, stderr.String())
 			}
 			var proof struct {
-				Schema             int               `json:"schema"`
-				API                string            `json:"api"`
-				Commit             string            `json:"commit"`
-				ProductCommit      string            `json:"product_commit"`
+				Schema             int                `json:"schema"`
+				API                string             `json:"api"`
+				Commit             string             `json:"commit"`
+				ProductCommit      string             `json:"product_commit"`
 				ProductEnvironment map[string]*string `json:"product_environment"`
 				EffectiveWindows   struct {
 					Live    int64 `json:"live_ns"`
