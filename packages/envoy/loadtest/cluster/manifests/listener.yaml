@@ -99,6 +99,10 @@ spec:
               value: "5341240"
             - name: ENVOY_MERGE_WINDOW_APP_ID
               value: "5341305"
+            - name: ENVOY_MERGE_BOT_APP_ID
+              value: "5341240"
+            - name: ENVOY_GITHUB_BODIES
+              value: "on"
             - name: ENVOY_CI_VERIFY
               value: "on"
             - name: ENVOY_CI_LANE

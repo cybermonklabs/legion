@@ -484,6 +484,7 @@ const (
 	whyNoBrokerToken = "the listener's broker check, set as one with ENVOY_AGENT_SECRETS_URL or not at all: the copy's callers present the listener's API token (ENVOY_API_TOKEN), never a broker token, so the listener asks no broker"
 	whyGitHubRoute   = "production's GitHub route, which the copy's listener runs under --github-fake (# @githubfake), checking each webhook's signature against the run's own secret"
 	whyCopyIdentity  = "the copy's Dispatch presents the namespace's default account's token, which the copy's own issuer signs (manifests/oidc-issuer.yaml), and the listener takes a send's role mark from that account alone; production renders none of these"
+	whyLive          = "production's live listener has it; the agent-infra commit of " + productionListenerFile + " is older than its input"
 	whyRenderedNot   = "production's stack does not set the input the component renders it from, so production renders none"
 )
 
@@ -540,7 +541,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
 	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
-	"ENVOY_GITHUB_BODIES":                   {"", whyDefault},
+	"ENVOY_GITHUB_BODIES":                   {"on", whyLive},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
@@ -548,7 +549,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_LEGION_KEY_POLICY":               {"", "production renders none and the copy sets none, so both use legionKeyPolicyFrom's observe default, which records the daemon-credential verdict without changing publish outcomes; the copy keeps its own API token and OIDC identity, never a production broker token"},
 	"ENVOY_LISTENER_ROLE":                   {"", whyDefault},
 	"ENVOY_LISTEN_FD":                       {"", whyDefault},
-	"ENVOY_MERGE_BOT_APP_ID":                {"", whyDefault},
+	"ENVOY_MERGE_BOT_APP_ID":                {"5341240", whyLive},
 	"ENVOY_NATS_SOCKS5_PROXY":               {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_ACCOUNTS":            {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_AUDIENCE":            {"", whyDefault},
