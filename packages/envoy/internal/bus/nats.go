@@ -488,6 +488,7 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
+	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 
 	recovering int32

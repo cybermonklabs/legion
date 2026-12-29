@@ -44,7 +44,7 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 
 // TestIntakeSpellsNoConsumerNameItself keeps each name that the intake opens in consumernames, whose
 // DaemonDurables the protected inventory reads. The probes of scoped_read.go, each a durable's logical
-// name with -probe or -probe-leader behind it, are the exception: no inventory holds them.
+// name and a suffix that begins with -probe, are the exception: no inventory holds them.
 func TestIntakeSpellsNoConsumerNameItself(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
