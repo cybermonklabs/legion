@@ -1511,9 +1511,90 @@ func SessionOwnSubjects(sessionID string) []string {
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
+	subjects := SessionOwnSubjects(sessionID)
+
+	// Phase 1: read filteredStreamInfo for all subjects concurrently. Each call is an independent
+	// NATS request; the connection pipelines them on the wire, so the wall-clock cost is one RTT
+	// instead of len(subjects) sequential RTTs.
+	type infoResult struct {
+		subject string
+		total   int
+		err     error
+	}
+	infos := make([]infoResult, len(subjects))
+	var wg sync.WaitGroup
+	wg.Add(len(subjects))
+	for i, subject := range subjects {
+		go func(i int, subject string) {
+			defer wg.Done()
+			info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
+			if err != nil {
+				infos[i] = infoResult{subject: subject, err: fmt.Errorf("read %s: %w", subject, err)}
+				return
+			}
+			infos[i] = infoResult{subject: subject, total: *info.Total}
+		}(i, subject)
+	}
+	wg.Wait()
+
+	// Collect subjects that have messages and check for errors.
+	var present []string
+	for _, r := range infos {
+		if r.err != nil {
+			return 0, r.err
+		}
+		if r.total > 0 {
+			present = append(present, r.subject)
+		}
+	}
+	if len(present) == 0 {
+		return none, nil
+	}
+
+	// Phase 2: read the first stored message on each subject that has one, also concurrently.
+	type seqResult struct {
+		subject  string
+		sequence uint64
+		found    bool
+		err      error
+	}
+	seqs := make([]seqResult, len(present))
+	wg.Add(len(present))
+	for i, subject := range present {
+		go func(i int, subject string) {
+			defer wg.Done()
+			stored, err := s.client.NextStoredMessage(ctx, subject, 1)
+			switch {
+			case err == nil:
+				seqs[i] = seqResult{subject: subject, sequence: stored.Sequence, found: true}
+			case errors.Is(err, nats.ErrMsgNotFound):
+				seqs[i] = seqResult{subject: subject}
+			default:
+				seqs[i] = seqResult{subject: subject, err: fmt.Errorf("read %s: %w", subject, err)}
+			}
+		}(i, subject)
+	}
+	wg.Wait()
+
 	first := none
-	for _, subject := range SessionOwnSubjects(sessionID) {
-		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
+	for _, r := range seqs {
+		if r.err != nil {
+			return 0, r.err
+		}
+		if r.found {
+			first = min(first, r.sequence)
+		}
+	}
+	return first, nil
+}
+
+// FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,
+// each read once. A read that answers nats.ErrMsgNotFound adds no sequence; any other error ends
+// it, wrapped with the subject read.
+func FirstStoredOf(subjects []string, none uint64, read func(subject string) (StoredMessage, error)) (uint64, error) {
+	first := none
+	for _, subject := range subjects {
+		switch stored, err := read(subject); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):

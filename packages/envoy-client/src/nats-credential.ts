@@ -502,7 +502,7 @@ export function keepNatsCredential(
 	>,
 	credential: SessionNatsCredential,
 	warn: (text: string) => void,
-	log: (text: string) => void,
+	log: (text: string) => void = warn,
 ): () => void {
   if (credential.file) return watchFileCredential(connection, credential, warn);
   let stopped = false;
@@ -511,7 +511,7 @@ export function keepNatsCredential(
   let renewing = false;
   let renewAgain = false;
   const renewal = warnedEvery((why) =>
-    warn(
+    log(
       `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live`
     )
   );
@@ -522,7 +522,7 @@ export function keepNatsCredential(
       ),
     { newTextAtOnce: true }
   );
-  const refusal = warnedEvery(warn);
+  const refusal = warnedEvery(log);
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
     stopped = true;

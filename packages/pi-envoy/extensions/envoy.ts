@@ -1176,6 +1176,7 @@ interface EnvoyExtensionLater {
   registrationState: RegistrationState;
   deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
   inboundOutage: InboundUnavailable;
+  resetGithubWithheldNotice: () => void;
   registrations: RegistrationLane<SubscribeResult>;
   registerSession: () => Promise<SubscribeResult>;
   ensureHeartbeat: (context: SessionContext) => void;
@@ -1837,6 +1838,8 @@ function installSessionRestore(
     vars.sessionDirectory = context.cwd;
     vars.sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== vars.sessionID) {
+      later.inboundOutage.newSession();
+      later.resetGithubWithheldNotice();
       undoPendingFollows();
       clearSubagentTopics();
       vars.hasRelayedSubagentTopics = false;

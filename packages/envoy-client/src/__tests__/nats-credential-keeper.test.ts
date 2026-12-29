@@ -180,7 +180,7 @@ describe("keepNatsCredential", () => {
     expect(fake.reconnects).toEqual([]);
   });
 
-  test("a renewal that lands no new token is warned about, never naming the token", async () => {
+  test("a renewal that lands no new token is logged, never naming the token", async () => {
     const broker = stubBroker(2);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     await credential.ready();
@@ -188,12 +188,19 @@ describe("keepNatsCredential", () => {
     broker.state.down = true;
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text),
+    );
     try {
       jest.advanceTimersByTime(1_000);
-      await turnsUntil("warned of the renewal", () => warnings.length > 0);
-      expect(warnings.join("\n")).toContain("landed no new token");
-      for (const one of broker.state.minted) expect(warnings.join("\n")).not.toContain(one.value);
+      await turnsUntil("logged the renewal", () => logged.length > 0);
+      expect(logged.join("\n")).toContain("landed no new token");
+      for (const one of broker.state.minted) expect(logged.join("\n")).not.toContain(one.value);
+      expect(warnings).toEqual([]);
       expect(fake.reconnects).toEqual([]);
     } finally {
       stop();
