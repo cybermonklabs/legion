@@ -1532,6 +1532,14 @@ func main() {
 			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
+	for {
+		_, err := bus.OpenKeyValue(starting, client.Conn, client.JS(), bus.LegionAgentBucket)
+		if err == nil {
+			break
+		}
+		logger.Error("waiting for the legion agents' bucket before the listener serves", slog.String("error", err.Error()))
+		time.Sleep(time.Second)
+	}
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
