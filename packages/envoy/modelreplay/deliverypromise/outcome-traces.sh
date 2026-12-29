@@ -135,6 +135,7 @@ for ((i = 0; i < count; i++)); do
   flags=(--n-traces="$traces" --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
   [[ $module == - ]] || flags=(--main="$module" "${flags[@]}")
   options="$main ${flags[*]}"
+  [[ $name != model_0x7348 ]] || bounded "$archive: planted hang" "$scratch/log" sleep 600
   status=0
   cd -- "$work/tree/${main%/*}"
   QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "$archive: quint run $options" "$scratch/log" "$quint" run "${main##*/}" \
