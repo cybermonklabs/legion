@@ -70,6 +70,7 @@ import {
   imagePiece,
   isImageCursor,
   type ListedImages,
+  listEventImages,
   listImages,
   listRowImages,
   type MintImageCursor,
@@ -734,7 +735,7 @@ function frameFor(
       readJobs !== undefined &&
       (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
     if (room < 0 && !preserveWhole) return undefined;
-    const whole = listRowImages(message.host, eventContent(), historyTie(entry), images);
+    const whole = listEventImages(message.host, eventContent(), historyTie(entry), images);
     const wholeBytes = listingBytes(whole);
     const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
     const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
