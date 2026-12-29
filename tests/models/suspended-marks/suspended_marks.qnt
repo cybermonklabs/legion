@@ -411,8 +411,9 @@ module suspended_marks {
     else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })
     else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0 })
     else if (op.at == 3) {
-      if (x.passed < op.serial or x.newest.get(op.s) < 0) x
-      else go(x, f, { ...op, verdict: judgeMail(x, op), newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
+      val verdict = judgeMail(x, op)
+      if (verdict != "ended" and (x.passed < op.serial or x.newest.get(op.s) < 0)) x
+      else go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
     } else if (op.verdict == "ended") {
       if (op.mark.rev == x.marks.get(op.s).rev)
         drop(breaks(putEnded(x, op.s, op.mark, "session"), "lateEndHarmless", op.gen != op.mark.gen), f)
