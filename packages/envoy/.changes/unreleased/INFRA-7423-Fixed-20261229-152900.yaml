@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A deletion sent before a document room has received its text now gets settled
+  without another edit. Ask questions and answered blocks catch up with the stored
+  document, including when the issue closes before that settlement.
+time: 2026-12-29T15:29:00Z
+custom:
+  Issue: INFRA-7423
