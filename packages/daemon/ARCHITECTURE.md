@@ -54,6 +54,7 @@ A fact passes through one pipeline:
   `internal/issuelock` locks only within one process, so it does not hold two daemons apart.
   After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1.
   Only the migrations, the epoch take and the claim index build write without that gate.
+  A write on any other connection that skips the gate still commits, with no error, after a newer boot has taken the epoch, so a change that opens such a connection gives its reason in its pull request (`internal/platform/pg/gatewalk` holds the list).
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
@@ -86,6 +87,13 @@ A fact passes through one pipeline:
   The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
+
+- Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
+  Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
+  The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
+  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  The fixed intake fence and generic comment callers keep the ordinary comment route.
 
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
@@ -334,6 +342,9 @@ A fact passes through one pipeline:
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 
+- Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
+  Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
@@ -353,6 +364,37 @@ A fact passes through one pipeline:
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
+  `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
+  Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A decision stays away while the approval that replaced it stands in its gate.
+  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
+
+- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
+  The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
+  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
+  `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
+
+- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+  A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+
+- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
+  On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
+  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message or with a hold of the daemon's own.
+  Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
+  A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
+  An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
+
+- An answer about an earlier holder of a role changes nothing.
+  The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.
+  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no path from an answer to an effect has to carry it.
+  Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
+  Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
+  The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
+  The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
+  The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
   The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
@@ -386,8 +428,10 @@ A fact passes through one pipeline:
 
 - The daemon joins whole files without reading headings.
   Issue roles get their own parts plus `pod.md` and `common.md`.
+  A role defined in a plan or repository file also gets the built-in instructions for its type of work, where those instructions exist.
+  The role's claim and recorded step set the scope of its workflow operations.
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
-  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
+  A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
   A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.

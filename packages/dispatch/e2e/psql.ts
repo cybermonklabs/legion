@@ -4,7 +4,7 @@ import type { Readable } from "node:stream";
 import { endedHow } from "@legion/test-fixtures/child-ending";
 
 import { stackValue } from "./harness-ports";
-import { splitDatabaseUrl } from "./pg-url";
+import { DatabaseUrlRefused, splitDatabaseUrl } from "./pg-url";
 import { runFile } from "./run-file";
 
 export const harnessApplicationName = "dispatch-e2e-harness";
@@ -18,7 +18,14 @@ function psqlCommand(
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
-  if (split.password !== undefined) env.PGPASSWORD = split.password;
+  if (split.password !== undefined) {
+    if (env.PGSERVICE !== undefined) {
+      throw new DatabaseUrlRefused(
+        "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
+      );
+    }
+    env.PGPASSWORD = split.password;
+  }
   env.PGAPPNAME = applicationName;
   return { args: [split.url, ...rest], env };
 }
@@ -136,9 +143,7 @@ function startSession(url: string): Session {
   child.on("error", lose);
   child.on("exit", (exitCode, signalCode) => {
     const ending =
-      exitCode === 0 && signalCode === null
-        ? "closed"
-        : endedHow({ exitCode, signalCode });
+      exitCode === 0 && signalCode === null ? "closed" : endedHow({ exitCode, signalCode });
     lose(new Error(`psql ${ending} before it finished the query`));
   });
   child.stdin.on("error", () => {});
@@ -235,6 +240,48 @@ export async function sqlAt(
   ]);
   const { stdout } = await runFile("psql", command.args, { env: command.env, signal });
   return stdout.trim();
+}
+
+/** The database that a stack's own servers use. */
+export const stackDatabaseName = "dispatch_e2e";
+
+/** The migrated copy of it in the harness's template clusters. It takes no connection, since one would block a copy. */
+export const migratedDatabaseName = "dispatch_e2e_migrated";
+
+/** Makes a database for a server of a test's own, already migrated where the stack's Postgres can copy one. */
+export async function createServerDatabase(server: string, name: string): Promise<void> {
+  const migrated = await sqlAt(server, [
+    `select datname from pg_database where datname = '${migratedDatabaseName}'`,
+  ]);
+  if (migrated === "") {
+    console.error(
+      `e2e/psql.ts: this Postgres holds no ${migratedDatabaseName}, so ${name} starts empty and its server migrates it`
+    );
+    await sqlAt(server, [`create database ${name}`]);
+    return;
+  }
+  // Postgres keeps a database's settings outside it: a copy has none of those a migration made,
+  // and the copy records that migration as applied.
+  await sqlAt(server, [
+    `create database ${name} template ${migratedDatabaseName}`,
+    `do $$
+    declare statement text;
+    begin
+      for statement in
+        select format('alter %sdatabase %I set %s = %L',
+          case when owner.rolname is null then '' else format('role %I in ', owner.rolname) end,
+          '${name}', split_part(setting, '=', 1), substr(setting, strpos(setting, '=') + 1))
+        from pg_db_role_setting
+        join pg_database on pg_database.oid = setdatabase
+        left join pg_roles owner on owner.oid = setrole,
+        unnest(setconfig) setting
+        where datname = '${stackDatabaseName}'
+      loop
+        execute statement;
+      end loop;
+    end
+    $$`,
+  ]);
 }
 
 export async function dropDatabase(server: string, name: string): Promise<void> {

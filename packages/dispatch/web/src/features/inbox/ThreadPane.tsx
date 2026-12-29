@@ -14,7 +14,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
-import { ThreadBody } from "./ThreadBody";
+import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { threadSubjectSource } from "./ThreadTitle";
 
 function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
@@ -48,6 +48,7 @@ interface ThreadBodyProps {
   quote: boolean;
   textChanged?: boolean;
   thread: MyReplyRow;
+  turnActions?: TurnActions;
 }
 
 function ThreadBodyContent({
@@ -56,6 +57,7 @@ function ThreadBodyContent({
   quote,
   textChanged = false,
   thread,
+  turnActions,
 }: ThreadBodyProps): ReactNode {
   return (
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
@@ -63,7 +65,7 @@ function ThreadBodyContent({
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
-      <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
+      <ThreadBody openAtFirstUnread quote={quote} thread={thread} turnActions={turnActions} />
     </div>
   );
 }
@@ -99,6 +101,7 @@ function ThreadDocumentBody({
   loadingName,
   questionDocument,
   thread,
+  turnActions,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifactId: string;
@@ -109,6 +112,7 @@ function ThreadDocumentBody({
   loadingName: string;
   questionDocument: QuestionDocument | undefined;
   thread: MyReplyThreadRow;
+  turnActions?: TurnActions;
 }): ReactNode {
   return (
     <DocumentPane
@@ -116,7 +120,9 @@ function ThreadDocumentBody({
       anchoredThread={anchoredThread}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
+      fallback={
+        <ThreadBodyContent body={body} fallback quote thread={thread} turnActions={turnActions} />
+      }
       head={(document) =>
         frame?.head ?? (
           <ThreadPaneHead
@@ -177,10 +183,16 @@ export function AskThreadPane({
   return <ThreadBodyPane body="ask" frame={frame} quote={false} thread={thread} />;
 }
 
-export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
+export function ThreadPane({
+  thread,
+  turnActions,
+}: {
+  thread: MyReplyRow;
+  turnActions?: TurnActions;
+}): ReactNode {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
-    return <ThreadBodyPane body="agent" quote={false} thread={row} />;
+    return <ThreadBodyPane body="agent" quote={false} thread={row} turnActions={turnActions} />;
   }
   if (row.kind === "ask") {
     return <AskThreadPane thread={row} />;
@@ -193,7 +205,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
       <ThreadDocumentBody
         anchoredThread={{
           blockId,
-          children: <ThreadBody thread={thread} />,
+          children: <ThreadBody thread={thread} turnActions={turnActions} />,
           markId: anchor.mark_id,
         }}
         artifactId={anchor.artifact_id}
@@ -206,6 +218,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
         }
         questionDocument={undefined}
         thread={row}
+        turnActions={turnActions}
       />
     );
   }
@@ -217,6 +230,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
       quote={inDocument}
       textChanged={inDocument && anchor.orphaned}
       thread={row}
+      turnActions={turnActions}
     />
   );
 }

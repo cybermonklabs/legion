@@ -15,11 +15,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"sees the project from then on, a restricted member included, once they have signed in. A person the list " +
 			"names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 " +
 			"already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
-		Handler:   s.putProjectAccessPerson,
-		Shape:     routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:     scopeProject,
-		ProjectOf: projectPathProject,
-		Resource:  "persons", Kind: kindItem, Key: "{email}",
+		Handler:     s.putProjectAccessPerson,
+		GoingExempt: goingWriteProjectAccess,
+		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:       scopeProject,
+		ProjectOf:   projectPathProject,
+		Resource:    "persons", Kind: kindItem, Key: "{email}",
 		Refusals: projectAccessWriteRefusals(accessListFullRefusal),
 	}
 })

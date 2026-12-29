@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
@@ -149,10 +150,9 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
 // those sessions - for as long as the intent retries (model.IntentMaxRetryAge, a day).
 //
-// A role whose holder cannot be read may be held by sessionID, so the copy waits; that wait is
-// bounded as the base bounded it, by the attempt reading abandoned
-// (model.MentionAbandonedSQL): past it no send is coming for the attempt while it reads so, and
-// the copy goes out rather than waiting on a holder nothing can name.
+// A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
+// attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it
+// reads so, and the copy goes out rather than waiting on a holder nothing can name.
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
@@ -176,6 +176,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
 		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, forward.keptFor, send.dest.postIntentTargets)
 		switch {
+		case errors.Is(err, errIntentCopyWaits):
+			return waiting, nil
 		case err != nil:
 			return unsent, err
 		case skip:
@@ -189,7 +191,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
 	} else {
-		sessionID, _ = sessionOfSubject(send.dest.subject)
+		sessionID, _ = subjectnames.AgentSession(send.dest.subject)
 	}
 	if sessionID == "" {
 		send.intentDecided = true
@@ -215,25 +217,28 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // chain have settled:
 //   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
 //     keep for that role) delivered the comment to the role's next holder already, so the copy is
-//     skipped, as the base's writer marks with suppress_route and the base's batch reads
-//     (suppressesCurrentRoute);
+//     skipped;
+//   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
+//     its key is known once it has settled: without that key its session would see the comment twice
+//     if it claims the role later;
 //   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
 //     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
-//     target wins (settledMention.beats), as the base's batch builds the map
-//     (loadMentionDeliveries). The session that claims the role next drops the copy when its host
-//     already holds that mention.
+//     target wins (settledMention.beats). The session that claims the role next drops the copy when
+//     its host already holds that mention.
 func decideKeptIntentCopy(
 	ctx context.Context, deps Deps, commentID, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
 	type keptCopyAttempt struct {
 		target, mode, state string
 		sessionID           *string
+		abandoned           bool
 	}
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id
+			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id,
+			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			where d.comment_id = $1 and d.target = any($2)
@@ -244,7 +249,7 @@ func decideKeptIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
 			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID, &read.abandoned)
 		})
 		return qErr
 	}); err != nil {
@@ -252,11 +257,13 @@ func decideKeptIntentCopy(
 	}
 	settledKeys = map[string]string{}
 	chosen := map[string]settledMention{}
+	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
 		if taken && read.target == "role:"+role {
 			return true, nil, nil
 		}
+		pending = pending || read.state == model.DeliveryStatePending && !read.abandoned
 		if read.sessionID == nil || (!taken && read.state != model.DeliveryStateFailed) {
 			continue
 		}
@@ -268,5 +275,25 @@ func decideKeptIntentCopy(
 		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(
 			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
 	}
+	if pending {
+		return false, nil, errIntentCopyWaits
+	}
 	return false, settledKeys, nil
+}
+
+type settledMention struct {
+	target    string
+	delivered bool
+}
+
+// beats reports whether this mention names the session's settled key in place of current. A
+// mention that delivered wins over one that only failed: its key is the one that session's host
+// claimed when the send landed, while the key of a mention that never landed is one no host has
+// claimed. Of two mentions of one kind the lowest target wins, so one reading of a comment names
+// one key per session.
+func (m settledMention) beats(current settledMention) bool {
+	if m.delivered != current.delivered {
+		return m.delivered
+	}
+	return m.target < current.target
 }

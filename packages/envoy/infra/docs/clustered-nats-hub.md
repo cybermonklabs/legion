@@ -34,7 +34,7 @@ named after `<n>` rather than after the hub's own name:
 | Deployment `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | One session listener pod (see [The session listener](#the-session-listener)), rolled with `maxUnavailable: 0` and `maxSurge: 1`; with `listener.replaceUnderHold: true` or `tailnet.listener.replaceUnderHold: true`, `Recreate` with no `rollingUpdate` block, and `pulumi.com/skipAwait: "true"` ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). It waits on the ServiceAccount and the priority class read. |
 | Service `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | Port 9020 to the listener pod's port 9020. Each tailnet host, with `tailnet`, forwards the Tailscale Service's port 9020 to it, and the pods of the listener's `clientNamespaces` dial it. |
 | NetworkPolicy `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | An Ingress policy on the listener's pods with one rule per source: TCP 9020 from the tailnet hosts' pods with `tailnet`, then TCP 9020 from every pod of each namespace the listener's `clientNamespaces` names, when it names one. A listener with neither is refused. Every other port of that pod is admitted to nobody. |
-| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 1` over the one listener pod, so a node drain or an Autopilot upgrade moves it rather than stalling on it. |
+| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 0` over the one listener pod, so the cluster does not evict it to empty a node (see [The session listener](#the-session-listener)). |
 
 Each hub pod runs nats-server at `natsCpu` and `natsMemory`, each its request and its limit, under
 a `GOMEMLIMIT` (see [Sizing](#sizing)), beside the chart's config reloader at `50m` and `64Mi` and
@@ -100,6 +100,12 @@ settings; certificate contents are watched by the chart's reloader.
 While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
 is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
+A hub server has 90 minutes to start: its startup probe reads nats-server's `/healthz` every 10
+seconds and allows 540 failures. A server with a large store needs that time, and one that the
+kubelet restarts sooner has to begin again. The Kubernetes provider waits for a StatefulSet for 10
+minutes unless its `customTimeouts` say otherwise, so a deploy can end in an error while a server
+is still starting.
+
 ### Inputs
 
 | Input | Default | What it is |
@@ -108,7 +114,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on the nats-server 2.15.4 that `packages/envoy/infra/go.mod` links; pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
@@ -117,6 +123,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
+| `natsComputeClassName` | none | The name, a DNS subdomain of at most 63 characters, of an existing GKE ComputeClass that the hub pods select by the node label `cloud.google.com/compute-class`. No other pod of the component does. Name only a class whose rules name machine types: the hub pods may then hold more than 6.5 GiB of memory per CPU (see [Sizing](#sizing)). The component does not read the class. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
@@ -146,8 +153,8 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
-  `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
+  `natsComputeClassName`, `priorityClassName`, `notificationsRetention`, an entry of any of the
+  three namespace lists, `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
   `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
@@ -177,6 +184,8 @@ input:
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
   limit needs, naming both inputs (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
+- a `natsComputeClassName` that is not a DNS subdomain of at most 63 characters, the empty string
+  and GKE's built-in classes with a capital letter, such as `Balanced`, included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
 - no `clientNamespaces`, and an entry of any namespace list that is not a DNS label or repeats an
@@ -282,9 +291,10 @@ Rendering needs no access to the chart repository.
 
 The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
 Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
-checks of each Deployment that it creates or updates. Passing them does not prove that old
-`Terminating` pods or their processes have exited. The provider's default readiness timeout is
-600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment, or with `roles` each entry's
+checks of each Deployment and StatefulSet that it creates or updates. Passing them does not prove
+that old `Terminating` pods or their processes have exited. The provider's default readiness timeout
+is 600 seconds (10 minutes), shorter than the 90 minutes a hub server has to start; only
+`gcp:Dispatch`'s app Deployment, or with `roles` each entry's
 Deployment, sets longer Create and Update timeouts (see [Dispatch's pods](gcp-dispatch-operations.md#the-pods)). Under the
 [writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule), the Deployments that create
 consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
@@ -446,8 +456,17 @@ Three more objects carry that pod:
   source: TCP 9020 from the tailnet entry's pods with `tailnet`, then TCP 9020 from the pods of
   each `<l>.clientNamespaces` namespace when it names one. A hub with neither is refused. Every
   other port of that pod is admitted to nobody;
-- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 1`, so a node drain or an Autopilot
-  upgrade moves the one pod rather than stalling on it.
+- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 0`, since every session signs in again
+  when the one pod goes. Kubernetes then refuses to evict the pod:
+  - GKE's autoscaler leaves the pod's node in place, since it
+    [removes a node only if the budgets of its pods allow it](https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md#does-ca-work-with-poddisruptionbudget-in-scale-down);
+  - a GKE node upgrade waits for the pod for
+    [one hour](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-upgrades-autopilot#node_pool_upgrades),
+    then removes it;
+  - `kubectl drain` of the pod's node does not finish until you delete the pod with
+    `kubectl delete pod`. The Deployment then starts another pod on a different node.
+
+  A deploy still replaces the pod, since a Deployment's own update does not read the budget.
 
 The listener runs as machine `<l>.machineId`, `tailnet.serviceName` by default with `tailnet` and
 required without it, and binds `0.0.0.0`, the address its own Service reaches it at. It connects
@@ -625,6 +644,8 @@ first `pulumi up`:
   healthy either way. Google Managed Prometheus's managed collection is on, so the `PodMonitoring`
   kind exists.
 - `namespace` exists, and so does the PriorityClass `priorityClassName` names, if any.
+- The ComputeClass that `natsComputeClassName` names exists, if any. The component does not look for
+  it: without it, the hub's pods stay Pending.
 - The kubeconfig's identity may create, read (get, list, watch), update, patch and delete, in
   `namespace`: Deployments and StatefulSets (`apps`); Services, ConfigMaps, Secrets and
   ServiceAccounts; NetworkPolicies (`networking.k8s.io`); PodDisruptionBudgets (`policy`); and
@@ -724,10 +745,17 @@ pod has no sized input at all: its two fixed containers, the tailscale container
 the ratio and the ceilings. The hub pod counts nats-server with the reloader's `50m`
 and `64Mi` and the exporter's `50m` and `128Mi`, so `5Gi` at the default `natsCpu` of 1 makes a
 pod of `1100m` and `5312Mi`, about 4.7 GiB per CPU, and a larger `natsMemory` may need `natsCpu`
-raised with it: the refusal names `natsCpu` then. The listener pod holds the listener container
-alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
-meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
-listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
+raised with it: the refusal names `natsCpu` then.
+
+The 6.5 GiB are the bound of Autopilot's general-purpose nodes. With `natsComputeClassName` the hub
+pod runs on the machines that its class names, so the component does not hold it to that bound:
+`48Gi` at `natsCpu` 5 is accepted. Every other bound above still holds. The component cannot see
+whether the class names machine types; on a class that names none, Autopilot may raise the pod's
+CPU instead.
+
+The listener pod holds the listener container alone, so `<l>.cpu` and `<l>.memory` are that pod's
+whole request and meet the floors, the ratio and the ceilings on their own. Each of those two
+refusals names the listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
 declared at, `listener` or `tailnet.listener`.
 
 ### Metrics and alerts

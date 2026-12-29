@@ -42,7 +42,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
 		Body:  requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
 		Scope: scopeProject, ProjectOf: projectPathAsk,
-		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+		GoingExempt: goingWriteNoToolYet,
+		IDs:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, rewriteInstructionsRefusal,

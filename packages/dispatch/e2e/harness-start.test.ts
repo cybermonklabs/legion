@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endedAs } from "@legion/test-fixtures/child-ending";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import type { HarnessListener } from "./harness-listeners";
+import { type HarnessListener, printedPort } from "./harness-listeners";
 import { crashReport, startHarness } from "./harness-start";
 
 const makeDirectory = temporaryDirectories("harness-start");
@@ -17,7 +17,7 @@ function standIn(script: string, held = false): HarnessListener {
     id: "stand-in",
     key: "fakeModel",
     name: "the stand-in",
-    report: /^listening on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^listening on 127\.0\.0\.1:(\d+)$/),
     ...(held ? { heldAhead: { keeperEnv: "STAND_IN_KEEPER", portEnv: "STAND_IN_PORT" } } : {}),
   };
 }
@@ -88,7 +88,9 @@ async function crashOf(ending: string, signal?: number | NodeJS.Signals) {
   const harness = await startHarness({
     env: { STAND_IN_GO: go },
     listeners: [
-      standIn(`echo last; ${reported}; until [ -e "$STAND_IN_GO" ]; do sleep 0.05; done; ${ending}`),
+      standIn(
+        `echo last; ${reported}; until [ -e "$STAND_IN_GO" ]; do sleep 0.05; done; ${ending}`
+      ),
     ],
     logDir: makeDirectory(),
   });
