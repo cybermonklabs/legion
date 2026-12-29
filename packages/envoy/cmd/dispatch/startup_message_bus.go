@@ -47,7 +47,6 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
 			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
-			state.cancel()
 			natsClient.Close()
 			state.exitBoot()
 		}

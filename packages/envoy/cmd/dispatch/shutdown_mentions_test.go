@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -248,7 +247,6 @@ type handoverListener struct {
 	mu            sync.Mutex
 	sends, handed map[handover]int
 	last          time.Time
-	connections   int
 }
 
 func newHandoverListener(t *testing.T) *handoverListener {
@@ -260,7 +258,7 @@ func newHandoverListener(t *testing.T) *handoverListener {
 		sends:     map[handover]int{},
 		handed:    map[handover]int{},
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); {
 		case r.Method == http.MethodGet && lookup:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
@@ -292,17 +290,6 @@ func newHandoverListener(t *testing.T) *handoverListener {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		switch state {
-		case http.StateNew:
-			l.connections++
-		case http.StateClosed:
-			l.connections--
-		}
-	}
-	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(l.letAnswer)
 	l.url = server.URL
@@ -344,26 +331,6 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-func (l *handoverListener) sendCountsOfExited(t *testing.T) map[receipt]int {
-	t.Helper()
-	acceptedAfterItsConnections, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, l.url, http.NoBody)
-	if err != nil {
-		t.Fatalf("build a request to the listener: %v", err)
-	}
-	acceptedAfterItsConnections.Close = true
-	response, err := http.DefaultClient.Do(acceptedAfterItsConnections)
-	if err != nil {
-		t.Fatalf("connect to the listener after the process exited: %v", err)
-	}
-	_ = response.Body.Close()
-	testwait.Until(t, "the listener to read all that the exited process wrote and close its connections (the count open)", func() (int, bool) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		return l.connections, l.connections == 0
-	})
-	return l.sendCounts()
-}
-
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -393,16 +360,15 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
 	inFlight := killed.mention(t, key, "In flight when the process was killed.", "session:s1", "session:s2", "session:s3")
-	testwait.Until(t, "each in-flight recipient's first send to reach the listener", func() (withOutput[map[receipt]int], bool) {
+	testwait.Until(t, "the three in-flight sends to reach the listener", func() (withOutput[int], bool) {
 		select {
 		case <-killed.Exited:
 			t.Fatalf("the first Dispatch exited (%s) before the in-flight sends arrived:\n%s",
 				killed.Cmd.ProcessState, killed.Output.String())
 		default:
 		}
-		counts := listener.sendCounts()
-		return readWith(counts, killed.Output), counts[receipt{inFlight, "s1"}] > 0 &&
-			counts[receipt{inFlight, "s2"}] > 0 && counts[receipt{inFlight, "s3"}] > 0
+		arrived := len(listener.arrived)
+		return readWith(arrived, killed.Output), arrived >= 3
 	})
 	queued := killed.mention(t, key, "Queued behind it.", "session:s1")
 
@@ -411,7 +377,6 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 	<-killed.Exited
 	killedAt := time.Now()
-	atKill := listener.sendCountsOfExited(t)
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
@@ -430,9 +395,8 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 	for send, count := range listener.sendCounts() {
-		if send.comment == inFlight && count-atKill[send] != 1 {
-			t.Errorf("the next process made %d sends of %v, want the one resend under its key (the listener took %d by the kill)",
-				count-atKill[send], send, atKill[send])
+		if send.comment == inFlight && count != 2 {
+			t.Errorf("the listener took %d sends of %v, want the killed process's and the one resend under its key", count, send)
 		}
 	}
 }
