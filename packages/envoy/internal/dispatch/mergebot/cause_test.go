@@ -507,4 +507,25 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		}
 		wantVerdict(t, c, mergebot.CauseSplits, nil)
 	})
+	for _, row := range []struct {
+		name    string
+		targets []mergebot.FailedTarget
+	}{
+		{"unread memory counters", []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED"}}},
+		{"copied build failure", []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED_TO_BUILD", Class: "worker.NO_RESPONSE"}}},
+		{"no failed target", nil},
+	} {
+		t.Run("targets-only infrastructure with "+row.name, func(t *testing.T) {
+			t.Parallel()
+			file := mergebot.FailedTargetsFile{
+				Version: mergebot.FailedTargetsVersion, TargetsOnly: true,
+				Infrastructure: "runner failure mentioning #42", Targets: row.targets,
+			}
+			c := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: &file}}}, members)
+			if !strings.Contains(c.Unknown, file.Infrastructure) || c.UnknownNamesOnlyMembers {
+				t.Fatalf("cause %+v, want the original infrastructure reason with unknown names", c)
+			}
+			wantVerdict(t, c, mergebot.CauseSplits, nil)
+		})
+	}
 }
