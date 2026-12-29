@@ -20,6 +20,7 @@ const ownerLockGateRetiredByQuery = `
 	select coalesce(min(later.applied_at), now())
 	from public.schema_migrations retired
 	left join public.schema_migrations later on later.applied_at > retired.applied_at
+		and later.version <> all($1::bigint[])
 	where retired.version = 20261221082654
 	group by retired.version`
 
@@ -41,7 +42,7 @@ func (s *Store) awaitOwnerLockGateDrain(ctx context.Context, tx pgx.Tx) error {
 	ctx, cancel := s.clk().WithTimeout(ctx, cmp.Or(s.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout))
 	defer cancel()
 	var retiredBy time.Time
-	if err := tx.QueryRow(ctx, ownerLockGateRetiredByQuery, pgx.QueryExecModeExec).Scan(&retiredBy); err != nil {
+	if err := tx.QueryRow(ctx, ownerLockGateRetiredByQuery, pgx.QueryExecModeExec, deferredIndexVersions[:]).Scan(&retiredBy); err != nil {
 		return fmt.Errorf("read by when migration 20261221082654, which retired the owner-lock gate, had committed: %w", err)
 	}
 	var callers []string

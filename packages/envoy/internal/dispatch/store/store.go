@@ -361,13 +361,13 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 	return errors.Join(failures...)
 }
 
+var deferredIndexVersions = [...]int64{
+	20261221100612, 20261221120305, 20261221211037,
+	20261222175303, 20261222175305, 20261222175310,
+}
+
 func deferredIndexVersion(version int) bool {
-	switch version {
-	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
-		return true
-	}
-	return false
+	return slices.Contains(deferredIndexVersions[:], int64(version))
 }
 
 const deferredIndexKey int64 = 0x494e424f58494458

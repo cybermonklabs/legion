@@ -306,7 +306,7 @@ func TestTheOwnerLockGateRetirementBoundUsesCommitOrderNotVersionOrder(t *testin
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, ownerLockGateContractPredecessor(t))
-	for _, mode := range []string{"out of order", "no later row"} {
+	for _, mode := range []string{"out of order", "no later row", "deferred earliest later row"} {
 		t.Run(mode, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -323,15 +323,21 @@ func TestTheOwnerLockGateRetirementBoundUsesCommitOrderNotVersionOrder(t *testin
 			if err := tx.QueryRow(ctx, `select now()`).Scan(&want); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "out of order" {
+			if mode != "no later row" {
 				if _, err := tx.Exec(ctx, `update schema_migrations set applied_at = case when version = 135 then '2000-01-04'::timestamptz
 					else '2000-01-05'::timestamptz end where version in (135, 136)`); err != nil {
 					t.Fatal(err)
 				}
 				want = time.Date(2000, 1, 4, 0, 0, 0, 0, time.UTC)
+				if mode == "deferred earliest later row" {
+					if _, err := tx.Exec(ctx, `update schema_migrations set applied_at = '2000-01-03 12:00:00+00'
+						where version = any($1::bigint[])`, deferredIndexVersions[:]); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			var got time.Time
-			if err := tx.QueryRow(ctx, ownerLockGateRetiredByQuery).Scan(&got); err != nil || !got.Equal(want) {
+			if err := tx.QueryRow(ctx, ownerLockGateRetiredByQuery, deferredIndexVersions[:]).Scan(&got); err != nil || !got.Equal(want) {
 				t.Fatalf("retirement committed by %s, want %s: %v", got, want, err)
 			}
 			if _, err := tx.Exec(ctx, `delete from schema_migrations where version = $1`, ownerLockGateRetiredVersion); err != nil {
