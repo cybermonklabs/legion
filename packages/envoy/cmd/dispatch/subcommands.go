@@ -119,6 +119,7 @@ var subcommands = []subcommand{
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "versions-repack-check", run: versionsRepackCheck},
 	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
@@ -781,7 +782,7 @@ func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: asks=%d comments=%d skipped=%d\n", result.Asks, result.Comments, result.Skipped)
+	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
 }
 
 func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {

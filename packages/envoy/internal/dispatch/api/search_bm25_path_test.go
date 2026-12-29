@@ -166,7 +166,7 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 			parameters.viewer = viewer
 			readable := parameters.readableProjects()
 			for _, project := range readable {
-				if !viewerReads(viewer, project) || !slices.Contains(named, project) {
+				if !viewer.Reads(project) || !slices.Contains(named, project) {
 					t.Errorf("%s searching %v: readableProjects holds %q, which it may not read or did not name", viewerName, named, project)
 				}
 			}

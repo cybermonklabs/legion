@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -24,7 +25,7 @@ func describeReplyBlock(block *model.ReplyBlock) string {
 	return string(encoded)
 }
 
-func replyBlockOf(read *replyBlockRead) *model.ReplyBlock {
+func replyBlockOf(read *displaymodel.ReplyBlockRead) *model.ReplyBlock {
 	if read == nil {
 		return nil
 	}

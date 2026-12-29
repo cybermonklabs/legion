@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -183,8 +184,8 @@ func (r childResultJoin) carriedJoin(t *testing.T) int64 {
 
 func requireCarryConflict(t *testing.T, err error, what string) {
 	t.Helper()
-	var refusal *apiError
-	if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.code.Name() != "RUN_REPORT_CONFLICT" {
+	var refusal *apicode.Refused
+	if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" {
 		t.Fatalf("%s: err=%v, want 409 RUN_REPORT_CONFLICT", what, err)
 	}
 }

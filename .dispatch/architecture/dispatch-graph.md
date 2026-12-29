@@ -4,6 +4,7 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-asks-rows: build
   dispatch-broadcast: runtime
   dispatch-lib: build
   dispatch-platform: build

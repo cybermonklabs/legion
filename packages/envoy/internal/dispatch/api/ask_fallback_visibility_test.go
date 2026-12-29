@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -62,7 +63,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 		t.Helper()
 		v1 := f.send(t, http.MethodGet, withAsOf(t, path, cut), nil, login)
 		namedPersonStatus(t, "read the ask at the cut in v1", v1, http.StatusOK)
-		if got := decodeBody[askRead](t, v1).Ask.WaitingOnPerson; got != want {
+		if got := decodeBody[askroutes.AskRead](t, v1).Ask.WaitingOnPerson; got != want {
 			t.Errorf("v1 historical waiting_on_person as %s = %q; want %q", login, got, want)
 		}
 		list := f.send(t, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue.Key+"/asks", cut), nil, login)
