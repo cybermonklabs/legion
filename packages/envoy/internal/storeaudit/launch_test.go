@@ -332,7 +332,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		switch {
 		case s.exited():
 			return true
-		case bounded && !now.Before(giveUp.Add(-stopSpare)):
+		case bounded && (!now.Before(giveUp) || served.IsZero() && !now.Before(giveUp.Add(-stopSpare))):
 			faults = append(faults, fmt.Sprintf("the test's time ended before the window of start %d", i+1))
 			return true
 		case served.IsZero():
