@@ -374,7 +374,7 @@ func readGraphQLLimitEvidence(status int, body []byte) graphQLLimitEvidence {
 		if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && githubrate.NamesSecondaryLimit(limitText(body)) {
 			return graphQLLimitEvidence{kind: githubrate.SecondaryLimit}
 		}
-		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
+		envelope.Message, envelope.Errors = "", nil
 		if envelope.Message == "" && len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
 		}
