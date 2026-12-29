@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An entry of `DISPATCH_DEPLOY_RECORDER_ROWS` can name every program of its repository with `*`, as `SERVICE=SESSION=REPO=*`. It counts for each program that has no entry of its own.
+  Take such an entry out before you go back to an older release: that one refuses to start with it.
+time: 2026-12-29T04:45:00Z
+custom:
+  Issue: INFRA-10020

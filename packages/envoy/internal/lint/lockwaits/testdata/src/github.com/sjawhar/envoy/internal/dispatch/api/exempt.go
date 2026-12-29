@@ -71,6 +71,21 @@ func notMigration(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// installedLock renders a function that a migration installs.
+func installedLock() string {
+	return `create or replace function public.planted_wait() returns void language plpgsql as $$ begin perform pg_advisory_xact_lock(1); perform 1; end $$` // allowed: a lock in the body of a function that a migration installs
+}
+
+// installedPart renders a statement of such a function.
+func installedPart(keys string) string {
+	return `perform pg_advisory_xact_lock_shared(key) from (` + keys + `) named` // allowed: only a PL/pgSQL body holds a perform
+}
+
+func notInstalled(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, key) // want `^lockwaits: internal/dispatch/api/exempt\.go notInstalled is in lockwaits\.Exemptions as a lock in the body of a function that a migration installs, which waits as the statement that runs it does, but it is neither a function's definition nor a statement of PL/pgSQL alone: select pg_advisory_xact_lock\(hashtext\(\$1\)\)$`
+	return err
+}
+
 func staleEntry(ctx context.Context, tx pgx.Tx, id string) error { // want `^lockwaits: internal/dispatch/api/exempt\.go staleEntry is in lockwaits\.Exemptions, but the rule finds no lock that waits there that its entry "for update" names`
 	_, err := tx.Exec(ctx, `delete from messages where id = $1`, id) // allowed: no lock, so the entry above is stale
 	return err

@@ -167,6 +167,7 @@ const (
 	lockInsideALargerStatement      reason = "a lock inside a larger statement, ahead of the write or the read it guards"
 	lockUnderABoundOfItsOwn         reason = "a lock that keeps a bound of its own"
 	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
+	lockOfAnInstalledFunction       reason = "a lock in the body of a function that a migration installs, which waits as the statement that runs it does"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
@@ -191,6 +192,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/head_locks.go":                       {"lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
 	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
@@ -205,6 +207,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/store.go":                            {"lockRowsAheadOfDeliveries", "rowsAheadOfDeliveries"},
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
 	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
 	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
@@ -322,10 +325,12 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
-		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
-		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
-		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+		"dropMoveEvents":            {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+		"followHeadIssue":           {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}},
+		"headIssueBefore":           {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"upsertPullRequestHeadInTx": {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -436,6 +441,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/item_claim_marks_sql.go": {
+		"itemClaimMarksSQL": {{"function public.settle_pull_request_item_claim_marks(", lockOfAnInstalledFunction}}},
 	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
 		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/github_connection_refresh.go": {
@@ -456,6 +463,14 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/peoplestore/people.go": {
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/row_security_value_locks.go": {
+		// The rule reads the format of a Sprintf and what it renders as two statements.
+		"ValueLockTriggerSQL": {
+			{"%[7]sperform pg_advisory_xact_lock(%[4]d", lockUnderABoundOfItsOwn},
+			{"then perform pg_advisory_xact_lock(", lockUnderABoundOfItsOwn}},
+		"sharedValueLocks": {
+			{"perform pg_advisory_xact_lock_shared(%d,", lockOfAnInstalledFunction},
+			{") from ( ) named;", lockOfAnInstalledFunction}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {
@@ -886,6 +901,11 @@ func (why reason) problem(at site, statements []string, lockFunctions map[string
 	case migrationLockWait:
 		if !strings.HasPrefix(at.file, "internal/pgmigrate/") {
 			fault = "it is outside internal/pgmigrate"
+		}
+	case lockOfAnInstalledFunction:
+		// No statement that the server sends starts with perform: only a PL/pgSQL body holds one.
+		if !strings.HasPrefix(at.statement, "perform ") && !installsFunction.MatchString(at.statement) {
+			fault = "it is neither a function's definition nor a statement of PL/pgSQL alone"
 		}
 	default:
 		fault = "that is not a reason this rule names"

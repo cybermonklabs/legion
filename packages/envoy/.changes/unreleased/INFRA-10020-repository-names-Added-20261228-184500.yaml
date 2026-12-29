@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch keeps what GitHub says of a repository's names: each rename and transfer event, whose copy now carries the former name (`previous_repo`), and the id that GitHub answers for each name that a project uses. The delivery reconcile asks for 25 of those names every five minutes.
+  Nothing answers from these rows yet.
+time: 2026-12-28T18:45:00Z
+custom:
+  Issue: INFRA-10020

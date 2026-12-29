@@ -2774,9 +2774,6 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 			http.NotFound(w, r)
 			return
 		}
-		f.mu.Lock()
-		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
-		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
@@ -2784,7 +2781,12 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"full_name":"acme/deploy"}},`+
 			`"base":{"ref":"main"}}`, number, number, mergedPullRequestAuthor, number, number)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		if number, err := strconv.Atoi(r.PathValue("number")); err == nil && r.URL.Query().Get("per_page") == "1" {
+			f.mu.Lock()
+			f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
+			f.mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `[{"sha":"0000000000000000000000000000000000000001",`+
 			`"commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`)
