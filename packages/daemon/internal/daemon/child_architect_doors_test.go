@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -163,8 +164,9 @@ type childArchitectBoard struct {
 }
 
 type childArchitectBoardEvent struct {
-	ID      int64 `json:"id"`
-	Seq     int64 `json:"seq"`
+	ID      int64  `json:"id"`
+	Seq     int64  `json:"seq"`
+	Type    string `json:"type"`
 	Payload struct {
 		Status string   `json:"status"`
 		Title  string   `json:"title"`
@@ -194,10 +196,7 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) intake.IssueHint
 			return hint
 		}
 	}
-	actor := map[string]any{"kind": "user", "id": move.PersonActor}
-	if move.ActorSession != "" {
-		actor = map[string]any{"kind": "session", "id": move.ActorSession}
-	}
+	actor := boardActor(move)
 	labels := move.Labels
 	if labels == nil {
 		labels = []string{}
@@ -231,6 +230,95 @@ func (b *childArchitectBoard) commit(move intake.DispatchIssue) intake.IssueHint
 	return hint
 }
 
+func boardActor(move intake.DispatchIssue) map[string]any {
+	if move.ActorSession != "" {
+		return map[string]any{"kind": "session", "id": move.ActorSession}
+	}
+	return map[string]any{"kind": "user", "id": move.PersonActor}
+}
+
+// latest answers the newest status move the board holds for key, and the issue's last revision,
+// which also counts the stop notices Dispatch writes on the issue's own log.
+func (b *childArchitectBoard) latest(key string) (*childArchitectBoardEvent, int64, error) {
+	var move *childArchitectBoardEvent
+	var last int64
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, 0, fmt.Errorf("decode a stored event of %s: %w", key, err)
+		}
+		last = max(last, stored.Seq)
+		if stored.Type != intake.StopReachedEventType && (move == nil || stored.Seq > move.Seq) {
+			move = &stored
+		}
+	}
+	return move, last, nil
+}
+
+// stopCause names the stop Dispatch reads in move, as stopCauseOf in Dispatch's
+// issue_stop_fanout.go reads a status move: a move into the backlog from a status outside it. The
+// rig's moves cancel no close and remove no label, so it names no other cause. A move the board
+// holds already is a redelivery, whose notices Dispatch wrote with the first delivery.
+func (b *childArchitectBoard) stopCause(move intake.DispatchIssue) string {
+	b.rig.t.Helper()
+	prior, _, err := b.latest(move.Key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	before := ""
+	switch {
+	case prior != nil && prior.Seq >= move.Seq:
+		return ""
+	case prior != nil:
+		before = prior.Payload.Status
+	default:
+		if recorded := readIssue(b.rig.t, b.rig.pool, move.Key); recorded != nil {
+			before = cmp.Or(recorded.DispatchStatus, recorded.Status)
+		}
+	}
+	backlog := func(status string) bool { return status == "backlog" || status == "icebox" || status == "triage" }
+	if move.Status != before && backlog(move.Status) && !backlog(before) {
+		return "backlog"
+	}
+	return ""
+}
+
+// notice commits Dispatch's notice of the stop that move makes on recipient's own log, at the
+// recipient's next revision, and answers the notification the daemon receives for it. Dispatch
+// commits the notice with the stop (queueDescendantStops) and fills by_seq from the stopped issue's
+// row, so the notice names the stop's own revision.
+func (b *childArchitectBoard) notice(recipient string, move intake.DispatchIssue, cause string) intake.IssueHint {
+	b.rig.t.Helper()
+	_, last, err := b.latest(recipient)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	if recorded := readIssue(b.rig.t, b.rig.pool, recipient); recorded != nil {
+		last = max(last, recorded.LastDispatchSeq)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.event++
+	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": recipient, "seq": last + 1, "type": intake.StopReachedEventType,
+		"notify": true, "created_at": time.Now().UTC(), "actor": boardActor(move),
+		"payload": map[string]any{"by": move.Key, "cause": cause, "by_seq": move.Seq}})
+	if err != nil {
+		b.rig.t.Fatalf("encode the notice on %s of the stop of %s: %v", recipient, move.Key, err)
+	}
+	b.events[recipient] = append(b.events[recipient], raw)
+	return intake.IssueHint{Issue: recipient, Kind: intake.StopReachedEventType, Event: b.event, Revision: last + 1}
+}
+
+// lastSeq answers key's last revision in Dispatch, its stop notices counted.
+func (b *childArchitectBoard) lastSeq(key string) int64 {
+	b.rig.t.Helper()
+	_, last, err := b.latest(key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	return last
+}
+
 func (b *childArchitectBoard) stored(key string) []json.RawMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -259,23 +347,17 @@ func (b *childArchitectBoard) EventsAfter(_ context.Context, key string, after i
 	return page.Events, err
 }
 
-// IssueRow answers the issue as its latest stored event shows it.
+// IssueRow answers the issue as its newest status move shows it, at its last revision.
 func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	var latest *childArchitectBoardEvent
-	for _, raw := range b.stored(key) {
-		var stored childArchitectBoardEvent
-		if err := json.Unmarshal(raw, &stored); err != nil {
-			return dispatch.Issue{}, err
-		}
-		if latest == nil || stored.Seq > latest.Seq {
-			latest = &stored
-		}
+	move, last, err := b.latest(key)
+	if err != nil {
+		return dispatch.Issue{}, err
 	}
-	if latest == nil {
-		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no event of %s", key)
+	if move == nil {
+		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no status move of %s", key)
 	}
-	return dispatch.Issue{Key: key, Project: "LEGION", Status: latest.Payload.Status, Title: latest.Payload.Title, Rank: latest.Payload.Rank,
-		Parent: latest.Payload.Parent, Labels: latest.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(latest.Payload.Labels), LastSeq: latest.Seq}, nil
+	return dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
+		Parent: move.Payload.Parent, Labels: move.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(move.Payload.Labels), LastSeq: last}, nil
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.
@@ -313,6 +395,11 @@ func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _
 // admit.Handlers, and then applies Dispatch's workflow of the issue (applyTaskSnapshot).
 func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	r.t.Helper()
+	cause := r.board.stopCause(move)
+	var recipients []string
+	if cause != "" {
+		recipients = r.openDescendants(move.Key)
+	}
 	hint := r.board.commit(move)
 	ctx := r.admissionCtx(r.ctx)
 	snapshot, recorded := r.views[move.Key]
@@ -333,6 +420,34 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	if err := r.queue.apply(ctx, snapshot, hint); err != nil {
 		r.t.Fatalf("the task issue queue's apply of %s's workflow at revision %d: %v", move.Key, move.Seq, err)
 	}
+	// Dispatch commits a notice of the stop on the own log of each open descendant with the stop
+	// (queueDescendantStops), and the daemon takes each notice as its own notification.
+	for _, recipient := range recipients {
+		notice := r.board.notice(recipient, move, cause)
+		if err := r.queue.applyStopReached(r.admissionCtx(r.ctx), notice); err != nil {
+			r.t.Fatalf("the task issue queue's apply of the notice on %s of the stop of %s: %v", recipient, move.Key, err)
+		}
+	}
+}
+
+// openDescendants answers the open descendants of key at every depth that the rig records, as
+// Dispatch's stop fan-out walks them (stopFanoutWalkStatement): it passes through a done row and
+// names it not.
+func (r *childArchitectRig) openDescendants(key string) []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `with recursive beneath as (
+			select key, status from issues where project = $1 and parent = $2
+			union
+			select i.key, i.status from issues i join beneath b on i.parent = b.key where i.project = $1)
+		select key from beneath where status <> 'done' order by key`, "LEGION", key)
+	if err != nil {
+		r.t.Fatalf("walk the open descendants of %s: %v", key, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("walk the open descendants of %s: %v", key, err)
+	}
+	return keys
 }
 
 // workflowSnapshot answers the Dispatch workflow read of one issue from the views admissionCtx took.
