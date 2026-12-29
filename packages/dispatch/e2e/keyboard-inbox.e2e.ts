@@ -810,6 +810,7 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
       await expect(other).not.toBeChecked();
       await expect(other).toBeVisible();
+      await expect(card.locator("kbd")).toHaveCount(0);
 
       if (width < 1024) {
         await page.goto("/");
