@@ -50,6 +50,11 @@ const session = "verification-results-e2e";
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
+const repositoryIds: Readonly<Record<string, number>> = {
+  [hiddenRepo]: 257_001,
+  [repo]: 256_001,
+  [sweepRepo]: 258_001,
+};
 
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
@@ -162,14 +167,29 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
+function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
+
+function pullRequestId(repository: string, number: number | string): number {
+  return repositoryId(repository) * 1_000 + Number(number);
+}
+
 async function publishPullRequest(
   payload: Record<string, string>,
   eventID?: string
 ): Promise<string> {
+  const repository = payload.repo ?? repo;
   return publishPullRequestEnvelope(
     nats,
-    payload.repo ?? repo,
-    payload,
+    repository,
+    {
+      ...payload,
+      pull_repository_id: String(repositoryId(repository)),
+      pull_request_id: String(pullRequestId(repository, payload.number ?? "")),
+    },
     "verification-results-pr",
     eventID
   );
@@ -347,6 +367,18 @@ const githubPulls: Record<string, FakePullRequest> = {};
 const githubCommitPulls: Record<string, readonly number[]> = {};
 const sweepGithubPulls: Record<string, FakePullRequest> = {};
 
+function identified(
+  repository: string,
+  pulls: Readonly<Record<string, FakePullRequest>>
+): Record<string, FakePullRequest & { readonly id: number }> {
+  return Object.fromEntries(
+    Object.entries(pulls).map(([number, pull]) => [
+      number,
+      { ...pull, id: pullRequestId(repository, number) },
+    ])
+  );
+}
+
 async function seedRepositories(
   pulls: Record<string, FakePullRequest>,
   commitPulls: Record<string, readonly number[]> = {},
@@ -367,19 +399,26 @@ async function seedRepositories(
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
         contents: "read",
+        database_id: repositoryId(repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: githubPulls,
+        pulls: identified(repo, githubPulls),
       },
-      [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [hiddenRepo]: {
+        contents: "read",
+        database_id: repositoryId(hiddenRepo),
+        installation_id: 257,
+        installation_missing: true,
+      },
       [sweepRepo]: {
         actions: "read",
         contents: "read",
+        database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: sweepGithubPulls,
+        pulls: identified(sweepRepo, sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
