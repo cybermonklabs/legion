@@ -696,12 +696,8 @@ test("the dialog that unfollows an agent with a wider subscription too says that
   browser,
 }) => {
   const seeded = await seedFollowedQuestion();
-  const both = [
-    {
-      session_id: WORKER.session_id,
-      topics: [seeded.topic, "notifications.dispatch.issue.CORE.>"],
-    },
-  ];
+  const everyIssue = "notifications.dispatch.issue.CORE.>";
+  const both = [{ session_id: WORKER.session_id, topics: [seeded.topic, everyIssue] }];
   await withAlice(browser, async (page) => {
     const expectStillReached = async (): Promise<void> => {
       const { list } = await openQuestion(page, seeded);
@@ -720,7 +716,54 @@ test("the dialog that unfollows an agent with a wider subscription too says that
     await expectStillReached();
 
     await reportUnsubscribeRequest(WORKER.session_id);
+    await setInterests([{ session_id: WORKER.session_id, topics: [everyIssue] }]);
     await expectStillReached();
+  });
+});
+
+test("the dialog that unfollows an agent says that answers may still reach it until the page has read who is subscribed", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
+  await withAlice(browser, async (page) => {
+    const held = Promise.withResolvers<void>();
+    let failing = true;
+    let heldReads = 0;
+    await page.route(
+      (url) => url.pathname.endsWith(`/issues/${seeded.owner.key}/subscribers`),
+      async (route) => {
+        if (failing) {
+          return route.fulfill({
+            json: { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" },
+            status: 503,
+          });
+        }
+        heldReads += 1;
+        await held.promise;
+        return route.fallback();
+      }
+    );
+    const { list } = await openQuestion(page, seeded);
+    const dialog = page.getByRole("dialog", { exact: true, name: "Unfollow" });
+    const openDialog = () =>
+      workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+    const unread =
+      "Unfollow Worker (e2e) from this ask? Its answer and replies may still reach them: this page has not read who is subscribed. They will be told.";
+    await expect(list.getByRole("alert")).toContainText("Subscribers unavailable");
+    await openDialog();
+    await expect(dialog.locator("p")).toHaveText(unread);
+    await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+
+    failing = false;
+    await list.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect.poll(() => heldReads, "the page reads the list again").toBe(1);
+    await openDialog();
+    await expect(dialog.locator("p")).toHaveText(unread);
+
+    held.resolve();
+    await expect(dialog.locator("p")).toHaveText(
+      "Unfollow Worker (e2e) from this ask? Its answer and replies still reach them through the issue subscription. They will be told."
+    );
   });
 });
 

@@ -32,6 +32,9 @@ export const UNFOLLOW_WHILE_REQUESTED =
 export const UNFOLLOW_WIDER =
   "Its answer and replies still reach them through a subscription that also covers other issues and documents.";
 
+export const UNFOLLOW_UNREAD =
+  "Its answer and replies may still reach them: this page has not read who is subscribed.";
+
 export function unsubscribeWiderTooltip(via: string | undefined): string {
   return `Subscribed only via ${via}, which also covers other issues and documents — cannot unsubscribe just this one`;
 }

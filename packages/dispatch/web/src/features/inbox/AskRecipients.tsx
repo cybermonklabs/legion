@@ -14,6 +14,7 @@ import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteR
 import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import {
+  UNFOLLOW_UNREAD,
   UNFOLLOW_WHILE_REQUESTED,
   UNFOLLOW_WIDER,
   UNSUBSCRIBE,
@@ -271,7 +272,11 @@ export function AskRecipients({
     if (subscription !== undefined && row !== undefined) {
       return `Its answer and replies still reach them through the ${subscription.noun} subscription.`;
     }
-    return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
+    const unread = readsSubscribers && subscribersQuery.data === undefined;
+    return (
+      issueReach(sessionId) ??
+      (unread ? UNFOLLOW_UNREAD : "Its answer and replies will no longer reach them.")
+    );
   };
 
   return (

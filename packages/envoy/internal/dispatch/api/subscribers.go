@@ -68,6 +68,15 @@ func exactTopics(topics []string, bases ...string) []string {
 	return exact
 }
 
+func topicUnder(topic string, bases []string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+		return slices.ContainsFunc(bases, func(base string) bool {
+			rest, found := strings.CutPrefix(form, base)
+			return found && (rest == "" || rest[0] == '.')
+		})
+	})
+}
+
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	project, ok := s.requireSeenIssue(w, r, key)
@@ -244,10 +253,10 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		exact := exactTopics(interest.Topics, bases...)
-		entry.Removable = len(exact) > 0
-		if wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !slices.Contains(exact, topic) }); wider >= 0 {
-			entry.Via = interest.Topics[wider]
+		entry.Removable = len(exactTopics(interest.Topics, bases...)) > 0
+		wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !topicUnder(topic, bases) })
+		if wider >= 0 || !entry.Removable {
+			entry.Via = interest.Topics[max(wider, 0)]
 		}
 		if session, ok := registered[id]; ok {
 			entry.describe(session)

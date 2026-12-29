@@ -347,6 +347,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 			legacy := "notifications.dispatch.issue." + owner.key + ".>"
 			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
 			broad := "notifications.dispatch.issue." + owner.project + ".>"
+			oneToken := strings.TrimSuffix(legacy, ">") + "*"
 			for _, listener := range []struct {
 				name    string
 				filters bool
@@ -358,6 +359,8 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 						"legacy-only":   {legacy},
 						"both":          {legacy, project},
 						"wide":          {"notifications.dispatch.>"},
+						"one-token":     {oneToken},
+						"exact-and-one": {oneToken, legacy},
 						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
 					}, []map[string]any{{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000000}})
 					state.mu.Lock()
@@ -387,21 +390,19 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							for _, row := range rows {
 								counts[row.SessionID]++
 							}
-							if listener.filters && (len(rows) != 5 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
-								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1) {
+							if listener.filters && (len(rows) != 7 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 ||
+								counts["one-token"] != 1 || counts["exact-and-one"] != 1) {
 								t.Fatalf("public subscriber audience = %#v", rows)
 							}
 							for _, row := range rows {
 								switch row.SessionID {
-								case "project-only", "wide":
-									via := broad
-									if row.SessionID == "wide" {
-										via = "notifications.dispatch.>"
-									}
+								case "project-only", "wide", "one-token":
+									via := map[string]string{"project-only": broad, "wide": "notifications.dispatch.>", "one-token": oneToken}[row.SessionID]
 									if row.Removable || row.Via != via {
-										t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
+										t.Errorf("subscriber with no exact topic = %#v, want non-removable via %q", row, via)
 									}
-								case "project-exact", "legacy-only", "both":
+								case "project-exact", "legacy-only", "both", "exact-and-one":
 									if !row.Removable || row.Via != "" {
 										t.Errorf("issue-specific subscriber = %#v, want removable", row)
 									}
@@ -1071,6 +1072,7 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 			{name: "404, then the second topic", answers: []interestAnswer{missing, shows(place.second)}, ends: []string{place.second}},
 			{name: "404 twice", answers: []interestAnswer{missing, missing}, refusal: apicode.SubscriberNotFound},
 			{name: "the first topic, then a failure", answers: []interestAnswer{shows(place.topic), failed}, ends: []string{place.topic}, refusal: apicode.EnvoyUnavailable},
+			{name: "a wider topic, then a failure", answers: []interestAnswer{shows(place.broader), failed}, refusal: apicode.EnvoyUnavailable},
 			{name: "404, then a failure", answers: []interestAnswer{missing, failed}, refusal: apicode.EnvoyUnavailable},
 			{name: "a failure", answers: []interestAnswer{failed}, refusal: apicode.EnvoyUnavailable},
 			{name: "404, then a wider topic alone", answers: []interestAnswer{missing, shows(place.broader)}, refusal: apicode.NotRemovable},
