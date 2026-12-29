@@ -617,10 +617,10 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
 	}
 	detail := ""
-	if errors.Is(err, context.DeadlineExceeded) {
+	if unread := (*messageUnread)(nil); errors.As(err, &unread) && errors.Is(err, context.DeadlineExceeded) {
 		detail = c.positionReadDetail()
 	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
+	c.spec.Logger.Warn("intake: where the Dispatch consumer's stored messages end is not known, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
 		"consumer", name, "error", err)
 	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
@@ -629,13 +629,24 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	return int64(stream.CachedInfo().State.LastSeq), nil
 }
 
+type messageUnread struct {
+	filter string
+	err    error
+}
+
+func (e *messageUnread) Error() string {
+	return fmt.Sprintf("read the last message on %s: %v", e.filter, e.err)
+}
+
+func (e *messageUnread) Unwrap() error { return e.err }
+
 func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
-	info, err := c.consumerInfo(ctx, name)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
+	defer cancel()
+	info, err := c.consumerInfo(read, name)
 	if err != nil {
 		return 0, fmt.Errorf("read consumer info: %w", err)
 	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
-	defer cancel()
 	filters := consumerFilters(info)
 	lasts := make([]uint64, len(filters))
 	group, reading := errgroup.WithContext(read)
@@ -648,7 +659,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 				return holdsNone(reading, c.stream, filter)
 			}
 			if err != nil {
-				return fmt.Errorf("read the last message on %s: %w", filter, err)
+				return &messageUnread{filter, err}
 			}
 			lasts[i] = message.Sequence
 			return nil

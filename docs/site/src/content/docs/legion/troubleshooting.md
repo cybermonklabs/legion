@@ -2404,6 +2404,12 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   both causes). That count can miss a message the server has stored and not yet counted, so a held
   root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
   held until a read answers or the consumer has acknowledged every message up to the hold's target.
+  The same get finds the last stored message of the Dispatch consumer's subjects, up to which a
+  reconcile holds those roots. When it does not answer, the reconcile waits for the last message of
+  the whole stream, which can hold the roots longer (WARN line `where the Dispatch consumer's stored
+  messages end is not known`). A subject that holds no message is no fault, but NATS answers its read
+  with an error code, so each reconcile's read writes one error line `envoy.jetstream_api_error` with
+  `family=STREAM.MSG.GET` and `code=10037` for each such subject.
 
 ## A message the intake gave up
 

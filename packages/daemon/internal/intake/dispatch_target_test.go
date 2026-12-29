@@ -241,7 +241,8 @@ func TestADispatchTargetWithoutACountIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	rank := projectEventSubject(spec.Project, projectRankEventTypes[0])
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
@@ -253,15 +254,55 @@ func TestADispatchTargetWithoutACountIsTheStreamsLastMessage(t *testing.T) {
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 3 {
 		t.Errorf("DispatchTarget = %d, %v while the count of a filter that reads as empty gets no answer, want the stream's last message, 3", target, err)
 	}
+	if !strings.Contains(logs.String(), targetFallback) || strings.Contains(logs.String(), readBoundPassed) {
+		t.Errorf("the log does not say what the reconcile waits for, or names the right to read a message although each read of one was answered:\n%s", logs)
+	}
+}
+
+type unansweredInfo struct{ consumerNaming }
+
+func (unansweredInfo) info(ctx context.Context, _ string) (*jetstream.ConsumerInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestADispatchTargetWithoutTheConsumersInfoIsTheStreamsLastMessage(t *testing.T) {
+	t.Parallel()
+	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
+	js, _ := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.Clock = clock
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	consumers.names = unansweredInfo{consumers.names}
+	type answer struct {
+		target int64
+		err    error
+	}
+	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the read of the consumer's info armed at the bound of %s", dispatchTargetBound),
+		[]time.Time{clock.Now().Add(dispatchTargetBound)}, func() answer {
+			target, err := consumers.DispatchTarget(ctx)
+			return answer{target, err}
+		})
+	if got.err != nil || got.target != 2 {
+		t.Errorf("DispatchTarget = %d, %v while the consumer's info gets no answer, want the stream's last message, 2", got.target, got.err)
+	}
+	if !strings.Contains(logs.String(), targetFallback) || strings.Contains(logs.String(), readBoundPassed) {
+		t.Errorf("the log does not say what the reconcile waits for, or names the right to read a message although none was read:\n%s", logs)
+	}
 }
 
 func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	consumers.stream = filterAnswers{Stream: consumers.stream, uncounted: true, answers: map[string]func(context.Context) error{
 		"notifications.dispatch.issue.>": func(context.Context) error { return jetstream.ErrMsgNotFound },
 	}}
