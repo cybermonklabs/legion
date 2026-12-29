@@ -630,7 +630,9 @@ type racedSub struct {
 }
 
 // watchRacedSubs watches each subdirectory for the removal of a child, which only the sweep's
-// deleter makes. The watches are in place before the sweep starts, so no removal goes unseen.
+// deleter makes. The watches are in place before the sweep starts, so no removal goes unseen. Each
+// watch is one-shot: the first child the deleter removes is the only event the race needs, so a
+// large removal cannot fill the watch's queue.
 func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
 	t.Helper()
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
@@ -639,7 +641,7 @@ func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
 	}
 	watched := make(map[int32]racedSub, len(subs))
 	for _, sub := range subs {
-		wd, err := unix.InotifyAddWatch(fd, sub.path, unix.IN_DELETE|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		wd, err := unix.InotifyAddWatch(fd, sub.path, unix.IN_DELETE|unix.IN_ONESHOT|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
 		if err != nil {
 			_ = unix.Close(fd)
 			t.Fatalf("watch %s for the removal of a child: %v", sub.path, err)
@@ -649,49 +651,70 @@ func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
 	return fd, watched
 }
 
+// raceOutcome is what raceTheSwaps reports: the subdirectories it swapped for a link, and an error
+// of the watch itself. Such an error says nothing of the window, so the case reports it apart from
+// a swap that missed the window.
+type raceOutcome struct {
+	swapped map[string]bool
+	err     error
+}
+
 // raceTheSwaps swaps each subdirectory for a link to its target as soon as a removal has taken a
 // child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
 // removal rather than polling: a poller that spins is what a loaded machine takes the processor
 // from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
-// of a 45 ms window. It closes the watch's descriptor.
-func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <-chan struct{}, swapped chan<- map[string]bool) {
-	out := map[string]bool{}
-	defer func() { swapped <- out }()
+// of a 45 ms window. It swaps nothing once stop is closed, since the sweep has then returned and
+// a swap would land after every removal. It closes the watch's descriptor.
+func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <-chan struct{}, done chan<- raceOutcome) {
+	out := raceOutcome{swapped: map[string]bool{}}
+	defer func() { done <- out }()
 	defer func() { _ = unix.Close(fd) }()
-	events := make([]byte, 4096)
-	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for len(watched) > 0 && time.Now().Before(deadline) {
+	stopped := func() bool {
 		select {
 		case <-stop:
-			return
+			return true
 		default:
+			return false
 		}
+	}
+	events := make([]byte, 4096)
+	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	for len(watched) > 0 && time.Now().Before(deadline) && !stopped() {
 		// An event ends the wait at once; the bound only lets the loop see stop.
-		if n, err := unix.Poll(ready, 10); n <= 0 {
-			if err != nil && err != unix.EINTR {
-				return
-			}
+		n, err := unix.Poll(ready, 10)
+		if err != nil && err != unix.EINTR {
+			out.err = fmt.Errorf("poll the watch: %w", err)
+			return
+		}
+		if n <= 0 {
 			continue
 		}
-		n, err := unix.Read(fd, events)
+		n, err = unix.Read(fd, events)
+		if err == unix.EAGAIN || err == unix.EINTR {
+			continue
+		}
 		if err != nil {
-			if err == unix.EAGAIN || err == unix.EINTR {
-				continue
-			}
+			out.err = fmt.Errorf("read the watch: %w", err)
 			return
 		}
 		for at := 0; at+unix.SizeofInotifyEvent <= n; {
 			wd, mask := int32(binary.NativeEndian.Uint32(events[at:])), binary.NativeEndian.Uint32(events[at+4:])
 			at += unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(events[at+12:]))
+			if mask&unix.IN_Q_OVERFLOW != 0 {
+				out.err = errors.New("the watch's queue overflowed, so a removal may have gone unseen")
+				return
+			}
 			sub, ok := watched[wd]
 			if !ok || mask&unix.IN_DELETE == 0 {
 				continue
 			}
 			delete(watched, wd)
-			if os.Rename(sub.path, sub.path+".real") == nil {
-				out[sub.path] = os.Symlink(sub.target, sub.path) == nil
+			if stopped() {
+				return
 			}
-			_, _ = unix.InotifyRmWatch(fd, uint32(wd))
+			if os.Rename(sub.path, sub.path+".real") == nil {
+				out.swapped[sub.path] = os.Symlink(sub.target, sub.path) == nil
+			}
 		}
 	}
 }
@@ -725,14 +748,17 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 			break
 		}
 		fd, watched := watchRacedSubs(t, subs)
-		stop, swapped := make(chan struct{}), make(chan map[string]bool, 1)
-		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, swapped)
+		stop, done := make(chan struct{}), make(chan raceOutcome, 1)
+		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, done)
 		sweep(raced)
 		close(stop)
-		got := <-swapped
+		got := <-done
+		if got.err != nil {
+			t.Fatalf("the race's watch failed at sweep %d, which raced the swaps to %s; this says nothing of the window: %v", sweeps+1, strings.Join(raced, ", "), got.err)
+		}
 		for _, each := range pending {
 			sub := filepath.Join(victims[each], "sub")
-			if got[sub] && swapLanded(sub) {
+			if got.swapped[sub] && swapLanded(sub) {
 				landed[each]++
 			}
 			for _, left := range []string{victims[each], sub + ".real"} {

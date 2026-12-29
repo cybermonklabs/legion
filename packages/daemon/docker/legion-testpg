@@ -154,22 +154,26 @@ ours() {
 	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
 }
 
-# A process works in $1 when its cwd, entered through /proc, is $1. The scan enters each cwd
-# with the shell's own cd in one subshell, so it starts no process per /proc entry: a readlink
-# per entry made a scan cost one process start for every process in the pod. Each entry is
-# entered from /, so the subshell's own entry reads as /, never as $1.
+# A process works in $1 when its cwd, read through /proc, is $1. One find reads every
+# /proc/<pid>/cwd link, so a scan starts no process per /proc entry: a readlink per entry made a
+# scan cost one process start for every process in the pod. find only reads each link, as
+# readlink did, and never enters the directory it names, so a process whose cwd is on a stalled
+# mount cannot hang the scan. The target's glob characters are escaped, so -lname matches it whole.
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
+	pattern=$(printf '%s\n' "$target" | sed 's/[][\\*?]/\\&/g')
+	# The links are listed here, before the scan's subshells start: they share this shell's cwd,
+	# and listed after they started they could read as holders of it.
+	set -- /proc/[0-9]*/cwd
 	holder=$(
-		for entry in /proc/[0-9]*; do
-			[ "${entry#/proc/}" != "$$" ] || continue
-			cd / || continue
-			cd -P "$entry/cwd" 2> /dev/null || continue
-			[ "$PWD" = "$target" ] || continue
-			ours "${entry#/proc/}" || continue
-			echo "${entry#/proc/}"
-			break
-		done
+		find "$@" -maxdepth 0 -lname "$pattern" 2> /dev/null |
+			while IFS= read -r entry; do
+				entry=${entry%/cwd}
+				[ "${entry#/proc/}" != "$$" ] || continue
+				ours "${entry#/proc/}" || continue
+				echo "${entry#/proc/}"
+				break
+			done
 	)
 	[ -n "$holder" ]
 }
@@ -259,9 +263,10 @@ start() {
 			die "pg_ctl start failed; $log holds its output"
 	fi
 	# One psql process runs every step, switching databases with \connect: a process per step made
-	# each start cost a dozen process starts. ON_ERROR_STOP ends it at the first failed step, and
-	# psql's error line in $log names that step's line.
-	super -v ON_ERROR_STOP=1 -d template1 >> "$log" 2>&1 <<-EOF ||
+	# each start cost a dozen process starts. ON_ERROR_STOP ends it at the first failed step; with
+	# -f - psql's error line in $log names that step's line of standard input, and --echo-errors
+	# writes the failed statement beside it.
+	super -v ON_ERROR_STOP=1 --echo-errors -d template1 -f - >> "$log" 2>&1 <<-EOF ||
 		create extension if not exists vector;
 		create extension if not exists pg_textsearch;
 		\connect postgres
