@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -556,6 +557,21 @@ func requireTheOrderedScansAnswer(t *testing.T, name string, ctx context.Context
 			name, got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
 	}
 	return plan
+}
+
+func requireBM25ReadEqual(tb testing.TB, name string, got, want searchBM25Read) {
+	tb.Helper()
+	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) ||
+		!slices.Equal(got.ids, want.ids) || !slices.EqualFunc(got.written, want.written, func(a, b time.Time) bool { return a.Equal(b) }) {
+		for i := range min(len(got.ids), len(want.ids)) {
+			if got.lists[i] != want.lists[i] || got.kinds[i] != want.kinds[i] || got.ids[i] != want.ids[i] || !got.written[i].Equal(want.written[i]) {
+				tb.Errorf("%s first difference at %d: got %s %s %s %s, want %s %s %s %s", name, i,
+					got.lists[i], got.kinds[i], got.ids[i], got.written[i], want.lists[i], want.kinds[i], want.ids[i], want.written[i])
+				return
+			}
+		}
+		tb.Errorf("%s answers %d rows, want today's %d rows", name, len(got.ids), len(want.ids))
+	}
 }
 
 func bm25ConditionCandidatesRead(tb testing.TB, plan json.RawMessage) float64 {
