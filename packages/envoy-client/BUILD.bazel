@@ -5,6 +5,8 @@ load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts")
 
 # gazelle:exclude test/fixtures
 
+_TRANSPORT_INPUT_TYPES = "src/__tests__/transport-input-types.typecheck.ts"
+
 _TEST_SUPPORT = glob(
     [
         "src/**/*.ts",
@@ -13,6 +15,7 @@ _TEST_SUPPORT = glob(
     ],
     exclude = [
         "**/*.test.ts",
+        _TRANSPORT_INPUT_TYPES,
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
     ],
@@ -396,6 +399,7 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+        _TRANSPORT_INPUT_TYPES,
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
