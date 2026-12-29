@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
 		AuthorizeRequestKey: s.authorizeRunReportKey,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
+		Refusals: []apicode.Refusal{ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
 			valuePastBoundRefusal, bodyDecisionBlockRefusal},

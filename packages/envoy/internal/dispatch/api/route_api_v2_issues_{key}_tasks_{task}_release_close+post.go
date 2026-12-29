@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:         requestBody{Kind: bodyJSON, Type: report.TaskCloseInput{}},
 		Shape:        routeShape{Status: http.StatusOK, Response: report.TaskRelease{}},
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal},
 	}
 })

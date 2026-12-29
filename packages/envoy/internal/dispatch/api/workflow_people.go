@@ -202,17 +202,16 @@ func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	var status string
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		status, err = s.lockIssue(ctx, tx, issue)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	status, err := s.lockIssue(ctx, tx, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	role, err := readIssueActorRole(ctx, tx, issue, writer.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

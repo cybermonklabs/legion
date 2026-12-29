@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		NoCommand: "program-only:workflow-wait",
 		IDs:       &idRoute{Reason: "the full UUID of the exact wait this acknowledgement settles"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, askInvalidRefusal,
+			ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, askInvalidRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal,
 			{Condition: apicode.WorkflowWaitAbsent, Code: apicode.WorkflowWaitMissing},
 			{Condition: apicode.WorkflowWaitCallerWrong, Code: apicode.RoleHolderForbidden},

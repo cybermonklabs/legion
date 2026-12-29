@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.putRunReportReturn, Resource: "report-returns", Kind: kindItem, Key: "{run}/{receipt}",
 		Body: requestBody{Kind: bodyJSON, Type: runReportReturnInput{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal,
+		Refusals: []apicode.Refusal{ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
 	}
 })
