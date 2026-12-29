@@ -62,6 +62,7 @@ _OMP_NATS = [
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
+    "extensions/transcript-sources-omp.test.ts",
 ]
 
 _OMP_PARTS = {
@@ -87,6 +88,12 @@ _OMP_PARTS = {
     },
     "extensions/stale-asks-lifecycle-omp.test.ts": {
         "resume": "[(]a[)] ",
+    },
+    "extensions/transcript-sources-omp.test.ts": {
+        "imported": "a session that Oh My Pi imported",
+        "planned": "a session that Oh My Pi opens for an approved plan",
+        "resumed": "a session that Oh My Pi resumes",
+        "subagents": "a page of a subagent",
     },
 }
 
@@ -184,7 +191,21 @@ bun_test(
     srcs = [_ENVOY],
     bun_args = _TIMEOUT + [
         "-t",
-        "'^%s'" % _ENVOY_A_ROWS,
+        "'^%s[a-r]'" % _ENVOY_A_ROWS,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy_a_rows_rest",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = [
+        "-t",
+        "'^%s[^a-r]'" % _ENVOY_A_ROWS,
     ],
     data = _TEST_DATA,
     overlay = API_GENERATED,

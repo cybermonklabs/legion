@@ -241,10 +241,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 				if response.Code != token.status {
 					t.Errorf("GET %s with %s's token answered %d %s, want %d", target, token.caller, response.Code, response.Body.String(), token.status)
 				}
-				fields := strings.Fields(oneAccessLogLine(t, logged, before))
-				if !slices.Contains(fields, "caller_kind=service") || !slices.Contains(fields, "caller="+token.caller) {
-					t.Errorf("the access-log line %q does not name caller_kind=service caller=%s", strings.Join(fields, " "), token.caller)
-				}
+				carries(t, oneAccessLogLine(t, logged, before), "caller_kind=service", "caller="+token.caller)
 			}
 		})
 	}

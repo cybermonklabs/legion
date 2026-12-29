@@ -48,8 +48,8 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 		entries[index] = routeIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
-			Auth:         route.Caller.auth(),
-			Scopes:       append([]string{}, route.Caller.scopes()...),
+			Auth:         callerRuleAuth(route.Caller),
+			Scopes:       append([]string{}, callerRuleScopes(route.Caller)...),
 			Description:  route.Description,
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),

@@ -34,6 +34,9 @@ func recordOf(p native.Presence) map[string]any {
 		"title":              p.Title,
 		"capabilities":       capabilities,
 	}
+	if p.MachineLabel != "" {
+		record["machine_label"] = p.MachineLabel
+	}
 	if place := p.TmuxPlace; place != nil {
 		tmux := map[string]any{
 			"socket":       place.Socket,
@@ -126,8 +129,9 @@ func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
 
 	claimed := time.Now().Add(-time.Hour)
 	behind := clientTimes(second.Value, claimed)
-	_, err = native.DecodePresence(behind)
-	require.Error(t, err, "native's codec reads a presence that holds a client's time")
+	decoded, err := native.DecodePresence(behind)
+	require.NoError(t, err)
+	require.Equal(t, second.record(t), decoded, "a client's time changed the record that native's codec reads")
 	before = time.Now()
 	revision, err = r.kv.Put(ctx, second.Key, behind)
 	require.NoError(t, err)

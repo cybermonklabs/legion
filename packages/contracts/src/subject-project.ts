@@ -136,6 +136,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
+      if (rest[0] === "daemon" && rest.length >= 3) {
+        return { project: projectOfToken(rest[1]) };
+      }
       const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
       return rest[start] === "role" || rest[start] === "cursor"
         ? { project: roleLaneProject(rest.slice(start + 1)) }

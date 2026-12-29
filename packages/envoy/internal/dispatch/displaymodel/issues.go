@@ -7,17 +7,18 @@ import (
 )
 
 type IssueSummary struct {
-	Key              string                    `json:"key"`
-	Title            string                    `json:"title"`
-	Status           string                    `json:"status"`
-	Priority         *int                      `json:"priority"`
-	ResolvedPriority *int                      `json:"resolved_priority"`
-	PriorityFrom     *string                   `json:"priority_from"`
-	Rank             string                    `json:"rank"`
-	Labels           []string                  `json:"labels"`
-	Parent           *string                   `json:"parent"`
-	BlockedBy        []string                  `json:"blocked_by"`
-	Needs            []string                  `json:"needs"`
+	Key              string   `json:"key"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Priority         *int     `json:"priority"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	Rank             string   `json:"rank"`
+	Labels           []string `json:"labels"`
+	Parent           *string  `json:"parent"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	model.IssueEligibility
 	Advances         []model.IssueAdvance      `json:"advances"`
 	AdvancesRevision int64                     `json:"advances_revision"`
 	MovedAt          *time.Time                `json:"moved_at,omitempty"`
@@ -35,6 +36,7 @@ type IssueSummary struct {
 	CreatedAt            time.Time           `json:"created_at"`
 	UpdatedAt            time.Time           `json:"updated_at"`
 	ClosedAt             *time.Time          `json:"closed_at"`
+	CancelledCloseSeq    int64               `json:"cancelled_close_seq,omitempty"`
 	LastSeq              int                 `json:"last_seq"`
 	RankRevision         *int64              `json:"rank_revision,omitempty"`
 	PrimaryArtifactID    string              `json:"primary_artifact_id"`
