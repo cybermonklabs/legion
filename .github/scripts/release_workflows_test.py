@@ -251,7 +251,8 @@ def oci_bytes(digest):
 
 def workflow_run(run_id, sha, status="completed", **changes):
     return {"id": run_id, "event": "push", "head_branch": "main", "path": ".github/workflows/release.yaml",
-            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status} | changes
+            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status,
+            "created_at": "2026-12-28T20:48:36Z"} | changes
 
 
 def comparison(base, status):
@@ -275,7 +276,8 @@ case $program in
   release-plan.sh)
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
-      exec "$REAL_SCRIPTS/release-plan.sh" "$@"
+      cp "$REAL_SCRIPTS/release-plan.sh" "$(dirname "$0")/release-plan-real.sh"
+      exec "$(dirname "$0")/release-plan-real.sh" "$@"
     fi
     while IFS='|' read -r prefix version previous skip superseded resolved unnoted; do
       [ "$prefix" = "$1" ] || continue
@@ -323,6 +325,8 @@ case $program in
   release-smoke-legion.sh) event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
   release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-codex-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-claude-envoy-manifest-repository.sh | release-pi-dispatch-manifest.sh | release-cipher-manifest.sh | release-dispatch-host-manifest.sh)
     event consume "$program" "$VERSION" ;;
+  release-pack-decision.sh)
+    echo "${FIXTURE_PACK_DECISION:-changed}" ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
@@ -378,6 +382,8 @@ case $program in
     if [ "${1:-} ${2:-} ${3:-}" = 'api --method GET' ]; then
       endpoint=$4
       case $endpoint in
+        repos/"$GITHUB_REPOSITORY"/actions/runs/"$GITHUB_RUN_ID")
+          cat "$ADMISSION/own" ;;
         repos/"$GITHUB_REPOSITORY"/actions/workflows/release.yaml/runs\?*)
           printf 'list\n' >> "$ADMISSION/calls"
           [ ! -e "$ADMISSION/list-error" ]
@@ -385,12 +391,16 @@ case $program in
           query="&${endpoint#*\?}&"
           [[ $query == *'&event=push&'* && $query == *'&branch=main&'* && $query == *'&per_page=100&'* ]]
           [[ $query =~ \&page=([0-9]+)\& ]]
-          page=${BASH_REMATCH[1]} status=''
+          page=${BASH_REMATCH[1]} status='' created=''
           if [[ $query =~ \&status=([a-z_]+)\& ]]; then status=${BASH_REMATCH[1]}; fi
+          if [[ $query == *'&created=%3E%3D'* ]]; then
+            created=${query#*'&created=%3E%3D'}
+            created=${created%%&*}
+          fi
           runs=$ADMISSION/runs-$(wc -l < "$ADMISSION/calls")
           [ -f "$runs" ] || runs=$ADMISSION/runs
-          jq --arg status "$status" --argjson page "$page" '
-            [.[] | select($status == "" or .status == $status)] as $runs |
+          jq --arg status "$status" --arg created "$created" --argjson page "$page" '
+            [.[] | select(($status == "" or .status == $status) and .created_at >= $created)] as $runs |
             {total_count: ($runs | length), workflow_runs: $runs[(($page - 1) * 100):($page * 100)]}
           ' "$runs" ;;
         repos/"$GITHUB_REPOSITORY"/compare/*)
@@ -699,7 +709,8 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure="", unnoted=()):
+                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure="", unnoted=(),
+                 pack_decision="changed"):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -717,7 +728,9 @@ class WorkflowRun:
         self.admission = self.root / "admission"
         self.admission.mkdir()
         runs = [workflow_run(run_id, candidate, state) for run_id, candidate, state, _ in self.newer]
-        (self.admission / "runs").write_text(json.dumps([*runs, workflow_run(100, self.sha, "in_progress")]))
+        own = workflow_run(100, self.sha, "in_progress")
+        (self.admission / "own").write_text(json.dumps(own))
+        (self.admission / "runs").write_text(json.dumps([*runs, own]))
         for _, candidate, _, relation in self.newer:
             (self.admission / f"compare-{candidate}").write_text(json.dumps(comparison(self.sha, relation)))
         rows = []
@@ -738,7 +751,7 @@ class WorkflowRun:
             "FIXTURE_POSTGRES_INDEX": POSTGRES_INDEX, "FIXTURE_POSTGRES_DIGEST": POSTGRES_DIGEST,
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
-            "FIXTURE_JUDGE_FAILURE": judge_failure, "ADMISSION": str(self.admission),
+            "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision, "ADMISSION": str(self.admission),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_RUN_ID": "100",
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
@@ -856,7 +869,7 @@ class WorkflowRun:
         job_text = json.dumps(job)
         readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
-                   "FIXTURE_RECORDED": ("build.sh record",),
+                   "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
@@ -1650,6 +1663,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         for name, states, compared, files, planned in (
             ("own-only", [[own]], None, {}, "true"),
             ("active-descendant", [[queued, own]], ahead, {}, "false"),
+            ("active-descendant-after-own", [[own, queued]], ahead, {}, "false"),
+            ("descendant-with-lower-id", [[workflow_run(99, newer, "queued"), own]], ahead, {}, "false"),
             ("completed-descendant", [[queued | {"status": "completed"}, own]], None, {}, "true"),
             ("same-source", [[workflow_run(101, source, "queued"), own]], None, {}, "true"),
             *((relation, [[queued, own]], json.dumps(comparison(source, relation)), {}, "true")
@@ -1658,10 +1673,15 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("descendant-on-later-page", [[*completed, queued, own]], ahead, {}, "false"),
             ("status-changes-between-reads", [[latest, *completed, own], [latest | {"status": "in_progress"}, *completed, own]],
              ahead, {}, "false"),
-            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, "true"),
+            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, None),
+            ("duplicate-boundary-with-stable-count", [[*completed, own], [latest, *completed]], ahead, {}, None),
+            ("deletion-shifts-pages", [[*completed, queued, own], [*completed[1:], queued, own]], ahead, {}, None),
             ("other-workflow", [[queued | {"path": ".github/workflows/ci.yaml"}, own]], ahead, {}, None),
-            ("older-before-own", [[workflow_run(99, source), own]], None, {}, None),
-            ("own-missing", [[]], None, {}, None),
+            ("older-before-own", [[workflow_run(99, source), own]], None, {}, "true"),
+            ("old-active-outside-window", [[workflow_run(99, newer, "queued", created_at="2026-12-28T20:44:13Z"), own]], ahead, {}, "true"),
+            ("unlisted-own", [[]], None, {}, "true"),
+            ("wrong-own-source", [[own]], None, {"own": json.dumps(own | {"head_sha": newer})}, None),
+            ("truncated-list", [[own]], None, {"list-body": json.dumps({"total_count": 101, "workflow_runs": [own]})}, None),
             ("list-error", [[own]], None, {"list-error": ""}, None),
             ("list-malformed", [[own]], None, {"list-body": "{"}, None),
             ("compare-error", [[queued, own]], None, {}, None),
@@ -1673,6 +1693,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 for index, state in enumerate(states, 1):
                     (admission / f"runs-{index}").write_text(json.dumps(state))
                 (admission / "runs").write_text(json.dumps(states[-1]))
+                (admission / "own").write_text(json.dumps(own))
                 if compared is not None:
                     (admission / f"compare-{newer}").write_text(compared)
                 for filename, content in files.items():
