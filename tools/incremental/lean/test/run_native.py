@@ -8,12 +8,12 @@ one path, from nothing and after each of a few changes, and holds every file of 
 the C compiler and the linker that Lake uses, as `lake build` of the project does. The cases:
 
 1. from nothing: every file is the same;
-2. nothing changed: `leanplug` runs no unit;
+2. nothing changed: `leanplug` keeps every unit, native steps included, and neither runs nor restores one;
 3. an edit of `sumTo` in `Fast.A`, which the compiles of importers run as native code: every file is the same, and the units
    that ran stand beside the jobs that Lake built;
 4. a comment in `Fast.A`: its C file stays the same, so no native step runs, and no module compiles that Lake keeps;
 5. an edit of `Use`, which loads the library and is not in it: only `Use` compiles;
-6. native files taken out of the build directory: each is put back from the store, and no unit runs;
+6. native files taken out of the build directory: each is put back from the store, no unit runs, and all others are kept;
 7. a flag of the C compiler for the library (`moreLeancArgs`), which changes what its code computes for `Use` and no Lean
    code: every file is the same, and the units that ran stand beside the jobs that Lake built;
 8. the control: a `leanplug` whose module compiles do not say that they load the library. It makes each change of the cases
@@ -21,6 +21,10 @@ the C compiler and the linker that Lake uses, as `lake build` of the project doe
    the `semantic` digest of the code that the compile ran, and that digest takes in each function that the code calls, in
    any module, so a change of the Lean code of the library reaches `Use` without the native code. `--build-control` makes
    it in DIR from the sources of the commit in `--bin`, without the line that says it; `--control` names one that is made.
+
+In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
+`Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
+others run there.
 
 The script empties the work directory first. All builds are at its `tree`: the tree of each program waits beside it while
 another one builds. The files compared are those of the build directory with an ending in `COMPARED`, and the messages of
@@ -102,6 +106,19 @@ def ran(ends):
 
 def native(units):
     return [unit for unit in units if ":" in unit]
+
+
+def restored(ends):
+    """The units whose outputs were put back from the store: right only where something took one away."""
+    return sorted(unit for unit, end in ends.items() if end == "restored")
+
+
+def not_kept(ends, said):
+    """Each unit of which `leanplug` said anything but `kept`, with its line."""
+    others = sorted(unit for unit, end in ends.items() if end != "kept")
+    for unit in others:
+        print(f"     {said.get(unit, unit)[:300]}")
+    return others
 
 
 class Builds:
@@ -256,10 +273,11 @@ def main():
 
     built, _ = builds.lake(2)
     ends, _ = builds.leanplug(2)
-    units = lists(ends, built)
-    print(f"   leanplug said something of {len(ends)} units")
+    lists(ends, built)
+    others = not_kept(ends, builds.said)
+    print(f"   leanplug said something of {len(ends)} units, and of {len(others)} not that it kept them")
     files = cases.files(2, builds.work / "lake", builds.work / "ours")
-    cases.say(2, "nothing changed, leanplug runs no unit", None if not ends else files and not units)
+    cases.say(2, "nothing changed, leanplug keeps every unit", None if not ends else files and not others)
 
     builds.edit(SUM, "lake", "ours")
     built, lake_took = builds.lake(3)
@@ -269,8 +287,10 @@ def main():
     units = lists(ends, built)
     for module in ("Use", "Top"):
         print(f"   {builds.said.get(module, f'nothing about {module}')[:200]}")
+    back = restored(ends)
+    print(f"   restored, though nothing was taken away: {', '.join(back) or 'none'}")
     files = cases.files(3, builds.work / "lake", builds.work / "ours")
-    cases.say(3, "an edit of sumTo in Fast.A, every file is the same", None if not units else files)
+    cases.say(3, "an edit of sumTo in Fast.A, every file is the same", None if not units else files and not back)
 
     c_file = pathlib.Path(".lake/build/ir/Fast/A.c")
     before = {who: digest(builds.work / who / c_file) for who in ("lake", "ours")}
@@ -289,15 +309,19 @@ def main():
     seen = "Fast.A" in units
     if not seen:
         print("   UNKNOWN: Fast.A did not compile, so the comment was not seen")
-    holds = files and same_c and not native(units) and not beyond
+    back = restored(ends)
+    print(f"   restored, though nothing was taken away: {', '.join(back) or 'none'}")
+    holds = files and same_c and not native(units) and not beyond and not back
     cases.say(4, "a comment in Fast.A, no native step runs, and nothing compiles that Lake keeps", holds if seen else None)
 
     builds.edit(USE, "lake", "ours")
     built, _ = builds.lake(5)
     ends, _ = builds.leanplug(5)
     units = lists(ends, built)
+    back = restored(ends)
+    print(f"   restored, though nothing was taken away: {', '.join(back) or 'none'}")
     files = cases.files(5, builds.work / "lake", builds.work / "ours")
-    cases.say(5, "an edit of Use, only Use compiles", files and units == ["Use"])
+    cases.say(5, "an edit of Use, only Use compiles", files and units == ["Use"] and not back)
 
     build = builds.work / "ours/.lake/build"
     taken = {unit: build / name for unit, name in TAKEN.items()}
@@ -305,11 +329,11 @@ def main():
     for path in taken.values():
         path.unlink(missing_ok=True)
     ends, _ = builds.leanplug(6)
-    units = ran(ends)
-    restored = sorted(unit for unit in taken if ends.get(unit) == "restored")
-    print(f"   took away {len(taken)} files; leanplug restored {', '.join(restored) or 'none'} and ran {', '.join(units) or 'nothing'}")
+    units, back = ran(ends), restored(ends)
+    print(f"   took away {len(taken)} files; leanplug restored {', '.join(back) or 'none'} and ran {', '.join(units) or 'nothing'}")
+    others = [unit for unit in not_kept(ends, builds.said) if unit not in taken]
     files = cases.files(6, builds.work / "lake", builds.work / "ours")
-    holds = files and not units and restored == sorted(taken) and all(path.exists() for path in taken.values())
+    holds = files and not units and back == sorted(taken) and not others and all(path.exists() for path in taken.values())
     cases.say(6, "native files taken away are put back from the store, not made again", holds if there else None)
 
     use_olean = pathlib.Path(".lake/build/lib/lean/Use.olean")
@@ -322,10 +346,12 @@ def main():
         print(f"   {builds.said.get(module, f'nothing about {module}')[:200]}")
     changed = before != digest(builds.work / "lake" / use_olean)
     print(f"   the flag changed what Use computes, in Lake's build: {changed}")
+    back = restored(ends)
+    print(f"   restored, though nothing was taken away: {', '.join(back) or 'none'}")
     files = cases.files(7, builds.work / "lake", builds.work / "ours")
     if not native(units):
         print("   UNKNOWN: no native step ran, so the flag was not seen")
-    cases.say(7, "a flag of the C compiler for the library, every file is the same", files if native(units) else None)
+    cases.say(7, "a flag of the C compiler for the library, every file is the same", files and not back if native(units) else None)
 
     print(f"   the control: {control}")
     builds.leanplug("8-nothing", "control")
