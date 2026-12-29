@@ -107,8 +107,8 @@ export class RoleActor {
           const drop = this.#options.send(act.request, (answer) =>
             this.on({ kind: "answer", call, answer })
           );
-          if (openCalls(this.#role).has(call) && !this.#ended) this.#open.set(call, drop);
-          else drop();
+          if (this.#ended) drop();
+          else this.#open.set(call, drop);
         });
         break;
       case "give": {

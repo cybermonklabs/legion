@@ -338,7 +338,7 @@ A host that wants a role by force asks `holder` first, asks it again after `not-
 Once it hears `not-allowed`, that wish has ended.
 `release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
 These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
-It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds do not bring that.
+It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds, or the program's end before that, do not bring it.
 Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
 A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
 `close(withinMs)` ends the program's part within that time, 10 seconds where the host names none.
@@ -348,6 +348,7 @@ it asks, so that what the host has handled still gets its receipt.
 The host's open calls have all of it but the last second, or about 40% of a shorter time, and then their receipts go.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+One for a role that the host has let go, before its release went out, gives `held` at once.
 After the word `lost`, the library claims the role only when the host asks for it again.
 
 The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).

@@ -27,14 +27,19 @@ interface Sent {
   dropped: boolean;
 }
 
+interface Beat {
+  readonly end: boolean;
+  readonly answer: (answer: HeartbeatAnswer) => void;
+  dropped: boolean;
+}
+
 class Rig {
   readonly clock: Timeline;
   readonly sent: Sent[] = [];
   readonly seen: string[] = [];
   readonly logged: string[] = [];
   readonly given: RoleGiven[] = [];
-  readonly beats: { readonly end: boolean; readonly answer: (answer: HeartbeatAnswer) => void }[] =
-    [];
+  readonly beats: Beat[] = [];
   onGive: RoleHost["give"] = () => {};
   onTell: () => void = () => {};
   onSend: () => void = () => {};
@@ -81,11 +86,15 @@ class Rig {
         },
         close: () => {},
         beat: (end, answer) => {
-          let isDropped = false;
-          this.beats.push({ end, answer: (said) => !isDropped && answer(said) });
+          const beat = {
+            end,
+            answer: (said: HeartbeatAnswer) => !beat.dropped && answer(said),
+            dropped: false,
+          };
+          this.beats.push(beat);
           this.seen.push(end ? "end" : "beat");
           return () => {
-            isDropped = true;
+            beat.dropped = true;
           };
         },
       },
@@ -809,6 +818,32 @@ describe("the program's end", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
+  test("E1: the release waits for an open receipt as long as the receipts have their share", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.release(REVIEWER, "release");
+    void rig.mail.close();
+    await rig.wait(8 * SECOND);
+    rig.given[0]?.answer("handled");
+    rig.since();
+    await rig.wait(1_399);
+    expect(rig.since()).not.toContain("release reviewer");
+    await rig.wait(1);
+    expect(rig.since()).toContain("release reviewer");
+  });
+
+  test("rule 16: where a late release is answered superseded, the end asks who has the role", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.release(REVIEWER, "release");
+    rig.given[0]?.answer("handled");
+    await rig.wait(10 * SECOND);
+    expect(rig.since()).toContain("release reviewer");
+    void rig.mail.close();
+    rig.answer("release", { result: "superseded" });
+    expect(rig.since()).toContain("read reviewer");
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+    expect(rig.since()).toContain("receipt reviewer");
+  });
+
   test("E5: so does each of the two alone, and a receipt that had gone out before the break", async () => {
     for (const [isHandled, isLetGo, wasSent] of [
       [true, false, false],
@@ -927,6 +962,89 @@ describe("the program's end", () => {
     rig.since();
     rig.given[0]?.answer("handled");
     expect([rig.since(), rig.clock.waiting]).toEqual([[], 0]);
+  });
+
+  test("nor does a word reach the host after a crash", () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.release(REVIEWER, "release");
+    rig.mail.crash();
+    rig.mail.want(REVIEWER);
+    expect(rig.since()).toEqual([]);
+  });
+
+  test("a request whose sending ends the program or its connection is dropped", () => {
+    for (const ends of ["crash", "down"] as const) {
+      const rig = new Rig();
+      rig.onSend = () => rig.mail[ends]();
+      rig.mail.want(REVIEWER);
+      rig.mail.up();
+      expect(rig.sent.map(({ dropped }) => dropped)).toEqual([true]);
+    }
+  });
+
+  test("an open heartbeat is dropped with the program, and not before", () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.mail.down();
+    const [beat] = rig.beats;
+    expect(beat?.dropped).toBe(false);
+    rig.mail.crash();
+    expect(beat?.dropped).toBe(true);
+  });
+
+  test("only a refused end of the presence is a line about the end", async () => {
+    const isAboutTheEnd = (rig: Rig) => rig.logged.some((text) => text.includes("the end of the"));
+    const refused = { result: "refused", code: "session_unknown" } as const;
+    for (const last of [refused, { result: "ended" } as const]) {
+      const rig = new Rig().holds();
+      rig.mail.heartbeatUp();
+      rig.beats.at(-1)?.answer(refused);
+      expect(isAboutTheEnd(rig)).toBe(false);
+      void rig.mail.close(SECOND);
+      await rig.wait(SECOND / 2);
+      rig.beats.at(-1)?.answer(last);
+      expect(isAboutTheEnd(rig)).toBe(last === refused);
+    }
+  });
+
+  test("where the sending of one request breaks the connection, the next one does not go", () => {
+    const rig = new Rig().holds(1);
+    rig.mail.down();
+    rig.given[0]?.answer("handled");
+    rig.since();
+    rig.onSend = () => rig.mail.down();
+    rig.mail.up();
+    expect(rig.since().filter((what) => what.endsWith(" reviewer"))).toHaveLength(1);
+  });
+
+  test("an end that is asked for after a crash, or again after an end, is there at once", async () => {
+    const crashed = new Rig().holds(1);
+    crashed.mail.crash();
+    await crashed.mail.close();
+    const ended = new Rig().holds();
+    void ended.mail.close(SECOND);
+    await ended.wait(2 * SECOND);
+    await ended.mail.close();
+    expect([crashed.clock.waiting, ended.clock.waiting]).toEqual([0, 0]);
+  });
+
+  test("E1: a role that the host names only during the end is not claimed", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.close();
+    rig.mail.want(TESTER);
+    await rig.wait(SECOND);
+    expect(rig.since()).not.toContain("claim tester");
+  });
+
+  test("P14: a role that is first named while the connection is away is silent after two minutes", async () => {
+    const rig = new Rig().holds();
+    rig.mail.down();
+    rig.mail.want(TESTER);
+    await rig.wait(2 * MINUTE);
+    expect(rig.since()).toContain("tester silent");
+    const line = rig.logged.find((text) => text.includes("role tester"));
+    expect(line).toStartWith("error: role tester of ACME waits for an answer of the service since");
   });
 
   test("nor does a timer stay where the program crashes inside a word to the host", async () => {

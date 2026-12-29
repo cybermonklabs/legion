@@ -52,7 +52,6 @@ import {
   hasHeardHeld,
   heartbeat,
   isGivenBack,
-  isLeaving,
   isStaying,
   isWanted,
   type Lease,
@@ -245,9 +244,9 @@ function hasMoreToSay({ lease, mail, endWaits }: Role, now: number): boolean {
   if (epoch === undefined) return false;
   const isUnsent = mail.endings.some(({ copy }) => {
     const wait = endWaits.get(copy);
-    return wait === undefined || (wait.call === undefined && isDue(wait, now));
+    return wait === undefined || isDue(wait, now);
   });
-  return isUnsent || (!isWanted(lease) && lease.tried?.epoch !== epoch);
+  return isUnsent || (!isWanted(lease) && lease.tried === undefined);
 }
 
 export function openCalls({ lease, readWait, lastRead, endWaits }: Role): ReadonlySet<number> {
@@ -560,11 +559,10 @@ class Step {
   }
 
   #moves(): void {
-    const isGoing = isLeaving(this.#role.lease);
-    if (isGoing) this.#callEndings();
+    if (!isStaying(this.#role.lease)) this.#callEndings();
     this.#callLease();
     this.#callRead();
-    if (!isGoing) this.#callEndings();
+    this.#callEndings();
     this.#watch();
     this.#give();
   }
@@ -696,9 +694,8 @@ class Step {
   }
 
   #give(): void {
-    if (!this.#goesOn()) return;
+    if (!this.#goesOn() || this.#isStarting) return;
     const { state, give, at } = giveNext(this.#role.mail, this.#now);
-    if (give !== undefined && this.#isStarting) return;
     this.#set({ mail: state });
     if (at !== undefined) this.#due.push(at);
     if (give === undefined) return;
