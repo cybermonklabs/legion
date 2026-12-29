@@ -45,6 +45,15 @@ func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
 }
 
+func (b Baseline) Header() string {
+	var text strings.Builder
+	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + b.From + "\n" + directivePrefix + "release " + b.Release + "\n")
+	for _, c := range b.Covers {
+		text.WriteString(c.Line() + "\n")
+	}
+	return text.String()
+}
+
 func IsBaselineText(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == baselineMarker
@@ -282,15 +291,16 @@ func Through(target int) func(version int) bool {
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// StatementTimeout, as Exec runs a migration that declares no bound of its own (Load
 // refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,
 // since pg_dump writes those first) and the baseline's one transaction rolls back; an extension
-// already installed stays at its version, since the baseline creates each with IF NOT EXISTS. The
-// first lock's scan of a baseline's text would cost about a second at each empty boot under -race
-// and protect nothing. It refuses an ordinary file before it sends a statement.
+// already installed stays at its version, since the baseline creates each with IF NOT EXISTS, unless
+// the text its caller passes also updates it. The first lock's scan of a baseline's text would cost
+// about a second at each empty boot under -race and protect nothing. It refuses an ordinary file
+// before it sends a statement.
 func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.Baseline == nil {
 		return fmt.Errorf("migration %s is no baseline; ExecBaseline runs a baseline alone", migration.Name)

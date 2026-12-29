@@ -155,6 +155,11 @@ _CODEX_SHARED_TESTS = [
 
 _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
+_TRANSCRIPT_SOURCES_TESTS = [
+    "tests/transcript-sources.test.ts",
+    "tests/transcript-sources-codex.test.ts",
+]
+
 _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
@@ -185,7 +190,7 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -197,13 +202,20 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     "tests/envoy-channel-stall.test.ts",
 ]
 
-_CHANNEL_TESTS = glob(
+_CHANNEL_START_TESTS = glob(
     [
         "tests/channel-*.test.ts",
+        "tests/envoy-channel-registry.test.ts",
+    ],
+    exclude = _SEPARATE_TESTS,
+)
+
+_CHANNEL_TESTS = glob(
+    [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
     ],
-    exclude = _SEPARATE_TESTS,
+    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
 )
 
 _CODEX_TESTS = glob(
@@ -216,7 +228,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
@@ -271,9 +283,21 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_transcript_sources",
+    size = "small",
+    srcs = _TRANSCRIPT_SOURCES_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_codex",
     size = "small",
-    srcs = _CODEX_TESTS,
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],

@@ -23,6 +23,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -511,7 +512,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     await hand.grab();
     await page.keyboard.press("a");
     const picker = page.getByRole("dialog", { name: "Hand this question to" });
-    await picker.locator('[data-ask-hand-on-person="bob"]').click();
+    await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
@@ -526,7 +527,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
 });
 
 // SLOW(>=2s): two removals confirmed and read back, from the popover the asker's chevron opens.
-test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off", async ({
+test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one", async ({
   browser,
 }) => {
   await seedProject();
@@ -581,8 +582,9 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
       .getByRole("dialog", { name: "Unsubscribe" })
       .getByRole("button", { name: "Confirm" })
       .click();
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
-    await expect(recipients).toContainText("Reaches 1");
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("Reaches 2");
   } finally {
     await alice.close();
   }

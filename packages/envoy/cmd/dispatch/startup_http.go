@@ -7,10 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -31,6 +29,16 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
+func (state *startupState) startAccessLines() func() {
+	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
+	state.accessLines = lines
+	restore := accesslog.SetOutput(lines)
+	return func() {
+		lines.Close(accessDrainBound)
+		restore()
+	}
+}
+
 func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
@@ -47,7 +55,7 @@ func (state *startupState) listenWhileStarting() {
 	if state.boot.TestHooksEnabled {
 		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 	}
-	state.serveErr = startServing(state.cancel, state.server, listener)
+	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
 }
 
 func (state *startupState) stopEarlyHTTP() {
@@ -65,6 +73,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
+	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
@@ -120,9 +129,8 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:                    startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed:                   api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
-		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -266,6 +274,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
+	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -307,10 +316,10 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
-		state.serveErr = startServing(cancel, state.server, state.listener)
+		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
@@ -347,13 +356,8 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
+	if err == nil {
+		state.holds.failServeOnSignal(listener)
 	}
 	return listener, err
 }

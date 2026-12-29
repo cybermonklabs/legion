@@ -49,22 +49,21 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals      context.Context
-	stopSignals  context.CancelFunc
-	lines        eventline.StopWindow
-	grace        time.Duration
-	marks        []eventline.Option
-	holdLines    bool
-	serveFailure bool
-	holdStop     bool
-	ctx          context.Context
-	cancel       context.CancelFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	lines       eventline.StopWindow
+	grace       time.Duration
+	marks       []eventline.Option
+	holds       testHolds
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
 	gate         *readinessGate
 	observer     *accesslog.Observer
+	accessLines  *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner
@@ -118,9 +117,10 @@ type startupState struct {
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy

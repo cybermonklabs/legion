@@ -313,11 +313,6 @@ func (r *eventLinesRig) hold(t *testing.T, role, holder string) {
 	}
 }
 
-func (r *eventLinesRig) keptLines(t *testing.T) []keptLine {
-	t.Helper()
-	return eventLinesOf(r.process.Output.String())
-}
-
 type keptLine struct {
 	raw    string
 	fields map[string]any
@@ -341,6 +336,11 @@ func eventLinesOf(output string) []keptLine {
 		lines = append(lines, keptLine{raw: line, fields: fields})
 	}
 	return lines
+}
+
+func (r *eventLinesRig) keptLines(t *testing.T) []keptLine {
+	t.Helper()
+	return eventLinesOf(r.process.Output.String())
 }
 
 func roleSendOf(line keptLine, fact routeFact) bool {
@@ -442,9 +442,13 @@ func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *n
 	}
 	before := bustest.SetStreamSubjects(t, js, narrowed)
 	taken := make(chan *natsgo.Msg, 8)
-	sub, err := testnats.Connect(t, r.server.URL()).ChanSubscribe(subject, taken)
+	observer := testnats.Connect(t, r.server.URL())
+	sub, err := observer.ChanSubscribe(subject, taken)
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", subject, err)
+	}
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("confirm the subscription to %s: %v", subject, err)
 	}
 	restore = sync.OnceFunc(func() {
 		_ = sub.Unsubscribe()
@@ -458,19 +462,13 @@ func quoteSQL(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-func countAnswers(lines []keptLine, fact ackFact) int {
-	n := 0
-	for _, line := range lines {
-		if answerOf(line, fact) {
-			n++
-		}
-	}
-	return n
+func answersMessage(line keptLine, fact ackFact) bool {
+	f := line.fields
+	return f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq)
 }
 
 func answerOf(line keptLine, fact ackFact) bool {
-	f := line.fields
-	return f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome
+	return answersMessage(line, fact) && line.fields["outcome"] == fact.outcome
 }
 
 func (r *eventLinesRig) frozenLines(t *testing.T) []keptLine {

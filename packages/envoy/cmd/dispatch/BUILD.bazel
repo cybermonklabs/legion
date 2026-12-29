@@ -7,7 +7,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
-load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+load(":test_servers.bzl", "LINE_SERVERS", "PRODUCTION_SERVER", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
 
@@ -18,6 +18,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 
 # gazelle:exclude proof_failover_test.go
@@ -27,7 +28,17 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_before_starting_state",
+        "clickhouse_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:1500",
+        ]},
+    ),
+    (
+        "event_store_delivery_test",
+        "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -49,53 +60,12 @@ _EVENT_STORE_PARTS = [
 ]
 
 # keep
-_EVENT_LINES = {
-    "main.eventMarkIntervalBuild": "2s",
-    "main.headWriteMaxDeliveriesBuild": "2",
-    "main.headWriteRedeliverAfterBuild": "10ms",
-    "main.githubRateFirstAfterBuild": "1s",
-}
-
-# keep
 _EVENT_LINES_PARTS = {
     "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
     "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection",
     "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
     "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
     "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
-}
-
-# keep
-_MIGRATION_PARTS = {
-    "dispatch_ask_person_migration_test": "TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema",
-    "dispatch_deferred_indexes_test": "TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot",
-    "dispatch_migrate_assets_wait_test": "TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero",
-    "dispatch_migrate_empty_test": "TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero",
-    "dispatch_plan_role_migration_test": "TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema",
-    "dispatch_plan_task_migration_test": "TestThePlanTaskBumpInstallsFromTheStore",
-}
-
-# keep
-_HELD_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.stopGraceBuild": "4s",
-    "main.serveFailureBuild": "on",
-}
-
-# keep
-_FAILED_SERVE_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.serveFailureBuild": "on",
-}
-
-# keep
-_HELD_STOP_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.serveFailureBuild": "on",
-    "main.holdStopBuild": "on",
 }
 
 # keep
@@ -111,17 +81,8 @@ _PLAIN_BINARY = {
 }
 
 # keep
-_TEST_BINARIES = [
-    _PLAIN_BINARY,
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
-        }],
-        "command": "github-native-cost",
-    },
-] + [
-    {
+_STAMPED_BINARIES = {
+    binary: {
         "binaries": [{
             "flags": [
                 "-tags",
@@ -134,56 +95,42 @@ _TEST_BINARIES = [
         "command": stamp[0],
     }
     for binary, stamp in STAMPED.items()
-] + [
+}
+
+# keep
+_TEST_BINARIES = [
+    _PLAIN_BINARY,
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
+        }],
+        "command": "github-native-cost",
+    },
+] + _STAMPED_BINARIES.values() + [
     {
         "binaries": [{
             "flags": [
                 "-tags",
                 SERVER_TAG,
                 "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+                " ".join(["-X %s=%s" % setting for setting in settings.items()]),
             ],
-            "path": "$(rlocationpath :dispatch_test_event_lines)",
+            "path": "$(rlocationpath :%s)" % binary,
         }],
-        "command": "envoy-dispatch-event-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_held_lines)",
-        }],
-        "command": "envoy-dispatch-held-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _FAILED_SERVE_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
-        }],
-        "command": "envoy-dispatch-failed-serve-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_STOP_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_held_stop_lines)",
-        }],
-        "command": "envoy-dispatch-held-stop-lines",
-    },
-]
+        "command": command,
+    }
+    for binary, (command, settings) in LINE_SERVERS.items()
+] + [{
+    "binaries": [{
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % setting for setting in PRODUCTION_SERVER[2].items()]),
+        ],
+        "path": "$(rlocationpath :%s)" % PRODUCTION_SERVER[0],
+    }],
+    "command": PRODUCTION_SERVER[1],
+}]
 
 go_library(
     name = "dispatch_lib",
@@ -287,6 +234,7 @@ go_library(
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
@@ -327,43 +275,23 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_audited",
+    embed = [":dispatch_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
+alias(
+    name = "dispatch_audited_testhooks",
+    actual = ":dispatch_test_plain",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
 dispatch_test_servers()
-
-# keep
-go_binary(
-    name = "dispatch_test_event_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _EVENT_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_held_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _HELD_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_failed_serve_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _FAILED_SERVE_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_held_stop_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _HELD_STOP_LINES,
-)
 
 # keep
 dispatch_checkout_builds(
@@ -375,16 +303,13 @@ dispatch_checkout_builds(
     stamped = ":dispatch_test_c1",
 )
 
-_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
+    ":" + PRODUCTION_SERVER[0],
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
-    ":dispatch_test_event_lines",
-    ":dispatch_test_failed_serve_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
-    ":dispatch_test_held_lines",
-    ":dispatch_test_held_stop_lines",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_worker_alone",
@@ -485,7 +410,49 @@ _LIVE_TESTS = {
 }
 
 # keep
+_LIVE_ENV = {
+    "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
+    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
+}
+
+# keep
+_LIVE_DATA = [
+    ":dispatch_test_plain",
+    "//packages/envoy/cmd/dev-oidc-issuer",
+    "//packages/envoy/cmd/listener",
+    "//packages/envoy/internal/dispatch/api:recorded_ci",
+    "//plugins/pi-dispatch:dispatch_cli_bundle",
+]
+
+# keep
+_LIVE_BINARIES = [_PLAIN_BINARY] + [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath %s)" % binary,
+        }],
+        "command": command,
+    }
+    for command, binary in [
+        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
+        ("envoy-listener", "//packages/envoy/cmd/listener"),
+    ]
+]
+
+# keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
+        rule = dict(
+            name = "event_store_refused_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         args = ["-test.parallel=1"],
         cases = [
@@ -690,25 +657,6 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    )
-    for name, case in _MIGRATION_PARTS.items()
-] + [
-    dict(
-        cases = [case],
-        rule = dict(
-            name = name,
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
         ),
@@ -722,39 +670,9 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = [
-                ":dispatch_test_c1",
-                ":dispatch_test_plain",
-                "//packages/envoy/cmd/dev-oidc-issuer",
-                "//packages/envoy/cmd/listener",
-                "//packages/envoy/internal/dispatch/api:recorded_ci",
-                "//plugins/pi-dispatch:dispatch_cli_bundle",
-            ],
+            data = _LIVE_DATA,
             deadline = 60,
-            env = {
-                "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-                "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
-                "ENVOY_TEST_BINARIES": json.encode([
-                    entry
-                    for entry in _TEST_BINARIES
-                    if entry["command"] in [
-                        "envoy-dispatch",
-                        STAMPED["dispatch_test_c1"][0],
-                    ]
-                ] + [
-                    {
-                        "binaries": [{
-                            "flags": [],
-                            "path": "$(rlocationpath %s)" % binary,
-                        }],
-                        "command": command,
-                    }
-                    for command, binary in [
-                        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
-                        ("envoy-listener", "//packages/envoy/cmd/listener"),
-                    ]
-                ]),
-            },
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES)},
             shared_inner = True,
             tags = [
                 "cpu:2",
@@ -775,6 +693,17 @@ _DISPATCH_TEST_PARTS = [
     )
     for name, cases in _LIVE_TESTS.items()
     if name != "deploys_test"
+] + [
+    dict(
+        cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
+        rule = dict(
+            name = "priorities_requests_test",
+            of = "deploys_test",
+            data = _LIVE_DATA + [":dispatch_test_c1"],
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES + [_STAMPED_BINARIES["dispatch_test_c1"]])},
+            tools = ["bun"],
+        ),
+    ),
 ] + [
     dict(
         cases = cases,
@@ -810,7 +739,6 @@ _DISPATCH_TEST_PARTS = [
                 "resources:memory:3000",
             ],
             [
-                "TestABootAfterTheRollbackRanksWithTheBuiltinSearch",
                 "TestABootLeavesAnOlderVectorThatAnotherRoleOwns",
                 "TestDispatchBootsAndSearchesWithoutPgTextsearch",
             ],
@@ -850,11 +778,7 @@ _DISPATCH_TEST_PARTS = [
                 "cpu:3",
                 "resources:memory:2500",
             ],
-            [
-                "TestABootAfterTheRollbackRanksWithBM25",
-                "TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce",
-                "TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore",
-            ],
+            ["TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce"],
         ),
     ]
 ]
@@ -892,9 +816,13 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -1044,6 +972,8 @@ go_test(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
@@ -1064,6 +994,7 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_stretchr_testify//require",
     ],
 )
 
@@ -1229,6 +1160,7 @@ go_tagged_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
+    local_tag = True,
     shard_count = 4,
     shared_inner = True,
     tag = "memory",
@@ -1275,6 +1207,10 @@ go_test_part(
     deadline = 60,
     services = ["postgres_large"],
     shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep
@@ -1291,6 +1227,10 @@ go_test_part(
         deadline = 60,
         services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:4000",
+        ],
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"
@@ -1308,6 +1248,7 @@ go_tagged_test(
         "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
+    local_tag = True,
     shard_count = 16,
     tag = "multiprocess",
 )
@@ -1328,7 +1269,6 @@ dispatch_test_parts([
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
                 "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
             },

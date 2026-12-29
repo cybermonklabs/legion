@@ -95,6 +95,32 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   }
 });
 
+test.each([
+  ["pending", {}, ["Use BTW instead"], null],
+  ["queued", {}, ["Use BTW instead"], null],
+  ["failed", {}, ["Retry", "Use BTW instead"], null],
+  ["sent", {}, ["Send again as BTW"], "The agent may see this again."],
+  ["sent", { delivery: "btw" }, ["Send again"], "The agent may see this again."],
+  [
+    "sent",
+    { delivery: "aside" },
+    ["Send again as BTW", "Send again"],
+    "The agent may see this again.",
+  ],
+  ["sent", { withdrawnAt: "2026-10-12T01:00:06Z" }, ["Use BTW instead"], null],
+] as const)("a %s attempt with %o offers %p", (state, more, labels, description) => {
+  const view = render(card({ attempts: [attempt({ delivery: "steer", state, ...more })] }));
+  try {
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((button) => button.textContent)).toEqual([...labels]);
+    expect(buttons.map((button) => button.getAttribute("aria-description"))).toEqual(
+      labels.map(() => description)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Retry is disabled with a visible reason when the recipient dropped the attempt's mode", () => {
   const view = render(
     card({ attempts: [attempt({ delivery: "aside" })], capabilities: ["btw", "steer"] })

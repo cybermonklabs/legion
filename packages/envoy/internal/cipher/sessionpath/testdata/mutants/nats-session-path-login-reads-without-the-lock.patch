@@ -1,0 +1,14 @@
+# nats-session-path-login-reads-without-the-lock: a login reads the path without the lock that waits for an open change.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALoginWaitsForAChangeThatIsNotCommitted/a-stored-path
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -295,7 +295,7 @@
+ 	}
+ 	programs := l.programs()
+ 	for {
+-		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
++		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, "")
+ 		if err != nil {
+ 			return Admission{}, nil, err
+ 		}

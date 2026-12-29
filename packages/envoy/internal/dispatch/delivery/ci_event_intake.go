@@ -495,7 +495,11 @@ func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
 }
 
 func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
-	eventline.NewDurableAck(c.durable, msg.Subject, msg.Metadata(), outcome).Write()
+	metadata := &nats.MsgMetadata{
+		Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
+		NumDelivered: msg.NumDelivered,
+	}
+	eventline.NewDurableAck(c.durable, msg.Subject, metadata, outcome).Write()
 }
 
 func (c *CIIntake) pause(ctx context.Context) {

@@ -53,7 +53,6 @@ Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
-In a shard of a Bazel target it starts only what the tests of that shard's list need (`GO_TEST_SHARD_TESTS`).
 This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no early build or App-key generation.
 The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, where `DISPATCH_CHECKOUT_BUILDS` names no declared one, then the stamped build of the NATS-down and native-receipt tests, then the merge-group-cancel stamped build, then the reader.

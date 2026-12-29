@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-var theTwelveAdapters = []string{
+var theAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
-	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "holdReadAuth",
+	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "sessionMoveAuth", "holdReadAuth",
 }
 
 var theSelfAuthenticatingHandlers = map[string]string{
@@ -58,6 +58,8 @@ func adapterOf(h routeHandler) string {
 		return "signInAuth"
 	case authOperator:
 		return "operatorAuth"
+	case authSessionMove:
+		return "sessionMoveAuth"
 	case authHoldRead:
 		return "holdReadAuth"
 	}
@@ -111,6 +113,8 @@ func principalRows() map[string]principalRow {
 			want: Principal{Kind: answer.CallerSignIn, Subject: person, Person: person, recorded: person}},
 		"operatorAuth": {auth: authOperator, caller: caller{operator: exampleAccount},
 			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
+		"sessionMoveAuth": {auth: authSessionMove, caller: caller{path: pathCaller{account: exampleAccount}},
+			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "session-move", recorded: "session-move@" + exampleAccount}},
 		"holdReadAuth": {auth: authHoldRead, caller: caller{holdReader: exampleReader},
 			want: Principal{Kind: answer.CallerService, Subject: exampleReader, Service: "hold-reader", recorded: "hold-reader@" + exampleReader}},
 	}
@@ -123,10 +127,10 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 	for _, route := range routes() {
 		used[adapterOf(route.Handler)] = true
 	}
-	if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, slices.Sorted(slices.Values(theTwelveAdapters))) {
-		t.Errorf("the route table is built from the adapters %v, want the twelve %v", got, theTwelveAdapters)
+	if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, slices.Sorted(slices.Values(theAdapters))) {
+		t.Errorf("the route table is built from the adapters %v, want %v", got, theAdapters)
 	}
-	for _, name := range theTwelveAdapters {
+	for _, name := range theAdapters {
 		if _, ok := rows[name]; !ok {
 			t.Errorf("the adapter %s has no principal row", name)
 		}
@@ -145,7 +149,7 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 			t.Errorf("the route table has no %s, whose handler %s proves its own caller", route, handler)
 		}
 	}
-	if extra := len(rows) - len(theTwelveAdapters); extra != 0 {
+	if extra := len(rows) - len(theAdapters); extra != 0 {
 		t.Errorf("principalRows holds %d rows that are not authentication adapters", extra)
 	}
 }
@@ -166,6 +170,10 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 	}
 	if got := (caller{}).principal(authSignIn); got.Kind != answer.CallerUnauthenticated || got.Person != "" {
 		t.Errorf("a page request with no live sign-in normalizes to %#v, want unauthenticated and no person", got)
+	}
+	operator := caller{path: pathCaller{account: exampleAccount, operator: true}}.principal(authSessionMove)
+	if want := principalRows()["operatorAuth"].want; !reflect.DeepEqual(operator, want) {
+		t.Errorf("the operator on a session's path normalizes to %#v, want %#v, as on the hold's routes", operator, want)
 	}
 	operatorRead := Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}
 	if got := (caller{operator: exampleAccount}).principal(authHoldRead); !reflect.DeepEqual(got, operatorRead) {

@@ -834,12 +834,46 @@ func (w *startWorld) hubReads(before, after hubStatefulSet) func(http.ResponseWr
 
 func holdOwnRow(t *testing.T, w *startWorld) {
 	t.Helper()
+	holdOwnRowIn(t, w, "held")
+}
+
+func holdOwnRowIn(t *testing.T, w *startWorld, phase string) {
+	t.Helper()
 	w.req.HoldID = "own"
 	row := released(1, 2*time.Hour)
-	row["phase"], row["effective_phase"], row["hold_id"] = "held", "held", "own"
+	row["phase"], row["effective_phase"], row["hold_id"] = phase, phase, "own"
 	body, err := json.Marshal(row)
 	require.NoError(t, err)
 	w.fixture.SetHoldResponse(http.StatusOK, body)
+}
+
+func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
+	for _, build := range []struct{ name, from, to, version, commit string }{
+		{"stock build", `"gitCommit":"abc1234"`, `"gitCommit":""`, "2.15.4", ""},
+		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
+		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
+	} {
+		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
+			t.Run(build.name+", "+phase, func(t *testing.T) {
+				w := newStartWorld(t)
+				if phase != "no hold id" {
+					holdOwnRowIn(t, w, phase)
+				}
+				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
+				result := w.run(t)
+				w.requireNoJobLeft(t)
+				if phase == "no hold id" {
+					require.NotNil(t, result.Reading, "%+v", result.NoReading)
+					after := result.Reading.Servers[0].VarzAfter
+					require.Equal(t, []string{build.version, build.commit}, []string{after.Version, after.GitCommit})
+					return
+				}
+				noReading(t, result, ReasonServerBuild)
+				require.Equal(t, "server hub-2 build "+build.version+" at commit "+build.commit+" does not carry fix-closed-client-teardown", result.NoReading.Message)
+				require.True(t, result.Health["hub-2"].OK)
+			})
+		}
+	}
 }
 
 func TestStartJudgesEveryDeclaredServer(t *testing.T) {
@@ -856,9 +890,6 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange, ""},
 		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange, ""},
 		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow, ""},
-		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild, ""},
-		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild, ""},
-		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild, ""},
 		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput, "closed connection carries an invalid stop time"},
 		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput, "server hub-2 connection 4 has inconsistent authorized identity"},
 	} {
@@ -908,7 +939,7 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"a change during the Job the controller has not observed", "start-two-servers.txt", nil, true, stoppedOne, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
 		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
 		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
-		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
 		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

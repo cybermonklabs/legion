@@ -29,8 +29,8 @@ var priorityMembersReadIndexes = []string{
 // its keys, its included columns and its predicate (indexCoveredColumns), to naming none of the
 // three columns that each event of a member issue writes on each of its rows
 // (issues_priority_members_pair), which are those of appendWrittenIssueColumns that the table has: an
-// index that names one takes an entry at each event, and so does every other index of the table whose
-// predicate the new row meets, since the row's update is then no heap-only one.
+// index that names one leaves no such update heap-only, and each index of the table whose predicate the
+// new row meets, that one included, then takes an entry at each event.
 //
 // Negative controls: an index whose predicate alone names last_seq, and the index of a unique
 // constraint that names it, fail the check.
@@ -62,31 +62,28 @@ func TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites(t *testing.T) {
 		}
 	}
 
-	for _, control := range []string{
-		`create index covers_last_seq on priority_members (priority_id) where last_seq > 0`,
-		`alter table priority_members add constraint covers_last_seq unique (priority_id, issue_key, last_seq)`,
-	} {
+	requireControl := func(control string) {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, control); err != nil {
 			t.Fatalf("%s: %v", control, err)
 		}
 		if columns := eventWritten(tx, "covers_last_seq"); !slices.Equal(columns, []string{"last_seq"}) {
 			t.Errorf("the control `%s` covers %v of the columns, want last_seq", control, columns)
 		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
 	}
+	requireControl(`create index covers_last_seq on priority_members (priority_id) where last_seq > 0`)
+	requireControl(`alter table priority_members add constraint covers_last_seq unique (priority_id, issue_key, last_seq)`)
 }
 
 // TestAnotherEventInTheHourOfTheNewestIsAHeapOnlyUpdateOfTheMember appends to one member issue at
-// times of its own, through the update of issues that an event append makes
-// (events.Broker.QueueAppendWithLogins), and reads from Postgres whether the update of its row of
-// priority_members was heap-only: it is for an event in the hour of the one before, which moves no
-// indexed column, and it is not for the first event of an hour, which moves newest_event_hour.
+// times of its own, by its own update of the three columns of issues that an event append writes and
+// priority_members copies, and reads from Postgres whether the update of its row of priority_members
+// was heap-only: it is for an event in the hour of the one before, which moves no indexed column, and
+// it is not for the first event of an hour, which moves newest_event_hour.
 func TestAnotherEventInTheHourOfTheNewestIsAHeapOnlyUpdateOfTheMember(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

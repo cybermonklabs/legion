@@ -1,16 +1,11 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"The tour records a result against [the link text](https://example.com) of a check.\n" +
-	":::\n"
 
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
@@ -54,13 +49,4 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 			}
 		})
 	}
-}
-
-func decodeAnswer[T any](t *testing.T, body []byte) T {
-	t.Helper()
-	var decoded T
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode %s: %v", body, err)
-	}
-	return decoded
 }

@@ -15,6 +15,30 @@ type factGated interface {
 	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
+type admissionScope struct{}
+
+func InAdmission(ctx context.Context) bool {
+	active, _ := ctx.Value(admissionScope{}).(bool)
+	return active
+}
+
+func LockAdmission(ctx context.Context, tx pgx.Tx) error {
+	if InAdmission(ctx) {
+		return nil
+	}
+	// Slot indexes are unique across projects in this database.
+	return pg.TakeLock(ctx, tx, pg.KeyEngine, "admission")
+}
+
+func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
+	return Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("lock admission capacity: %w", err)
+		}
+		return write(context.WithValue(ctx, admissionScope{}, true), tx)
+	})
+}
+
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
 }

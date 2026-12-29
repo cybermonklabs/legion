@@ -1,4 +1,4 @@
-//go:build basebuild
+//go:build basebuild && testhooks
 
 package main
 
@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -555,21 +554,5 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		     + (select count(*) from design_gates where step = 'decisions')
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)
-	}
-}
-
-func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		var live int
-		if err := database.QueryRow(ctx, `select count(*) from server_processes where heartbeat_at > now() - interval '15 seconds'`).Scan(&live); err != nil {
-			t.Fatalf("read the live processes: %v", err)
-		}
-		if live == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d processes still read live", live)
-		}
 	}
 }

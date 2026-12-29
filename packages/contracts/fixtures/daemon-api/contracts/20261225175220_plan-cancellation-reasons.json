@@ -1,0 +1,16 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/plans/register",
+      "addFieldPaths": [
+        "cancellations",
+        "cancellations.*",
+        "cancellations.*.reason",
+        "cancellations.*.task"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

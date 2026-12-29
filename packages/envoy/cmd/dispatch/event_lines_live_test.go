@@ -492,13 +492,11 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 		if len(matching) != 1 {
 			failures = append(failures, answerLines(fact, matching))
 		}
-		if fact.outcome == "give_up" {
-			if acks := countAnswers(lines, ackFact{durable: fact.durable, seq: fact.seq, outcome: "ack"}); acks != 0 {
-				failures = append(failures, acksBesideGiveUp(fact, acks))
-			}
-			if terms := countAnswers(lines, ackFact{durable: fact.durable, seq: fact.seq, outcome: "term"}); terms != 0 {
-				failures = append(failures, fmt.Sprintf("%s's message at %d, given up, has %d term lines beside its give_up line", fact.durable, fact.seq, terms))
-			}
+	}
+	for _, line := range lines {
+		message := slices.IndexFunc(r.acks, func(fact ackFact) bool { return answersMessage(line, fact) })
+		if message >= 0 && !slices.ContainsFunc(r.acks, func(fact ackFact) bool { return answerOf(line, fact) }) {
+			failures = append(failures, answerNotGiven(r.acks[message], line.fields["outcome"]))
 		}
 	}
 	return failures
@@ -508,8 +506,8 @@ func answerLines(fact ackFact, matching []string) string {
 	return fmt.Sprintf("%s's message at %d has %d %s lines, want one: %q", fact.durable, fact.seq, len(matching), fact.outcome, matching)
 }
 
-func acksBesideGiveUp(fact ackFact, acks int) string {
-	return fmt.Sprintf("%s's message at %d, given up, has %d ack lines beside its give_up line", fact.durable, fact.seq, acks)
+func answerNotGiven(message ackFact, outcome any) string {
+	return fmt.Sprintf("%s's message at %d has a line of the outcome %v, an answer that it did not get", message.durable, message.seq, outcome)
 }
 
 const (
@@ -672,13 +670,17 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 		owed := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "ack" && fact.count == eventLinesHeadWriteCap })]
 		owing := slices.IndexFunc(lines, func(line keptLine) bool { return answerOf(line, owed) })
 		owedGivenUp := relabel(lines[owing], map[string]any{"outcome": "give_up"})
+		acknowledged := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "ack" && fact.count == 1 })]
+		acknowledging := slices.IndexFunc(lines, func(line keptLine) bool { return answerOf(line, acknowledged) })
 		codeControls = append(codeControls,
 			codeControl{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
 				[]string{answerLines(givenUp, nil)}},
 			codeControl{"an acknowledgement line beside the give_up line", withAfter(givingUp, relabel(lines[givingUp], map[string]any{"outcome": "ack"})),
-				[]string{acksBesideGiveUp(givenUp, 1)}},
+				[]string{answerNotGiven(givenUp, "ack")}},
+			codeControl{"a nak line beside a message's only acknowledgement", withAfter(acknowledging, relabel(lines[acknowledging], map[string]any{"outcome": "nak"})),
+				[]string{answerNotGiven(acknowledged, "nak")}},
 			codeControl{"a give_up line for the envelope kept for reconcile", edited(func(i int, _ keptLine) bool { return i == owing }, owing, &owedGivenUp),
-				[]string{answerLines(owed, nil)}})
+				[]string{answerLines(owed, nil), answerNotGiven(owed, "give_up")}})
 		queryControls = append(queryControls, givenUpCounted(answered, want.acks))
 	}
 	if held := ranOf("unclaimed", "echo", "invalid", "skipped", "kept", "behind"); len(held) > 0 {
