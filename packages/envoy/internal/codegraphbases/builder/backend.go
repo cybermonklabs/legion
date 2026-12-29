@@ -123,7 +123,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			continue
 		}
 		for _, entry := range index.Entries {
-			if !entry.Withdrawn && !slices.Contains(index.Withdrawn, entry.Generation) {
+			if !codegraphbases.EntryWithdrawn(index, entry) {
 				candidates = append(candidates, parentCandidate{region: regions[i], entry: entry})
 			}
 		}
