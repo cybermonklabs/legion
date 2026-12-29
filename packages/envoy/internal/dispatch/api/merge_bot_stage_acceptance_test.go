@@ -18,9 +18,13 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	seedRelationshipHead(t, database, "acme/widgets", 7, "head-seven", "PRIV-7")
+	createTestProject(t, handler, "OPEN")
+	seedExec(t, database, "a visible project that holds the repository", `update projects set default_repo='acme/widgets' where key='OPEN'`)
+	seedReadPullRequest(t, database, "acme/widgets", 8, "head-eight")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	rank := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}
 	previous := stagingDayRow(t, database, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: rank}})
+	readablePrevious := stagingDayRow(t, database, "acme/widgets", day.Add(time.Minute), []mergebot.Member{{Number: 8, Head: "head-eight"}})
 	passAt := day.Add(2 * time.Hour)
 	group := mergebot.Group{
 		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: passAt,
@@ -30,39 +34,51 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
 		t.Fatalf("record stage refusal: %t %v", recorded, err)
 	}
+	readable := group
+	readable.ID, readable.PassAt = uuid.Must(uuid.NewV7()), passAt.Add(time.Hour)
+	readable.Judgement = storetest.Judgement(t, database.Pool, readable.PassAt)
+	readable.LeftOut = []mergebot.LeftOut{{Number: 8, Reason: mergebot.LeftOutIssueAcceptanceNotPassed}}
+	if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), readable); err != nil || !recorded {
+		t.Fatalf("record readable stage refusal: %t %v", recorded, err)
+	}
 	const query = "repo=acme/widgets&day=2026-12-07"
 	for _, login := range []string{"alice", "bob"} {
 		groups := botDayJSON(t, handler, "groups", login, query)["groups"].([]any)
-		if len(groups) != 1 {
-			t.Fatalf("stage groups as %s = %+v", login, groups)
-		}
-		current := groups[0].(map[string]any)
-		left := current["left_out"].([]any)
-		wantMembers := 1
+		ids, numbers := []string{group.ID.String(), readable.ID.String()}, []int{7, 8}
+		stagingIDs := []string{previous.String(), readablePrevious.String()}
 		if login == "bob" {
-			wantMembers = 0
+			ids, numbers, stagingIDs = ids[1:], numbers[1:], stagingIDs[1:]
 		}
-		if current["mode"] != "stage" || len(current["members"].([]any)) != 0 || len(left) != wantMembers {
-			t.Fatalf("stage acceptance visibility as %s: %+v", login, current)
+		if len(groups) != len(ids) {
+			t.Fatalf("stage groups as %s = %+v, want %v", login, groups, ids)
 		}
-		if login == "alice" {
+		for i, answered := range groups {
+			current := answered.(map[string]any)
+			left := current["left_out"].([]any)
+			if current["id"] != ids[i] || current["mode"] != "stage" || len(current["members"].([]any)) != 0 || len(left) != 1 {
+				t.Fatalf("stage acceptance visibility as %s: %+v", login, current)
+			}
 			refusal := left[0].(map[string]any)
-			if refusal["number"] != float64(7) || refusal["reason"] != "issue_acceptance_not_passed" || refusal["check"] != "" || refusal["fact"] != "" {
-				t.Fatalf("fixed acceptance refusal changed: %+v", refusal)
+			if refusal["number"] != float64(numbers[i]) || refusal["reason"] != "issue_acceptance_not_passed" || refusal["check"] != "" || refusal["fact"] != "" {
+				t.Fatalf("fixed acceptance refusal changed as %s: %+v", login, refusal)
 			}
 		}
 		stagings := botDayJSON(t, handler, "staging", login, query)["stagings"].([]any)
-		if len(stagings) != 1 {
-			t.Fatalf("historical staging disappeared as %s: %+v", login, stagings)
+		if len(stagings) != len(stagingIDs) {
+			t.Fatalf("historical stagings as %s = %+v, want %v", login, stagings, stagingIDs)
 		}
-		history := stagings[0].(map[string]any)
-		if history["id"] != previous.String() || len(history["members"].([]any)) != wantMembers || len(history["left"].([]any)) != 0 {
-			t.Fatalf("acceptance refusal became historical departure blame as %s: %+v", login, history)
-		}
-		if login == "alice" {
-			member := history["members"].([]any)[0].(map[string]any)
-			if member["number"] != float64(7) || member["rank"].(map[string]any)["issue_key"] != "PRIV-7" {
-				t.Fatalf("historical member changed: %+v", member)
+		for i, answered := range stagings {
+			history := answered.(map[string]any)
+			members := history["members"].([]any)
+			if history["id"] != stagingIDs[i] || len(members) != 1 || len(history["left"].([]any)) != 0 {
+				t.Fatalf("acceptance refusal became historical departure blame as %s: %+v", login, history)
+			}
+			member := members[0].(map[string]any)
+			if member["number"] != float64(numbers[i]) {
+				t.Fatalf("historical member changed as %s: %+v", login, member)
+			}
+			if numbers[i] == 7 && member["rank"].(map[string]any)["issue_key"] != "PRIV-7" {
+				t.Fatalf("historical rank changed: %+v", member)
 			}
 		}
 	}

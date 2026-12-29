@@ -69,25 +69,40 @@ func TestMergeBotStagingRouteHidesAStagingOfAnUnseenPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice", "bob")
-	createTestProject(t, handler, "PRIV")
+	createTestProject(t, handler, "PRIV", "OPEN")
 	seedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	seedRelationshipHead(t, db, "acme/widgets", 7, "head-seven", "PRIV-7")
+	seedExec(t, db, "a visible project that holds the repository", `update projects set default_repo='acme/widgets' where key='OPEN'`)
+	seedReadPullRequest(t, db, "acme/widgets", 8, "head-eight")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
 	id := stagingDayRow(t, db, "acme/widgets", day, members)
 	seedExec(t, db, "left member", `insert into merge_bot_staging_left values ('acme/widgets',$1,7,'head-seven','PRIV-7','own_failure',41,'//private:test')`, id)
 	seedExec(t, db, "told member", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	readable := stagingDayRow(t, db, "acme/widgets", day.Add(time.Minute), []mergebot.Member{{Number: 8, Head: "head-eight"}})
 	for _, login := range []string{"alice", "bob"} {
 		report := botDayJSON(t, handler, "staging", login, "repo=Acme/Widgets&day=2026-12-07")
 		stagings := report["stagings"].([]any)
+		visible := stagings
 		if login == "bob" {
-			if len(stagings) != 0 {
-				t.Fatalf("a staging that lists a hidden pull request is shown: %+v", stagings)
+			if len(stagings) != 1 {
+				t.Fatalf("the outsider reads stagings %+v, want only the readable one", stagings)
 			}
-			continue
+		} else {
+			if len(stagings) != 2 {
+				t.Fatalf("a caller who sees both members reads stagings %+v, want two", stagings)
+			}
+			visible = stagings[1:]
 		}
-		if len(stagings) != 1 {
-			t.Fatalf("a caller who sees the member's project reads the stagings %+v, want one", stagings)
+		shown := visible[0].(map[string]any)
+		shownMembers := shown["members"].([]any)
+		if shown["id"] != readable.String() || len(shownMembers) != 1 ||
+			shownMembers[0].(map[string]any)["number"] != float64(8) ||
+			shownMembers[0].(map[string]any)["head"] != "head-eight" || len(shown["left"].([]any)) != 0 {
+			t.Fatalf("%s lost the readable staging or its member: %+v", login, shown)
+		}
+		if login == "bob" {
+			continue
 		}
 		staging := stagings[0].(map[string]any)
 		rank := staging["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
