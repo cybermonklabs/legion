@@ -4330,25 +4330,35 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
     })
   );
 
+  /** The message and its Retry were both taken up, Dispatch gave the session the Retry, and a kill left its line without a record. */
+  async function killedAtTheRetry(
+    label: string,
+    mails: ReturnType<typeof mailsOf>,
+    confirms = true
+  ) {
+    const unasked = service();
+    const accept = holdRequest(unasked, "/deliveries/1/");
+    const journal = new ConfirmedJournal();
+    const host = await bootRecordedHost(label, journal, { confirms, dispatch: unasked });
+    host.relay(1, mails[1]);
+    await until("the message to reach Dispatch", rowProbe(accept.isAsked));
+    const begun = journal.reopened("all");
+    journal.leave();
+
+    const dispatch = new RecordedDispatch(unasked);
+    const second = await bootRecordedHost(`${label}-second`, begun, { confirms, dispatch });
+    await queueBehindTurn(second, 2, mails[2]);
+    const kept = await dieAtTheLine(second);
+    return { dispatch, kept };
+  }
+
   test.each(ORDERS)(
     "after two kills the line stays with the Retry that Dispatch took, where %s comes back first",
     async (first, order) =>
       await inRow(async () => {
         const mails = mailsOf({ mode: "aside" });
         const label = `line-of-retry-${first.length}`;
-        const unasked = service();
-        const accept = holdRequest(unasked, "/deliveries/1/");
-        const journal = new ConfirmedJournal();
-        const host = await bootRecordedHost(label, journal, { dispatch: unasked });
-        host.relay(1, mails[1]);
-        await until("the message to reach Dispatch", rowProbe(accept.isAsked));
-        const begun = journal.reopened();
-        journal.leave();
-
-        const dispatch = new RecordedDispatch(unasked);
-        const second = await bootRecordedHost(`${label}-second`, begun, { dispatch });
-        await queueBehindTurn(second, 2, mails[2]);
-        const kept = await dieAtTheLine(second);
+        const { dispatch, kept } = await killedAtTheRetry(label, mails);
 
         const later = new RecordedDispatch(dispatch);
         const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
@@ -4356,6 +4366,80 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         expect(back.typed).toEqual([]);
         expect(typedRows(kept)).toHaveLength(1);
         expect(cardAttempts(kept)).toEqual([1]);
+      })()
+  );
+
+  /** A host takes a card a moment before its journal lists it: here the third look since then finds it. */
+  function listFirstCardLate(host: RecordedTestHost, confirms: boolean, thereupon: () => void) {
+    const journal = host.journal();
+    const receipts = confirms ? host.holdReceipts() : [];
+    const unlisted: JournalRow[] = [];
+    let looks = 0;
+    if (!confirms) {
+      const append = journal.append.bind(journal);
+      journal.append = (type, fields) => {
+        const row = append(type, fields);
+        if (type === "custom_message" && looks === 0) unlisted.push(...journal.rows.splice(-1));
+        return row;
+      };
+    }
+    journal.failReads(() => {
+      if (receipts.length + unlisted.length > 0) looks += 1;
+      if (looks === 3) {
+        host.takeReceipts();
+        void receipts[0]?.record();
+        journal.rows.push(...unlisted.splice(0));
+        thereupon();
+      }
+      return false;
+    });
+    return async (): Promise<void> => {
+      await until(
+        "the first card to be listed",
+        rowProbe(() => looks >= 3)
+      );
+      await settle();
+      receipts[0]?.resolve();
+    };
+  }
+
+  test.each([
+    { host: "a host that confirms its entries", confirms: true, dispatchThen: "answers" },
+    { host: "a host that confirms its entries", confirms: true, dispatchThen: "is silent" },
+    { host: "today's Oh My Pi", confirms: false, dispatchThen: "answers" },
+    { host: "today's Oh My Pi", confirms: false, dispatchThen: "is silent" },
+  ])(
+    "on $host the line stays with the Retry that Dispatch took, also where both come back at once, the message's card is listed late and Dispatch then $dispatchThen",
+    async ({ confirms, dispatchThen }) =>
+      await inRow(async () => {
+        const mails = mailsOf({ mode: "aside" });
+        const label = `line-at-once-${confirms}-${dispatchThen.length}`;
+        const killed = await killedAtTheRetry(label, mails, confirms);
+        const { kept } = killed;
+        const dispatch = new RecordedDispatch(killed.dispatch);
+        const back = await bootRecordedHost(`${label}-back`, kept, { confirms, dispatch });
+        const listed = listFirstCardLate(back, confirms, () => {
+          dispatch.silent = dispatchThen === "is silent";
+        });
+        const inboxes = ([1, 2] as const).map((attempt) =>
+          back.relay(attempt, mails[attempt], { delivered: 2 })
+        );
+        await listed();
+
+        for (const inbox of inboxes) await settlement(back, inbox);
+        expect(inboxes.map((inbox) => back.settled(inbox))).toEqual([
+          ["done"],
+          [dispatch.silent ? "nak" : "done"],
+        ]);
+        expect(cardAttempts(kept)).toEqual([1]);
+        if (dispatch.silent) {
+          dispatch.silent = false;
+          await comesBack(back, mails, [2]);
+        }
+        expect(cardAttempts(kept)).toEqual([1]);
+        const [line] = typedRows(kept);
+        const saved = completionsIn(kept.rows).find(({ identity }) => identity.person?.attempt === 2);
+        expect(JSON.stringify(saved?.outcome)).toContain(`"entryId":"${line?.id}"`);
       })()
   );
 

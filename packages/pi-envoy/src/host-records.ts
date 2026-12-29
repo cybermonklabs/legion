@@ -7,6 +7,8 @@ import {
   HandledIdentitySchema,
   heldAs,
   namesOf,
+  repeats,
+  STILL_HELD,
 } from "@legion/envoy-client/host/identity";
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
 import {
@@ -688,9 +690,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const key = attemptKey(identity);
       return {
         kind: "found",
-        value: typedLines(walked.value, identity).some(
-          ({ owner, attempts }) =>
-            owner === undefined && attempts.some((attempt) => attemptKey(attempt) === key)
+        value: typedLines(walked.value, identity).some(({ owner, attempts }) =>
+          owner === undefined
+            ? attempts.some((attempt) => attemptKey(attempt) === key)
+            : attemptKey(owner) === key && repeats(heldAs(owner, STILL_HELD), identity, 0)
         ),
       };
     },
