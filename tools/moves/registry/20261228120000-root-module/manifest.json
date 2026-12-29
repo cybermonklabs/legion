@@ -1,0 +1,53 @@
+{
+  "id": "20261228120000-root-module",
+  "kind": "module_merge",
+  "sources": [
+    "packages/envoy",
+    "packages/daemon",
+    "packages/daemon/stockgit",
+    "packages/envoy/infra",
+    "packages/envoy/alerts/check",
+    "tools",
+    "tools/pinned/go-licenses",
+    "tools/pinned/golangci-lint",
+    "tools/pinned/nats-server-config-reloader",
+    "scripts/nats-census"
+  ],
+  "module": "github.com/cybermonklabs/legion",
+  "replace": [
+    "github.com/gorilla/websocket=github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4",
+    "github.com/reearth/ygo=github.com/cybermonklabs/ygo@v1.55.1-legion.28",
+    "github.com/nats-io/nats-server/v2=github.com/sjawhar/nats-server/v2@v2.0.0-20261221025907-9e6ca93e0c1f"
+  ],
+  "ignore": [
+    "./packages/envoy-client/test/fixtures",
+    "./packages/pi-legion/scripts/skill-scenarios",
+    "./docs/research/internet-of-cognition",
+    "./bazel/varianttest",
+    "node_modules"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ],
+  "writes": [
+    "**/*.go",
+    "**/BUILD.bazel",
+    "**/*.bzl",
+    "**/go.mod",
+    "**/go.sum",
+    "**/go.work",
+    "**/go.work.sum",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "go.work.sum",
+    "BUILD.bazel",
+    "MODULE.bazel"
+  ],
+  "patches": [
+    "diffs/configuration.diff"
+  ],
+  "patches_base": "4dfbc03036655ef64dda0d582ec2328c1dcbf5a2",
+  "bazel_format": true
+}
