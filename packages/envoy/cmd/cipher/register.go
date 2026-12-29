@@ -81,7 +81,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "agent-secrets register: the agent-secrets-helper at %s did not attach the session to its launcher (it is from before this fix); restart it on this release, or relaunch the session under agent-secrets register --exec -- omp …\n", sock)
 			return 1
 		}
-		if above, err := isAncestor(resp.RootPID); !above {
+		if above, err := isAncestor(resp.RootPID); !above && !resp.Service {
 			why := ""
 			if err != nil {
 				why = fmt.Sprintf(" (reading this process's ancestry: %v)", err)
@@ -101,6 +101,8 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch {
+	case resp.Code == helper.CodeServiceSession:
+		fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, with no secrets access\n", err)
 	case err != nil:
 		fmt.Fprintf(stderr, "agent-secrets: helper at %s unreachable (%v); this session has no secrets access until it is relaunched with the helper running\n", sock, err)
 	case resp.State == "refused":
@@ -112,13 +114,16 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	case *wait > 0 && resp.State != "enrolled":
 		fmt.Fprintf(stderr, "agent-secrets register: not enrolled yet (%s); launching anyway, and this session's secrets calls fail until the helper enrolls it\n", resp.Error)
 	}
-	root := 0
-	if err == nil {
-		root = resp.RootPID
-	}
-	env, err := withServiceRequester(os.Environ(), root)
-	if err != nil {
-		fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, and the helper signs for none of the services omp's service broker runs for this session\n", err)
+	env := os.Environ()
+	// A service keeps the value it was started with: it leads the helper to its session, or to the reason it has none.
+	if !resp.Service && resp.Code != helper.CodeServiceSession {
+		root := 0
+		if err == nil {
+			root = resp.RootPID
+		}
+		if env, err = withServiceRequester(env, root); err != nil {
+			fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, and the helper signs for none of the services omp's service broker runs for this session\n", err)
+		}
 	}
 	if err := syscall.Exec(path, command, env); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets register: exec: %v\n", err)

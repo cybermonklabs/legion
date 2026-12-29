@@ -238,7 +238,8 @@ this order, and needs no registered agent session:
    names one or the unit is installed), a socket that does not answer, `NO_CREDENTIAL` or any
    other refusal stops the command. The session is the one registered at the caller or its
    nearest ancestor, except under omp's service broker (`omp __omp_worker_daemon_broker`, which
-   runs the `bash` services of every omp session in a project): there it is the session of the
+   runs the `bash` services of every omp session in a project, or `omp __omp_worker_daemon`, which
+   from omp 19 on runs those of every omp session of a user): there it is the session of the
    process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
    (`<boot id>:<pid>:<start ticks>`), by the same rule from that process. pi-envoy sets that
    variable in each omp's environment to name that omp, over any value it inherited, and omp
@@ -253,7 +254,7 @@ this order, and needs no registered agent session:
    requesters under the broker repeats a process, runs past four, or meets such a value. The value
    is the requester's claim: any process of the same user can set it, as it can stop the helper
    or run `enroll --helper` (above), and the helper does not authenticate it. The helper knows the
-   broker by its argv, an executable and that argument alone, and an executable named `omp` or
+   broker by its argv, an executable and either argument alone, and an executable named `omp` or
    `omp.<suffix>`: the broker a compiled omp starts. A broker of an omp run from source, or of a
    renamed binary, is not known, and its services keep the ancestry rule.
 4. `machine`: the machine's own cloud identity, found with no setting from the Google exchange
@@ -661,12 +662,15 @@ for an identity nothing can use; upgrade the helper before the client.
 `--exec` also starts the command with `OMP_SERVICE_REQUESTER` naming the session's root: the
 command itself where it became a new session's root or the helper did not answer, and otherwise
 the root of the session it joined. A register run inside an existing session's tree joins that
-session and makes no root of its own (from under omp's service broker, the session above the
-broker). The helper names that root by its pid alone, so `register` reads its start ticks after
-the answer and names it only while it is still an ancestor of the command; otherwise the command
-names itself. An omp with pi-envoy names itself in its own environment over that value, and the
-helper follows the value the command started with when that omp is itself under the broker
-(`helper`, above). Its limits:
+session and makes no root of its own. From under omp's service broker it joins the session of the
+process that asked for the service, by the rule above, and the command keeps the variable it was
+started with; where the helper finds no such session it refuses (`SERVICE_SESSION_UNKNOWN`), and
+the command starts with no broker identity. `sign-launcher`, the operator's own machine and grant
+commands, is refused under a broker, as inside a session. The helper names a root by its pid
+alone, so `register` reads its start ticks after the answer and names it only while it is still
+an ancestor of the command; otherwise the command names itself. An omp with pi-envoy names itself
+in its own environment over that value, and the helper follows the value the command started with
+when that omp is itself under the broker (`helper`, above). Its limits:
 
 - An omp that loads no pi-envoy and was not started by this release's `register --exec` names
   nothing itself. Where its environment lacks the variable, it hands its services the broker's
@@ -686,8 +690,6 @@ helper follows the value the command started with when that omp is itself under 
 - A service signs only while the process its value names lives: a service that outlives the omp
   that asked for it, a nested omp's included, is refused once that omp exits, even while the
   session's root lives on.
-- An omp run as a service through `register --exec` names the session above the broker, which
-  is the session of the omp that started the broker, not always the one whose service it is.
 - `register` checks that the root it names is still its ancestor by reading each ancestor's
   parent by pid, as the helper's own walks do, so a pid an ancestor gave up during that walk and
   another process took is read as that process.

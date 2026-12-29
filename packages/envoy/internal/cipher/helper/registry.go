@@ -580,7 +580,8 @@ func (r *Registry) List() []*Session {
 
 // Root is the session pid belongs to: the one registered for pid itself or, failing that, for the
 // nearest of its ancestors. nil when pid is in no session, or when a walk could not tell, which
-// register treats as a new root. Sign, sign-request and unregister ask Signer instead.
+// register treats as a new root. Every op asks Signer, which knows omp's
+// service broker; register and sign-launcher ask Root or RootOrUnknown beside it.
 func (r *Registry) Root(pid int) *Session {
 	sess, _ := r.RootOrUnknown(pid)
 	return sess
@@ -604,11 +605,12 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 	return roots[at], nil
 }
 
-// Signer is the session pid signs, sign-requests and unregisters as (Server.resolveDescendant).
+// Signer is the session pid signs, sign-requests and unregisters as (Server.resolveDescendant), and
+// the one a register from pid joins. sign-launcher refuses a pid it names a session or an error for.
 // It is Root's, unless the walk from pid passes an omp service broker before it reaches a root
-// (procServiceBroker), or reaches none. Such a broker is one long-lived process per project that
-// runs the `bash` services of every omp session there, whichever session started it, so every
-// service descends from that one session and the walk alone would hand the others' calls to it.
+// (procServiceBroker), or reaches none. Such a broker is one long-lived process per project or per
+// user that runs the `bash` services of every omp session there, whichever session started it, so
+// every service descends from that one session and the walk alone would hand the others' calls to it.
 //
 // Below a broker the caller's own RequesterVar names the process that asked for the service: the
 // omp itself, which pi-envoy names at load over any inherited value, or the session root
@@ -655,6 +657,10 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	r.mu.Lock()
 	roots := maps.Clone(r.byPID)
 	r.mu.Unlock()
+	return r.signer(pid, roots)
+}
+
+func (r *Registry) signer(pid int, roots map[int]*Session) (*Session, error) {
 	sess, broker, err := r.rootOrBroker(pid, roots)
 	if err != nil {
 		return nil, fmt.Errorf("pid %d may run under omp's service broker, so it signs only as the session of the omp process that asked for the service, and %w", pid, err)
@@ -662,7 +668,7 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	if broker == 0 {
 		return sess, nil
 	}
-	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, RequesterVar)
+	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of several omp sessions, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, RequesterVar)
 	value, err := r.envValue(pid, RequesterVar)
 	if err != nil {
 		return nil, fmt.Errorf("%s; reading it failed: %w", under, err)
@@ -747,6 +753,7 @@ type admission struct {
 	Covers       bool
 	Draining     bool
 	Unidentified bool
+	Refused      error
 	Err          error
 	Record       Record
 	Took         bool
@@ -758,7 +765,11 @@ func (r *Registry) AdmitRoot(pid int, sessionID string, build func(rec Record, k
 	if r.draining {
 		return admission{Draining: true}
 	}
-	if s, _ := nearestRoot(pid, r.byPID, r.parent); s != nil {
+	s, refused := r.signer(pid, r.byPID)
+	if refused != nil {
+		return admission{Refused: refused}
+	}
+	if s != nil {
 		if commit != nil && !commit() {
 			return admission{Unidentified: true}
 		}

@@ -195,6 +195,24 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 	}
 }
 
+// TestRegisterExecOfAServiceKeepsItsRequester: a service's own value leads the helper to its
+// session, whose root is not above it, or to the reason it has none, so the command starts with it.
+func TestRegisterExecOfAServiceKeepsItsRequester(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]helper.Response{
+		"joined to the session that asked for it": {OK: true, State: "enrolled", RuntimeID: "session-b", RootPID: 1, Service: true},
+		"refused, since it names no session":      {Code: helper.CodeServiceSession, Error: "pid 5 names none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sock, _ := fakeHelperWithPids(t, answer)
+			if value, _ := registerExecRequester(t, sock, ""); value != "another-boot:1:1" {
+				t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want the service's own another-boot:1:1", value)
+			}
+		})
+	}
+}
+
 // TestWithRequesterSetsAnEmptyValueWhereThisProcessCannotBeNamed: where `register --exec` cannot
 // name its own process, its command still starts with OMP_SERVICE_REQUESTER, empty, which the
 // helper refuses, in place of every value the environment held: a variable a service's environment
@@ -889,6 +907,17 @@ func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 				t.Fatalf("register answered %s as the root: exit %d, stdout %q, stderr %q; want 1, nothing on stdout, and not an ancestor", tc.name, code, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+func TestRegisterFromAServiceAcceptsItsSessionsRoot(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
+	fixedLauncher(t)
+	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "session-b", EnrollmentID: "enr-b", State: "enrolled", RootPID: os.Getpid(), Service: true})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	var stdout, stderr bytes.Buffer
+	if code := cmdRegister([]string{"--session-id", "b"}, &stdout, &stderr); code != 0 || stdout.String() != "session-b\tenr-b\tenrolled\n" {
+		t.Fatalf("register from a service: exit %d, stdout %q, stderr %q; want 0 and its session's line", code, stdout.String(), stderr.String())
 	}
 }
 
