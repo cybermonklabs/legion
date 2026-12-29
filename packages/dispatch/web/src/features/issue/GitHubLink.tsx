@@ -222,7 +222,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         revalidate,
         knownWhole
       );
-      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true };
+      const whole = knownWhole || head.stored;
+      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true, whole };
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
         ({ conclusion, status }) => conclusion === null || status !== "completed"
@@ -237,7 +238,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           : checkRuns.length > 0
             ? "success"
             : "no checks yet";
-      return { verdict, kept: head.kept, whole: knownWhole || head.stored };
+      return { verdict, kept: head.kept, whole };
     },
     retry: false,
   });

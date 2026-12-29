@@ -148,7 +148,7 @@ export interface LiveGitHubHeadChanged {
   readonly number: number;
   readonly head: string;
   readonly state?: "open" | "closed" | "merged";
-  readonly whole?: true;
+  readonly whole?: boolean;
 }
 interface LiveAgentEvent<E extends string, D> {
   readonly type: "agent";

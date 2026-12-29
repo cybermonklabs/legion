@@ -1197,7 +1197,8 @@ func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
 		notices.flush(key)
 		select {
 		case frames := <-feed:
-			if !want || len(frames) != 1 || frames[0].frame.Head != head || frames[0].frame.Whole != whole {
+			if !want || len(frames) != 1 || frames[0].frame.Head != head ||
+				(frames[0].frame.Whole != nil && *frames[0].frame.Whole) != whole {
 				t.Errorf("got frames %+v, wanted one: %t", frames, want)
 			}
 		default:

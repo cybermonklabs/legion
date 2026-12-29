@@ -1943,7 +1943,7 @@ export function githubHeadChangeTargets(
   ) return [];
   const refs = [{ repo, number }];
   recordPullNotice(client, refs, state === undefined ? { head } : { head, state },
-    state === undefined || whole ? { head, whole: whole === true } : undefined);
+    state === undefined || whole !== undefined ? { head, whole: whole === true } : undefined);
   const checks: RefreshTarget = {
     queryKey: ["github-link-checks"],
     match: pullRequestLinkMatch(refs, head),

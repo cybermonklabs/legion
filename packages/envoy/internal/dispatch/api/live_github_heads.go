@@ -232,21 +232,21 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	if notices.epoch != epoch {
 		return
 	}
-	whole := false
+	var whole *bool
 	if batch.ci {
 		previous, remembered := notices.verdicts[key]
 		if remembered && previous.githubCIVerdict == verdict {
 			heads = slices.DeleteFunc(heads, func(head visibleGitHubHead) bool { return head.frame.State == "" })
 		} else {
-			whole = verdict.whole
+			whole = &verdict.whole
 		}
 	}
 	if len(heads) == 0 {
 		return
 	}
-	if whole {
-		for i := range heads {
-			heads[i].frame.Whole = true
+	for i := range heads {
+		if whole != nil && (*whole || heads[i].frame.State != "") {
+			heads[i].frame.Whole = whole
 		}
 	}
 	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {

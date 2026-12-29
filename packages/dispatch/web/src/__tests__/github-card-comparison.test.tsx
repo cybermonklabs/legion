@@ -443,8 +443,9 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       case 'visible-focus':
       case 'short-focus': {
         const focusAt = name === 'short-focus' ? 2_000 : 31_000;
+        if (name === 'short-focus') fake.updatePull(A, 'merged');
         await at(focusAt);
-        fake.updatePull(A, 'merged');
+        if (name === 'visible-focus') fake.updatePull(A, 'merged');
         act(() => window.dispatchEvent(new Event('focus')));
         await at(focusAt + 6_000); intermediate = inspect();
         break;
