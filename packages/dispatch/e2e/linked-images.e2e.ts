@@ -15,7 +15,6 @@ import {
   openSpec,
   paste,
   pickVersion,
-  placeCaret,
   typeAtEnd,
 } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -560,7 +559,7 @@ test("a picture copied out of a comment, alone and together with a reference, an
       await expectLoaded(picture);
       await thread
         .locator("p")
-        .filter({ has: picture })
+        .filter({ has: page.getByRole("img", { exact: true, name: alt }) })
         .evaluate((paragraph) => {
           if (window.document.activeElement instanceof HTMLElement) {
             window.document.activeElement.blur();
@@ -644,8 +643,7 @@ test("a linked picture copied from a document into another, and cut and pasted i
     const into = await alice.newPage();
     await openSpec(into, other.key, "Intro.");
     const takeLine = async (page: Page, key: "C" | "X", alt: string): Promise<void> => {
-      await placeCaret(page, "after", `after the ${alt}.`);
-      await page.keyboard.press("Shift+Home");
+      await documentEditor(page).getByText(`after the ${alt}.`).click({ clickCount: 3 });
       await copySelection(page, key, alt);
     };
     for (const alt of alts) {
