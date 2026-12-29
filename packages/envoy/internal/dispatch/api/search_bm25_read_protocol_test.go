@@ -89,12 +89,29 @@ func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T)
 	if bound != runs {
 		t.Fatalf("the read went %d times as its own text with its values bound, want %d", bound, runs)
 	}
+	broadened := parameters
+	broadened.text = `"orrery zyzzyva"`
+	answer, err := served.runKeywordSearch(withHeldViewer(ctx, broadened.viewer), broadened, searchStatementBound)
+	if err != nil {
+		t.Fatalf("search for a phrase that no row holds: %v", err)
+	}
+	if !answer.Query.Broadened || len(answer.Results) == 0 {
+		t.Fatalf("a phrase that no row holds answered %+v, want the results of the broadened read", answer)
+	}
+	statements := parameters.statements()
+	var texts []string
+	for path := range searchBM25Paths {
+		texts = append(texts, statements.bm25Read[path])
+	}
+	if !slices.Contains(texts, read) {
+		t.Fatal("the read's text is none of the texts looked for among the prepared statements")
+	}
 	var named int
-	if err := deps.Store.Pool.QueryRow(ctx, `select count(*) from pg_prepared_statements where statement = $1`, read).Scan(&named); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, `select count(*) from pg_prepared_statements where statement = any($1::text[])`, texts).Scan(&named); err != nil {
 		t.Fatalf("read the connection's prepared statements: %v", err)
 	}
 	if named != 0 {
-		t.Errorf("the connection keeps the read prepared %d times, want none: it goes as the unnamed statement", named)
+		t.Errorf("the connection keeps %d prepared reads, want none: the read and the broadened read go as the unnamed statement", named)
 	}
 }
 
@@ -204,12 +221,16 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 // of which one is excluded) take each filter in turn: a project, a small project (the narrow read),
 // several projects, a status, an author, a start, a start and an end, one kind, two kinds, the
 // meaning search, the built-in read and a missing index; each for a reader of every project and for
-// a restricted reader who may read one project.
+// a restricted reader who may read one project. Three searches more: a phrase that no row holds,
+// which the broadened read answers, and a comment reserved for its author, searched by its author,
+// who gets it, and by another person, who does not.
 func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, deps := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	seedSimpleProtocolCorpus(t, database)
+	reserved := seedAuthorOnlyComment(t, database, "ALPHA-1", model.Actor{Kind: "user", ID: "alice"}, "periscope")
+	drainThenAnalyze(t, ctx, database, "vacuum analyze")
 	reads := &simpleProtocolReads{}
 	served := directServer(deps)
 	before := deps
@@ -239,9 +260,10 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		{"no count index", func(p *searchParameters) { p.missingIndexes = missingSearchIndex(t, searchBM25CountIndex) }, false},
 	}
 	type search struct {
-		name       string
-		parameters searchParameters
-		meaning    bool
+		name         string
+		parameters   searchParameters
+		meaning      bool
+		holds, lacks string
 	}
 	var searches []search
 	add := func(name, text string, viewer model.Viewer, set func(*searchParameters), meaning bool) {
@@ -263,6 +285,23 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		for i, filter := range filters {
 			add(filter.name+", a reader of "+reader.name, texts[i%len(texts)], reader.viewer, filter.set, filter.meaning)
 		}
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, more := range []struct {
+		name, text   string
+		who          model.Actor
+		holds, lacks string
+	}{
+		{name: "a phrase that no row holds", text: `"routine zyzzyva"`, holds: `"broadened":true`},
+		{name: "a comment reserved for its author, asked by the author", text: "periscope", holds: reserved},
+		{name: "a comment reserved for its author, asked by another", text: "periscope", who: bob, lacks: reserved},
+	} {
+		add(more.name, more.text, everyProjectViewer, func(p *searchParameters) {
+			if more.who.ID != "" {
+				p.who = more.who
+			}
+		}, false)
+		searches[len(searches)-1].holds, searches[len(searches)-1].lacks = more.holds, more.lacks
 	}
 
 	answer := func(t *testing.T, served *server, one search) string {
@@ -295,6 +334,12 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("%s answers\n%s\nwant, as when its read went by the simple protocol,\n%s", one.name, got, want)
+		}
+		if one.holds != "" && !strings.Contains(got, one.holds) {
+			t.Errorf("%s answers\n%s\nwant it to hold %s", one.name, got, one.holds)
+		}
+		if one.lacks != "" && strings.Contains(got, one.lacks) {
+			t.Errorf("%s answers\n%s\nwant it to hold no %s", one.name, got, one.lacks)
 		}
 		if !strings.HasPrefix(got, "error: ") && !strings.Contains(got, `"results":[]`) {
 			answered++
