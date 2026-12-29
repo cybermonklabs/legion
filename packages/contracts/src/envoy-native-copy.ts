@@ -1,22 +1,14 @@
 import {
   decodeForm,
   encodeForm,
+  type FormField,
   type Forms,
   type FormValue,
   formMaxBytes,
-  TIME_TEXT_MAX_BYTES,
-  UINT_TEXT_MAX_BYTES,
+  plainTextMaxBytes,
+  readFormObject,
 } from "./envoy-native-forms";
-import {
-  INT64_MAX,
-  isStoreIdentity,
-  NATS_MSG_ID_HEADER,
-  NATS_TTL_HEADER,
-  type NativeHeaders,
-  parseSequence,
-  STORE_IDENTITY_MAX_BYTES,
-} from "./envoy-native-frames";
-import { DIGEST_HEX_LENGTH, isDigestHex } from "./envoy-native-text";
+import { NATS_MSG_ID_HEADER, NATS_TTL_HEADER, type NativeHeaders } from "./envoy-native-frames";
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
@@ -37,114 +29,133 @@ export const FANOUT_GAP_REASONS = [
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
 
-interface HeaderField {
-  readonly field: string;
-  readonly go: string;
+interface HeaderField extends FormField {
+  /** The header that carries the field. Its Go constant is CopyHeader and the field's Go name. */
   readonly header: string;
-  readonly kind: "store" | "uint" | "digest" | "kind" | "time";
-  /** A gap entry carries it too. */
-  readonly gap?: true;
 }
 
-/** @internal The generator reads these names and types for the Go copy header. */
+/** @internal The generator reads these fields for the Go copy header: its constants, its type,
+ *  its reader and its encoder. A gap entry's header carries no field that is absent with gap. */
 export const COPY_HEADER_FIELDS = [
-  { field: "mailbox_id", go: "MailboxID", header: "Envoy-Mailbox-Id", kind: "store", gap: true },
-  { field: "before", go: "Before", header: "Envoy-Mailbox-Before", kind: "uint", gap: true },
-  { field: "log_seq", go: "LogSeq", header: "Envoy-Log-Seq", kind: "uint" },
-  { field: "log_id", go: "LogID", header: "Envoy-Log-Id", kind: "store", gap: true },
-  { field: "list_seq", go: "ListSeq", header: "Envoy-List-Seq", kind: "uint" },
-  { field: "message_id", go: "MessageID", header: "Envoy-Message-Id", kind: "digest", gap: true },
-  { field: "kind", go: "Kind", header: "Envoy-Kind", kind: "kind", gap: true },
-  { field: "log_time", go: "LogTime", header: "Envoy-Log-Time", kind: "time" },
-  { field: "change", go: "Change", header: "Envoy-Change", kind: "uint", gap: true },
+  {
+    name: "mailbox_id",
+    go: "MailboxID",
+    header: "Envoy-Mailbox-Id",
+    kind: "store",
+    doc: "The identity of the mailbox store under which the entry's number and the one before it count.",
+  },
+  {
+    name: "before",
+    go: "MailboxBefore",
+    header: "Envoy-Mailbox-Before",
+    kind: "seq",
+    doc: "The mailbox number of the session's entry before this one.",
+  },
+  {
+    name: "log_seq",
+    go: "LogSeq",
+    header: "Envoy-Log-Seq",
+    kind: "seq",
+    absentWith: ["kind", "gap"],
+    doc: "The log number of the copy's message.",
+  },
+  {
+    name: "log_id",
+    go: "LogID",
+    header: "Envoy-Log-Id",
+    kind: "store",
+    doc: "The complete log identity under which the copy's log number counts; for a gap entry, the one under which its last lost log number counts, or the log identity at writing.",
+  },
+  {
+    name: "list_seq",
+    go: "ListSeq",
+    header: "Envoy-List-Seq",
+    kind: "seq",
+    absentWith: ["kind", "gap"],
+    doc: "The first-writing number of the list that judged the copy at its log position.",
+  },
+  {
+    name: "message_id",
+    go: "MessageID",
+    header: "Envoy-Message-Id",
+    kind: "digest",
+    doc: "The message's id, the same for each copy of it.",
+  },
+  {
+    name: "kind",
+    go: "Kind",
+    header: "Envoy-Kind",
+    kind: "word",
+    words: COPY_KINDS,
+    wordPrefix: "CopyKind",
+    doc: "What the entry holds, which gives the form of its body.",
+  },
+  {
+    name: "log_time",
+    go: "LogTime",
+    header: "Envoy-Log-Time",
+    kind: "time",
+    absentWith: ["kind", "gap"],
+    doc: "When the log stored the copy's message, in nanoseconds since 1970.",
+  },
+  {
+    name: "change",
+    go: "Change",
+    header: "Envoy-Change",
+    kind: "uint",
+    doc: "The change by which the session came to this path when fan-out wrote the entry.",
+  },
 ] as const satisfies readonly HeaderField[];
 
-export const COPY_HEADER_MAILBOX_ID = COPY_HEADER_FIELDS[0].header;
-export const COPY_HEADER_MAILBOX_BEFORE = COPY_HEADER_FIELDS[1].header;
-export const COPY_HEADER_LOG_SEQ = COPY_HEADER_FIELDS[2].header;
-export const COPY_HEADER_LOG_ID = COPY_HEADER_FIELDS[3].header;
-export const COPY_HEADER_LIST_SEQ = COPY_HEADER_FIELDS[4].header;
-export const COPY_HEADER_MESSAGE_ID = COPY_HEADER_FIELDS[5].header;
-export const COPY_HEADER_KIND = COPY_HEADER_FIELDS[6].header;
-export const COPY_HEADER_LOG_TIME = COPY_HEADER_FIELDS[7].header;
-export const COPY_HEADER_CHANGE = COPY_HEADER_FIELDS[8].header;
+const HEADER_FORMS = { CopyHeader: COPY_HEADER_FIELDS } as const satisfies Forms;
+type HeaderFields = FormValue<typeof HEADER_FORMS, "CopyHeader">;
+type SourceField = Extract<
+  (typeof COPY_HEADER_FIELDS)[number],
+  { readonly absentWith: readonly unknown[] }
+>["name"];
 
-type HeaderValue<K> = K extends "uint" | "time" ? bigint : K extends "kind" ? CopyKind : string;
+/** A stored copy's headers. A gap entry's header names no source message: no log_seq, list_seq
+ *  or log_time. */
+export type CopyHeader =
+  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, "gap"> })
+  | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: "gap" });
 
-/** A stored copy's headers. A gap entry's header carries only the fields marked `gap`, and holds 0
- *  or the empty text in the others. */
-export type CopyHeader = {
-  readonly [F in (typeof COPY_HEADER_FIELDS)[number] as F["field"]]: HeaderValue<F["kind"]>;
-};
-
-const HEADERS: readonly HeaderField[] = COPY_HEADER_FIELDS;
-
-function headerValue(field: HeaderField, value: string): bigint | string {
-  switch (field.kind) {
-    case "uint":
-    case "time": {
-      const n = parseSequence(value);
-      if (n === undefined || (field.kind === "time" && n > INT64_MAX))
-        throw new TypeError(`copy header has invalid ${field.header}`);
-      return n;
-    }
-    case "store":
-      if (!isStoreIdentity(value)) throw new TypeError(`copy header has invalid ${field.header}`);
-      return value;
-    case "digest":
-      if (!isDigestHex(value)) throw new TypeError(`copy header has invalid ${field.header}`);
-      return value;
-    case "kind":
-      if (!(COPY_KINDS as readonly string[]).includes(value))
-        throw new TypeError(`copy header has invalid ${field.header}`);
-      return value;
-  }
-}
+const FIELD_OF_HEADER: ReadonlyMap<string, string> = new Map(
+  COPY_HEADER_FIELDS.map((field) => [field.header.toLowerCase(), field.name])
+);
+const TRANSPORT_HEADERS = [NATS_MSG_ID_HEADER.toLowerCase(), NATS_TTL_HEADER.toLowerCase()];
 
 export function parseCopyHeader(lines: NativeHeaders): CopyHeader {
-  const values = new Map<string, string[]>();
+  const values = new Map<string, string>();
   for (const [name, value] of lines) {
     const lower = name.toLowerCase();
-    if (lower === NATS_MSG_ID_HEADER.toLowerCase() || lower === NATS_TTL_HEADER.toLowerCase())
-      throw new TypeError(`copy header forbids ${name}`);
-    const prior = values.get(lower);
-    if (prior === undefined) values.set(lower, [value]);
-    else prior.push(value);
+    if (TRANSPORT_HEADERS.includes(lower)) throw new TypeError(`copy header forbids ${name}`);
+    const field = FIELD_OF_HEADER.get(lower);
+    if (field === undefined) continue;
+    if (values.has(field)) throw new TypeError(`copy header names ${name} twice`);
+    values.set(field, value);
   }
-  const kinds = values.get(COPY_HEADER_KIND.toLowerCase());
-  const gap = kinds?.length === 1 && kinds[0] === "gap";
-  const out: Record<string, bigint | string> = {};
-  for (const field of HEADERS) {
-    const found = values.get(field.header.toLowerCase());
-    if (gap && !field.gap) {
-      if (found !== undefined) throw new TypeError(`gap header forbids ${field.header}`);
-      out[field.field] = field.kind === "uint" || field.kind === "time" ? 0n : "";
-      continue;
-    }
-    if (found?.length !== 1) throw new TypeError(`copy header needs one ${field.header}`);
-    out[field.field] = headerValue(field, found[0] as string);
-  }
-  return out as CopyHeader;
+  return readFormObject(HEADER_FORMS, "CopyHeader", "copy header", Object.fromEntries(values));
 }
 
+/** Writes the headers that `header` holds, without transport headers, and refuses what
+ *  parseCopyHeader refuses. */
 export function copyHeaderLines(header: CopyHeader): NativeHeaders {
-  const lines = HEADERS.filter((field) => header.kind !== "gap" || field.gap).map(
-    (field) => [field.header, String(header[field.field as keyof CopyHeader])] as const
+  const held: Readonly<Record<string, unknown>> = header;
+  const lines = COPY_HEADER_FIELDS.flatMap((field) =>
+    held[field.name] === undefined ? [] : [[field.header, String(held[field.name])] as const]
   );
   parseCopyHeader(lines);
   return lines;
 }
 
 function headerBlockMaxBytes(gap: boolean): number {
-  const valueBytes: Record<HeaderField["kind"], number> = {
-    store: STORE_IDENTITY_MAX_BYTES,
-    uint: UINT_TEXT_MAX_BYTES,
-    time: TIME_TEXT_MAX_BYTES,
-    digest: DIGEST_HEX_LENGTH,
-    kind: gap ? "gap".length : Math.max(...COPY_KINDS.map((kind) => kind.length)),
-  };
-  return HEADERS.filter((field) => !gap || field.gap).reduce(
-    (bytes, field) => bytes + field.header.length + ": \r\n".length + valueBytes[field.kind],
+  return COPY_HEADER_FIELDS.filter((field) => !gap || !("absentWith" in field)).reduce(
+    (bytes, field) =>
+      bytes +
+      field.header.length +
+      ": \r\n".length +
+      (gap && field.name === "kind" ? "gap".length : plainTextMaxBytes(field)),
     "NATS/1.0\r\n\r\n".length
   );
 }
@@ -153,20 +164,21 @@ function headerBlockMaxBytes(gap: boolean): number {
 export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes(false);
 export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(true);
 
+const FIRST_AT = {
+  name: "first_at",
+  go: "FirstAt",
+  kind: "ms",
+  doc: "When the message was first published, in milliseconds since 1970.",
+} as const;
+
 /** @internal The generator reads these fields so that both languages keep one wire layout. */
 export const COPY_WIRE_FORMS = {
   CopyBody: [
-    {
-      name: "first_at",
-      go: "FirstAt",
-      kind: "ms",
-      doc: "When the message was first published, in milliseconds since 1970.",
-    },
+    FIRST_AT,
     {
       name: "publication_digest",
       go: "PublicationDigest",
       kind: "digest",
-      messageOnly: true,
       doc: "The message's publication digest.",
     },
     {
@@ -175,7 +187,6 @@ export const COPY_WIRE_FORMS = {
       kind: "word",
       words: COPY_PUBLISHERS,
       wordPrefix: "CopyPublisher",
-      messageOnly: true,
       doc: "Who wrote the message, as fan-out took it from the subject.",
     },
     {
@@ -183,29 +194,35 @@ export const COPY_WIRE_FORMS = {
       go: "MentionDedupeKeys",
       kind: "mentions",
       max: COPY_MENTION_KEYS_MAX_BYTES,
-      messageOnly: true,
       doc: "The envelope's keys of its mentions, by session.",
     },
     {
       name: "origin_subject",
       go: "OriginSubject",
       kind: "subject",
-      messageOnly: true,
       doc: "The subject on which the log stored the message.",
     },
     {
       name: "origin_project",
       go: "OriginProject",
       kind: "project",
-      doc: "The message's project, empty for one of none; the project lost, for project_removed.",
+      doc: "The message's project, empty for one of none.",
     },
     {
       name: "body",
       go: "Body",
       kind: "envelope",
       max: COPY_TEXT_MAX_BYTES,
-      messageOnly: true,
       doc: "The exact stored text of the message's envelope, or fan-out's word for too_large.",
+    },
+  ],
+  RemovalBody: [
+    FIRST_AT,
+    {
+      name: "origin_project",
+      go: "OriginProject",
+      kind: "project_key",
+      doc: "The project that the session lost.",
     },
   ],
   FanoutGap: [
@@ -235,28 +252,46 @@ export const COPY_WIRE_FORMS = {
   ],
 } as const satisfies Forms;
 
-/** The body of a copy: every field for a message or too_large word, and only first_at and a
- *  project for project_removed. */
+/** The body of a copy of a message or of fan-out's too_large word. */
 export type CopyBody = FormValue<typeof COPY_WIRE_FORMS, "CopyBody">;
+/** The body of a project_removed word: the project that the session lost. */
+export type RemovalBody = FormValue<typeof COPY_WIRE_FORMS, "RemovalBody">;
 /** A gap entry's body: mail may be missing, and no source copy is named. */
 export type FanoutGap = FormValue<typeof COPY_WIRE_FORMS, "FanoutGap">;
 
 export const COPY_BODY_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "CopyBody");
+export const REMOVAL_BODY_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "RemovalBody");
 export const FANOUT_GAP_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "FanoutGap");
 
-function removalBody(kind: CopyKind): boolean {
-  if (kind === "gap") throw new TypeError("a gap entry has no copy body: decode it as FanoutGap");
-  return kind === "project_removed";
+function refuseOtherKinds(kind: CopyKind): void {
+  switch (kind) {
+    case "message":
+    case "too_large":
+      return;
+    case "project_removed":
+      throw new TypeError("a project_removed word's body is a RemovalBody");
+    case "gap":
+      throw new TypeError("a gap entry's body is a FanoutGap");
+    default:
+      throw new TypeError(`a copy of kind ${JSON.stringify(kind)} has no body`);
+  }
 }
 
-/** Reads a copy's body in the form that its Envoy-Kind gives. */
+/** Reads the body of a copy of kind message or too_large, and refuses every other kind. */
 export function decodeCopyBody(kind: CopyKind, body: string | Uint8Array): CopyBody {
-  return decodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES, removalBody(kind));
+  refuseOtherKinds(kind);
+  return decodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES);
 }
 
 export function encodeCopyBody(kind: CopyKind, body: CopyBody): string {
-  return encodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES, removalBody(kind));
+  refuseOtherKinds(kind);
+  return encodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES);
 }
+
+export const decodeRemovalBody = (body: string | Uint8Array): RemovalBody =>
+  decodeForm(COPY_WIRE_FORMS, "RemovalBody", body, REMOVAL_BODY_MAX_BYTES);
+export const encodeRemovalBody = (removal: RemovalBody): string =>
+  encodeForm(COPY_WIRE_FORMS, "RemovalBody", removal, REMOVAL_BODY_MAX_BYTES);
 
 export const decodeFanoutGap = (body: string | Uint8Array): FanoutGap =>
   decodeForm(COPY_WIRE_FORMS, "FanoutGap", body, FANOUT_GAP_MAX_BYTES);

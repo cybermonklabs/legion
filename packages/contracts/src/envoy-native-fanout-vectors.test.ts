@@ -26,13 +26,17 @@ for (const name of Object.keys(codecs) as (keyof typeof codecs)[]) {
   }
 }
 
-test("copy bodies read and write by their kind", () => {
-  for (const { kind, text } of vectors.bodies.valid) {
-    const k = kind as copy.CopyKind;
-    expect(copy.encodeCopyBody(k, copy.decodeCopyBody(k, text))).toBe(text);
-  }
+function bodyCodec(kind: string): (text: string) => string {
+  if (kind === "project_removed")
+    return (text) => copy.encodeRemovalBody(copy.decodeRemovalBody(text));
+  const k = kind as copy.CopyKind;
+  return (text) => copy.encodeCopyBody(k, copy.decodeCopyBody(k, text));
+}
+
+test("copy bodies read and write in the form that their kind gives", () => {
+  for (const { kind, text } of vectors.bodies.valid) expect(bodyCodec(kind)(text)).toBe(text);
   for (const { kind, text } of vectors.bodies.refused)
-    expect(() => copy.decodeCopyBody(kind as copy.CopyKind, text), `${kind} ${text}`).toThrow();
+    expect(() => bodyCodec(kind)(text), `${kind} ${text}`).toThrow();
 });
 
 test("copy headers read and write the shared values", () => {
@@ -45,6 +49,20 @@ test("copy headers read and write the shared values", () => {
       () => copy.parseCopyHeader(lines as [string, string][]),
       JSON.stringify(lines)
     ).toThrow();
+});
+
+const NUMBER_KINDS: readonly string[] = ["seq", "uint", "time"];
+
+test("the copy header's encoder refuses the shared invalid values", () => {
+  for (const vector of vectors.header_values.refused) {
+    const value: Record<string, bigint | string> = {};
+    for (const field of copy.COPY_HEADER_FIELDS) {
+      const text = (vector as Record<string, string | undefined>)[field.name];
+      if (text !== undefined)
+        value[field.name] = NUMBER_KINDS.includes(field.kind) ? BigInt(text) : text;
+    }
+    expect(() => copy.copyHeaderLines(value as never), JSON.stringify(vector)).toThrow();
+  }
 });
 
 test("mailbox and log identities hold up to 97 bytes of the store characters", () => {

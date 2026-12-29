@@ -52,14 +52,7 @@ const TABLES = [
   "FANOUT_KEYS",
   "FANOUT_WIRE_FORMS",
 ];
-const ROOTS = [
-  "FanoutRow",
-  "FanoutPlace",
-  "FanoutOwner",
-  "FanoutBehind",
-  "FanoutSign",
-  "FanoutLoss",
-];
+const ROOTS = Object.values(VALUES).map(([go]) => go.replace(/MaxBytes$/, ""));
 
 const DOCS = {
   FanoutListEntry:

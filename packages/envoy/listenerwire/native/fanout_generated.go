@@ -6,7 +6,7 @@ package native
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
+	"math"
 	"strconv"
 )
 
@@ -21,7 +21,7 @@ const (
 // The longest key of FanoutBucket, and the longest subject of each of fan-out's keys there, its
 // bucket's $KV. prefix included.
 const (
-	FanoutKeyMaxBytes           = 4015
+	FanoutKeyMaxBytes           = 1914
 	FanoutRowSubjectMaxBytes    = 1931
 	FanoutBehindSubjectMaxBytes = 1931
 	FanoutPlaceSubjectMaxBytes  = 24
@@ -115,9 +115,9 @@ type FanoutListEntry struct {
 func readFanoutListEntry(r *recordReader) *FanoutListEntry {
 	r.keys([]string{"log_seq", "write_id", "first_seq", "stored_at", "log_id", "records_id"}, "write_before")
 	v := new(FanoutListEntry)
-	v.LogSeq = r.uintText("log_seq")
+	v.LogSeq = r.uintText("log_seq", math.MaxUint64)
 	v.WriteID = r.matching("write_id", isRandomID, "a random id")
-	v.FirstSeq = r.uintText("first_seq")
+	v.FirstSeq = r.uintText("first_seq", math.MaxUint64)
 	if r.has("write_before") {
 		v.WriteBefore = r.matching("write_before", isRandomID, "a random id")
 	}
@@ -152,7 +152,7 @@ type FanoutListID struct {
 func readFanoutListID(r *recordReader) *FanoutListID {
 	r.keys([]string{"log_seq", "write_id"})
 	v := new(FanoutListID)
-	v.LogSeq = r.uintText("log_seq")
+	v.LogSeq = r.uintText("log_seq", math.MaxUint64)
 	v.WriteID = r.matching("write_id", isRandomID, "a random id")
 	return v
 }
@@ -176,7 +176,7 @@ type FanoutSubagentBeforeList struct {
 func readFanoutSubagentBeforeList(r *recordReader) *FanoutSubagentBeforeList {
 	r.keys([]string{"log_seq", "stored_at"})
 	v := new(FanoutSubagentBeforeList)
-	v.LogSeq = r.uintText("log_seq")
+	v.LogSeq = r.uintText("log_seq", math.MaxUint64)
 	v.StoredAt = r.timeText("stored_at")
 	return v
 }
@@ -203,11 +203,14 @@ type FanoutRow struct {
 	MessageID string
 	// The log identity under which every log number of the row counts.
 	LogID string
-	// The log number of the newest copy's message (Envoy-Log-Seq).
+	// The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq
+	// where that number is present and applies under log_id, and absent otherwise.
 	LogSeq uint64
-	// When the log stored that message, in nanoseconds since 1970 (Envoy-Log-Time).
+	// When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap
+	// names no source time.
 	LogTime int64
-	// The change by which the session came to its path, as the newest copy names it (Envoy-Change).
+	// The change by which the session came to its path, as the newest copy or gap names it
+	// (Envoy-Change).
 	Change uint64
 	// The move-start note: the came_by of the move whose from fan-out took, written before that move's
 	// first copy.
@@ -230,7 +233,7 @@ type FanoutRow struct {
 func readFanoutRow(r *recordReader) *FanoutRow {
 	r.keys([]string{"copy", "log_id"}, "gap", "stored_at", "mailbox_id", "message_id", "log_seq", "log_time", "change", "from_change", "list", "previous_list", "removal_seq", "steps", "subagent_before_list", "ready_owed")
 	v := new(FanoutRow)
-	v.Copy = r.uintText("copy")
+	v.Copy = r.uintText("copy", math.MaxUint64)
 	if r.has("gap") {
 		if !(v.Copy > 0) {
 			r.fail("%s is not held here", "gap")
@@ -242,9 +245,12 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 	}
 	if v.Copy > 0 {
 		r.required("stored_at")
+	}
+	if r.has("stored_at") {
+		if !(v.Copy > 0) {
+			r.fail("%s is not held here", "stored_at")
+		}
 		v.StoredAt = r.timeText("stored_at")
-	} else if r.has("stored_at") {
-		r.fail("%s is not held here", "stored_at")
 	}
 	if v.Copy > 0 {
 		r.required("mailbox_id")
@@ -254,31 +260,46 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 	}
 	if v.Copy > 0 {
 		r.required("message_id")
-		v.MessageID = r.matching("message_id", isDigestHex, "a digest")
-	} else if r.has("message_id") {
-		r.fail("%s is not held here", "message_id")
+	}
+	if r.has("message_id") {
+		if !(v.Copy > 0) {
+			r.fail("%s is not held here", "message_id")
+		}
+		v.MessageID = r.digest("message_id")
 	}
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
 	if v.Copy > 0 && !v.Gap {
 		r.required("log_seq")
-		v.LogSeq = r.uintText("log_seq")
-	} else if r.has("log_seq") {
-		r.fail("%s is not held here", "log_seq")
+	}
+	if r.has("log_seq") {
+		if !(v.Copy > 0) {
+			r.fail("%s is not held here", "log_seq")
+		}
+		v.LogSeq = r.uintText("log_seq", math.MaxUint64)
+		if v.Gap && v.LogSeq == 0 {
+			r.fail("%s is 0", "log_seq")
+		}
 	}
 	if v.Copy > 0 && !v.Gap {
 		r.required("log_time")
-		v.LogTime = r.timeText("log_time")
-	} else if r.has("log_time") {
-		r.fail("%s is not held here", "log_time")
 	}
-	if v.Copy > 0 && !v.Gap {
+	if r.has("log_time") {
+		if !(v.Copy > 0 && !v.Gap) {
+			r.fail("%s is not held here", "log_time")
+		}
+		v.LogTime = r.timeText("log_time")
+	}
+	if v.Copy > 0 {
 		r.required("change")
-		v.Change = r.uintText("change")
-	} else if r.has("change") {
-		r.fail("%s is not held here", "change")
+	}
+	if r.has("change") {
+		if !(v.Copy > 0) {
+			r.fail("%s is not held here", "change")
+		}
+		v.Change = r.uintText("change", math.MaxUint64)
 	}
 	if r.has("from_change") {
-		v.FromChange = r.uintText("from_change")
+		v.FromChange = r.uintText("from_change", math.MaxUint64)
 		if v.FromChange == 0 {
 			r.fail("%s is 0", "from_change")
 		}
@@ -290,16 +311,19 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		v.PreviousList = readFanoutListEntry(r.object("previous_list", r.fields["previous_list"]))
 	}
 	if r.has("removal_seq") {
-		v.RemovalSeq = r.uintText("removal_seq")
+		v.RemovalSeq = r.uintText("removal_seq", math.MaxUint64)
 		if v.RemovalSeq == 0 {
 			r.fail("%s is 0", "removal_seq")
 		}
 	}
 	if v.Copy > 0 {
 		r.required("steps")
+	}
+	if r.has("steps") {
+		if !(v.Copy > 0) {
+			r.fail("%s is not held here", "steps")
+		}
 		v.Steps = r.uintTexts("steps", 255)
-	} else if r.has("steps") {
-		r.fail("%s is not held here", "steps")
 	}
 	if r.has("subagent_before_list") {
 		v.SubagentBeforeList = readFanoutSubagentBeforeList(r.object("subagent_before_list", r.fields["subagent_before_list"]))
@@ -316,23 +340,23 @@ func writeFanoutRow(v *FanoutRow) []byte {
 	if v.Gap {
 		o.boolean("gap", true)
 	}
-	if v.Copy > 0 {
+	if v.Copy > 0 || v.StoredAt != 0 {
 		o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
 	}
 	if v.Copy > 0 || v.MailboxID != "" {
 		o.text("mailbox_id", v.MailboxID)
 	}
-	if v.Copy > 0 {
+	if v.Copy > 0 || v.MessageID != "" {
 		o.text("message_id", v.MessageID)
 	}
 	o.text("log_id", v.LogID)
-	if v.Copy > 0 && !v.Gap {
+	if (v.Copy > 0 && !v.Gap) || v.LogSeq != 0 {
 		o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	}
-	if v.Copy > 0 && !v.Gap {
+	if (v.Copy > 0 && !v.Gap) || v.LogTime != 0 {
 		o.text("log_time", strconv.FormatInt(v.LogTime, 10))
 	}
-	if v.Copy > 0 && !v.Gap {
+	if v.Copy > 0 || v.Change != 0 {
 		o.text("change", strconv.FormatUint(v.Change, 10))
 	}
 	if v.FromChange != 0 {
@@ -347,7 +371,7 @@ func writeFanoutRow(v *FanoutRow) []byte {
 	if v.RemovalSeq != 0 {
 		o.text("removal_seq", strconv.FormatUint(v.RemovalSeq, 10))
 	}
-	if v.Copy > 0 {
+	if v.Copy > 0 || len(v.Steps) != 0 {
 		o.raw("steps", writeUintTexts(v.Steps))
 	}
 	if v.SubagentBeforeList != nil {
@@ -359,43 +383,16 @@ func writeFanoutRow(v *FanoutRow) []byte {
 	return o.bytes()
 }
 
-func checkFanoutRow(v *FanoutRow) error {
-	if !(v.Copy > 0) && v.Gap {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "gap")
-	}
-	if !(v.Copy > 0) && v.StoredAt != 0 {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "stored_at")
-	}
-	if !(v.Copy > 0) && v.MessageID != "" {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "message_id")
-	}
-	if !(v.Copy > 0 && !v.Gap) && v.LogSeq != 0 {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "log_seq")
-	}
-	if !(v.Copy > 0 && !v.Gap) && v.LogTime != 0 {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "log_time")
-	}
-	if !(v.Copy > 0 && !v.Gap) && v.Change != 0 {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "change")
-	}
-	if !(v.Copy > 0) && len(v.Steps) != 0 {
-		return fmt.Errorf("native: FanoutRow: %s is not held here", "steps")
-	}
-	return nil
-}
-
 // DecodeFanoutRow reads a stored FanoutRow and refuses what its form does not hold.
 func DecodeFanoutRow(raw []byte) (FanoutRow, error) {
 	r := readRecord("FanoutRow", raw, FanoutRowMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutRow(r)
 	return *v, r.failed()
 }
 
 // Encode writes v in the one text that DecodeFanoutRow reads back to it, and refuses what it refuses.
 func (v FanoutRow) Encode() ([]byte, error) {
-	if err := checkFanoutRow(&v); err != nil {
-		return nil, err
-	}
 	return checked(writeFanoutRow(&v), DecodeFanoutRow)
 }
 
@@ -410,7 +407,7 @@ type FanoutStop struct {
 func readFanoutStop(r *recordReader) *FanoutStop {
 	r.keys([]string{"cause", "since"})
 	v := new(FanoutStop)
-	v.Cause = r.matching("cause", func(s string) bool { return slices.Contains(fanoutStopWords, s) }, "a word of fanoutStopWords")
+	v.Cause = r.word("cause", fanoutStopWords)
 	v.Since = r.timeText("since")
 	return v
 }
@@ -441,7 +438,8 @@ type FanoutPlace struct {
 	NamedLogID string
 	// That message's server stored time, in nanoseconds since 1970.
 	NamedAt int64
-	// When the slice last wrote its place with nothing left to read, 0 if it has not.
+	// 0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A
+	// place that moved on after an empty one holds 0.
 	EmptyAt int64
 	// Why the slice stands still, until the next write that moves its place.
 	Stopped *FanoutStop
@@ -451,21 +449,27 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "named_at", "empty_at"}, "log_at", "named_log_id", "stopped")
 	v := new(FanoutPlace)
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq")
+	v.LogSeq = r.uintText("log_seq", math.MaxUint64)
 	if v.LogSeq > 0 {
 		r.required("log_at")
+	}
+	if r.has("log_at") {
+		if !(v.LogSeq > 0) {
+			r.fail("%s is not held here", "log_at")
+		}
 		v.LogAt = r.timeText("log_at")
-	} else if r.has("log_at") {
-		r.fail("%s is not held here", "log_at")
 	}
 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
-	v.MailboxSeq = r.uintText("mailbox_seq")
-	v.NamedSeq = r.uintText("named_seq")
+	v.MailboxSeq = r.uintText("mailbox_seq", math.MaxUint64)
+	v.NamedSeq = r.uintText("named_seq", math.MaxUint64)
 	if v.NamedSeq > 0 {
 		r.required("named_log_id")
+	}
+	if r.has("named_log_id") {
+		if !(v.NamedSeq > 0) {
+			r.fail("%s is not held here", "named_log_id")
+		}
 		v.NamedLogID = r.matching("named_log_id", ValidStoreIdentity, "a store identity")
-	} else if r.has("named_log_id") {
-		r.fail("%s is not held here", "named_log_id")
 	}
 	v.NamedAt = r.timeText("named_at")
 	v.EmptyAt = r.timeText("empty_at")
@@ -479,13 +483,13 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	o := newMarkObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
-	if v.LogSeq > 0 {
+	if v.LogSeq > 0 || v.LogAt != 0 {
 		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
 	}
 	o.text("mailbox_id", v.MailboxID)
 	o.text("mailbox_seq", strconv.FormatUint(v.MailboxSeq, 10))
 	o.text("named_seq", strconv.FormatUint(v.NamedSeq, 10))
-	if v.NamedSeq > 0 {
+	if v.NamedSeq > 0 || v.NamedLogID != "" {
 		o.text("named_log_id", v.NamedLogID)
 	}
 	o.text("named_at", strconv.FormatInt(v.NamedAt, 10))
@@ -496,28 +500,16 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	return o.bytes()
 }
 
-func checkFanoutPlace(v *FanoutPlace) error {
-	if !(v.LogSeq > 0) && v.LogAt != 0 {
-		return fmt.Errorf("native: FanoutPlace: %s is not held here", "log_at")
-	}
-	if !(v.NamedSeq > 0) && v.NamedLogID != "" {
-		return fmt.Errorf("native: FanoutPlace: %s is not held here", "named_log_id")
-	}
-	return nil
-}
-
 // DecodeFanoutPlace reads a stored FanoutPlace and refuses what its form does not hold.
 func DecodeFanoutPlace(raw []byte) (FanoutPlace, error) {
 	r := readRecord("FanoutPlace", raw, FanoutPlaceMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutPlace(r)
 	return *v, r.failed()
 }
 
 // Encode writes v in the one text that DecodeFanoutPlace reads back to it, and refuses what it refuses.
 func (v FanoutPlace) Encode() ([]byte, error) {
-	if err := checkFanoutPlace(&v); err != nil {
-		return nil, err
-	}
 	return checked(writeFanoutPlace(&v), DecodeFanoutPlace)
 }
 
@@ -543,6 +535,7 @@ func writeFanoutOwner(v *FanoutOwner) []byte {
 // DecodeFanoutOwner reads a stored FanoutOwner and refuses what its form does not hold.
 func DecodeFanoutOwner(raw []byte) (FanoutOwner, error) {
 	r := readRecord("FanoutOwner", raw, FanoutOwnerMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutOwner(r)
 	return *v, r.failed()
 }
@@ -564,8 +557,8 @@ type FanoutNameCount struct {
 func readFanoutNameCount(r *recordReader) *FanoutNameCount {
 	r.keys([]string{"count", "last_seq"})
 	v := new(FanoutNameCount)
-	v.Count = r.uintText("count")
-	v.LastSeq = r.uintText("last_seq")
+	v.Count = r.uintText("count", math.MaxUint64)
+	v.LastSeq = r.uintText("last_seq", math.MaxUint64)
 	return v
 }
 
@@ -595,7 +588,7 @@ func readFanoutNewSession(r *recordReader) *FanoutNewSession {
 			v.Counts[i] = *readFanoutNameCount(r.object("counts", items[i]))
 		}
 	}
-	v.LogFirst = r.uintText("log_first")
+	v.LogFirst = r.uintText("log_first", math.MaxUint64)
 	return v
 }
 
@@ -635,14 +628,14 @@ func readFanoutBehind(r *recordReader) *FanoutBehind {
 	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "new_session")
 	v := new(FanoutBehind)
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq")
+	v.LogSeq = r.uintText("log_seq", math.MaxUint64)
 	v.List = r.listObject("list", 81920)
-	v.ListLogSeq = r.uintText("list_log_seq")
+	v.ListLogSeq = r.uintText("list_log_seq", math.MaxUint64)
 	v.ListLogID = r.matching("list_log_id", ValidStoreIdentity, "a store identity")
 	v.ListWriteID = r.matching("list_write_id", isRandomID, "a random id")
-	v.ListCountFrom = r.uintText("list_count_from")
-	v.Change = r.uintText("change")
-	v.Reason = r.matching("reason", func(s string) bool { return slices.Contains(fanoutBehindWords, s) }, "a word of fanoutBehindWords")
+	v.ListCountFrom = r.uintText("list_count_from", math.MaxUint64)
+	v.Change = r.uintText("change", math.MaxUint64)
+	v.Reason = r.word("reason", fanoutBehindWords)
 	if r.has("new_session") {
 		v.NewSession = readFanoutNewSession(r.object("new_session", r.fields["new_session"]))
 	}
@@ -666,24 +659,18 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	return o.bytes()
 }
 
-func checkFanoutBehind(v *FanoutBehind) error {
-	if err := checkListObject(v.List, 81920); err != nil {
-		return fmt.Errorf("native: FanoutBehind: %s: %w", "list", err)
-	}
-	return nil
-}
-
 // DecodeFanoutBehind reads a stored FanoutBehind and refuses what its form does not hold.
 func DecodeFanoutBehind(raw []byte) (FanoutBehind, error) {
 	r := readRecord("FanoutBehind", raw, FanoutBehindMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutBehind(r)
 	return *v, r.failed()
 }
 
 // Encode writes v in the one text that DecodeFanoutBehind reads back to it, and refuses what it refuses.
 func (v FanoutBehind) Encode() ([]byte, error) {
-	if err := checkFanoutBehind(&v); err != nil {
-		return nil, err
+	if err := checkListObject(v.List, 81920); err != nil {
+		return nil, fmt.Errorf("native: FanoutBehind: %s: %w", "list", err)
 	}
 	return checked(writeFanoutBehind(&v), DecodeFanoutBehind)
 }
@@ -694,21 +681,36 @@ type FanoutSign struct {
 	Store string
 	// The identity of FanoutBucket.
 	Bucket string
-	// The number that the sign names.
+	// The number that the sign names: a copy's or log message's number, or a list entry's own number
+	// in the log.
 	Seq uint64
-	// The digest of the message noted at that number.
+	// For a copy or log sign: the digest of the message noted at that number.
 	PublicationDigest string
-	// Its server stored time, in nanoseconds since 1970.
+	// For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.
+	WriteID string
+	// The server stored time of the noted message, or of the list entry as its row keeps it, in
+	// nanoseconds since 1970.
 	StoredAt int64
 }
 
 func readFanoutSign(r *recordReader) *FanoutSign {
-	r.keys([]string{"store", "bucket", "seq", "publication_digest", "stored_at"})
+	r.keys([]string{"store", "bucket", "seq", "stored_at"}, "publication_digest", "write_id")
 	v := new(FanoutSign)
 	v.Store = r.matching("store", ValidStoreIdentity, "a store identity")
 	v.Bucket = r.matching("bucket", ValidStoreIdentity, "a store identity")
-	v.Seq = r.uintText("seq")
-	v.PublicationDigest = r.matching("publication_digest", isDigestHex, "a digest")
+	v.Seq = r.uintText("seq", math.MaxUint64)
+	if r.has("publication_digest") {
+		v.PublicationDigest = r.digest("publication_digest")
+	}
+	if v.PublicationDigest == "" {
+		r.required("write_id")
+	}
+	if r.has("write_id") {
+		if !(v.PublicationDigest == "") {
+			r.fail("%s is not held here", "write_id")
+		}
+		v.WriteID = r.matching("write_id", isRandomID, "a random id")
+	}
 	v.StoredAt = r.timeText("stored_at")
 	return v
 }
@@ -718,7 +720,12 @@ func writeFanoutSign(v *FanoutSign) []byte {
 	o.text("store", v.Store)
 	o.text("bucket", v.Bucket)
 	o.text("seq", strconv.FormatUint(v.Seq, 10))
-	o.text("publication_digest", v.PublicationDigest)
+	if v.PublicationDigest != "" {
+		o.text("publication_digest", v.PublicationDigest)
+	}
+	if v.PublicationDigest == "" || v.WriteID != "" {
+		o.text("write_id", v.WriteID)
+	}
 	o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
 	return o.bytes()
 }
@@ -726,6 +733,7 @@ func writeFanoutSign(v *FanoutSign) []byte {
 // DecodeFanoutSign reads a stored FanoutSign and refuses what its form does not hold.
 func DecodeFanoutSign(raw []byte) (FanoutSign, error) {
 	r := readRecord("FanoutSign", raw, FanoutSignMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutSign(r)
 	return *v, r.failed()
 }
@@ -756,11 +764,11 @@ func readFanoutLoss(r *recordReader) *FanoutLoss {
 	v := new(FanoutLoss)
 	v.Value = r.matching("value", isRandomID, "a random id")
 	v.Before = r.matching("before", isPriorID, "a random id or empty")
-	v.Through = r.uintText("through")
+	v.Through = r.uintText("through", math.MaxUint64)
 	if v.Before == "" && v.Through != 0 {
 		r.fail("%s is not 0 while %s is empty", "through", "before")
 	}
-	v.At = r.uintText("at")
+	v.At = r.uintText("at", math.MaxUint64)
 	v.StreamID = r.streamIdentity("stream_id")
 	return v
 }
@@ -778,6 +786,7 @@ func writeFanoutLoss(v *FanoutLoss) []byte {
 // DecodeFanoutLoss reads a stored FanoutLoss and refuses what its form does not hold.
 func DecodeFanoutLoss(raw []byte) (FanoutLoss, error) {
 	r := readRecord("FanoutLoss", raw, FanoutLossMaxBytes)
+	r.refuseRepeatedMember(raw)
 	v := readFanoutLoss(r)
 	return *v, r.failed()
 }

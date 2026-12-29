@@ -1,25 +1,23 @@
 import * as copy from "../src/envoy-native-copy";
-import { goImports, renderGoForms } from "./gen-go-envoy-native-forms";
-import { checkListed, goConstBlock, goWordList } from "./gen-go-words";
+import {
+  goImports,
+  goPlainText,
+  goStruct,
+  goWords,
+  readFunction,
+  renderGoForms,
+  writeCondition,
+} from "./gen-go-envoy-native-forms";
+import { checkListed, goConstBlock } from "./gen-go-words";
 
 const BOUNDS: Readonly<Record<string, readonly [string, number]>> = {
   COPY_TEXT_MAX_BYTES: ["CopyTextMaxBytes", copy.COPY_TEXT_MAX_BYTES],
   COPY_MENTION_KEYS_MAX_BYTES: ["CopyMentionKeysMaxBytes", copy.COPY_MENTION_KEYS_MAX_BYTES],
   COPY_BODY_MAX_BYTES: ["CopyBodyMaxBytes", copy.COPY_BODY_MAX_BYTES],
+  REMOVAL_BODY_MAX_BYTES: ["RemovalBodyMaxBytes", copy.REMOVAL_BODY_MAX_BYTES],
   COPY_HEADER_BLOCK_MAX_BYTES: ["CopyHeaderBlockMaxBytes", copy.COPY_HEADER_BLOCK_MAX_BYTES],
   FANOUT_GAP_HEADER_MAX_BYTES: ["FanoutGapHeaderMaxBytes", copy.FANOUT_GAP_HEADER_MAX_BYTES],
   FANOUT_GAP_MAX_BYTES: ["FanoutGapMaxBytes", copy.FANOUT_GAP_MAX_BYTES],
-};
-const HEADERS: Readonly<Record<string, readonly [string, string]>> = {
-  COPY_HEADER_MAILBOX_ID: ["CopyHeaderMailboxID", copy.COPY_HEADER_MAILBOX_ID],
-  COPY_HEADER_MAILBOX_BEFORE: ["CopyHeaderMailboxBefore", copy.COPY_HEADER_MAILBOX_BEFORE],
-  COPY_HEADER_LOG_SEQ: ["CopyHeaderLogSeq", copy.COPY_HEADER_LOG_SEQ],
-  COPY_HEADER_LOG_ID: ["CopyHeaderLogID", copy.COPY_HEADER_LOG_ID],
-  COPY_HEADER_LIST_SEQ: ["CopyHeaderListSeq", copy.COPY_HEADER_LIST_SEQ],
-  COPY_HEADER_MESSAGE_ID: ["CopyHeaderMessageID", copy.COPY_HEADER_MESSAGE_ID],
-  COPY_HEADER_KIND: ["CopyHeaderKind", copy.COPY_HEADER_KIND],
-  COPY_HEADER_LOG_TIME: ["CopyHeaderLogTime", copy.COPY_HEADER_LOG_TIME],
-  COPY_HEADER_CHANGE: ["CopyHeaderChange", copy.COPY_HEADER_CHANGE],
 };
 const TABLES = [
   "COPY_KINDS",
@@ -28,118 +26,66 @@ const TABLES = [
   "COPY_HEADER_FIELDS",
   "COPY_WIRE_FORMS",
 ];
+const HEADER_FORMS = { CopyHeader: copy.COPY_HEADER_FIELDS };
 
 const DOCS = {
   CopyBody:
-    "CopyBody is the body of a stored copy: the fields of a page's copy that no header carries. A project_removed word's body holds FirstAt and OriginProject alone (DecodeCopyBody).",
+    "CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap (DecodeCopyBody).",
+  RemovalBody:
+    "RemovalBody is the body of a project_removed word: the project that the session lost.",
   FanoutGap:
     "FanoutGap is the body of a gap entry: mail may be missing, and no source copy is named.",
 };
 
-type HeaderField = (typeof copy.COPY_HEADER_FIELDS)[number] & { readonly gap?: true };
-
-function headerConstant(field: HeaderField): string {
-  const entry = Object.values(HEADERS).find(([, header]) => header === field.header);
-  if (entry === undefined) throw new Error(`${field.header} has no Go name`);
-  return entry[0];
-}
-
-function headerType(field: HeaderField): string {
-  return field.kind === "uint" ? "uint64" : field.kind === "time" ? "int64" : "string";
-}
-
-function headerText(field: HeaderField): string {
-  const value = `h.${field.go}`;
-  return field.kind === "uint"
-    ? `strconv.FormatUint(${value}, 10)`
-    : field.kind === "time"
-      ? `strconv.FormatInt(${value}, 10)`
-      : value;
-}
-
-function headerParse(field: HeaderField): string {
-  const name = headerConstant(field);
-  const invalid = `return h, fmt.Errorf("native: invalid %s", ${name})`;
-  const value = `h.${field.go}`;
-  let parse: string;
-  switch (field.kind) {
-    case "uint":
-      parse = `n, ok := ParseSequence(text)\nif !ok { ${invalid} }\n${value} = n`;
-      break;
-    case "time":
-      parse = `n, ok := ParseSequence(text)\nif !ok || n > math.MaxInt64 { ${invalid} }\n${value} = int64(n)`;
-      break;
-    case "store":
-      parse = `if !ValidStoreIdentity(text) { ${invalid} }\n${value} = text`;
-      break;
-    case "digest":
-      parse = `if !isDigestHex(text) { ${invalid} }\n${value} = text`;
-      break;
-    case "kind":
-      parse = `if !slices.Contains(copyKinds, text) { ${invalid} }\n${value} = text`;
-      break;
-  }
-  const read = `text, err := copyHeaderValue(values, ${name})\nif err != nil { return h, err }\n${parse}`;
-  return field.gap
-    ? `{\n${read}\n}`
-    : `if gap {\nif _, ok := values[strings.ToLower(${name})]; ok { return h, fmt.Errorf("native: gap header forbids %s", ${name}) }\n} else {\n${read}\n}`;
-}
-
 export function renderEnvoyNativeCopyGo(): string {
-  checkListed("src/envoy-native-copy.ts", copy, [
-    ...Object.keys(BOUNDS),
-    ...Object.keys(HEADERS),
-    ...TABLES,
-  ]);
-  const headers: readonly HeaderField[] = copy.COPY_HEADER_FIELDS;
+  checkListed("src/envoy-native-copy.ts", copy, [...Object.keys(BOUNDS), ...TABLES]);
+  const headers = copy.COPY_HEADER_FIELDS;
+  const constant = (field: (typeof headers)[number]) => `CopyHeader${field.go}`;
+  const sources = headers.filter((field) => "absentWith" in field).map((field) => field.go);
   const body = `${goConstBlock(
-    "// The bounds of a stored copy's text, its mention keys and body, and of a copy's and a gap\n// entry's header block and a gap entry's body, each derived in src/envoy-native-copy.ts.",
+    "// The bounds of a stored copy's text, its mention keys and body, of a project_removed word's body,\n// and of a copy's and a gap entry's header block and a gap entry's body, each derived in\n// src/envoy-native-copy.ts.",
     Object.values(BOUNDS)
   )}
 ${goConstBlock(
   "// The headers of a stored copy. Generated from COPY_HEADER_FIELDS.",
-  Object.values(HEADERS)
+  headers.map((field) => [constant(field), field.header])
 )}
-// The kinds of a stored copy (Envoy-Kind). Generated from COPY_KINDS.
-${goWordList("CopyKind", "copyKinds", "kind", "COPY_KINDS", copy.COPY_KINDS)}
+${goWords(HEADER_FORMS)}
 
-// CopyHeader names a stored mailbox copy or a gap entry. A gap entry carries ${headers
-    .filter((field) => field.gap)
-    .map((field) => field.go)
-    .join(", ")} alone, and the others are zero.
-type CopyHeader struct {
-${headers.map((field) => `\t${field.go} ${headerType(field)}`).join("\n")}
-}
+${goStruct(
+  HEADER_FORMS,
+  "CopyHeader",
+  `CopyHeader names a stored mailbox copy or a gap entry. A gap entry names no source message: its ${sources.slice(0, -1).join(", ")} and ${sources.at(-1)} are zero.`
+)}
+${readFunction(HEADER_FORMS, "CopyHeader")}
+var copyHeaderFields = [][2]string{${headers
+    .map((field) => `{${constant(field)}, ${JSON.stringify(field.name)}}`)
+    .join(", ")}}
 
-// Lines returns the headers of this copy, without transport headers.
-func (h CopyHeader) Lines() map[string][]string {
-lines := map[string][]string{
-${headers
-  .filter((field) => field.gap)
-  .map((field) => `${headerConstant(field)}: {${headerText(field)}},`)
-  .join("\n")}
-}
-if h.Kind != CopyKindGap {
-${headers
-  .filter((field) => !field.gap)
-  .map((field) => `lines[${headerConstant(field)}] = []string{${headerText(field)}}`)
-  .join("\n")}
-}
-return lines
-}
-
-// ParseCopyHeader refuses missing, doubled and malformed copy headers, and a gap entry's header
-// that carries a field it does not hold.
+// ParseCopyHeader reads the headers of a stored copy or a gap entry, and refuses a missing, doubled
+// or malformed one, one that the entry does not hold, and a transport header.
 func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
-var h CopyHeader
-values, err := copyHeaderValues(lines)
-if err != nil { return h, err }
-gap := slices.Equal(values[strings.ToLower(CopyHeaderKind)], []string{CopyKindGap})
-${headers.map(headerParse).join("\n")}
-return h, nil
+r := readHeaderRecord("copy header", lines, copyHeaderFields)
+v := readCopyHeader(r)
+return *v, r.failed()
 }
 
-${renderGoForms(copy.COPY_WIRE_FORMS, DOCS, ["FanoutGap"])}
+// Encode writes the headers that v holds, without transport headers, and refuses what
+// ParseCopyHeader refuses.
+func (v CopyHeader) Encode() (map[string][]string, error) {
+lines := make(map[string][]string, ${headers.length})
+${headers
+  .map((field) => {
+    const write = `lines[${constant(field)}] = []string{${goPlainText(field, `v.${field.go}`)}}`;
+    const condition = writeCondition(HEADER_FORMS, "CopyHeader", field);
+    return condition === "true" ? write : `if ${condition} { ${write} }`;
+  })
+  .join("\n")}
+if _, err := ParseCopyHeader(lines); err != nil { return nil, err }
+return lines, nil
+}
+
+${renderGoForms(copy.COPY_WIRE_FORMS, DOCS, ["RemovalBody", "FanoutGap"])}
 `;
   return `// Code generated by packages/contracts/scripts/gen-go.ts (gen-go-envoy-native-copy.ts) from
 // src/envoy-native-copy.ts. DO NOT EDIT.

@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import * as c from "./envoy-native-copy";
 import * as f from "./envoy-native-fanout";
-import { headerBlockBytes, STORE_IDENTITY_MAX_BYTES } from "./envoy-native-frames";
+import {
+  headerBlockBytes,
+  JSON_SEQUENCE_MAX,
+  STORE_IDENTITY_MAX_BYTES,
+  STREAM_ID_MAX_BYTES,
+} from "./envoy-native-frames";
+import { FANOUT_BUCKET } from "./envoy-native-marks";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
@@ -10,6 +16,7 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 const u = 18446744073709551615n;
 const ns = 9223372036854775807n;
+const seq = BigInt(JSON_SEQUENCE_MAX);
 const id = "f".repeat(32);
 const store = "s".repeat(STORE_IDENTITY_MAX_BYTES);
 const digest = "f".repeat(64);
@@ -22,6 +29,8 @@ const entry = {
   log_id: store,
   records_id: store,
 };
+const sign = { store, bucket: store, seq: u, stored_at: ns };
+const keyPrefix = `$KV.${FANOUT_BUCKET}.`;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -91,21 +100,26 @@ for (const [name, text, max] of [
     f.FANOUT_BEHIND_MAX_BYTES,
   ],
   [
-    "sign",
-    () =>
-      f.encodeFanoutSign({
-        store,
-        bucket: store,
-        seq: u,
-        publication_digest: digest,
-        stored_at: ns,
-      }),
+    "copy or log sign",
+    () => f.encodeFanoutSign({ ...sign, publication_digest: digest }),
     f.FANOUT_SIGN_MAX_BYTES,
+  ],
+  [
+    "row-entry sign",
+    () => f.encodeFanoutSign({ ...sign, write_id: id }),
+    f.FANOUT_SIGN_MAX_BYTES -
+      (bytes(`"publication_digest":"${digest}"`) - bytes(`"write_id":"${id}"`)),
   ],
   [
     "loss",
     () =>
-      f.encodeFanoutLoss({ value: id, before: id, through: u, at: u, stream_id: "s".repeat(64) }),
+      f.encodeFanoutLoss({
+        value: id,
+        before: id,
+        through: u,
+        at: u,
+        stream_id: "s".repeat(STREAM_ID_MAX_BYTES),
+      }),
     f.FANOUT_LOSS_MAX_BYTES,
   ],
   [
@@ -132,11 +146,24 @@ for (const [name, text, max] of [
       }),
     c.COPY_BODY_MAX_BYTES,
   ],
+  [
+    "removal body",
+    () => c.encodeRemovalBody({ first_at: Number.MAX_SAFE_INTEGER, origin_project: "A123456789" }),
+    c.REMOVAL_BODY_MAX_BYTES,
+  ],
 ] as const) {
   test(`the largest ${name} reaches its byte bound and reads back`, () => {
     expect(bytes(text())).toBe(max);
   });
 }
+
+test("the largest signs of both forms read back unchanged", () => {
+  for (const value of [
+    { ...sign, publication_digest: digest },
+    { ...sign, write_id: id },
+  ] as const)
+    expect(f.decodeFanoutSign(f.encodeFanoutSign(value))).toEqual(value);
+});
 
 test("one more byte of a bounded field passes no bound", () => {
   expect(() =>
@@ -158,10 +185,10 @@ test("one more byte of a bounded field passes no bound", () => {
 test("the largest copy and gap header blocks reach their bounds", () => {
   const largest = {
     mailbox_id: store,
-    before: u,
-    log_seq: u,
+    before: seq,
+    log_seq: seq,
     log_id: store,
-    list_seq: u,
+    list_seq: seq,
     message_id: digest,
     kind: "project_removed",
     log_time: ns,
@@ -169,21 +196,27 @@ test("the largest copy and gap header blocks reach their bounds", () => {
   } as const;
   expect(headerBlockBytes(c.copyHeaderLines(largest))).toBe(c.COPY_HEADER_BLOCK_MAX_BYTES);
   expect(c.parseCopyHeader(c.copyHeaderLines(largest))).toEqual(largest);
-  expect(headerBlockBytes(c.copyHeaderLines({ ...largest, kind: "gap" }))).toBe(
+  const { log_seq: _, list_seq: __, log_time: ___, ...gap } = largest;
+  expect(headerBlockBytes(c.copyHeaderLines({ ...gap, kind: "gap" }))).toBe(
     c.FANOUT_GAP_HEADER_MAX_BYTES
   );
+  for (const field of ["before", "log_seq", "list_seq"] as const)
+    expect(() => c.copyHeaderLines({ ...largest, [field]: seq + 1n }), field).toThrow();
 });
 
 test("every fanout key subject reaches its maximum", () => {
   const sid = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const row = f.fanoutRowKey(f.FANOUT_SLICES - 1, sid);
+  expect(bytes(row)).toBe(f.FANOUT_KEY_MAX_BYTES);
   for (const [key, max] of [
-    [f.fanoutRowKey(f.FANOUT_SLICES - 1, sid), f.FANOUT_ROW_SUBJECT_MAX_BYTES],
+    [row, f.FANOUT_ROW_SUBJECT_MAX_BYTES],
     [f.fanoutBehindKey(f.FANOUT_SLICES - 1, sid), f.FANOUT_BEHIND_SUBJECT_MAX_BYTES],
     [f.fanoutPlaceKey(f.FANOUT_SLICES - 1), f.FANOUT_PLACE_SUBJECT_MAX_BYTES],
     [f.fanoutOwnerKey(f.FANOUT_SLICES - 1), f.FANOUT_OWNER_SUBJECT_MAX_BYTES],
     [f.fanoutSignKey(f.FANOUT_SLICES - 1), f.FANOUT_SIGN_SUBJECT_MAX_BYTES],
     [f.fanoutLossKey("mailboxes"), f.FANOUT_LOSS_SUBJECT_MAX_BYTES],
   ] as const) {
-    expect(`$KV.envoy_fanout.${key}`.length).toBe(max);
+    expect(bytes(`${keyPrefix}${key}`)).toBe(max);
   }
+  expect(f.FANOUT_ROW_SUBJECT_MAX_BYTES).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
 });

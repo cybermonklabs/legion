@@ -852,8 +852,6 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
-	// A session's list (native.SessionListPrefix) is no message: no session may register a topic
-	// under it, its own included, and no consumer filter of the listener's covers it.
 	native.SessionListPrefix + ">",
 }
 

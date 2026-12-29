@@ -11,18 +11,15 @@ import (
 	"strings"
 )
 
-// The readers and writers that the generated codecs of the copy and fan-out forms
-// (copy_generated.go, fanout_generated.go) call for the kinds of field of
-// src/envoy-native-forms.ts.
-
-func (r *recordReader) uintText(key string) uint64 {
+func (r *recordReader) uintText(key string, max uint64) uint64 {
 	var text string
-	if !r.decode(key, &text, "uint64 decimal text") {
+	if !r.decode(key, &text, "decimal text") {
 		return 0
 	}
 	n, ok := ParseSequence(text)
-	if !ok {
-		r.fail("%s is not uint64 decimal text", key)
+	if !ok || n > max {
+		r.fail("%s is not decimal text of a whole number up to %d", key, max)
+		return 0
 	}
 	return n
 }
@@ -49,7 +46,7 @@ func (r *recordReader) uintTexts(key string, max int) []uint64 {
 	values := make([]uint64, len(items))
 	for i, raw := range items {
 		item := &recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{key: raw}}
-		values[i] = item.uintText(key)
+		values[i] = item.uintText(key, math.MaxUint64)
 	}
 	return values
 }
@@ -58,8 +55,11 @@ func writeUintTexts(values []uint64) []byte {
 	return markList(values, func(n uint64) []byte { return appendJSONString(nil, strconv.FormatUint(n, 10)) })
 }
 
-// checkListObject refuses raw unless it is one JSON object of at most max bytes, from its opening
-// brace to its closing one, so that a writer that puts it in raw adds no member beside it.
+func (r *recordReader) holds(key, word string) bool {
+	var value string
+	return json.Unmarshal(r.fields[key], &value) == nil && value == word
+}
+
 func checkListObject(raw json.RawMessage, max int) error {
 	switch {
 	case len(raw) > max:
@@ -129,8 +129,6 @@ func fanoutSessionKey(prefix string, slice int, session string) (string, error) 
 		return "", err
 	case !ValidNativeSessionID(session):
 		return "", fmt.Errorf("native: fanout session is not a native session id")
-	case len(key)+1+len(session) > FanoutKeyMaxBytes:
-		return "", fmt.Errorf("native: fanout key is too long")
 	}
 	return key + "." + session, nil
 }
@@ -142,61 +140,62 @@ func fanoutStoreKey(prefix, store string) (string, error) {
 	return prefix + "." + store, nil
 }
 
-func copyHeaderValues(lines map[string][]string) (map[string][]string, error) {
+func readHeaderRecord(what string, lines map[string][]string, fields [][2]string) *recordReader {
+	r := &recordReader{what: what, err: new(error), fields: make(map[string]json.RawMessage, len(fields))}
 	values := make(map[string][]string, len(lines))
 	for name, items := range lines {
 		if strings.EqualFold(name, HeaderNatsMsgID) || strings.EqualFold(name, HeaderNatsTTL) {
-			return nil, fmt.Errorf("native: copy header forbids %s", name)
+			r.fail("forbids %s", name)
 		}
 		lower := strings.ToLower(name)
 		values[lower] = append(values[lower], items...)
 	}
-	return values, nil
-}
-
-func copyHeaderValue(values map[string][]string, name string) (string, error) {
-	items := values[strings.ToLower(name)]
-	if len(items) != 1 {
-		return "", fmt.Errorf("native: copy header needs one %s", name)
+	for _, field := range fields {
+		items, ok := values[strings.ToLower(field[0])]
+		switch {
+		case !ok:
+		case len(items) != 1:
+			r.fail("names %s %d times", field[0], len(items))
+		default:
+			r.fields[field[1]] = appendJSONString(nil, items[0])
+		}
 	}
-	return items[0], nil
+	return r
 }
 
 func isPriorID(value string) bool {
 	return value == "" || isRandomID(value)
 }
 
-func copyBodyRemoval(kind string) (bool, error) {
+func copyBodyKind(kind string) error {
 	switch kind {
 	case CopyKindMessage, CopyKindTooLarge:
-		return false, nil
+		return nil
 	case CopyKindProjectRemoved:
-		return true, nil
+		return errors.New("native: a project_removed word's body is a RemovalBody")
+	case CopyKindGap:
+		return errors.New("native: a gap entry's body is a FanoutGap")
 	}
-	return false, fmt.Errorf("native: a copy of kind %q has no copy body", kind)
+	return fmt.Errorf("native: a copy of kind %q has no body", kind)
 }
 
-// DecodeCopyBody reads a copy's body in the form that its Envoy-Kind gives: every field for a
-// message or too_large word, and only FirstAt and a project for project_removed.
+// DecodeCopyBody reads the body of a copy of kind message or too_large, and refuses every other
+// kind: a project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap.
 func DecodeCopyBody(kind string, raw []byte) (CopyBody, error) {
-	removal, err := copyBodyRemoval(kind)
-	if err != nil {
+	if err := copyBodyKind(kind); err != nil {
 		return CopyBody{}, err
 	}
 	r := readRecord("CopyBody", raw, CopyBodyMaxBytes)
-	v := readCopyBody(r, removal)
+	r.refuseRepeatedMember(raw)
+	v := readCopyBody(r)
 	return *v, r.failed()
 }
 
 // Encode writes the body of a copy of the kind given, without parsing or rewriting its envelope
-// text, and refuses a field that the kind does not hold.
+// text, and refuses what DecodeCopyBody refuses.
 func (v CopyBody) Encode(kind string) ([]byte, error) {
-	removal, err := copyBodyRemoval(kind)
-	if err != nil {
+	if err := copyBodyKind(kind); err != nil {
 		return nil, err
 	}
-	if err := checkCopyBody(&v, removal); err != nil {
-		return nil, err
-	}
-	return checked(writeCopyBody(&v, removal), func(raw []byte) (CopyBody, error) { return DecodeCopyBody(kind, raw) })
+	return checked(writeCopyBody(&v), func(raw []byte) (CopyBody, error) { return DecodeCopyBody(kind, raw) })
 }

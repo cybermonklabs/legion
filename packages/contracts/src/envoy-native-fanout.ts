@@ -1,4 +1,3 @@
-import { utf8Bytes } from "./dispatch-text-rules";
 import {
   decodeForm,
   encodeForm,
@@ -12,7 +11,6 @@ import {
   ENVOY_SESSION_LIST_MAX_BYTES,
   isNativeSessionId,
 } from "./envoy-native-subjects";
-import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const FANOUT_SLICES = 8;
 export const FANOUT_STEPS_MAX = 255;
@@ -40,7 +38,6 @@ export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
 
 const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
 const MAIL_KEY_KIND: MarkSessionKeyKind = "mail";
-export const FANOUT_KEY_MAX_BYTES = SUBJECT_MAX_BYTES - KEY_SUBJECT_PREFIX.length;
 
 /** @internal The keys of FANOUT_BUCKET by the Go name of their key function: what each names
  *  after its prefix. */
@@ -59,9 +56,7 @@ function sliceKey(kind: KeyKind, slice: number, session?: string): string {
     throw new RangeError(`fanout slice is not from 0 to ${FANOUT_SLICES - 1}`);
   if (session !== undefined && !isNativeSessionId(session))
     throw new TypeError("fanout session is not a native session id");
-  const key = `${FANOUT_KEYS[kind].prefix}.${slice}${session === undefined ? "" : `.${session}`}`;
-  if (utf8Bytes(key) > FANOUT_KEY_MAX_BYTES) throw new RangeError("fanout key is too long");
-  return key;
+  return `${FANOUT_KEYS[kind].prefix}.${slice}${session === undefined ? "" : `.${session}`}`;
 }
 
 export const fanoutRowKey = (slice: number, session: string): string =>
@@ -77,7 +72,7 @@ export function fanoutLossKey(store: string): string {
   return `${FANOUT_KEYS.Loss.prefix}.${store}`;
 }
 
-function keySubjectMaxBytes(kind: KeyKind): number {
+function keyMaxBytes(kind: KeyKind): number {
   const { prefix, names } = FANOUT_KEYS[kind];
   const slice = `.${FANOUT_SLICES - 1}`.length;
   const tail =
@@ -86,16 +81,21 @@ function keySubjectMaxBytes(kind: KeyKind): number {
       : names === "session"
         ? slice + 1 + ENVOY_NATIVE_SESSION_ID_MAX_BYTES
         : slice;
-  return KEY_SUBJECT_PREFIX.length + prefix.length + tail;
+  return prefix.length + tail;
 }
 
+/** The longest key that fan-out's key functions make. */
+export const FANOUT_KEY_MAX_BYTES = Math.max(
+  ...(Object.keys(FANOUT_KEYS) as KeyKind[]).map(keyMaxBytes)
+);
+
 /** The longest subject of each key, its bucket's `$KV.` prefix included. */
-export const FANOUT_ROW_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Row");
-export const FANOUT_BEHIND_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Behind");
-export const FANOUT_PLACE_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Place");
-export const FANOUT_OWNER_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Owner");
-export const FANOUT_SIGN_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Sign");
-export const FANOUT_LOSS_SUBJECT_MAX_BYTES = keySubjectMaxBytes("Loss");
+export const FANOUT_ROW_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Row");
+export const FANOUT_BEHIND_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Behind");
+export const FANOUT_PLACE_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Place");
+export const FANOUT_OWNER_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Owner");
+export const FANOUT_SIGN_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Sign");
+export const FANOUT_LOSS_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Loss");
 export const FANOUT_MAIL_SUBJECT_MAX_BYTES =
   `${KEY_SUBJECT_PREFIX}${MAIL_KEY_KIND}.`.length +
   MARK_OWNER_MAX_BYTES +
@@ -205,8 +205,8 @@ export const FANOUT_WIRE_FORMS = {
       go: "LogSeq",
       kind: "uint",
       when: "copy",
-      unless: "gap",
-      doc: "The log number of the newest copy's message (Envoy-Log-Seq).",
+      optionalWith: "gap",
+      doc: "The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq where that number is present and applies under log_id, and absent otherwise.",
     },
     {
       name: "log_time",
@@ -214,15 +214,14 @@ export const FANOUT_WIRE_FORMS = {
       kind: "time",
       when: "copy",
       unless: "gap",
-      doc: "When the log stored that message, in nanoseconds since 1970 (Envoy-Log-Time).",
+      doc: "When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap names no source time.",
     },
     {
       name: "change",
       go: "Change",
       kind: "uint",
       when: "copy",
-      unless: "gap",
-      doc: "The change by which the session came to its path, as the newest copy names it (Envoy-Change).",
+      doc: "The change by which the session came to its path, as the newest copy or gap names it (Envoy-Change).",
     },
     {
       name: "from_change",
@@ -343,7 +342,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "empty_at",
       go: "EmptyAt",
       kind: "time",
-      doc: "When the slice last wrote its place with nothing left to read, 0 if it has not.",
+      doc: "0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A place that moved on after an empty one holds 0.",
     },
     {
       name: "stopped",
@@ -450,18 +449,31 @@ export const FANOUT_WIRE_FORMS = {
       doc: "The identity of the store that shows the sign.",
     },
     { name: "bucket", go: "Bucket", kind: "store", doc: "The identity of FanoutBucket." },
-    { name: "seq", go: "Seq", kind: "uint", doc: "The number that the sign names." },
+    {
+      name: "seq",
+      go: "Seq",
+      kind: "uint",
+      doc: "The number that the sign names: a copy's or log message's number, or a list entry's own number in the log.",
+    },
     {
       name: "publication_digest",
       go: "PublicationDigest",
       kind: "digest",
-      doc: "The digest of the message noted at that number.",
+      optional: true,
+      doc: "For a copy or log sign: the digest of the message noted at that number.",
+    },
+    {
+      name: "write_id",
+      go: "WriteID",
+      kind: "id",
+      unless: "publication_digest",
+      doc: "For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.",
     },
     {
       name: "stored_at",
       go: "StoredAt",
       kind: "time",
-      doc: "Its server stored time, in nanoseconds since 1970.",
+      doc: "The server stored time of the noted message, or of the list entry as its row keeps it, in nanoseconds since 1970.",
     },
   ],
   FanoutLoss: [
@@ -505,7 +517,12 @@ export type FanoutOwner = Form<"FanoutOwner">;
 export type FanoutNameCount = Form<"FanoutNameCount">;
 export type FanoutNewSession = Form<"FanoutNewSession">;
 export type FanoutBehind = Form<"FanoutBehind">;
-export type FanoutSign = Form<"FanoutSign">;
+type SignFields = Form<"FanoutSign">;
+/** A loss sign: a copy or log sign names its message's digest, a row-entry sign its list entry's
+ *  writer id. */
+export type FanoutSign =
+  | (Omit<SignFields, "write_id"> & { readonly publication_digest: string })
+  | (Omit<SignFields, "publication_digest"> & { readonly write_id: string });
 export type FanoutLoss = Form<"FanoutLoss">;
 
 export const FANOUT_ROW_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutRow");

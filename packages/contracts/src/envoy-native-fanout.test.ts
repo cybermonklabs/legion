@@ -46,7 +46,7 @@ test("a row before its first copy holds the move note, lists, removal and owed r
     expect(() => fanout.encodeFanoutRow({ ...row, ...field } as never)).toThrow();
 });
 
-test("a gap moves the row without a source message, and a row mixes no copy into a gap", () => {
+test("a gap row keeps its change and the gap's number where it applies, and no source time", () => {
   const gap = {
     copy: 8n,
     gap: true,
@@ -54,13 +54,33 @@ test("a gap moves the row without a source message, and a row mixes no copy into
     mailbox_id: store,
     message_id: digest,
     log_id: store,
+    change: 2n,
     steps: [],
   } as const;
   expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(gap))).toEqual(gap);
-  expect(() => fanout.encodeFanoutRow({ ...gap, log_seq: 1n })).toThrow();
-  expect(() => fanout.encodeFanoutRow({ ...gap, change: 1n })).toThrow();
-  const { gap: _, ...copy } = gap;
+  expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow({ ...gap, log_seq: 9n }))).toEqual({
+    ...gap,
+    log_seq: 9n,
+  });
+  expect(() => fanout.encodeFanoutRow({ ...gap, log_seq: 0n })).toThrow();
+  expect(() => fanout.encodeFanoutRow({ ...gap, log_time: 1n })).toThrow();
+  const { change: _, ...unchanged } = gap;
+  expect(() => fanout.encodeFanoutRow(unchanged as never)).toThrow();
+  const { gap: __, ...copy } = gap;
   expect(() => fanout.encodeFanoutRow(copy)).toThrow();
+});
+
+test("a sign names its message's digest or its list entry's writer id, exactly one", () => {
+  const base = { store, bucket: store, seq: 9n, stored_at: 1798400000000000000n };
+  for (const sign of [
+    { ...base, publication_digest: digest },
+    { ...base, write_id: id },
+  ] as const)
+    expect(fanout.decodeFanoutSign(fanout.encodeFanoutSign(sign))).toEqual(sign);
+  expect(() =>
+    fanout.encodeFanoutSign({ ...base, publication_digest: digest, write_id: id } as never)
+  ).toThrow();
+  expect(() => fanout.encodeFanoutSign(base as never)).toThrow();
 });
 
 test("a place names its log message's time exactly while it names a message", () => {
