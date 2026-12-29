@@ -1,9 +1,9 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
 import type { RoleHost } from "../../src/native/host";
 import { openRoleMail, type SignedIn } from "../../src/native/role-links";
+import { StandInRoleService, type Verb } from "./hub-service";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { Timeline } from "./role-mail-runs/timeline";
-import { StandInRoleService, type Verb } from "./hub-service";
 
 export const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 export const REVIEWER = { role: "reviewer", project: "ACME" };

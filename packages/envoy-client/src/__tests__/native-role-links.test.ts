@@ -6,8 +6,8 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { errors } from "@nats-io/nats-core";
-import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { Bench, REVIEWER, rightsTo, SESSION, TESTER } from "../../test/native/hub-bench";
+import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { openRoleMail, RoleLinks, type SignedIn } from "../native/role-links";

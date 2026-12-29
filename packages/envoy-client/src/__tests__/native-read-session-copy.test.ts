@@ -1,0 +1,138 @@
+import { expect, test } from "bun:test";
+import { agentInputSubject, type SessionMessageCopy } from "@legion/contracts/envoy-native";
+import { envelopeText } from "../../test/native/envelope-text";
+import { readSessionCopy } from "../native/read-session-copy";
+
+const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
+const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
+function copy(
+  origin_subject = `notifications.agent.ACME.${session}`,
+  payload?: unknown
+): SessionMessageCopy {
+  return {
+    session,
+    seq: 1n,
+    before: 0n,
+    list_seq: 1n,
+    log_id: "l1",
+    log_seq: 1n,
+    message_id: "a".repeat(64),
+    kind: "message",
+    first_at: 0,
+    publication_digest: "b".repeat(64),
+    publisher: "publisher",
+    mention_dedupe_keys: new Map(),
+    origin_subject,
+    origin_project: "ACME",
+    body:
+      payload === undefined
+        ? envelopeText("mail")
+        : JSON.stringify({ ...JSON.parse(envelopeText("mail")), payload: JSON.stringify(payload) }),
+  };
+}
+
+test("NF1: a readable envelope reaches the host", () => {
+  const mail = copy();
+  const read = readSessionCopy(session, mail, []);
+  expect(read.kind).toBe("message");
+  if (read.kind === "message") expect(read.envelope.payload_summary).toBe("mail");
+});
+
+test("NF1: a malformed envelope produces an unreadable notice", () => {
+  const mail = { ...copy(), body: "{" };
+  expect(readSessionCopy(session, mail, [])).toEqual({
+    kind: "unreadable",
+    messageId: mail.message_id,
+    reason: { kind: "unreadable" },
+  });
+});
+
+test("NF1: a newer envelope produces a notice with its format number", () => {
+  const mail = { ...copy(), body: JSON.stringify({ format: 999 }) };
+  expect(readSessionCopy(session, mail, [])).toEqual({
+    kind: "unreadable",
+    messageId: mail.message_id,
+    reason: { kind: "newer_format", format: 999 },
+  });
+});
+
+test("LV9: an unknown copy kind is a newer-format notice without a number", () => {
+  const mail = copy();
+  expect(readSessionCopy(session, { ...mail, kind: "newer_format", word: "future" }, [])).toEqual({
+    kind: "unreadable",
+    messageId: mail.message_id,
+    reason: { kind: "newer_format" },
+  });
+});
+
+test("NF1: a named unreadable copy remains one notice rather than spoiling a page", () => {
+  const mail = copy();
+  expect(readSessionCopy(session, { ...mail, kind: "unreadable", fault: "bad field" }, [])).toEqual(
+    { kind: "unreadable", messageId: mail.message_id, reason: { kind: "unreadable" } }
+  );
+});
+
+test("NF3: this session's daemon instruction reaches its host", () => {
+  const own = copy(agentInputSubject("acme", session, "instruction"));
+  expect(readSessionCopy(session, own, []).kind).toBe("message");
+});
+
+test.each([
+  ["other session", agentInputSubject("acme", other, "instruction"), "other_session"],
+  ["other project", agentInputSubject("other", session, "instruction"), "project_mismatch"],
+  ["malformed subject", `notifications.legion.acme.input.v1.${session}`, "malformed"],
+  [
+    "newer version",
+    `notifications.legion.acme.input.v2.${session}.instruction`,
+    "unsupported_version_or_kind",
+  ],
+  [
+    "newer kind",
+    `notifications.legion.acme.input.v1.${session}.future`,
+    "unsupported_version_or_kind",
+  ],
+] as const)(
+  "NF3: an instruction for %s is refused without a host message",
+  (_name, subject, refusal) => {
+    expect(readSessionCopy(session, copy(subject), [])).toEqual({
+      kind: "refused",
+      reason: { kind: "agent_input_refused", case: refusal },
+    });
+  }
+);
+
+test("NF5: too_large is an ordinary message with fan-out's text", () => {
+  const mail = copy();
+  const result = readSessionCopy(session, { ...mail, kind: "too_large" }, []);
+  expect(result.kind).toBe("message");
+  if (result.kind === "message") expect(result.envelope.payload_summary).toBe("mail");
+});
+
+test("NF6: own direct subjects alone enforce the presence's delivery capabilities", () => {
+  for (const subject of [
+    `notifications.agent.${session}`,
+    `notifications.agent.ACME.${session}`,
+    `notifications.dispatch.agent.ACME.${session}`,
+  ]) {
+    expect(
+      readSessionCopy(session, copy(subject, { delivery: { mode: "btw" } }), ["steer"])
+    ).toEqual({ kind: "refused", reason: { kind: "host_refused" } });
+    expect(readSessionCopy(session, copy(subject, { delivery: 3 }), ["steer"])).toEqual({
+      kind: "refused",
+      reason: { kind: "host_refused" },
+    });
+    expect(readSessionCopy(session, copy(subject), ["steer"]).kind).toBe("message");
+    expect(
+      readSessionCopy(session, copy(subject, { delivery: { mode: "steer" } }), ["steer"]).kind
+    ).toBe("message");
+  }
+});
+
+test("NF6: an event's delivery field and another session's subject are not mode requests", () => {
+  for (const subject of [
+    "notifications.github.owner.repo.event",
+    `notifications.agent.${other}`,
+    `notifications.dispatch.agent.ACME.${session}.extra`,
+  ])
+    expect(readSessionCopy(session, copy(subject, { delivery: 3 }), []).kind).toBe("message");
+});

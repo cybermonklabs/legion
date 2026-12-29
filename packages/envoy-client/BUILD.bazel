@@ -173,7 +173,11 @@ _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
 
 _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
-_NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"])
+_NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"]) + [
+    "src/__tests__/native-follows.test.ts",
+    "src/__tests__/native-mailbox.test.ts",
+    "src/__tests__/native-read-session-copy.test.ts",
+]
 
 _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
