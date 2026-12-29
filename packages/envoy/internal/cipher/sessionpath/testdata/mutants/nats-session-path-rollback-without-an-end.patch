@@ -1,0 +1,14 @@
+# nats-session-path-rollback-without-an-end: the rollback of a request about a path waits for its answer without an end.
+# package: ./internal/cipher/logindb/
+# must fail: TestARollbackThatGetsNoAnswerEndsAndItsConnectionIsClosed/a-path
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -20,7 +20,7 @@
+ 		return fmt.Errorf("sessionpath: begin: %w", err)
+ 	}
+ 	defer func() {
+-		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
++		ending, cancel := context.WithCancel(context.Background())
+ 		defer cancel()
+ 		_ = tx.Rollback(ending)
+ 	}()
