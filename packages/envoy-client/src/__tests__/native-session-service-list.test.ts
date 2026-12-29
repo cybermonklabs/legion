@@ -108,7 +108,6 @@ describe("the list", () => {
     await program.list();
     await program.stored({ whole: true, add: [A, B] });
     const gaps = [openLost(0)];
-    for (const gap of gaps) service.hostSaved(SESSION, gap);
     await program.page();
     await program.receipt({ gaps });
     await pass(30_000);

@@ -7,7 +7,6 @@ import {
   bench,
   C,
   digest,
-  gapName,
   HOUR,
   lost,
   openLost,
@@ -44,7 +43,6 @@ const ORDERS = [
       service.restore({ mailboxes: service.moment().mailboxes }, { mailboxes: "mailbox-2" });
       const { gaps } = await program.page();
       expect(gaps).toEqual([lost(-72 * HOUR, undefined, "mailbox-2")]);
-      for (const gap of gaps) service.hostSaved(SESSION, gap);
       await program.receipt({ mailbox_id: "mailbox-2", gaps });
       service.planLive(program.connection, "lost");
       store(1);
@@ -77,7 +75,6 @@ const ORDERS = [
       expect(noted[32]).toEqual(lost(-1));
       const joined = [thirtySecond, lost(32)];
       await program.page();
-      for (const gap of [...joined, kept]) service.hostSaved(SESSION, gap);
       await program.receipt({ gaps: joined });
       expect(service.gaps(SESSION)).toHaveLength(32);
       await program.receipt({ gaps: [kept] });
@@ -378,7 +375,6 @@ const ORDERS = [
       await program.list({ base });
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       await program.page();
-      service.hostSaved(SESSION, gapName(openLost(0)));
       await program.receipt({ gaps: [openLost(0)] });
       await pass(1);
       await program.list({ base });
@@ -425,7 +421,6 @@ const ORDERS = [
       service.loseCopy(SESSION, 1n);
       const first = await program.page();
       expect(first.gaps).toEqual([openLost(0, 1)]);
-      for (const gap of first.gaps) service.hostSaved(SESSION, gap);
       await program.receipt({ gaps: first.gaps });
       await pass(1_000);
       service.findCopy(SESSION, 1n);
