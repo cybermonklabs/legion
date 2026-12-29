@@ -82,6 +82,7 @@ export function renderFromEvent(event: PersonTurnEvent) {
 export function parseDisposition(result: unknown): PersonTurnDisposition | undefined {
   if (result === null || result === undefined || typeof result !== "object") return undefined;
   const r = result as Record<string, unknown>;
+  // biome-ignore-start lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
   if (
     r["kind"] === "accepted" &&
     typeof r["messageId"] === "string" &&
@@ -91,12 +92,17 @@ export function parseDisposition(result: unknown): PersonTurnDisposition | undef
   ) {
     return result as PersonTurnAccepted;
   }
-  if (r["kind"] === "refused" && typeof r["messageId"] === "string" && typeof r["reason"] === "string") {
+  if (
+    r["kind"] === "refused" &&
+    typeof r["messageId"] === "string" &&
+    typeof r["reason"] === "string"
+  ) {
     return result as PersonTurnRefused;
   }
   if (r["kind"] === "withdrawn" && typeof r["messageId"] === "string") {
     return result as PersonTurnWithdrawn;
   }
+  // biome-ignore-end lint/complexity/useLiteralKeys: see above
   return undefined;
 }
 

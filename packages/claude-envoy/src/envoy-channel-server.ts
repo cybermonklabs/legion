@@ -4378,6 +4378,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           onError: (err) => serverStderr(`envoy-channel: launcher client error: ${err.message}\n`),
           onDisconnected: () => serverStderr("envoy-channel: launcher socket disconnected\n"),
         })
+        const launcher = launcherClient
 
         const activeTurnDeliveries = new Map<
           string,
@@ -4427,7 +4428,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               pending.old.cancel()
               activeTurnDeliveries.delete(key)
               const d = new TurnDelivery({
-                socket: launcherClient!.socket,
+                socket: launcher.socket,
                 conversation: newConv,
                 messageId: pending.messageId,
                 blocks: pending.blocks,
@@ -4571,7 +4572,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             { type: "text" as const, text: resolvedBody },
           ]
           const delivery = new TurnDelivery({
-            socket: launcherClient!.socket,
+            socket: launcher.socket,
             conversation: resolvedConversation,
             messageId,
             blocks: acceptedBlocks,
