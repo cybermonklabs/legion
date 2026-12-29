@@ -38,7 +38,7 @@ merge_of() {
 
 for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
   bazel/stage-change-base.py bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-  .github/scripts/ci-required.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+  .github/scripts/ci-required.py .github/scripts/ci-package-parts.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
   mkdir -p "$origin/${helper%/*}"
   printf 'trusted helper\n' > "$origin/$helper"
 done
