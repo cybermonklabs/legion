@@ -3072,8 +3072,14 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
 	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
 	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
+	// The expected pairs read the set as the runner does (pgmigrate.LoadBuilt): Load's parse of
+	// each non-transactional statement is TestTheEmbeddedMigrationsPassEveryCheckLoadMakes's check.
+	built, err := builtFixtureMigrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
 	var want [][2]string
-	for _, migration := range slices.Backward(shippedMigrations(t)) {
+	for _, migration := range slices.Backward(built) {
 		if migration.Version > addedVersion && migration.Baseline == nil {
 			want = append(want, [2]string{added, migration.Name})
 		}

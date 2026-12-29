@@ -383,7 +383,6 @@
 ["TestTheAddedAndMergedMigrationsAgreeInBothOrders"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
 ["TestTheApplyOrderSeedWritesRowsIntoEveryTable"]	1800
-["TestTheApplyOrderTestAgreesOnARealPairOfTheSet"]	1800
 ["TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText"]	1800
 ["TestTheApplyOrderTestComparesARunVaryingColumnOnNull"]	1800
 ["TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath"]	1800

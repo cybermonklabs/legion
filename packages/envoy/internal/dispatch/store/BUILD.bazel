@@ -5,6 +5,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    # The real-pair case migrates its three clones, then its two replay lineages, at once: Go
+    # and PostgreSQL together used 2.78 to 2.91 cores at the p90 of 250 ms samples, alone on a 4-CPU
+    # runner in 3 runs (INFRA-9347), which cpu:3 holds.
+    "store_apply_order_pair_test": "TestTheApplyOrderTestAgreesOnARealPairOfTheSet",
 }
 
 # keep
