@@ -9,7 +9,6 @@ create table workflow_run_report_refusals (
     run_id uuid not null,
     launch bigint not null,
     submitter_session text not null check (submitter_session <> ''),
-    -- squawk-ignore prefer-bigint-over-int
     status integer not null check (status >= 400 and status < 500),
     code text not null check (code <> ''),
     reason text not null check (reason <> ''),
