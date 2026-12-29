@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   AGENT_STREAM_WORK_LIMITS,
@@ -167,6 +168,22 @@ describe("the session's to-do list and subagents", () => {
         ],
         v: 1,
       },
+    ]);
+  });
+
+  test("a subagent's transcript cursor goes out whole, and one no history request takes is left out", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const tooLong = "x".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES + 1);
+    publisher.setSubagents(SUBJECT, [
+      { ...subagent("kept", "running"), transcriptCursor: "child.kept" },
+      { ...subagent("dropped", "running"), transcriptCursor: tooLong },
+    ]);
+    const [frame] = published;
+    expect(isAgentStreamSubagentsFrame(frame)).toBe(true);
+    expect(frame?.kind === "subagents" && frame.subagents).toEqual([
+      { ...subagent("kept", "running"), transcriptCursor: "child.kept" },
+      subagent("dropped", "running"),
     ]);
   });
 
