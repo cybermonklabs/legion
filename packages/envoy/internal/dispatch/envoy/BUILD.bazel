@@ -30,18 +30,42 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "listener_fixtures_test.go",
+        "listener_identity_unchecked_test.go",
+        "listener_maybe_stored_test.go",
+        "listener_refused_key_test.go",
+        "listener_wire_contract_test.go",
+        "testmain_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
+    ],
     embed = [":envoy"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testcheckout",
     ],
 )
 
