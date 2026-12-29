@@ -270,11 +270,11 @@ func (m *sessionDelivery) clk() clock.Clock {
 // The repair is the delete's own, down to the call (repairRegistered): the consumer's filters are
 // judged by the call that writes them (bus.SessionConsumers.Ensure sends nothing where the live
 // consumer is already what the row asks for), so this listener holds no second judgement of them
-// and reads no consumer configuration of its own. ackFloor is the floor this registration's own
-// consumer call read (bus.SessionConsumerStart.AckFloor), the last floor anyone read of the
-// consumer, and it holds the start of a create as it does for the delete's repair; a consumer the
-// stream holds keeps its own position whatever start the call names, so what a repair of it
-// changes is the filter.
+// and reads no consumer configuration of its own. floor is what this registration's own
+// consumer call read (bus.SessionConsumerStart), the last floor anyone read of the consumer, and
+// it holds the start of a create as it does for the delete's repair; a consumer the stream holds
+// keeps its own position whatever start the call names, so what a repair of it changes is the
+// filter.
 //
 // ctx bounds the repair: it carries the registration's deadline and not its client's cancel
 // (registerPass), so the repair ends inside the registration's budget (registrationBudgetOr), but
@@ -286,12 +286,12 @@ func (m *sessionDelivery) clk() clock.Clock {
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
 // back, inside ctx, with that lock released while it waits and taken again after it
 // (relockAfterReconnect); unlock is left holding whatever release the caller makes on its way out.
-func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, unlock *func()) repairResult {
+func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, unlock *func()) repairResult {
 	if m == nil || m.consumers == nil {
 		return repairResult{}
 	}
 	for {
-		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		repair := m.repairRegistered(ctx, d, sessionID, floor, repairAfterRegistration)
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			return repair
 		}
@@ -380,7 +380,7 @@ const (
 //
 // A failure is logged and returned: the caller's answer does not change, the record is deleted
 // or not whatever this call did, and the session's next registration repairs the consumer again.
-func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) repairResult {
+func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) repairResult {
 	var result repairResult
 	var lost error
 	askAfterDelete := func() {
@@ -392,7 +392,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
-		want, found, err := m.registeredTarget(ctx, d, sessionID, ackFloor, after)
+		want, found, err := m.registeredTarget(ctx, d, sessionID, floor, after)
 		lost = cmp.Or(lost, err)
 		result.confirmed = false
 		result.revision = want.revision
@@ -432,7 +432,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.registrations.mark(sessionID)
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
-				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
+				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", floor.seq))
 			m.consumerCounts.repaired(sessionID)
 		case start.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
@@ -460,6 +460,13 @@ type repairResult struct {
 	gone      bool
 	err       error
 	lost      error
+}
+
+// repairFloor is an ack floor that a repair starts a session's consumer after, 0 for none, and the
+// start of the consumer it was read from.
+type repairFloor struct {
+	seq   uint64
+	start uint64
 }
 
 type registeredConsumer struct {
@@ -501,23 +508,29 @@ const (
 // write built from it is fenced on (fenceFilterWrite), since the bucket orders the writers this
 // listener's lock does not.
 //
-// Both reads are direct gets, which is where that limit costs this repair (bus.KeyValue.Get
-// states it and why this build leaves it standing): with ENVOY_NATS_REPLICAS above 1 a copy one
-// write behind the bucket's leader answers no record, and the session is left without a
-// consumer, or answers the interest row the registration this repair answers for replaced, and
-// the consumer is filtered on the older row's topics. The session's next heartbeat registers
+// After a delete the record is read at the bucket's leader
+// (session.SessionRegistry.RefreshFromLeader), since the record that decides the start is one
+// another listener may just have written. The other reads are direct gets, which is where that
+// limit costs this repair (bus.KeyValue.Get states it and why this build leaves it standing):
+// with ENVOY_NATS_REPLICAS above 1 a copy one write behind the bucket's leader answers a
+// registration's repair no record, and the session is left without a consumer, or answers the
+// interest row the registration this repair answers for replaced, and the consumer is filtered
+// on the older row's topics. The session's next heartbeat registers
 // again, writing both and asking for the consumer its own answer promises, so the cost is the
 // messages published until that heartbeat. No test here reads a lagging copy: that takes a
 // cluster, and these tests run one server.
 //
 // The start is the later of the start the record names (session.SessionEntry.ConsumerStart) and
-// the sequence after ackFloor, the floor the caller read of the consumer that is gone: the
+// the sequence after floor, which the caller read of the consumer that is gone: the
 // record's start is the sequence that registration's own answer promised the session, so nothing
 // the answer named is skipped, and the floor is what the session has acked since, so nothing it
-// has acked is offered again. A caller that read no floor passes 0 - the stream held no such
-// consumer when it looked, or the read failed - and the start is the record's own. A record
-// naming no start leaves the start to the consumer call, which then creates the consumer at the
-// first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
+// has acked is offered again. The floor counts only where the record names the start of the
+// consumer it was read from: another start is that of a later consumer, whose session asked for
+// what lies between that start and the floor again. Two consumers of one session created at the
+// same start are not told apart. A caller that read no floor passes none, as when the stream held
+// no such consumer or the read failed, and the start is the record's own. A record naming no
+// start leaves the start to the consumer call, which then creates the consumer at the first
+// message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
 // passes is a caller's start to that call, so a create lowers it to the floor the session's
 // resume record holds plus one when that is lower and that resume record names the stream's
 // identity, and clamps a start past the sequence after the stream's last to the stream's first
@@ -534,8 +547,12 @@ const (
 // not gone holds the repair as registeredHeld, logged by holdForMissingRow as a repair after
 // after: a target built from it would filter the consumer on the agent subject alone, or create it
 // so.
-func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) (registeredConsumer, registeredFinding, error) {
-	entry, err := d.sessions.Refresh(ctx, sessionID)
+func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) (registeredConsumer, registeredFinding, error) {
+	readRecord := d.sessions.Refresh
+	if after == repairAfterDelete {
+		readRecord = d.sessions.RefreshFromLeader
+	}
+	entry, err := readRecord(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return registeredConsumer{}, registeredRecordGone, nil
@@ -558,8 +575,8 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredHeld, nil
 	}
 	start := entry.ConsumerStart
-	if ackFloor > 0 {
-		start = max(start, ackFloor+1)
+	if floor.seq > 0 && floor.start == start {
+		start = max(start, floor.seq+1)
 	}
 	filter, err := m.storedRowFilter(ctx, d.registry, sessionID, topics)
 	if err != nil {
@@ -1112,7 +1129,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
 	for {
-		repair := m.repairRegistered(locked, d, sessionID, creating.landed.AckFloor, repairAfterCreate)
+		repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: creating.landed.AckFloor, start: creating.landed.StartSeq}, repairAfterCreate)
 		if repair.gone {
 			unlock()
 			return

@@ -364,7 +364,7 @@ func plantDeleteRepairReadFailed(t *testing.T) {
 	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
-	sessions := &causeReadFault{}
+	sessions := &causeLeaderReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	for _, plant := range []struct {
 		err   error

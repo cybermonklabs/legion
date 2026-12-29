@@ -34,7 +34,7 @@ func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTh
 		{"PullAfterDeleteBeforeRepair", repairRewritePullAfterDelete},
 		{"BetweenPulls", repairRewriteBetweenPulls},
 		{"RepairTargetReadFails", func(t *testing.T) { repairRewriteTargetRead(t, errCausePlantedRead) }},
-		{"RepairTargetReplicaFindsNoRecord", func(t *testing.T) { repairRewriteTargetRead(t, natsgo.ErrKeyNotFound) }},
+		{"RepairTargetFindsNoRecord", func(t *testing.T) { repairRewriteTargetRead(t, natsgo.ErrKeyNotFound) }},
 		{"StopCancelHandsOver", repairRewriteStop},
 		{"DeleteDeadlineHandsOver", repairRewriteDeadline},
 		{"ClosedConnectionHandsOverAfterOneAttempt", repairRewriteClosed},
@@ -279,7 +279,7 @@ func repairRewriteBetweenPulls(t *testing.T) {
 func repairRewriteTargetRead(t *testing.T, fault error) {
 	r := newRepairRewriteRow(t, shortRepairPulls)
 	var armed, taken atomic.Bool
-	r.deleter.sends.read = func(key string) error {
+	r.deleter.sends.readLeader = func(key string) error {
 		if key == r.s.id && armed.CompareAndSwap(true, false) {
 			taken.Store(true)
 			return fault

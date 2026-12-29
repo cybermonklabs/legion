@@ -160,7 +160,10 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // The floor the repair uses is the floor the delete recorded, and it is one value because one
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
 // is gone, so nothing moves that floor again, and the consumer that comes back comes back where
-// the session's own resume record says it stopped. A delete that recorded nothing - a session
+// the session's own resume record says it stopped. The floor counts only for a record that names
+// the start of the consumer it was read from: this delete goes by name, so it can take a consumer
+// that a registration on another listener created after that read, at a start below the floor,
+// and that session is owed what it asked for again. A delete that recorded nothing - a session
 // id that names no consumer, a consumer the stream no longer held with no pending start behind
 // it - answers 0, and the repair then starts at the start the session's record names alone,
 // which is that session's own answer and never above its floor (registeredTarget).
@@ -261,7 +264,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		created := false
 		for {
-			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
+			repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: deleted.Floor, start: deleted.Start}, repairAfterDelete)
 			created = created || repair.created
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break
